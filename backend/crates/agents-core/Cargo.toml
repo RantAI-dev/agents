@@ -11,4 +11,6 @@ workspace = true
 
 [dependencies]
 agents-kernel.workspace = true
+chrono.workspace = true
 serde.workspace = true
+subtle = "2"
