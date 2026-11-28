@@ -1,6 +1,17 @@
-//! Standalone deterministic PR replay & nightly live eval CLI.
-//! Never depended on by `agents-server`.
+//! Entry point: prints one concise JSON summary and exits non-zero on failure.
 
-fn main() {
-    println!("agents-eval: deterministic PR replay harness ready");
+use std::process::ExitCode;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let summary = agents_eval::run_pr_replay_suite().await;
+    match serde_json::to_string(&summary) {
+        Ok(json) => println!("{json}"),
+        Err(error) => println!("{{\"error\":\"summary serialization failed: {error}\"}}"),
+    }
+    if summary.failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
