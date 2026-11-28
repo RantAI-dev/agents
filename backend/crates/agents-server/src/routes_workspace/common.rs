@@ -1,0 +1,313 @@
+//! Shared DTOs, tenant helpers, and SSE framing for the workspace vertical routes.
+
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use agents_kernel::{ApiError, ErrorCode, ProjectId, RunId, format_iso_utc};
+use agents_memory::guard::MemoryScope;
+use agents_runtime::stream::{
+    DEFAULT_DISCONNECT_GRACE_SECS, InMemoryStreamLog, ReplayError, StreamEventEnvelope,
+    StreamEventKind,
+};
+use axum::body::Body;
+use axum::http::{HeaderName, HeaderValue, header};
+use axum::response::Response;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+const MAX_PAGE_SIZE: i64 = 100;
+const INCOGNITO_TTL_HOURS: i64 = 24;
+const STREAM_WINDOW: usize = 512;
+
+pub(crate) const INCOGNITO_TTL: i64 = INCOGNITO_TTL_HOURS;
+
+// ---------------------------------------------------------------------------
+// DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDto {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectPage {
+    pub data: Vec<ProjectDto>,
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateProjectRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatSessionDto {
+    pub id: Uuid,
+    pub title: String,
+    pub project_id: Option<Uuid>,
+    pub is_incognito: bool,
+    pub expires_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatPage {
+    pub data: Vec<ChatSessionDto>,
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateChatRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub is_incognito: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatMessageDto {
+    pub id: Uuid,
+    pub seq: i64,
+    pub role: String,
+    pub content: String,
+    pub exclude_from_memory: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatDetailDto {
+    pub session: ChatSessionDto,
+    pub messages: Vec<ChatMessageDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PostMessageRequest {
+    pub content: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryDto {
+    pub id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub source: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryPage {
+    pub data: Vec<MemoryDto>,
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryQuery {
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateMemoryRequest {
+    pub content: String,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersonalizationDto {
+    pub display_role: String,
+    pub style_preferences: String,
+    pub memory_enabled: bool,
+    pub sensitive_topics_enabled: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchPersonalizationRequest {
+    #[serde(default)]
+    pub display_role: Option<String>,
+    #[serde(default)]
+    pub style_preferences: Option<String>,
+    #[serde(default)]
+    pub memory_enabled: Option<bool>,
+    #[serde(default)]
+    pub sensitive_topics_enabled: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+pub(crate) type ApiResult = Result<Response, ApiError>;
+pub(crate) type ProjectRow = (Uuid, String, String, DateTime<Utc>, DateTime<Utc>);
+pub(crate) type ChatRow = (
+    Uuid,
+    String,
+    Option<Uuid>,
+    bool,
+    Option<DateTime<Utc>>,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
+
+pub(crate) fn internal() -> ApiError {
+    ApiError::new(ErrorCode::Internal)
+}
+
+pub(crate) fn page_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE)
+}
+
+pub(crate) fn next_cursor<T>(rows: &[T], id_of: impl Fn(&T) -> Uuid, limit: i64) -> Option<Uuid> {
+    if i64::try_from(rows.len()).unwrap_or(0) == limit {
+        rows.last().map(id_of)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn project_dto(row: ProjectRow) -> ProjectDto {
+    ProjectDto {
+        id: row.0,
+        name: row.1,
+        description: row.2,
+        created_at: format_iso_utc(row.3),
+        updated_at: format_iso_utc(row.4),
+    }
+}
+
+pub(crate) fn chat_dto(row: ChatRow) -> ChatSessionDto {
+    ChatSessionDto {
+        id: row.0,
+        title: row.1,
+        project_id: row.2,
+        is_incognito: row.3,
+        expires_at: row.4.map(format_iso_utc),
+        created_at: format_iso_utc(row.5),
+        updated_at: format_iso_utc(row.6),
+    }
+}
+
+pub(crate) fn memory_scope(project_id: Option<Uuid>) -> MemoryScope {
+    project_id.map_or(MemoryScope::UserGeneral, |id| {
+        MemoryScope::ProjectSiloed(ProjectId::from_uuid(id))
+    })
+}
+
+/// Process-local stand-in for the Redis Stream writer (`XADD run:{id} MAXLEN`), using the
+/// runtime's durable `{run_id}:{seq}` envelopes and disconnect-grace replay semantics.
+static RUN_STREAMS: OnceLock<Mutex<InMemoryStreamLog>> = OnceLock::new();
+
+fn stream_log() -> &'static Mutex<InMemoryStreamLog> {
+    RUN_STREAMS.get_or_init(|| {
+        Mutex::new(InMemoryStreamLog::new(
+            STREAM_WINDOW,
+            Duration::from_secs(DEFAULT_DISCONNECT_GRACE_SECS),
+        ))
+    })
+}
+
+pub(crate) fn append_stream(run_id: RunId, kind: StreamEventKind) -> StreamEventEnvelope {
+    let mut log = stream_log()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    log.append(run_id, kind)
+}
+
+pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
+    match kind {
+        StreamEventKind::MessageDelta { .. } => "delta",
+        StreamEventKind::RunCompleted => "done",
+        StreamEventKind::RunFailed { .. } => "failed",
+        StreamEventKind::RunStarted => "start",
+        StreamEventKind::ToolCallStarted { .. } => "tool_call",
+        StreamEventKind::ToolResult { .. } => "tool_result",
+        StreamEventKind::Heartbeat => "heartbeat",
+    }
+}
+
+/// Canonical SSE frame: cursors only on data frames, so a reconnect's `Last-Event-ID` is always
+/// an issued `{run_id}:{seq}` cursor.
+pub(crate) fn frame(envelope: &StreamEventEnvelope) -> String {
+    let data = serde_json::to_string(&envelope.kind).unwrap_or_else(|_| "{}".to_owned());
+    let event = event_name(&envelope.kind);
+    if event == "done" {
+        format!("event: {event}\ndata: {data}\n\n")
+    } else {
+        format!("id: {}\nevent: {event}\ndata: {data}\n\n", envelope.cursor)
+    }
+}
+
+pub(crate) fn sse_response(body: String, run_id: RunId) -> Response {
+    let mut res = Response::new(Body::from(body));
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&run_id.to_string()) {
+        headers.insert(HeaderName::from_static("x-run-id"), value);
+    }
+    res
+}
+
+/// Replays every frame after the caller's exclusive cursor. Unknown/gap cursors are caller errors;
+/// the run's ownership is checked by the HTTP handler before this is called.
+pub(crate) fn replay_stream(cursor: &str) -> Result<Vec<StreamEventEnvelope>, ReplayError> {
+    let log = stream_log()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match log.replay_after(cursor)? {
+        agents_runtime::stream::ReplayResult::Events(events) => Ok(events),
+        agents_runtime::stream::ReplayResult::Gap(gap) => {
+            Err(ReplayError::CursorNotFound(gap.requested))
+        }
+    }
+}
