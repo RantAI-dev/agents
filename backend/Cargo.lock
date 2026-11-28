@@ -140,7 +140,9 @@ dependencies = [
 name = "agents-memory"
 version = "0.1.0"
 dependencies = [
+ "agents-kernel",
  "serde",
+ "thiserror",
 ]
 
 [[package]]
