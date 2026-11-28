@@ -372,20 +372,23 @@ async fn post_chat_message(
         let Some(pool) = &state.db else {
             return Err(ApiError::new(ErrorCode::Unavailable));
         };
-        let mut tx = pool
-            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+        let (project_id, is_incognito) = {
+            let mut read_tx = pool
+                .begin_tenant(principal.tenant_id, Some(principal.user_id))
+                .await
+                .map_err(|_| internal())?;
+            let session = sqlx::query_as::<_, (Option<Uuid>, bool)>(
+                "SELECT project_id, is_incognito FROM chat_sessions \
+                 WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
+            )
+            .bind(id)
+            .fetch_optional(read_tx.conn())
             .await
-            .map_err(|_| internal())?;
-        let session = sqlx::query_as::<_, (Option<Uuid>, bool)>(
-            "SELECT project_id, is_incognito FROM chat_sessions \
-             WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
-        )
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-        let (project_id, is_incognito) = session;
+            .map_err(|_| internal())?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+            let _ = read_tx.rollback().await;
+            session
+        };
         let scope = memory_scope(project_id);
         let context = MemoryAccessContext::new(scope, is_incognito);
         if !is_incognito {
@@ -393,10 +396,29 @@ async fn post_chat_message(
             guard_memory_write(&scope, &context).map_err(|_| internal())?;
         }
 
+        // Run outbound LLM call outside any DB transaction so connections are never held across I/O.
         let (raw_reply, input_tokens, output_tokens, provider_family) =
             generate_reply(&state, &body.content, body.model.as_deref()).await?;
         let reply = sanitize_markdown_images(&raw_reply, &state.image_proxy_prefix);
         let safe_user_text = sanitize_markdown_images(&body.content, &state.image_proxy_prefix);
+
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        // Serialize concurrent appends on the same chat session so MAX(seq)+1 never collides.
+        let locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM chat_sessions \
+             WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now()) \
+             FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if locked.is_none() {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
 
         let next_seq = sqlx::query_scalar::<_, i64>(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages WHERE session_id = $1",
