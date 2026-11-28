@@ -1,6 +1,8 @@
 //! Standalone deterministic PR replay & nightly live eval CLI.
 //! Never depended on by `agents-server`.
 
+pub mod nightly;
+pub mod stats;
 pub mod stubs;
 
 use std::collections::BTreeSet;
@@ -38,7 +40,7 @@ pub struct ReplaySummary {
     pub scenarios: Vec<ScenarioResult>,
 }
 
-fn check(condition: bool, message: &str) -> Result<(), String> {
+pub(crate) fn check(condition: bool, message: &str) -> Result<(), String> {
     if condition {
         Ok(())
     } else {
@@ -46,7 +48,7 @@ fn check(condition: bool, message: &str) -> Result<(), String> {
     }
 }
 
-fn report(name: &str, outcome: Result<String, String>) -> ScenarioResult {
+pub(crate) fn report(name: &str, outcome: Result<String, String>) -> ScenarioResult {
     match outcome {
         Ok(detail) => ScenarioResult {
             name: name.to_owned(),
@@ -82,7 +84,7 @@ pub async fn run_pr_replay_suite() -> ReplaySummary {
     }
 }
 
-async fn scenario_multi_step() -> Result<String, String> {
+pub(crate) async fn scenario_multi_step() -> Result<String, String> {
     let tenant = TenantId::new();
     let run = RunId::new();
     let barrier = Arc::new(Barrier::new(2));
@@ -163,7 +165,7 @@ async fn scenario_multi_step() -> Result<String, String> {
     Ok("3 tools, 2 reservations, durable ids, parallel reads + one serial write".to_owned())
 }
 
-async fn scenario_cancellation() -> Result<String, String> {
+pub(crate) async fn scenario_cancellation() -> Result<String, String> {
     let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(StubTool::new(
         "slow",
         ToolKind::ReadOnly,
@@ -211,7 +213,7 @@ async fn scenario_cancellation() -> Result<String, String> {
     ))
 }
 
-async fn scenario_doom_spiral() -> Result<String, String> {
+pub(crate) async fn scenario_doom_spiral() -> Result<String, String> {
     let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(StubTool::new(
         "failing",
         ToolKind::ReadOnly,
@@ -253,7 +255,7 @@ async fn scenario_doom_spiral() -> Result<String, String> {
     Ok(format!("halted on repeat #{repeats} after 2 executions"))
 }
 
-async fn scenario_step_budget() -> Result<String, String> {
+pub(crate) async fn scenario_step_budget() -> Result<String, String> {
     let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(StubTool::new(
         "echo",
         ToolKind::ReadOnly,
@@ -297,7 +299,7 @@ async fn scenario_step_budget() -> Result<String, String> {
     Ok("budget hit, one tool_choice_none synthesis turn, no abrupt failure".to_owned())
 }
 
-async fn scenario_stream_replay() -> Result<String, String> {
+pub(crate) async fn scenario_stream_replay() -> Result<String, String> {
     let tick = Arc::new(AtomicI64::new(0));
     let clock_tick = Arc::clone(&tick);
     let clock = move || {
@@ -349,7 +351,7 @@ async fn scenario_stream_replay() -> Result<String, String> {
     ))
 }
 
-async fn scenario_safe_compaction() -> Result<String, String> {
+pub(crate) async fn scenario_safe_compaction() -> Result<String, String> {
     let messages = vec![
         ConversationMessage::System {
             content: "system".to_owned(),
