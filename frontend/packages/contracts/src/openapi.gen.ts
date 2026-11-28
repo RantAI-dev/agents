@@ -4,6 +4,70 @@
  */
 
 export interface paths {
+    "/v1/admin/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/mobile/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["exchange_mobile_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["refresh_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_billing_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/health": {
         parameters: {
             query?: never;
@@ -14,6 +78,38 @@ export interface paths {
         get: operations["health"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["me_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/preview-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_prism_preview_url"];
         delete?: never;
         options?: never;
         head?: never;
@@ -33,8 +129,64 @@ export interface components {
         ApiErrorEnvelope: {
             error: components["schemas"]["ApiErrorBody"];
         };
+        /** @description One audit event on the wire (`occurredAt` is RFC 3339 UTC with 3 decimals). */
+        AuditEventRow: {
+            action: string;
+            actorUserId?: null | components["schemas"]["UserId"];
+            /** Format: uuid */
+            id: string;
+            ipAddr?: string | null;
+            metadata: unknown;
+            occurredAt: string;
+            outcome: components["schemas"]["AuditOutcome"];
+            requestId: string;
+            /** Format: uuid */
+            resourceId?: string | null;
+            resourceKind: string;
+        };
+        /**
+         * @description Outcome of an audited action.
+         * @enum {string}
+         */
+        AuditOutcome: "allowed" | "denied" | "error";
+        /** @description Keyset page over `audit_events`; the cursor is the last `(occurredAt, id)` pair. */
+        AuditPage: {
+            data: components["schemas"]["AuditEventRow"][];
+            nextCursor?: [
+                string,
+                string
+            ] | null;
+        };
         /** @enum {string} */
         AuthTransport: "cookie" | "bearer";
+        BillingPlanDto: {
+            allowedModels: components["schemas"]["ModelFamily"][];
+            /** Format: int64 */
+            frontierCredits: number;
+            /** Format: int32 */
+            headroomMultiplier: number;
+            isPerSeat: boolean;
+            isPooled: boolean;
+            isSoloFeatures: boolean;
+            isTeamCollab: boolean;
+            price: components["schemas"]["Money"];
+            tier: components["schemas"]["PlanTier"];
+        };
+        BillingPlansResponse: {
+            data: components["schemas"]["BillingPlanDto"][];
+            topupPricePerCredit: components["schemas"]["Money"];
+        };
+        /** @description Effective feature/permission snapshot for `GET /v1/me/capabilities`. */
+        CapabilitiesResponse: {
+            /** Format: int32 */
+            authzEpoch: number;
+            features: {
+                [key: string]: boolean;
+            };
+            permissions: string[];
+            tenantId: components["schemas"]["TenantId"];
+            userId: components["schemas"]["UserId"];
+        };
         /** @enum {string} */
         Currency: "IDR" | "USD";
         /** @enum {string} */
@@ -58,15 +210,68 @@ export interface components {
             hasRunsc: boolean;
             selectedDriver: components["schemas"]["SandboxDriver"];
         };
+        MobileTokenExchangeRequest: {
+            code: string;
+            codeVerifier: string;
+            redirectUri: string;
+        };
+        /**
+         * @description Model families a house-token plan may dispatch.
+         * @enum {string}
+         */
+        ModelFamily: "nano" | "swift" | "prime";
         Money: {
             /** Format: int64 */
             amount: number;
             currency: components["schemas"]["Currency"];
         };
+        /**
+         * @description The five locked Cloud tiers. Ordering is significant: ladder order is Free → Max.
+         * @enum {string}
+         */
+        PlanTier: "free" | "lite" | "pro" | "team" | "max";
+        PreviewUrlRequest: {
+            /** Format: int64 */
+            ttlSeconds?: number | null;
+            /** Format: int32 */
+            version: number;
+        };
+        PreviewUrlResponse: {
+            cspPolicy: string;
+            /** Format: int64 */
+            expiresAtUnix: number;
+            previewUrl: string;
+        };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
+        RefreshTokenRequest: {
+            refreshToken: string;
+        };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
+        /**
+         * Format: uuid
+         * @description Unique session or chat session identifier (UUID v7).
+         */
+        SessionId: string;
+        /**
+         * Format: uuid
+         * @description Unique tenant/workspace identifier (UUID v7).
+         */
+        TenantId: string;
+        /** @description The short-lived access token plus the rotating refresh token returned to a client. */
+        TokenPair: {
+            accessToken: string;
+            /** Format: date-time */
+            expiresAt: string;
+            refreshToken: string;
+            sessionId: components["schemas"]["SessionId"];
+        };
+        /**
+         * Format: uuid
+         * @description Unique user identifier (UUID v7).
+         */
+        UserId: string;
     };
     responses: never;
     parameters: never;
@@ -76,6 +281,115 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_audit_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-isolated keyset page of audit events */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    exchange_mobile_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MobileTokenExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Bearer session pair issued for PKCE mobile sign-in */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenPair"];
+                };
+            };
+            /** @description Invalid, expired, or already-consumed PKCE code */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    refresh_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Rotated access and refresh token pair */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenPair"];
+                };
+            };
+            /** @description Invalid, expired, or revoked refresh token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_billing_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Locked Cloud subscription ladder in whole IDR */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingPlansResponse"];
+                };
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -93,6 +407,81 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
                 };
+            };
+        };
+    };
+    me_capabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective features and permissions for the caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilitiesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_prism_preview_url: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewUrlRequest"];
+            };
+        };
+        responses: {
+            /** @description Short-lived HMAC signed content-origin preview URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewUrlResponse"];
+                };
+            };
+            /** @description Invalid preview parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description CSRF origin rejected */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

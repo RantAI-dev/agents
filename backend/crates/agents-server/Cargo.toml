@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 agents-auth.workspace = true
+agents-billing = { path = "../agents-billing" }
+agents-db = { path = "../agents-db" }
 agents-egress.workspace = true
 agents-kernel.workspace = true
 agents-prism.workspace = true
@@ -25,7 +27,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+sqlx.workspace = true
 tower.workspace = true

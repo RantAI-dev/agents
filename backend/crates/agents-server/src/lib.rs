@@ -4,9 +4,12 @@
 //! and emits the canonical OpenAPI 3.1 contract via `--emit-openapi`.
 
 pub mod http;
+pub mod routes;
 
 use std::sync::Arc;
 
+use agents_auth::csrf::CsrfPolicy;
+use agents_db::DbPool;
 use agents_kernel::{ApiError, ErrorCode, Money, format_iso_utc};
 use agents_sandbox::{HostSandboxCapabilities, probe_host};
 use axum::extract::Path;
@@ -41,6 +44,10 @@ pub struct HealthResponse {
 pub struct AppState {
     pub edition: Edition,
     pub trusted_proxies: Arc<[agents_egress::net::Cidr]>,
+    pub db: Option<DbPool>,
+    pub csrf_policy: CsrfPolicy,
+    pub content_origin_base: String,
+    pub preview_signing_secret: Arc<[u8]>,
 }
 
 impl Default for AppState {
@@ -48,6 +55,10 @@ impl Default for AppState {
         Self {
             edition: Edition::Onprem,
             trusted_proxies: Arc::from([]),
+            db: None,
+            csrf_policy: CsrfPolicy::new(["http://localhost:5173", "https://app.rantai.ai"]),
+            content_origin_base: "https://rantaiusercontent.com".to_owned(),
+            preview_signing_secret: Arc::from(b"dev-only-preview-signing-secret-32b".as_slice()),
         }
     }
 }
@@ -161,6 +172,7 @@ async fn public_share_shell(Path(token): Path<String>) -> Response {
 pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(health))
+        .merge(routes::v1_router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
         .with_state(state)
         .split_for_parts();

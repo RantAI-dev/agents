@@ -10,6 +10,123 @@
     "version": "2.0.0"
   },
   "paths": {
+    "/v1/admin/audit-events": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "list_audit_events",
+        "responses": {
+          "200": {
+            "description": "Tenant-isolated keyset page of audit events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/mobile/token": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "exchange_mobile_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileTokenExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Bearer session pair issued for PKCE mobile sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenPair"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, or already-consumed PKCE code"
+          }
+        }
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "refresh_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated access and refresh token pair",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenPair"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, or revoked refresh token"
+          }
+        }
+      }
+    },
+    "/v1/billing/plans": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "list_billing_plans",
+        "responses": {
+          "200": {
+            "description": "Locked Cloud subscription ladder in whole IDR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingPlansResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/health": {
       "get": {
         "tags": [
@@ -28,6 +145,96 @@
             }
           }
         }
+      }
+    },
+    "/v1/me/capabilities": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "me_capabilities",
+        "responses": {
+          "200": {
+            "description": "Effective features and permissions for the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilitiesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/prisms/{id}/preview-url": {
+      "post": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "create_prism_preview_url",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Prism UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewUrlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Short-lived HMAC signed content-origin preview URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewUrlResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid preview parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "CSRF origin rejected"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     }
   },
@@ -69,12 +276,222 @@
           }
         }
       },
+      "AuditEventRow": {
+        "type": "object",
+        "description": "One audit event on the wire (`occurredAt` is RFC 3339 UTC with 3 decimals).",
+        "required": [
+          "id",
+          "action",
+          "resourceKind",
+          "outcome",
+          "requestId",
+          "metadata",
+          "occurredAt"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actorUserId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ipAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metadata": {},
+          "occurredAt": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AuditOutcome"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "resourceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "resourceKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuditOutcome": {
+        "type": "string",
+        "description": "Outcome of an audited action.",
+        "enum": [
+          "allowed",
+          "denied",
+          "error"
+        ]
+      },
+      "AuditPage": {
+        "type": "object",
+        "description": "Keyset page over `audit_events`; the cursor is the last `(occurredAt, id)` pair.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEventRow"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": false,
+            "prefixItems": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "string",
+                "format": "uuid"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthTransport": {
         "type": "string",
         "enum": [
           "cookie",
           "bearer"
         ]
+      },
+      "BillingPlanDto": {
+        "type": "object",
+        "required": [
+          "tier",
+          "price",
+          "allowedModels",
+          "frontierCredits",
+          "headroomMultiplier",
+          "isSoloFeatures",
+          "isTeamCollab",
+          "isPerSeat",
+          "isPooled"
+        ],
+        "properties": {
+          "allowedModels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelFamily"
+            }
+          },
+          "frontierCredits": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "headroomMultiplier": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "isPerSeat": {
+            "type": "boolean"
+          },
+          "isPooled": {
+            "type": "boolean"
+          },
+          "isSoloFeatures": {
+            "type": "boolean"
+          },
+          "isTeamCollab": {
+            "type": "boolean"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/PlanTier"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BillingPlansResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "topupPricePerCredit"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingPlanDto"
+            }
+          },
+          "topupPricePerCredit": {
+            "$ref": "#/components/schemas/Money"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CapabilitiesResponse": {
+        "type": "object",
+        "description": "Effective feature/permission snapshot for `GET /v1/me/capabilities`.",
+        "required": [
+          "tenantId",
+          "userId",
+          "authzEpoch",
+          "features",
+          "permissions"
+        ],
+        "properties": {
+          "authzEpoch": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "features": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/TenantId"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          }
+        },
+        "additionalProperties": false
       },
       "Currency": {
         "type": "string",
@@ -159,6 +576,35 @@
         },
         "additionalProperties": false
       },
+      "MobileTokenExchangeRequest": {
+        "type": "object",
+        "required": [
+          "code",
+          "codeVerifier",
+          "redirectUri"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "codeVerifier": {
+            "type": "string"
+          },
+          "redirectUri": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ModelFamily": {
+        "type": "string",
+        "description": "Model families a house-token plan may dispatch.",
+        "enum": [
+          "nano",
+          "swift",
+          "prime"
+        ]
+      },
       "Money": {
         "type": "object",
         "required": [
@@ -176,6 +622,59 @@
         },
         "additionalProperties": false
       },
+      "PlanTier": {
+        "type": "string",
+        "description": "The five locked Cloud tiers. Ordering is significant: ladder order is Free → Max.",
+        "enum": [
+          "free",
+          "lite",
+          "pro",
+          "team",
+          "max"
+        ]
+      },
+      "PreviewUrlRequest": {
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "ttlSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "PreviewUrlResponse": {
+        "type": "object",
+        "required": [
+          "previewUrl",
+          "expiresAtUnix",
+          "cspPolicy"
+        ],
+        "properties": {
+          "cspPolicy": {
+            "type": "string"
+          },
+          "expiresAtUnix": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "previewUrl": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "PrismKind": {
         "type": "string",
         "enum": [
@@ -188,6 +687,18 @@
           "code"
         ]
       },
+      "RefreshTokenRequest": {
+        "type": "object",
+        "required": [
+          "refreshToken"
+        ],
+        "properties": {
+          "refreshToken": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "SandboxDriver": {
         "type": "string",
         "enum": [
@@ -195,6 +706,47 @@
           "gvisor_runsc",
           "unavailable"
         ]
+      },
+      "SessionId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Unique session or chat session identifier (UUID v7)."
+      },
+      "TenantId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Unique tenant/workspace identifier (UUID v7)."
+      },
+      "TokenPair": {
+        "type": "object",
+        "description": "The short-lived access token plus the rotating refresh token returned to a client.",
+        "required": [
+          "sessionId",
+          "accessToken",
+          "refreshToken",
+          "expiresAt"
+        ],
+        "properties": {
+          "accessToken": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "refreshToken": {
+            "type": "string"
+          },
+          "sessionId": {
+            "$ref": "#/components/schemas/SessionId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Unique user identifier (UUID v7)."
       }
     },
     "securitySchemes": {
