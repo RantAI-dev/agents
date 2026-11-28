@@ -1,7 +1,16 @@
-//! KnowledgePort delegating heavy multi-tenant document RAG exclusively to `rantai-kb` (M3).
+//! `KnowledgePort` delegating heavy multi-tenant document RAG exclusively to `rantai-kb` (M3).
+//!
+//! Lightweight `pgvector 0.8` hybrid probes for `conversation_search` and Auto-Agent routing stay
+//! in `agents-db`; their I/O-free RRF merger and HNSW guardrails live in [`rrf`].
 
-use agents_kernel::TenantId;
+pub mod rantai_kb;
+pub mod rrf;
 
-pub trait KnowledgePort: Send + Sync {
-    fn backend_name(&self, tenant_id: TenantId) -> &'static str;
-}
+pub use rantai_kb::{
+    CitationHit, InMemoryKnowledgeStub, KnowledgeError, KnowledgePort, KnowledgeSearchRequest,
+    RantaiKbClient, restrict_to_authorized_kbs,
+};
+pub use rrf::{
+    DEFAULT_RRF_K, PGVECTOR_HNSW_ITERATIVE_SCAN_SQL, PGVECTOR_HNSW_MAX_SCAN_TUPLES, RankedHit,
+    rrf_merge,
+};
