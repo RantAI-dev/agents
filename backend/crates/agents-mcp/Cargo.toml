@@ -10,4 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+agents-kernel.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2"
