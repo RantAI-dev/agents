@@ -1,0 +1,355 @@
+import { describe, expect, test } from "bun:test";
+import type { AgentDto, KbDto, McpServerDto } from "@rantai/api-client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { apiWithFetch } from "../../lib/api";
+import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
+import { AgentEditorView } from "./AgentEditorView";
+import { AgentsList } from "./AgentsList";
+import { CreateAgentView } from "./CreateAgentView";
+import type { EditorTab } from "./EditorPanes";
+import {
+  BUILDER_STEPS,
+  STARTER_TEMPLATES,
+  agentMeta,
+  applyBuilderAnswer,
+  draftFromAgent,
+  draftFromTemplate,
+  emptyDraft,
+  filterAgents,
+  insertVariable,
+  isDirty,
+} from "./agentDraft";
+import {
+  createAgentFromDraft,
+  loadAgents,
+  loadEditorSources,
+  runTestTurn,
+  saveAgentDraft,
+} from "./agentsApi";
+import { applyBuildRequest } from "./buildRequest";
+
+const noop = () => undefined;
+const noopAsync = async () => undefined;
+const esc = (s: string) => s.replaceAll("&", "&amp;");
+
+function agent(over: Partial<AgentDto> = {}): AgentDto {
+  return {
+    id: "0193b5c2-0000-7000-8000-00000000a001",
+    name: "Contract reviewer",
+    description: "Flags unusual clauses.",
+    intendedPurpose: "Legal",
+    modelId: "prime",
+    systemPrompt: "Review contracts.",
+    openingQuestions: ["Review this NDA"],
+    kbIds: ["kb-1"],
+    toolIds: [],
+    citeSources: true,
+    onlyFromSources: false,
+    riskTier: "low",
+    memoryEnabled: false,
+    answerLength: "balanced",
+    refusedTopics: "",
+    status: "published",
+    version: 3,
+    createdAt: "2026-11-28T08:00:00.000Z",
+    ...over,
+  };
+}
+
+const DRAFT = agent({
+  id: "0193b5c2-0000-7000-8000-00000000a002",
+  name: "Web designer",
+  description: "Turns briefs into landing pages.",
+  status: "draft",
+  riskTier: "high",
+  kbIds: [],
+  toolIds: ["t1", "t2"],
+  version: 1,
+});
+
+const KB: KbDto = {
+  id: "kb-1",
+  name: "Clause library",
+  description: "",
+  documentCount: 38,
+  externalKbId: "x",
+  createdAt: "2026-11-01T00:00:00.000Z",
+};
+const SERVER: McpServerDto = {
+  id: "srv-1",
+  name: "Linear",
+  endpointUrl: "https://mcp.example/linear",
+  credentialMode: "shared",
+  isEnabled: true,
+  createdAt: "2026-11-01T00:00:00.000Z",
+  tools: [
+    {
+      id: "tool-1",
+      toolName: "search_tickets",
+      description: "Search tickets",
+      isDelegatedEnabled: true,
+      pinnedParams: null,
+      schemaSha256: "ab",
+    },
+  ],
+};
+
+function list(agents: AgentDto[]) {
+  return renderToStaticMarkup(
+    <AgentsList
+      agents={{ kind: "ready", data: agents }}
+      onRetry={noop}
+      onCreate={noop}
+      onChat={noop}
+      onEdit={noop}
+      onDelete={noopAsync}
+    />,
+  );
+}
+
+describe("agents list", () => {
+  test("loads every page of GET /v1/agents", async () => {
+    const { api, seen } = mockApi((req) =>
+      req.path === "/v1/agents"
+        ? json({ data: [agent()], nextCursor: DRAFT.id })
+        : json({ data: [DRAFT], nextCursor: null }),
+    );
+    const agents = await loadAgents(api);
+    expect(agents.map((a) => a.name)).toEqual(["Contract reviewer", "Web designer"]);
+    expect(seen.map((r) => r.path)).toEqual(["/v1/agents", `/v1/agents?cursor=${DRAFT.id}`]);
+  });
+
+  test("filters by status and search text", () => {
+    const all = [agent(), DRAFT];
+    expect(filterAgents(all, "all", "").length).toBe(2);
+    expect(filterAgents(all, "published", "").map((a) => a.name)).toEqual(["Contract reviewer"]);
+    expect(filterAgents(all, "drafts", "").map((a) => a.name)).toEqual(["Web designer"]);
+    expect(filterAgents(all, "all", "CLAUSES").map((a) => a.name)).toEqual(["Contract reviewer"]);
+    expect(filterAgents(all, "drafts", "clauses")).toEqual([]);
+  });
+
+  test("cards show quiet metadata and a pill only for drafts or high risk", () => {
+    expect(agentMeta(agent())).toEqual(["prime", "v3", "1 KB", "0 tools"]);
+    const html = list([agent(), DRAFT]);
+    expect(html).toContain("Contract reviewer");
+    expect(html).toContain("prime");
+    expect(html).toContain("2 tools");
+    expect(html.match(/rai-badge--warning/g)).toHaveLength(1);
+    expect(html.match(/rai-badge--danger/g)).toHaveLength(1);
+    expect(html).not.toContain("rai-badge--success");
+    expect(html.match(/>Chat</g)).toHaveLength(2);
+    expect(html.match(/>Edit</g)).toHaveLength(2);
+    expect(html).toContain('aria-label="Delete Web designer"');
+    for (const t of STARTER_TEMPLATES) expect(html).toContain(esc(t.label));
+  });
+
+  test("initial filter narrows the rendered grid", () => {
+    const html = renderToStaticMarkup(
+      <AgentsList
+        agents={{ kind: "ready", data: [agent(), DRAFT] }}
+        onRetry={noop}
+        onCreate={noop}
+        onChat={noop}
+        onEdit={noop}
+        onDelete={noopAsync}
+        initialFilter="drafts"
+      />,
+    );
+    expect(html).toContain("Web designer");
+    expect(html).not.toContain("Contract reviewer");
+  });
+
+  test("loading, error and empty states", () => {
+    const render = (agents: Parameters<typeof AgentsList>[0]["agents"]) =>
+      renderToStaticMarkup(
+        <AgentsList
+          agents={agents}
+          onRetry={noop}
+          onCreate={noop}
+          onChat={noop}
+          onEdit={noop}
+          onDelete={noopAsync}
+        />,
+      );
+    expect(render({ kind: "loading" })).toContain('aria-busy="true"');
+    const failed = render({ kind: "error", reason: "offline", message: "x" });
+    expect(failed).toContain("Agents didn&#x27;t load");
+    expect(failed).toContain("Try again");
+    expect(render({ kind: "ready", data: [] })).toContain("No agents yet");
+  });
+
+  test("delete calls DELETE /v1/agents/{id}", async () => {
+    const { api, seen } = mockApi(() => new Response(null, { status: 204 }));
+    await api.deleteAgent(DRAFT.id);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.method).toBe("DELETE");
+    expect(seen[0]?.path).toBe(`/v1/agents/${DRAFT.id}`);
+  });
+});
+
+describe("create agent (chat-first)", () => {
+  test("one-tap answers fill the draft, and only Create agent persists it", async () => {
+    let draft = emptyDraft();
+    draft = applyBuilderAnswer(draft, "purpose", "Customer support");
+    draft = applyBuilderAnswer(draft, "length", "Short");
+    draft = applyBuilderAnswer(draft, "sources", "Only from sources");
+    expect(draft.name).toBe("Support assistant");
+    expect(draft.answerLength).toBe("short");
+    expect(draft.onlyFromSources).toBe(true);
+
+    const { api, seen } = mockApi((req) => json({ ...agent(), ...(req.body as object) }, 201));
+    expect(seen).toHaveLength(0);
+    const created = await createAgentFromDraft(api, draft);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.method).toBe("POST");
+    expect(seen[0]?.path).toBe("/v1/agents");
+    expect(seen[0]?.body).toMatchObject({
+      name: "Support assistant",
+      intendedPurpose: "Customer support",
+      answerLength: "short",
+      citeSources: true,
+      onlyFromSources: true,
+      status: "draft",
+    });
+    expect(created.name).toBe("Support assistant");
+  });
+
+  test("freeform purpose becomes the draft's name and instructions", () => {
+    const d = applyBuilderAnswer(emptyDraft(), "purpose", "Plan team offsites");
+    expect(d.name).toBe("Plan team offsites");
+    expect(d.systemPrompt).toContain("Plan team offsites");
+  });
+
+  test("renders the builder chips and a live preview of a template", () => {
+    const template = STARTER_TEMPLATES[1] ?? null;
+    const html = renderToStaticMarkup(
+      <CreateAgentView
+        initialDraft={draftFromTemplate(template)}
+        onBack={noop}
+        onCreate={noopAsync}
+      />,
+    );
+    for (const chip of BUILDER_STEPS[0]?.chips ?? []) expect(html).toContain(esc(chip));
+    expect(html).toContain("Policy &amp; Contract Q&amp;A");
+    expect(html).toContain("Draft preview");
+    expect(html).toContain("Only from sources");
+    expect(html).toContain("Fill in manually");
+    expect(html).toContain(">Create agent<");
+  });
+});
+
+describe("agent editor", () => {
+  const editor = (tab: EditorTab) =>
+    renderToStaticMarkup(
+      <AgentEditorView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        agent={agent()}
+        onBack={noop}
+        onSaved={noop}
+        onDelete={noopAsync}
+        initialTab={tab}
+        initialSources={{ kbs: [KB], servers: [SERVER] }}
+      />,
+    );
+
+  test("has the five tabs, version, status and publish label", () => {
+    const html = editor("general");
+    const tabs = [...html.matchAll(/role="tab" id="ag-tab-(\w+)"/g)].map((m) => m[1]);
+    expect(tabs).toEqual(["general", "knowledge", "tools", "access", "advanced"]);
+    expect(html).toContain(">v3<");
+    expect(html).toContain("Published");
+    expect(html).toContain("Publish v4");
+    expect(html).toContain("Save draft");
+    expect(html).toContain("{{user_name}}");
+    expect(html).not.toContain("Draft changes");
+  });
+
+  test("knowledge and tools tabs bind live KBs and MCP tools", () => {
+    const kb = editor("knowledge");
+    expect(kb).toContain("Clause library");
+    expect(kb).toMatch(/type="checkbox" checked=""/);
+    expect(kb).toContain("Answer only from these sources");
+    const tools = editor("tools");
+    expect(tools).toContain("search_tickets");
+    expect(tools).not.toMatch(/type="checkbox" checked=""/);
+    expect(editor("access")).toContain("Delete agent");
+    expect(editor("advanced")).toContain("Refused topics");
+  });
+
+  test("loads KBs and MCP servers, tolerating one failing list", async () => {
+    const { api } = mockApi((req) =>
+      req.path.startsWith("/v1/kb")
+        ? json({ data: [KB], nextCursor: null })
+        : errorEnvelope(503, "unavailable", "down"),
+    );
+    const sources = await loadEditorSources(api);
+    expect(sources.kbs.map((k) => k.name)).toEqual(["Clause library"]);
+    expect(sources.servers).toEqual([]);
+  });
+
+  test("Publish sends status published with publish: true; Save draft does not", async () => {
+    const { api, seen } = mockApi((req) =>
+      json({ ...agent(), version: 4, ...(req.body as object) }),
+    );
+    const edited = { ...draftFromAgent(agent()), name: "Contract checker", toolIds: ["tool-1"] };
+    expect(isDirty(edited, agent())).toBe(true);
+    await saveAgentDraft(api, agent().id, edited, true);
+    await saveAgentDraft(api, agent().id, edited, false);
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+      `PATCH /v1/agents/${agent().id}`,
+      `PATCH /v1/agents/${agent().id}`,
+    ]);
+    expect(seen[0]?.body).toMatchObject({
+      name: "Contract checker",
+      toolIds: ["tool-1"],
+      status: "published",
+      publish: true,
+    });
+    expect(seen[1]?.body).toMatchObject({ status: "draft" });
+    expect(seen[1]?.body).not.toHaveProperty("publish");
+  });
+
+  test("Build panel turns a plain request into field edits and a diff", () => {
+    const base = { ...draftFromAgent(agent()), citeSources: false };
+    const { draft, changes } = applyBuildRequest(base, "make answers short and cite sources");
+    expect(draft.answerLength).toBe("short");
+    expect(draft.citeSources).toBe(true);
+    expect(changes).toEqual([
+      { label: "Answer length", from: "balanced", to: "short" },
+      { label: "Cite sources", from: "off", to: "on" },
+    ]);
+    const refined = applyBuildRequest(base, "always greet the user by name");
+    expect(refined.draft.systemPrompt).toBe("Review contracts.\nAlways greet the user by name.");
+    expect(refined.changes[0]?.label).toBe("Instructions");
+    expect(applyBuildRequest(base, "rename it to Clause bot").draft.name).toBe("Clause bot");
+    expect(applyBuildRequest(base, "high risk").draft.riskTier).toBe("high");
+  });
+
+  test("variable chips append to the instructions", () => {
+    expect(insertVariable("", "{{today}}")).toBe("{{today}}");
+    expect(insertVariable("Hi", "{{user_name}}")).toBe("Hi {{user_name}}");
+  });
+
+  test("Test runs a real incognito turn against the agent, skipping the user echo", async () => {
+    const { api, seen } = mockApi((req) => {
+      if (req.path === "/v1/chats") return json({ id: "chat-1", title: "t" }, 201);
+      return sse([
+        'event: delta\ndata: {"kind":"message_delta","text":"hello"}\n\n',
+        'event: delta\ndata: {"kind":"message_delta","text":"Hi "}\n\n',
+        'event: delta\ndata: {"kind":"message_delta","text":"there"}\n\n',
+        'event: done\ndata: {"kind":"run_completed"}\n\n',
+      ]);
+    });
+    const partials: string[] = [];
+    const result = await runTestTurn(api, agent(), "hello", (r) => partials.push(r));
+    expect(result).toEqual({ reply: "Hi there", failed: false });
+    expect(partials).toEqual(["Hi ", "Hi there"]);
+    expect(seen[0]?.body).toEqual({
+      title: "Test: Contract reviewer",
+      isIncognito: true,
+      agentId: agent().id,
+    });
+    expect(seen[1]?.path).toBe("/v1/chats/chat-1/messages");
+    expect(seen[1]?.body).toEqual({ content: "hello", agentId: agent().id });
+  });
+});

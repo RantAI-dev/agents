@@ -33,6 +33,7 @@ pub struct ProjectDto {
     pub id: Uuid,
     pub name: String,
     pub description: String,
+    pub instructions: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -56,6 +57,17 @@ pub struct CreateProjectRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateProjectRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PageQuery {
     pub limit: Option<i64>,
     pub cursor: Option<Uuid>,
@@ -67,6 +79,8 @@ pub struct ChatSessionDto {
     pub id: Uuid,
     pub title: String,
     pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub agent_id: Option<Uuid>,
     pub is_incognito: bool,
     pub expires_at: Option<String>,
     pub created_at: String,
@@ -88,6 +102,8 @@ pub struct CreateChatRequest {
     #[serde(default)]
     pub project_id: Option<Uuid>,
     #[serde(default)]
+    pub agent_id: Option<Uuid>,
+    #[serde(default)]
     pub is_incognito: Option<bool>,
 }
 
@@ -98,8 +114,23 @@ pub struct ChatMessageDto {
     pub seq: i64,
     pub role: String,
     pub content: String,
+    #[serde(default)]
+    pub citations: Vec<ChatCitationDto>,
     pub exclude_from_memory: bool,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatCitationDto {
+    pub index: u32,
+    pub doc_id: Uuid,
+    pub kb_id: Uuid,
+    pub title: String,
+    pub filename: String,
+    pub snippet: String,
+    pub page: i32,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -115,6 +146,10 @@ pub struct PostMessageRequest {
     pub content: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<Uuid>,
+    #[serde(default)]
+    pub kb_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -181,10 +216,11 @@ pub struct PatchPersonalizationRequest {
 // ---------------------------------------------------------------------------
 
 pub(crate) type ApiResult = Result<Response, ApiError>;
-pub(crate) type ProjectRow = (Uuid, String, String, DateTime<Utc>, DateTime<Utc>);
+pub(crate) type ProjectRow = (Uuid, String, String, String, DateTime<Utc>, DateTime<Utc>);
 pub(crate) type ChatRow = (
     Uuid,
     String,
+    Option<Uuid>,
     Option<Uuid>,
     bool,
     Option<DateTime<Utc>>,
@@ -213,8 +249,9 @@ pub(crate) fn project_dto(row: ProjectRow) -> ProjectDto {
         id: row.0,
         name: row.1,
         description: row.2,
-        created_at: format_iso_utc(row.3),
-        updated_at: format_iso_utc(row.4),
+        instructions: row.3,
+        created_at: format_iso_utc(row.4),
+        updated_at: format_iso_utc(row.5),
     }
 }
 
@@ -223,10 +260,11 @@ pub(crate) fn chat_dto(row: ChatRow) -> ChatSessionDto {
         id: row.0,
         title: row.1,
         project_id: row.2,
-        is_incognito: row.3,
-        expires_at: row.4.map(format_iso_utc),
-        created_at: format_iso_utc(row.5),
-        updated_at: format_iso_utc(row.6),
+        agent_id: row.3,
+        is_incognito: row.4,
+        expires_at: row.5.map(format_iso_utc),
+        created_at: format_iso_utc(row.6),
+        updated_at: format_iso_utc(row.7),
     }
 }
 
@@ -269,6 +307,7 @@ pub(crate) fn envelope_for(run_id: RunId, seq: u64, kind: StreamEventKind) -> St
 pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
     match kind {
         StreamEventKind::MessageDelta { .. } => "delta",
+        StreamEventKind::Citations { .. } => "citations",
         StreamEventKind::RunCompleted => "done",
         StreamEventKind::RunFailed { .. } => "failed",
         StreamEventKind::RunStarted => "start",

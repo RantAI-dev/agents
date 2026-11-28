@@ -8,8 +8,9 @@ mod agents_mcp;
 mod billing;
 pub mod dto;
 mod erasure;
+mod prism_links;
 mod prisms;
-mod shared;
+pub(crate) mod shared;
 
 use utoipa_axum::router::OpenApiRouter;
 

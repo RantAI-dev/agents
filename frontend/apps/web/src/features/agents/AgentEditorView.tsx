@@ -1,0 +1,170 @@
+import type { AgentDto, RantaiApi } from "@rantai/api-client";
+import { Badge, Button, Icon } from "@rantai/ui";
+import { useEffect, useState } from "react";
+import {
+  AccessPane,
+  AdvancedPane,
+  EDITOR_TABS,
+  type EditorTab,
+  GeneralPane,
+  KnowledgePane,
+  ToolsPane,
+} from "./EditorPanes";
+import { EditorSidePanel } from "./EditorSidePanel";
+import { type AgentDraft, draftFromAgent, isDirty } from "./agentDraft";
+import { type EditorSources, loadEditorSources, saveAgentDraft } from "./agentsApi";
+
+export interface AgentEditorViewProps {
+  api: RantaiApi;
+  agent: AgentDto;
+  onBack: () => void;
+  onSaved: (agent: AgentDto) => void;
+  onDelete: (agent: AgentDto) => Promise<void>;
+  initialTab?: EditorTab;
+  /** Preloaded knowledge and tools (tests); otherwise fetched on mount. */
+  initialSources?: EditorSources;
+}
+
+export function AgentEditorView({
+  api,
+  agent: initialAgent,
+  onBack,
+  onSaved,
+  onDelete,
+  initialTab = "general",
+  initialSources,
+}: AgentEditorViewProps) {
+  const [agent, setAgent] = useState(initialAgent);
+  const [draft, setDraft] = useState<AgentDraft>(() => draftFromAgent(initialAgent));
+  const [tab, setTab] = useState<EditorTab>(initialTab);
+  const [sources, setSources] = useState<EditorSources>(initialSources ?? { kbs: [], servers: [] });
+  const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirty = isDirty(draft, agent);
+  const published = agent.status === "published";
+
+  useEffect(() => {
+    if (initialSources) return;
+    let active = true;
+    void loadEditorSources(api).then((s) => {
+      if (active) setSources(s);
+    });
+    return () => {
+      active = false;
+    };
+  }, [api, initialSources]);
+
+  const save = (publish: boolean) => {
+    setSaving(publish ? "publish" : "draft");
+    setError(null);
+    saveAgentDraft(api, agent.id, draft, publish)
+      .then((saved) => {
+        setAgent(saved);
+        setDraft(draftFromAgent(saved));
+        onSaved(saved);
+      })
+      .catch(() => setError(publish ? "Couldn't publish. Try again." : "Couldn't save. Try again."))
+      .finally(() => setSaving(null));
+  };
+
+  const remove = () => {
+    setDeleting(true);
+    onDelete(agent).catch(() => {
+      setError("Couldn't delete the agent.");
+      setDeleting(false);
+    });
+  };
+
+  const back = () => {
+    if (dirty && typeof window !== "undefined" && typeof window.confirm === "function") {
+      if (!window.confirm("Leave without saving your draft changes?")) return;
+    }
+    onBack();
+  };
+
+  const counts: Partial<Record<EditorTab, number>> = {
+    knowledge: draft.kbIds.length,
+    tools: draft.toolIds.length,
+  };
+
+  return (
+    <section className="ag-editor" aria-label={`Edit ${agent.name}`}>
+      <header className="ag-topbar">
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label="Back to agents"
+          icon={<Icon name="chevron-left" size={16} />}
+          onClick={back}
+        />
+        <span className="ag-topbar__title">{agent.name}</span>
+        <span className="ag-version">v{agent.version}</span>
+        <Badge tone={published ? "success" : "warning"} dot>
+          {published ? "Published" : "Draft"}
+        </Badge>
+        {dirty ? <span className="ag-unsaved">Draft changes</span> : null}
+        <span className="ag-spacer" />
+        {error ? (
+          <span className="ag-error" role="alert">
+            {error}
+          </span>
+        ) : null}
+        <Button size="sm" disabled={saving !== null} onClick={() => save(false)}>
+          {saving === "draft" ? "Saving…" : "Save draft"}
+        </Button>
+        <Button variant="primary" size="sm" disabled={saving !== null} onClick={() => save(true)}>
+          {saving === "publish" ? "Publishing…" : `Publish v${agent.version + 1}`}
+        </Button>
+      </header>
+
+      <div className="ag-split ag-split--editor">
+        <div className="ag-cfg">
+          <div className="ag-tabline" role="tablist" aria-label="Agent settings">
+            {EDITOR_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                id={`ag-tab-${t.id}`}
+                aria-selected={tab === t.id}
+                aria-controls="ag-tabpanel"
+                className="ag-tab"
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+                {counts[t.id] ? <span className="ag-tab__count">{counts[t.id]}</span> : null}
+              </button>
+            ))}
+          </div>
+          <div
+            className="ag-cfg__scroll"
+            role="tabpanel"
+            id="ag-tabpanel"
+            aria-labelledby={`ag-tab-${tab}`}
+          >
+            {tab === "general" ? <GeneralPane draft={draft} onChange={setDraft} /> : null}
+            {tab === "knowledge" ? (
+              <KnowledgePane draft={draft} onChange={setDraft} kbs={sources.kbs} />
+            ) : null}
+            {tab === "tools" ? (
+              <ToolsPane draft={draft} onChange={setDraft} servers={sources.servers} />
+            ) : null}
+            {tab === "access" ? (
+              <AccessPane draft={draft} onChange={setDraft} onDelete={remove} deleting={deleting} />
+            ) : null}
+            {tab === "advanced" ? <AdvancedPane draft={draft} onChange={setDraft} /> : null}
+          </div>
+        </div>
+        <EditorSidePanel
+          api={api}
+          agent={agent}
+          draft={draft}
+          onDraftChange={setDraft}
+          hasUnsaved={dirty}
+        />
+      </div>
+    </section>
+  );
+}

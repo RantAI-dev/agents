@@ -2,7 +2,7 @@
 //! travels in the JSON body only, never in a header, cookie, or query string.
 
 import type { ServerOrigin } from "../session/origin";
-import type { FetchFn, RefreshOutcome, RefreshTransport } from "../session/tokenStore";
+import type { FetchFn, RefreshOutcome, RefreshTransport, TokenPair } from "../session/tokenStore";
 
 export const REFRESH_PATH = "/v1/auth/refresh";
 
@@ -15,6 +15,18 @@ interface WireTokenPair {
   readonly accessToken?: unknown;
   readonly refreshToken?: unknown;
   readonly expiresAt?: unknown;
+}
+
+/** Wire `TokenPair` (refresh and mobile code exchange) to the store's shape; null if malformed. */
+export function parseWireTokenPair(raw: unknown): TokenPair | null {
+  const body = (typeof raw === "object" && raw !== null ? raw : {}) as WireTokenPair;
+  if (typeof body.accessToken !== "string" || typeof body.refreshToken !== "string") return null;
+  const expiresAtMs = typeof body.expiresAt === "string" ? Date.parse(body.expiresAt) : Number.NaN;
+  return {
+    accessToken: body.accessToken,
+    refreshToken: body.refreshToken,
+    ...(Number.isFinite(expiresAtMs) ? { accessExpiresAtMs: expiresAtMs } : {}),
+  };
 }
 
 export function createRefreshTransport(fetchFn: FetchFn): RefreshTransport {
@@ -36,19 +48,10 @@ export function createRefreshTransport(fetchFn: FetchFn): RefreshTransport {
     }
     if (res.status === 401) return { kind: "revoked" };
     if (!res.ok) throw new RefreshUnavailableError(`refresh answered ${res.status}`);
-    const body = (await res.json().catch(() => ({}))) as WireTokenPair;
-    if (typeof body.accessToken !== "string" || typeof body.refreshToken !== "string") {
+    const pair = parseWireTokenPair(await res.json().catch(() => ({})));
+    if (pair === null) {
       throw new RefreshUnavailableError("refresh response is missing the token pair");
     }
-    const expiresAtMs =
-      typeof body.expiresAt === "string" ? Date.parse(body.expiresAt) : Number.NaN;
-    return {
-      kind: "rotated",
-      pair: {
-        accessToken: body.accessToken,
-        refreshToken: body.refreshToken,
-        ...(Number.isFinite(expiresAtMs) ? { accessExpiresAtMs: expiresAtMs } : {}),
-      },
-    };
+    return { kind: "rotated", pair };
   };
 }

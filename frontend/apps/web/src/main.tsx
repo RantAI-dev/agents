@@ -1,9 +1,17 @@
 import "@rantai/ui/styles.css";
 import "./styles/shell.css";
+import "./styles/composer-ctx.css";
 import "./styles/settings.css";
 import "./styles/login.css";
 import "./styles/admin.css";
 import "./styles/thread.css";
+import "./styles/agents.css";
+import "./features/agents/agentEditor.css";
+import "./styles/prisms.css";
+import "./styles/projects.css";
+import "./styles/knowledge.css";
+import "./styles/tools.css";
+import "./styles/citations.css";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

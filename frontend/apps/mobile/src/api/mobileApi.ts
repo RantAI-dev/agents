@@ -14,11 +14,15 @@ import {
   type ChatSessionDto,
   type ChatStreamEvent,
   type ChatStreamResult,
+  type CreateProjectRequest,
   type FetchLike,
+  type ProjectDto,
   type ProjectPage,
   type RantaiApi,
   createRantaiApi,
+  errorFromEnvelope,
 } from "@rantai/api-client";
+import type { components } from "@rantai/contracts";
 import type { ServerOrigin } from "../session/origin";
 import { type FetchFn, type OriginSessionStore, withBearerRefresh } from "../session/tokenStore";
 
@@ -43,6 +47,28 @@ export interface CreateChatInput {
 }
 
 export type ChatEventHandler = (event: ChatStreamEvent) => void;
+
+type Schemas = components["schemas"];
+export type PrismDetailDto = Schemas["PrismDetailDto"];
+export type PreviewUrlRequest = Schemas["PreviewUrlRequest"];
+export type PreviewUrlResponse = Schemas["PreviewUrlResponse"];
+export type CreatePublicLinkRequest = Schemas["CreatePublicLinkRequest"];
+export type PublicLinkResponse = Schemas["PublicLinkResponse"];
+
+interface RawResult<T> {
+  readonly data?: T;
+  readonly error?: unknown;
+  readonly response: Response;
+}
+
+/** For contract endpoints `RantaiApi` has no helper for yet; same error mapping as its own. */
+async function rawData<T>(call: Promise<RawResult<T>>): Promise<T> {
+  const result = await call;
+  if (!result.response.ok || result.data === undefined) {
+    throw errorFromEnvelope(result.response.status, result.error ?? null);
+  }
+  return result.data;
+}
 
 function toRequest(input: string | URL | Request, init?: RequestInit): Request {
   if (input instanceof Request) return init === undefined ? input : new Request(input, init);
@@ -91,6 +117,33 @@ export class MobileApi {
 
   listProjects(cursor?: string): Promise<ProjectPage> {
     return this.call(() => this.api.listProjects(cursor));
+  }
+
+  createProject(input: CreateProjectRequest): Promise<ProjectDto> {
+    return this.call(() => this.api.createProject(input));
+  }
+
+  deleteProject(projectId: string): Promise<void> {
+    return this.call(() => this.api.deleteProject(projectId));
+  }
+
+  getPrism(prismId: string): Promise<PrismDetailDto> {
+    const path = { params: { path: { id: prismId } } };
+    return this.call(() => rawData(this.api.raw.GET("/v1/prisms/{id}", path)));
+  }
+
+  /** Short-lived signed URL on the separate content origin; never carries this API's bearer. */
+  createPrismPreviewUrl(prismId: string, body: PreviewUrlRequest): Promise<PreviewUrlResponse> {
+    const init = { params: { path: { id: prismId } }, body };
+    return this.call(() => rawData(this.api.raw.POST("/v1/prisms/{id}/preview-url", init)));
+  }
+
+  createPublicLink(
+    prismId: string,
+    body: CreatePublicLinkRequest = {},
+  ): Promise<PublicLinkResponse> {
+    const init = { params: { path: { id: prismId } }, body };
+    return this.call(() => rawData(this.api.raw.POST("/v1/prisms/{id}/public-links", init)));
   }
 
   listChats(cursor?: string): Promise<ChatPage> {

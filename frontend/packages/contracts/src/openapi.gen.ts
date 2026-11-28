@@ -126,10 +126,10 @@ export interface paths {
         get: operations["get_agent"];
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["delete_agent"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_agent"];
         trace?: never;
     };
     "/v1/auth/login": {
@@ -340,7 +340,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/mcp/approvals": {
+    "/v1/kb": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_kbs"];
+        put?: never;
+        post: operations["create_kb"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/search": {
         parameters: {
             query?: never;
             header?: never;
@@ -348,6 +364,70 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        put?: never;
+        post: operations["search_kbs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_kb"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_documents"];
+        put?: never;
+        post: operations["create_document"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents/{docId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_document"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_approvals"];
         put?: never;
         post: operations["create_approval"];
         delete?: never;
@@ -370,6 +450,38 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_servers"];
+        put?: never;
+        post: operations["create_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/servers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_server"];
+        options?: never;
+        head?: never;
+        patch: operations["update_server"];
         trace?: never;
     };
     "/v1/me/capabilities": {
@@ -436,6 +548,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pipelines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_pipelines"];
+        put?: never;
+        post: operations["create_pipeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pipelines/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_pipeline"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pipelines/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["run_pipeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms": {
         parameters: {
             query?: never;
@@ -462,7 +622,7 @@ export interface paths {
         get: operations["get_prism"];
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["delete_prism"];
         options?: never;
         head?: never;
         patch?: never;
@@ -545,6 +705,22 @@ export interface paths {
         delete: operations["delete_project"];
         options?: never;
         head?: never;
+        patch: operations["update_project"];
+        trace?: never;
+    };
+    "/v1/sandbox/validate-deck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["validate_deck_route"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -594,14 +770,24 @@ export interface components {
             userId: components["schemas"]["UserId"];
         };
         AgentDto: {
+            answerLength: string;
+            citeSources: boolean;
             createdAt: string;
             description: string;
             /** Format: uuid */
             id: string;
             intendedPurpose: string;
+            kbIds: string[];
+            memoryEnabled: boolean;
+            modelId: string;
             name: string;
+            onlyFromSources: boolean;
+            openingQuestions: string[];
+            refusedTopics: string;
             riskTier: string;
+            status: string;
             systemPrompt: string;
+            toolIds: string[];
             /** Format: int32 */
             version: number;
         };
@@ -688,11 +874,27 @@ export interface components {
             tenantId: components["schemas"]["TenantId"];
             userId: components["schemas"]["UserId"];
         };
+        ChatCitationDto: {
+            /** Format: uuid */
+            docId: string;
+            filename: string;
+            /** Format: int32 */
+            index: number;
+            /** Format: uuid */
+            kbId: string;
+            /** Format: int32 */
+            page: number;
+            /** Format: double */
+            score: number;
+            snippet: string;
+            title: string;
+        };
         ChatDetailDto: {
             messages: components["schemas"]["ChatMessageDto"][];
             session: components["schemas"]["ChatSessionDto"];
         };
         ChatMessageDto: {
+            citations?: components["schemas"]["ChatCitationDto"][];
             content: string;
             createdAt: string;
             excludeFromMemory: boolean;
@@ -708,6 +910,8 @@ export interface components {
             nextCursor?: string | null;
         };
         ChatSessionDto: {
+            /** Format: uuid */
+            agentId?: string | null;
             createdAt: string;
             expiresAt?: string | null;
             /** Format: uuid */
@@ -739,11 +943,21 @@ export interface components {
             status: string;
         };
         CreateAgentRequest: {
+            answerLength?: string | null;
+            citeSources?: boolean | null;
             description?: string | null;
             intendedPurpose?: string | null;
+            kbIds?: string[] | null;
+            memoryEnabled?: boolean | null;
+            modelId?: string | null;
             name: string;
+            onlyFromSources?: boolean | null;
+            openingQuestions?: string[] | null;
+            refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
+            status?: string | null;
             systemPrompt?: string | null;
+            toolIds?: string[] | null;
         };
         CreateApprovalRequest: {
             /** @description Raw JSON arguments; canonicalized and hashed server-side into JCS form. */
@@ -761,10 +975,38 @@ export interface components {
             ttlSeconds?: number | null;
         };
         CreateChatRequest: {
+            /** Format: uuid */
+            agentId?: string | null;
             isIncognito?: boolean | null;
             /** Format: uuid */
             projectId?: string | null;
             title?: string | null;
+        };
+        CreateKbDocumentRequest: {
+            contentText: string;
+            filename?: string | null;
+            /** Format: int32 */
+            pageCount?: number | null;
+            sourceType?: string | null;
+            title: string;
+        };
+        CreateKbRequest: {
+            description?: string | null;
+            externalKbId?: string | null;
+            name: string;
+        };
+        CreateMcpServerRequest: {
+            credentialMode: string;
+            endpointUrl: string;
+            name: string;
+            tools?: components["schemas"]["CreateMcpToolInput"][] | null;
+        };
+        CreateMcpToolInput: {
+            description?: string | null;
+            inputSchema?: unknown;
+            isDelegatedEnabled?: boolean | null;
+            pinnedParams?: unknown;
+            toolName: string;
         };
         CreateMemoryRequest: {
             content: string;
@@ -776,7 +1018,13 @@ export interface components {
             /** Format: uuid */
             parentId?: string | null;
         };
+        CreatePipelineRequest: {
+            description?: string | null;
+            name: string;
+            steps: components["schemas"]["PipelineStepDto"][];
+        };
         CreatePrismRequest: {
+            bodyContent?: string | null;
             entryFile: string;
             files: components["schemas"]["ManifestFileEntry"][];
             kind: components["schemas"]["PrismKind"];
@@ -784,6 +1032,7 @@ export interface components {
         };
         CreatePrismVersionRequest: {
             baseHtml?: string | null;
+            bodyContent?: string | null;
             entryFile?: string | null;
             files?: components["schemas"]["ManifestFileEntry"][] | null;
             patch?: components["schemas"]["RidPatchOp"][] | null;
@@ -814,6 +1063,25 @@ export interface components {
         };
         /** @enum {string} */
         Currency: "IDR" | "USD";
+        DeckDocument: {
+            aspectRatio: string;
+            slides: components["schemas"]["DeckSlide"][];
+            themeId: string;
+            title: string;
+        };
+        DeckFieldError: {
+            code: string;
+            field: string;
+            message: string;
+        };
+        DeckSlide: {
+            bullets: string[];
+            heading: string;
+            layoutKind: components["schemas"]["SlideLayoutKind"];
+            /** Format: int32 */
+            slideNumber: number;
+            speakerNotes?: string | null;
+        };
         /** @enum {string} */
         Edition: "cloud" | "onprem";
         ErasureRequest: {
@@ -841,6 +1109,68 @@ export interface components {
             hasKvm: boolean;
             hasRunsc: boolean;
             selectedDriver: components["schemas"]["SandboxDriver"];
+        };
+        KbDocumentDto: {
+            contentText: string;
+            createdAt: string;
+            errorMessage?: string | null;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            kbId: string;
+            /** Format: int32 */
+            pageCount: number;
+            sourceType: string;
+            status: string;
+            title: string;
+        };
+        KbDocumentsPage: {
+            data: components["schemas"]["KbDocumentDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        KbDto: {
+            createdAt: string;
+            description: string;
+            /** Format: int64 */
+            documentCount: number;
+            externalKbId: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        KbPage: {
+            data: components["schemas"]["KbDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        KbSearchRequest: {
+            kbIds?: string[] | null;
+            limit?: number | null;
+            query: string;
+        };
+        KbSearchResponse: {
+            hits: components["schemas"]["ChatCitationDto"][];
+        };
+        /** @description Browser-side audit collected after `document.fonts.ready`. */
+        LayoutAuditReport: {
+            clippedElements: string[];
+            consoleErrors: string[];
+            fontsReady: boolean;
+            /** Format: int32 */
+            horizontalOverflowPx: number;
+            uncaughtExceptions: string[];
+        };
+        LayoutViolation: "fonts_not_ready" | {
+            console_error: string;
+        } | {
+            uncaught_exception: string;
+        } | {
+            /** Format: int32 */
+            horizontal_overflow: number;
+        } | {
+            clipped_element: string;
         };
         ListResponse_AdminUserRow: {
             data: {
@@ -891,6 +1221,48 @@ export interface components {
             sha256Hex: string;
             /** Format: int64 */
             sizeBytes: number;
+        };
+        McpApprovalDto: {
+            /** Format: uuid */
+            approvalId: string;
+            consumedAt?: string | null;
+            createdAt: string;
+            /** Format: int64 */
+            expiresAtUnix: number;
+            /** Format: int32 */
+            resourceVersion: number;
+            /** Format: uuid */
+            serverId: string;
+            toolName: string;
+        };
+        McpApprovalsPage: {
+            data: components["schemas"]["McpApprovalDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        McpServerDto: {
+            createdAt: string;
+            credentialMode: string;
+            endpointUrl: string;
+            /** Format: uuid */
+            id: string;
+            isEnabled: boolean;
+            name: string;
+            tools: components["schemas"]["McpToolDto"][];
+        };
+        McpServersPage: {
+            data: components["schemas"]["McpServerDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        McpToolDto: {
+            description: string;
+            /** Format: uuid */
+            id: string;
+            isDelegatedEnabled: boolean;
+            pinnedParams: unknown;
+            schemaSha256: string;
+            toolName: string;
         };
         MemoryDto: {
             content: string;
@@ -952,13 +1324,57 @@ export interface components {
             stylePreferences: string;
             updatedAt?: string | null;
         };
+        PipelineDto: {
+            createdAt: string;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            steps: components["schemas"]["PipelineStepDto"][];
+            updatedAt: string;
+            /** Format: int32 */
+            version: number;
+        };
+        PipelineRunDto: {
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            pipelineId: string;
+            status: string;
+            stepStates: components["schemas"]["PipelineStepStateDto"][];
+            updatedAt: string;
+        };
+        PipelineStepDto: {
+            argsHash?: string | null;
+            /** Format: int32 */
+            index?: number | null;
+            name: string;
+            requiresApproval?: boolean | null;
+            schemaSha256?: string | null;
+            toolName: string;
+        };
+        PipelineStepStateDto: {
+            /** Format: int32 */
+            index: number;
+            output?: unknown;
+            status: string;
+        };
+        PipelinesPage: {
+            data: components["schemas"]["PipelineDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
         /**
          * @description The five locked Cloud tiers. Ordering is significant: ladder order is Free → Max.
          * @enum {string}
          */
         PlanTier: "free" | "lite" | "pro" | "team" | "max";
         PostMessageRequest: {
+            /** Format: uuid */
+            agentId?: string | null;
             content: string;
+            kbIds?: string[] | null;
             model?: string | null;
         };
         PreviewUrlRequest: {
@@ -989,6 +1405,7 @@ export interface components {
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
         PrismVersionDto: {
+            bodyContent: string;
             contentSha256: string;
             createdAt: string;
             /** Format: uuid */
@@ -1007,6 +1424,7 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            instructions: string;
             name: string;
             updatedAt: string;
         };
@@ -1039,6 +1457,9 @@ export interface components {
             permissions: string[];
             slug: string;
         };
+        RunPipelineRequest: {
+            approvedStepIndices?: number[] | null;
+        };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
         /**
@@ -1046,6 +1467,8 @@ export interface components {
          * @description Unique session or chat session identifier (UUID v7).
          */
         SessionId: string;
+        /** @enum {string} */
+        SlideLayoutKind: "title" | "bullets" | "two_column" | "metric" | "diagram";
         SsoDiscoverRequest: {
             email: string;
         };
@@ -1069,11 +1492,54 @@ export interface components {
             refreshToken: string;
             sessionId: components["schemas"]["SessionId"];
         };
+        UpdateAgentRequest: {
+            answerLength?: string | null;
+            citeSources?: boolean | null;
+            description?: string | null;
+            intendedPurpose?: string | null;
+            kbIds?: string[] | null;
+            memoryEnabled?: boolean | null;
+            modelId?: string | null;
+            name?: string | null;
+            onlyFromSources?: boolean | null;
+            openingQuestions?: string[] | null;
+            publish?: boolean | null;
+            refusedTopics?: string | null;
+            riskTier?: null | components["schemas"]["RiskTier"];
+            status?: string | null;
+            systemPrompt?: string | null;
+            toolIds?: string[] | null;
+        };
+        UpdateMcpServerRequest: {
+            isEnabled?: boolean | null;
+            name?: string | null;
+            toolUpdates?: components["schemas"]["UpdateMcpToolInput"][] | null;
+        };
+        UpdateMcpToolInput: {
+            isDelegatedEnabled: boolean;
+            /** Format: uuid */
+            toolId: string;
+        };
+        UpdateProjectRequest: {
+            description?: string | null;
+            instructions?: string | null;
+            name?: string | null;
+        };
         /**
          * Format: uuid
          * @description Unique user identifier (UUID v7).
          */
         UserId: string;
+        ValidateDeckRequest: {
+            deck: components["schemas"]["DeckDocument"];
+            layoutReport?: null | components["schemas"]["LayoutAuditReport"];
+        };
+        ValidateDeckResponse: {
+            deckError?: components["schemas"]["DeckFieldError"][] | null;
+            layoutOk: boolean;
+            layoutViolations: components["schemas"]["LayoutViolation"][];
+            valid: boolean;
+        };
         VerifyApprovalRequest: {
             /** Format: uuid */
             approvalId: string;
@@ -1521,6 +1987,73 @@ export interface operations {
                 content?: never;
             };
             /** @description Missing, ungranted, or cross-tenant agent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent soft-deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDto"];
+                };
+            };
+            /** @description Invalid agent metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -1993,6 +2526,232 @@ export interface operations {
             };
         };
     };
+    list_kbs: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbPage"];
+                };
+            };
+        };
+    };
+    create_kb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateKbRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    search_kbs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KbSearchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbSearchResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_kb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_documents: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDocumentsPage"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateKbDocumentRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDocumentDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_approvals: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpApprovalsPage"];
+                };
+            };
+        };
+    };
     create_approval: {
         parameters: {
             query?: never;
@@ -2062,6 +2821,125 @@ export interface operations {
             };
             /** @description Approval missing, already consumed, expired, or mismatched */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_servers: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServersPage"];
+                };
+            };
+        };
+    };
+    create_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMcpServerRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMcpServerRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2275,6 +3153,119 @@ export interface operations {
             };
         };
     };
+    list_pipelines: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelinesPage"];
+                };
+            };
+        };
+    };
+    create_pipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePipelineRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_pipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    run_pipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunPipelineRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRunDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_prisms: {
         parameters: {
             query?: {
@@ -2374,6 +3365,33 @@ export interface operations {
                 content?: never;
             };
             /** @description Missing, ungranted, or cross-tenant prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_prism: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prism soft-deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Prism not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -2610,6 +3628,75 @@ export interface operations {
             };
             /** @description Project not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDto"];
+                };
+            };
+            /** @description Invalid project name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    validate_deck_route: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateDeckRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidateDeckResponse"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

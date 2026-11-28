@@ -46,7 +46,7 @@ export function normalizeContentOrigin(input: string): string {
 }
 
 /** WHATWG URL parsing silently strips tabs/newlines and treats `\` as `/`; refuse instead. */
-function hasUnsafeCharacters(url: string): boolean {
+export function hasUnsafeCharacters(url: string): boolean {
   for (let i = 0; i < url.length; i += 1) {
     const c = url.charCodeAt(i);
     if (c <= 0x20 || c === 0x7f || c === 0x5c) return true;

@@ -1,0 +1,279 @@
+import type {
+  CreateMcpServerRequest,
+  CreatePipelineRequest,
+  McpApprovalDto,
+  McpServerDto,
+  McpToolDto,
+  PipelineDto,
+  PipelineRunDto,
+} from "@rantai/api-client";
+import type { BadgeTone } from "@rantai/ui";
+import type { RantaiApi } from "../../lib/api";
+
+export const CREDENTIAL_MODES = [
+  { value: "personal", label: "Personal" },
+  { value: "shared_individual", label: "Shared (per user)" },
+  { value: "tenant_service", label: "Workspace service" },
+] as const;
+
+export type CredentialMode = (typeof CREDENTIAL_MODES)[number]["value"];
+
+export function credentialLabel(mode: string): string {
+  return CREDENTIAL_MODES.find((m) => m.value === mode)?.label ?? mode;
+}
+
+/** Pins are full SHA-256 hex; the chip shows enough to compare by eye. */
+export function shortPin(sha: string): string {
+  return sha.length > 12 ? `${sha.slice(0, 12)}…` : sha;
+}
+
+export interface ServerDraft {
+  name: string;
+  endpointUrl: string;
+  credentialMode: CredentialMode;
+  toolName: string;
+  toolDescription: string;
+}
+
+export const EMPTY_SERVER_DRAFT: ServerDraft = {
+  name: "",
+  endpointUrl: "",
+  credentialMode: "personal",
+  toolName: "",
+  toolDescription: "",
+};
+
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export function serverRequest(draft: ServerDraft): CreateMcpServerRequest | null {
+  const name = draft.name.trim();
+  const endpointUrl = draft.endpointUrl.trim();
+  if (!name || !isHttpUrl(endpointUrl)) return null;
+  const toolName = draft.toolName.trim();
+  const description = draft.toolDescription.trim();
+  return {
+    name,
+    endpointUrl,
+    credentialMode: draft.credentialMode,
+    ...(toolName ? { tools: [{ toolName, ...(description ? { description } : {}) }] } : {}),
+  };
+}
+
+export async function connectServer(
+  api: RantaiApi,
+  list: readonly McpServerDto[],
+  draft: ServerDraft,
+): Promise<McpServerDto[] | null> {
+  const body = serverRequest(draft);
+  if (!body) return null;
+  const created = await api.createMcpServer(body);
+  return [created, ...list.filter((s) => s.id !== created.id)];
+}
+
+function swap(list: readonly McpServerDto[], next: McpServerDto): McpServerDto[] {
+  return list.map((s) => (s.id === next.id ? next : s));
+}
+
+export async function setServerEnabled(
+  api: RantaiApi,
+  list: readonly McpServerDto[],
+  id: string,
+  isEnabled: boolean,
+): Promise<McpServerDto[]> {
+  return swap(list, await api.updateMcpServer(id, { isEnabled }));
+}
+
+export async function setToolDelegated(
+  api: RantaiApi,
+  list: readonly McpServerDto[],
+  serverId: string,
+  tool: McpToolDto,
+  isDelegatedEnabled: boolean,
+): Promise<McpServerDto[]> {
+  const next = await api.updateMcpServer(serverId, {
+    toolUpdates: [{ toolId: tool.id, isDelegatedEnabled }],
+  });
+  return swap(list, next);
+}
+
+export async function disconnectServer(
+  api: RantaiApi,
+  list: readonly McpServerDto[],
+  id: string,
+): Promise<McpServerDto[]> {
+  await api.deleteMcpServer(id);
+  return list.filter((s) => s.id !== id);
+}
+
+export type ApprovalState = "active" | "consumed" | "expired";
+
+export function approvalState(a: McpApprovalDto, nowUnix: number): ApprovalState {
+  if (a.consumedAt) return "consumed";
+  return a.expiresAtUnix <= nowUnix ? "expired" : "active";
+}
+
+export const APPROVAL_TONE: Record<ApprovalState, { label: string; tone: BadgeTone }> = {
+  active: { label: "Active", tone: "accent" },
+  consumed: { label: "Consumed", tone: "neutral" },
+  expired: { label: "Expired", tone: "warning" },
+};
+
+export function formatExpiry(unix: number, nowUnix: number): string {
+  const delta = unix - nowUnix;
+  if (delta <= 0) return new Date(unix * 1000).toISOString().replace("T", " ").slice(0, 16);
+  if (delta < 60) return `in ${delta}s`;
+  return `in ${Math.round(delta / 60)}m`;
+}
+
+export function parseArgs(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text.trim() || "{}") };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export interface MintInput {
+  server: McpServerDto;
+  tool: McpToolDto;
+  args: unknown;
+  /** Arguments sent at verify time; differing from `args` must fail verification. */
+  verifyArgs: unknown;
+  ttlSeconds: number;
+}
+
+/** Mints a single-use approval bound to the JCS hash of `args`, then verifies it once. */
+export async function mintAndVerify(
+  api: RantaiApi,
+  input: MintInput,
+): Promise<{ approvalId: string; verified: boolean; expiresAtUnix: number }> {
+  const binding = {
+    serverId: input.server.id,
+    toolName: input.tool.toolName,
+    toolSchemaSha256: input.tool.schemaSha256,
+    resourceVersion: 1,
+  };
+  const minted = await api.createMcpApproval({
+    ...binding,
+    args: input.args,
+    ttlSeconds: input.ttlSeconds,
+  });
+  const { verified } = await api.verifyMcpApproval({
+    ...binding,
+    approvalId: minted.approvalId,
+    resourceVersion: minted.resourceVersion,
+    args: input.verifyArgs,
+  });
+  return { approvalId: minted.approvalId, verified, expiresAtUnix: minted.expiresAtUnix };
+}
+
+type PipelineStepDto = CreatePipelineRequest["steps"][number];
+
+export const MAX_STEPS = 4;
+
+export interface StepDraft {
+  name: string;
+  toolName: string;
+  requiresApproval: boolean;
+}
+
+export interface PipelineDraft {
+  name: string;
+  description: string;
+  steps: StepDraft[];
+}
+
+export function newStep(n: number): StepDraft {
+  return { name: `Step ${n}`, toolName: "echo", requiresApproval: false };
+}
+
+export function emptyPipelineDraft(): PipelineDraft {
+  return { name: "", description: "", steps: [newStep(1)] };
+}
+
+export function addStep(draft: PipelineDraft): PipelineDraft {
+  if (draft.steps.length >= MAX_STEPS) return draft;
+  return { ...draft, steps: [...draft.steps, newStep(draft.steps.length + 1)] };
+}
+
+export function removeStep(draft: PipelineDraft, at: number): PipelineDraft {
+  if (draft.steps.length <= 1) return draft;
+  return { ...draft, steps: draft.steps.filter((_, i) => i !== at) };
+}
+
+export function updateStep(
+  draft: PipelineDraft,
+  at: number,
+  patch: Partial<StepDraft>,
+): PipelineDraft {
+  return { ...draft, steps: draft.steps.map((s, i) => (i === at ? { ...s, ...patch } : s)) };
+}
+
+export function pipelineSteps(draft: PipelineDraft): PipelineStepDto[] | null {
+  if (!draft.name.trim() || draft.steps.length === 0 || draft.steps.length > MAX_STEPS) return null;
+  const steps = draft.steps.map((s, index) => ({
+    index,
+    name: s.name.trim(),
+    toolName: s.toolName.trim() || "echo",
+    requiresApproval: s.requiresApproval,
+  }));
+  return steps.every((s) => s.name) ? steps : null;
+}
+
+export async function savePipeline(
+  api: RantaiApi,
+  list: readonly PipelineDto[],
+  draft: PipelineDraft,
+): Promise<PipelineDto[] | null> {
+  const steps = pipelineSteps(draft);
+  if (!steps) return null;
+  const description = draft.description.trim();
+  const created = await api.createPipeline({
+    name: draft.name.trim(),
+    steps,
+    ...(description ? { description } : {}),
+  });
+  return [created, ...list.filter((p) => p.id !== created.id)];
+}
+
+export async function removePipeline(
+  api: RantaiApi,
+  list: readonly PipelineDto[],
+  id: string,
+): Promise<PipelineDto[]> {
+  await api.deletePipeline(id);
+  return list.filter((p) => p.id !== id);
+}
+
+/** Runs a pipeline; approval-gated steps run only when their index is in `approved`. */
+export function startRun(
+  api: RantaiApi,
+  id: string,
+  approved: readonly number[] = [],
+): Promise<PipelineRunDto> {
+  return api.runPipeline(id, approved.length > 0 ? { approvedStepIndices: [...approved] } : {});
+}
+
+export function runTone(status: string): { label: string; tone: BadgeTone } {
+  switch (status) {
+    case "succeeded":
+      return { label: "Succeeded", tone: "success" };
+    case "awaiting_approval":
+      return { label: "Awaiting approval", tone: "warning" };
+    case "failed":
+      return { label: "Failed", tone: "danger" };
+    case "running":
+      return { label: "Running", tone: "accent" };
+    case "cancelled":
+      return { label: "Cancelled", tone: "neutral" };
+    default:
+      return { label: "Pending", tone: "neutral" };
+  }
+}

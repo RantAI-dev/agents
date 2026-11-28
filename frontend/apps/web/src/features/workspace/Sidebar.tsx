@@ -14,6 +14,8 @@ export interface SidebarProps {
   onNavigate: (id: NavItem["id"]) => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
+  onOpenBilling?: () => void;
+  creditsRemaining?: number | null;
   onOpenRecent?: (id: string) => void;
   activeChatId?: string | null;
   onSignOut?: () => void;
@@ -28,11 +30,19 @@ export function Sidebar({
   onNavigate,
   onNewChat,
   onOpenSettings,
+  onOpenBilling,
+  creditsRemaining = null,
   onOpenRecent,
   activeChatId = null,
   onSignOut,
 }: SidebarProps) {
   const [recentsOpen, setRecentsOpen] = useState(true);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [recentQuery, setRecentQuery] = useState("");
+  const needle = recentQuery.trim().toLowerCase();
+  const visibleRecents = needle
+    ? recents.filter((c) => c.title.toLowerCase().includes(needle))
+    : recents;
   return (
     <nav className={cx("side", collapsed && "side--collapsed")} aria-label="Workspace">
       <div className="side__top">
@@ -84,19 +94,47 @@ export function Sidebar({
 
         {collapsed ? null : (
           <section className="side__recents" aria-label="Recent chats">
-            <button
-              type="button"
-              className={cx("side__recents-toggle", !recentsOpen && "is-collapsed")}
-              aria-expanded={recentsOpen}
-              onClick={() => setRecentsOpen((v) => !v)}
-            >
-              <span>Recents</span>
-              <Icon name="chevron-down" size={13} />
-            </button>
+            <div className="side__recents-head">
+              <button
+                type="button"
+                className={cx("side__recents-toggle", !recentsOpen && "is-collapsed")}
+                aria-expanded={recentsOpen}
+                onClick={() => setRecentsOpen((v) => !v)}
+              >
+                <span>Recents</span>
+                <Icon name="chevron-down" size={13} />
+              </button>
+              <button
+                type="button"
+                className="side__filter-btn"
+                aria-label="Filter recent chats"
+                aria-pressed={filterOpen}
+                onClick={() => {
+                  setFilterOpen((v) => !v);
+                  if (filterOpen) setRecentQuery("");
+                }}
+              >
+                <Icon name="search" size={13} />
+              </button>
+            </div>
+            {recentsOpen && filterOpen ? (
+              <input
+                type="search"
+                className="side__filter-input"
+                aria-label="Filter recent chats"
+                placeholder="Filter chats…"
+                value={recentQuery}
+                onChange={(event) => setRecentQuery(event.target.value)}
+              />
+            ) : null}
             {recentsOpen ? (
               <ul className="side__recents-list">
-                {recents.length === 0 ? <li className="side__recents-none">No chats yet</li> : null}
-                {recents.map((chat) => (
+                {visibleRecents.length === 0 ? (
+                  <li className="side__recents-none">
+                    {needle ? "No matching chats" : "No chats yet"}
+                  </li>
+                ) : null}
+                {visibleRecents.map((chat) => (
                   <li key={chat.id}>
                     <button
                       type="button"
@@ -115,6 +153,17 @@ export function Sidebar({
       </div>
 
       <div className="side__foot">
+        {!collapsed && creditsRemaining !== null ? (
+          <button
+            type="button"
+            className="side-credits"
+            onClick={onOpenBilling ?? onOpenSettings}
+            aria-label="Credits and billing"
+          >
+            <span className="side-credits__label">Frontier credits</span>
+            <span className="side-credits__val">{creditsRemaining.toLocaleString()}</span>
+          </button>
+        ) : null}
         <UserMenu
           user={user}
           collapsed={collapsed}

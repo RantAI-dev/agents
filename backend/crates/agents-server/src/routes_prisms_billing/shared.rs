@@ -72,3 +72,22 @@ fn hex_nibble(byte: u8) -> Option<u8> {
         _ => None,
     }
 }
+
+pub(crate) fn resource_request(
+    user_id: agents_kernel::UserId,
+    feature_key: &str,
+    resource_kind: &str,
+    resource_id: uuid::Uuid,
+    action: &str,
+    required_level: agents_db::rbac::AccessLevel,
+) -> AuthzRequest {
+    AuthzRequest {
+        user_id,
+        feature_key: feature_key.to_owned(),
+        permission: format!("{resource_kind}.{action}"),
+        resource_kind: resource_kind.to_owned(),
+        resource_id,
+        required_level,
+        target_org_unit_id: None,
+    }
+}

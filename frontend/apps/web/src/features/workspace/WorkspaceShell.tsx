@@ -1,9 +1,14 @@
-import { EmptyState } from "@rantai/ui";
+import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { useReducer, useRef, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
-import { useResource } from "../../lib/resource";
+import { settle, useResource } from "../../lib/resource";
+import { AgentsView } from "../agents/AgentsView";
+import { KnowledgeView } from "../knowledge/KnowledgeView";
+import { PrismsView } from "../prisms/PrismsView";
+import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
 import type { SettingsTabId } from "../settings/tabs";
+import { ToolsView } from "../tools/ToolsView";
 import { ChatThreadView } from "./ChatThreadView";
 import { Composer } from "./Composer";
 import { ProjectsView } from "./ProjectsView";
@@ -28,20 +33,46 @@ function startsCollapsed(): boolean {
   );
 }
 
+interface Extras {
+  agents: AgentDto[];
+  credits: number | null;
+}
+
+const EMPTY_EXTRAS: Extras = { agents: [], credits: null };
+
+async function loadExtras(api: RantaiApi): Promise<Extras> {
+  const [agents, credits] = await Promise.all([
+    settle(() => api.listAgents()),
+    settle(() => api.getBillingCredits()),
+  ]);
+  return {
+    agents: agents.kind === "ready" ? agents.data.data : [],
+    credits: credits.kind === "ready" ? credits.data.totalRemaining : null,
+  };
+}
+
 export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
   const health = useHealth();
+  const edition = editionOf(health);
   const [collapsed, setCollapsed] = useState(startsCollapsed);
   const [{ incognito, view }, dispatch] = useReducer(workspaceReducer, INITIAL_WORKSPACE);
   const [thread, threadDispatch] = useReducer(threadReducer, emptyThread());
   const [sidebar] = useResource(() => loadSidebar(api), api);
+  const [extras] = useResource(() => loadExtras(api), api);
+  const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
   const streamRef = useRef<AbortController | null>(null);
   const [model, setModel] = useState("auto");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("account");
   const user = SAMPLE_USER;
   const activeItem = PRIMARY_NAV.find((n) => n.id === view);
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
+  const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
+  const projects = projectsOverride ?? live.projects;
   const recents = [...created, ...live.recents.filter((r) => !created.some((c) => c.id === r.id))];
 
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
@@ -49,6 +80,10 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
     streamRef.current?.abort();
     streamRef.current = null;
     const next = workspaceReducer({ incognito, view }, action);
+    if (next.incognito) {
+      setSelectedProjectId(null);
+      setActiveKbs([]);
+    }
     threadDispatch({ type: "reset", incognito: next.incognito });
     dispatch(action);
   };
@@ -57,7 +92,15 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
     if (thread.streaming) return;
     const controller = new AbortController();
     streamRef.current = controller;
-    const input = { chatId: thread.chatId, incognito, text, model };
+    const input = {
+      chatId: thread.chatId,
+      incognito,
+      text,
+      model,
+      projectId: incognito ? null : selectedProjectId,
+      agentId: selectedAgentId,
+      kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
+    };
     void runChatTurn(api, input, threadDispatch, controller.signal).then((chat) => {
       if (chat) setCreated((list) => withCreatedChat(list, chat));
     });
@@ -66,9 +109,34 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
   const openRecent = (id: string) => {
     go({ type: "new-chat" });
     void api.getChat(id).then(
-      (detail) => threadDispatch({ type: "load", thread: threadFromDetail(detail) }),
+      (detail) => {
+        setSelectedProjectId(detail.session.projectId ?? null);
+        setSelectedAgentId(detail.session.agentId ?? null);
+        threadDispatch({ type: "load", thread: threadFromDetail(detail) });
+      },
       () => undefined,
     );
+  };
+
+  const startChatWithAgent = (agent: AgentDto) => {
+    go({ type: "new-chat" });
+    setSelectedAgentId(agent.id);
+    if (agent.modelId) setModel(agent.modelId);
+  };
+
+  const startChatInProject = (project: ProjectDto) => {
+    go({ type: "new-chat" });
+    setSelectedProjectId(project.id);
+  };
+
+  const askKnowledge = (kb: KbDto) => {
+    go({ type: "new-chat" });
+    setActiveKbs((prev) => (prev.some((x) => x.id === kb.id) ? prev : [...prev, kb]));
+  };
+
+  const openBilling = () => {
+    setSettingsTab("billing");
+    setSettingsOpen(true);
   };
 
   const hasThread = thread.messages.length > 0;
@@ -81,8 +149,57 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
       onSend={send}
       docked={hasThread}
       busy={thread.streaming}
+      agents={liveExtras.agents}
+      selectedAgentId={selectedAgentId}
+      onSelectAgent={setSelectedAgentId}
+      projects={projects}
+      selectedProjectId={selectedProjectId}
+      onSelectProject={setSelectedProjectId}
+      activeKbs={activeKbs}
+      onRemoveKb={(id) => setActiveKbs((list) => list.filter((kb) => kb.id !== id))}
     />
   );
+
+  const renderMain = () => {
+    switch (view) {
+      case "search":
+        return (
+          <SearchView
+            api={api}
+            recents={recents}
+            projects={projects}
+            onOpenChat={openRecent}
+            onNavigate={(dest) => go({ type: "navigate", view: dest })}
+          />
+        );
+      case "projects":
+        return (
+          <ProjectsView
+            projects={projects}
+            api={api}
+            onProjectsChange={setProjectsOverride}
+            onStartChatInProject={startChatInProject}
+          />
+        );
+      case "agents":
+        return <AgentsView api={api} onStartChatWithAgent={startChatWithAgent} />;
+      case "prisms":
+        return <PrismsView api={api} />;
+      case "tools":
+        return <ToolsView api={api} />;
+      case "knowledge":
+        return <KnowledgeView api={api} onAskKnowledge={askKnowledge} />;
+      case "chat":
+        return hasThread ? (
+          <div className="convo">
+            <ChatThreadView thread={thread} />
+            {composer}
+          </div>
+        ) : (
+          composer
+        );
+    }
+  };
 
   return (
     <div className="shell">
@@ -95,6 +212,8 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
         onNavigate={(id) => go({ type: "navigate", view: id })}
         onNewChat={() => go({ type: "new-chat" })}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenBilling={openBilling}
+        creditsRemaining={edition === "cloud" ? liveExtras.credits : null}
         onOpenRecent={openRecent}
         activeChatId={thread.incognito ? null : thread.chatId}
         onSignOut={() => void api.logout().catch(() => undefined)}
@@ -106,24 +225,7 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
           health={health}
           firstName={user.name}
         />
-        {activeItem?.id === "projects" && live.projects.length > 0 ? (
-          <ProjectsView projects={live.projects} />
-        ) : activeItem ? (
-          <div className="main__placeholder">
-            <EmptyState
-              icon={activeItem.icon}
-              title={`${activeItem.label} is on its way`}
-              description="This space will open here soon. Start a new chat in the meantime."
-            />
-          </div>
-        ) : hasThread ? (
-          <div className="convo">
-            <ChatThreadView thread={thread} />
-            {composer}
-          </div>
-        ) : (
-          composer
-        )}
+        {renderMain()}
       </main>
       <SettingsModal
         open={settingsOpen}
@@ -131,7 +233,7 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
         tab={settingsTab}
         onTabChange={setSettingsTab}
         user={user}
-        edition={editionOf(health)}
+        edition={edition}
         api={api}
       />
     </div>

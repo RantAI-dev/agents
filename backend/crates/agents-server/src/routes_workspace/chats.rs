@@ -1,8 +1,6 @@
 //! Chat session, message, and durable SSE replay routes (Slice P2-B).
 
-use agents_egress::EgressPolicy;
 use agents_kernel::{ApiError, ErrorCode, RunId, format_iso_utc};
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
 use agents_memory::guard::MemoryAccessContext;
 use agents_memory::guard::{guard_memory_read, guard_memory_write};
 use agents_memory::sanitize_markdown_images;
@@ -12,20 +10,22 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use serde_json::json;
 use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::chat_context::{ChatContext, load_agent, project_instructions};
+use super::chat_replies::{generate_reply, resolve_model_id};
 use super::common::{
-    ApiResult, ChatDetailDto, ChatMessageDto, ChatPage, ChatSessionDto, CreateChatRequest,
-    INCOGNITO_TTL, PageQuery, PostMessageRequest, append_stream, chat_dto, envelope_for, frame,
-    internal, memory_scope, next_cursor, page_limit, sse_response,
+    ApiResult, ChatCitationDto, ChatDetailDto, ChatMessageDto, ChatPage, ChatRow, ChatSessionDto,
+    CreateChatRequest, INCOGNITO_TTL, PageQuery, PostMessageRequest, append_stream, chat_dto,
+    envelope_for, frame, internal, memory_scope, next_cursor, page_limit, sse_response,
 };
-use super::stream_store::{ReplayFrame, StoreError, publish_frames, replay_after};
+use super::stream_store::{ReplayFrame, publish_frames};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -33,110 +33,11 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_chat))
         .routes(routes!(get_chat))
         .routes(routes!(post_chat_message))
-        .routes(routes!(replay_chat_stream))
+        .merge(super::chat_replay::router())
 }
 
 // ---------------------------------------------------------------------------
 // Reply generation
-// ---------------------------------------------------------------------------
-
-/// Only literal loopback destinations are operator-explicit test/dev stubs. Every other base URL
-/// goes through the DNS-pinning private-address refusal in `agents-egress`.
-fn is_loopback_base_url(base_url: &str) -> bool {
-    let authority = base_url
-        .strip_prefix("http://")
-        .or_else(|| base_url.strip_prefix("https://"))
-        .unwrap_or(base_url);
-    let authority = authority.split('/').next().unwrap_or(authority);
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
-    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
-}
-
-/// Resolves semantic UI model aliases (`auto`, `nano`, `swift`/`fast`, `prime`) to concrete
-/// TokenHub model IDs while passing explicit catalog IDs straight through.
-fn resolve_model_id(state: &AppState, requested: Option<&str>) -> String {
-    let raw = requested.map(str::trim).filter(|s| !s.is_empty());
-    match raw {
-        None | Some("auto") => state.llm_default_model.to_string(),
-        Some("nano") => std::env::var("RANTAI_LLM_NANO_MODEL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "hy4-flash".to_owned()),
-        Some("swift" | "fast") => std::env::var("RANTAI_LLM_SWIFT_MODEL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                std::env::var("RANTAI_LLM_FAST_MODEL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .unwrap_or_else(|| "deepseek-v4.1-flash-1017".to_owned()),
-        Some("prime") => std::env::var("RANTAI_LLM_PRIME_MODEL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "hy4".to_owned()),
-        Some(explicit) => explicit.to_owned(),
-    }
-}
-
-fn detect_provider_family(base_url: &str) -> &'static str {
-    let lower = base_url.to_ascii_lowercase();
-    if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
-        "tokenhub"
-    } else {
-        "openai-compatible"
-    }
-}
-
-/// Streams an OpenAI-compatible reply, aggregating text deltas and provider token usage. With no
-/// base URL configured the deterministic echo path is preserved for local contract tests.
-async fn generate_reply(
-    state: &AppState,
-    content: &str,
-    model: Option<&str>,
-) -> Result<(String, u64, u64, &'static str), ApiError> {
-    let Some(base_url) = state.llm_base_url.as_deref() else {
-        return Ok((format!("Echo: {content}"), 0, 0, "local"));
-    };
-    let model = resolve_model_id(state, model);
-    let provider_family = detect_provider_family(base_url);
-    let mut builder = LlmClient::builder().deadlines(state.llm_deadlines);
-    if is_loopback_base_url(base_url) {
-        // Explicit loopback stub for local dev / integration tests only; public destinations stay pinned.
-        builder = builder.allow_loopback_for_tests();
-    } else {
-        builder = builder.egress_policy(EgressPolicy::default());
-    }
-    let client = builder.build();
-    let mut request = LlmRequest::new(
-        provider_family,
-        model,
-        base_url,
-        state.llm_api_key.as_deref().unwrap_or(""),
-    );
-    request.messages = vec![json!({"role": "user", "content": content})];
-    let mut stream = client.stream(request, Cancel::never());
-    let mut text = String::new();
-    let mut input_tokens = 0;
-    let mut output_tokens = 0;
-    while let Some(delta) = stream.next_delta().await {
-        match delta {
-            Ok(LlmDelta::Done) => break,
-            Ok(LlmDelta::Text(part)) => text.push_str(&part),
-            Ok(LlmDelta::Usage(usage)) => {
-                input_tokens = usage.input_tokens;
-                output_tokens = usage.output_tokens;
-            }
-            Ok(LlmDelta::ToolCallDelta(_)) => {}
-            Err(_) => return Err(internal()),
-        }
-    }
-    Ok((text, input_tokens, output_tokens, provider_family))
-}
-
-// ---------------------------------------------------------------------------
-// Chats & durable streams
 // ---------------------------------------------------------------------------
 
 #[utoipa::path(
@@ -162,27 +63,10 @@ async fn list_chats(
 ) -> Response {
     let req_id = request_id::current();
     let result: ApiResult = async {
-        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
-        let Some(pool) = &state.db else {
-            return Err(ApiError::new(ErrorCode::Unavailable));
-        };
-        let mut tx = pool
-            .begin_tenant(principal.tenant_id, Some(principal.user_id))
-            .await
-            .map_err(|_| internal())?;
-        let rows = sqlx::query_as::<
-            _,
-            (
-                Uuid,
-                String,
-                Option<Uuid>,
-                bool,
-                Option<DateTime<Utc>>,
-                DateTime<Utc>,
-                DateTime<Utc>,
-            ),
-        >(
-            "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let rows = sqlx::query_as::<_, ChatRow>(
+            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
              FROM chat_sessions \
              WHERE user_id = $1 AND deleted_at IS NULL AND NOT is_incognito \
                AND ($2::uuid IS NULL OR id < $2::uuid) \
@@ -196,7 +80,7 @@ async fn list_chats(
         .map_err(|_| internal())?;
         let cursor = next_cursor(&rows, |row| row.0, page_limit(query.limit));
         let data = rows.into_iter().map(chat_dto).collect();
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(Json(ChatPage {
             data,
             next_cursor: cursor,
@@ -229,41 +113,20 @@ async fn create_chat(
 ) -> Response {
     let req_id = request_id::current();
     let result: ApiResult = async {
-        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
-        let Some(pool) = &state.db else {
-            return Err(ApiError::new(ErrorCode::Unavailable));
-        };
-        let mut tx = pool
-            .begin_tenant(principal.tenant_id, Some(principal.user_id))
-            .await
-            .map_err(|_| internal())?;
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
         if let Some(project_id) = body.project_id {
-            let found = sqlx::query_scalar::<_, Uuid>(
-                "SELECT p.id FROM projects p \
-                 WHERE p.id = $1 AND p.deleted_at IS NULL \
-                   AND (p.owner_user_id = $2 OR EXISTS ( \
-                     SELECT 1 FROM resource_grants g \
-                     WHERE g.tenant_id = p.tenant_id \
-                       AND g.resource_kind = 'project' \
-                       AND g.resource_id = p.id \
-                       AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
-                            OR g.principal_kind = 'tenant')))",
-            )
-            .bind(project_id)
-            .bind(principal.user_id.as_uuid())
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            if found.is_none() {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
+            project_instructions(&mut tx, principal.user_id, project_id).await?;
+        }
+        if let Some(agent_id) = body.agent_id {
+            load_agent(&mut tx, principal.user_id, agent_id).await?;
         }
         let is_incognito = body.is_incognito.unwrap_or(false);
         let expires_at = is_incognito.then(|| Utc::now() + chrono::TimeDelta::hours(INCOGNITO_TTL));
         let id = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, is_incognito, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, is_incognito, expires_at, agent_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(id)
         .bind(principal.tenant_id.as_uuid())
@@ -272,26 +135,19 @@ async fn create_chat(
         .bind(body.title.unwrap_or_default())
         .bind(is_incognito)
         .bind(expires_at)
+        .bind(body.agent_id)
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let row = sqlx::query_as::<_, (
-            Uuid,
-            String,
-            Option<Uuid>,
-            bool,
-            Option<DateTime<Utc>>,
-            DateTime<Utc>,
-            DateTime<Utc>,
-        )>(
-            "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
+        let row = sqlx::query_as::<_, ChatRow>(
+            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
              FROM chat_sessions WHERE id = $1",
         )
         .bind(id)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok((axum::http::StatusCode::CREATED, Json(chat_dto(row))).into_response())
     }
     .await;
@@ -319,27 +175,10 @@ async fn get_chat(
 ) -> Response {
     let req_id = request_id::current();
     let result: ApiResult = async {
-        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
-        let Some(pool) = &state.db else {
-            return Err(ApiError::new(ErrorCode::Unavailable));
-        };
-        let mut tx = pool
-            .begin_tenant(principal.tenant_id, Some(principal.user_id))
-            .await
-            .map_err(|_| internal())?;
-        let session = sqlx::query_as::<
-            _,
-            (
-                Uuid,
-                String,
-                Option<Uuid>,
-                bool,
-                Option<DateTime<Utc>>,
-                DateTime<Utc>,
-                DateTime<Utc>,
-            ),
-        >(
-            "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let session = sqlx::query_as::<_, ChatRow>(
+            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
              FROM chat_sessions \
              WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
         )
@@ -348,11 +187,14 @@ async fn get_chat(
         .await
         .map_err(|_| internal())?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-        let rows = sqlx::query_as::<_, (Uuid, i64, String, Jsonb<String>, bool, DateTime<Utc>)>(
-            "SELECT id, seq, role, content, exclude_from_memory, created_at \
+        type MessageRow = (Uuid, i64, String, Jsonb<String>, bool, DateTime<Utc>, Jsonb<Vec<ChatCitationDto>>);
+        let rows = sqlx::query_as::<_, MessageRow>(
+            "SELECT id, seq, role, content, exclude_from_memory, created_at,
+                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END \
              FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
         )
         .bind(id)
+        .bind(session.4)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
@@ -365,9 +207,10 @@ async fn get_chat(
                 content: row.3.0,
                 exclude_from_memory: row.4,
                 created_at: format_iso_utc(row.5),
+                citations: row.6.0,
             })
             .collect();
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(Json(ChatDetailDto {
             session: chat_dto(session),
             messages,
@@ -402,47 +245,33 @@ async fn post_chat_message(
 ) -> Response {
     let req_id = request_id::current();
     let result: ApiResult = async {
-        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
-        if body.content.trim().is_empty() {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        if body.content.trim().is_empty() || body.content.contains('\0') {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        let Some(pool) = &state.db else {
-            return Err(ApiError::new(ErrorCode::Unavailable));
+        let chat = {
+            let mut read_tx = tenant_tx(&state, &principal).await?;
+            let chat = ChatContext::load(&mut read_tx, principal.user_id, id, &body).await?;
+            read_tx.commit().await.map_err(|_| internal())?;
+            chat
         };
-        let (project_id, is_incognito) = {
-            let mut read_tx = pool
-                .begin_tenant(principal.tenant_id, Some(principal.user_id))
-                .await
-                .map_err(|_| internal())?;
-            let session = sqlx::query_as::<_, (Option<Uuid>, bool)>(
-                "SELECT project_id, is_incognito FROM chat_sessions \
-                 WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
-            )
-            .bind(id)
-            .fetch_optional(read_tx.conn())
-            .await
-            .map_err(|_| internal())?
-            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-            let _ = read_tx.rollback().await;
-            session
-        };
-        let scope = memory_scope(project_id);
+        let is_incognito = chat.is_incognito;
+        let scope = memory_scope(chat.project_id);
         let context = MemoryAccessContext::new(scope, is_incognito);
         if !is_incognito {
             guard_memory_read(&scope, &context).map_err(|_| internal())?;
             guard_memory_write(&scope, &context).map_err(|_| internal())?;
         }
 
-        // Run outbound LLM call outside any DB transaction so connections are never held across I/O.
-        let (raw_reply, input_tokens, output_tokens, provider_family) =
-            generate_reply(&state, &body.content, body.model.as_deref()).await?;
+        // Outbound LLM calls must not hold a tenant database connection.
+        let model = resolve_model_id(&state, chat.model.as_deref());
+        let (raw_reply, input_tokens, output_tokens, provider_family) = generate_reply(
+            &state, &body.content, &model, &chat.system_prompt, !chat.citations.is_empty(),
+        ).await?;
         let reply = sanitize_markdown_images(&raw_reply, &state.image_proxy_prefix);
         let safe_user_text = sanitize_markdown_images(&body.content, &state.image_proxy_prefix);
 
-        let mut tx = pool
-            .begin_tenant(principal.tenant_id, Some(principal.user_id))
-            .await
-            .map_err(|_| internal())?;
+        let mut tx = tenant_tx(&state, &principal).await?;
         // Serialize concurrent appends on the same chat session so MAX(seq)+1 never collides.
         let locked: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM chat_sessions \
@@ -478,13 +307,15 @@ async fn post_chat_message(
         .await
         .map_err(|_| internal())?;
 
-        for (seq, role, content) in [
-            (next_seq, "user", safe_user_text.clone()),
-            (next_seq + 1, "assistant", reply.clone()),
+        let citation_values = chat.citations.iter().map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>().map_err(|_| internal())?;
+        for (seq, role, content, citations) in [
+            (next_seq, "user", &safe_user_text, &[][..]),
+            (next_seq + 1, "assistant", &reply, citation_values.as_slice()),
         ] {
             sqlx::query(
-                "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content, exclude_from_memory) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(Uuid::now_v7())
             .bind(principal.tenant_id.as_uuid())
@@ -493,6 +324,7 @@ async fn post_chat_message(
             .bind(role)
             .bind(Jsonb(content))
             .bind(is_incognito)
+            .bind(Jsonb(citations))
             .execute(tx.conn())
             .await
             .map_err(|_| internal())?;
@@ -500,10 +332,6 @@ async fn post_chat_message(
 
         // Incognito suppresses memory reads/writes and caller-safe usage telemetry entirely.
         if !is_incognito {
-            let catalog_model = body
-                .model
-                .clone()
-                .unwrap_or_else(|| state.llm_default_model.to_string());
             sqlx::query(
                 "INSERT INTO usage_events (id, tenant_id, user_id, run_id, provider_family, \
                  catalog_model, input_tokens, output_tokens, occurred_at) \
@@ -514,7 +342,7 @@ async fn post_chat_message(
             .bind(principal.user_id.as_uuid())
             .bind(run_id.as_uuid())
             .bind(provider_family)
-            .bind(catalog_model)
+            .bind(model)
             .bind(i64::try_from(input_tokens).unwrap_or(0))
             .bind(i64::try_from(output_tokens).unwrap_or(0))
             .execute(tx.conn())
@@ -529,19 +357,22 @@ async fn post_chat_message(
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
 
         // The hidden RunStarted event is the resume sentinel for clients without Last-Event-ID.
         // On the Redis path no in-memory history is written, so a fresh pod's replay depends only
         // on the shared stream store.
-        let kinds = [
+        let mut kinds = vec![
             StreamEventKind::RunStarted,
             StreamEventKind::MessageDelta {
                 text: safe_user_text,
             },
             StreamEventKind::MessageDelta { text: reply },
-            StreamEventKind::RunCompleted,
         ];
+        if !citation_values.is_empty() {
+            kinds.push(StreamEventKind::Citations { citations: citation_values });
+        }
+        kinds.push(StreamEventKind::RunCompleted);
         let envelopes: Vec<StreamEventEnvelope> = match state.redis_url.as_deref() {
             Some(url) => {
                 let built: Vec<StreamEventEnvelope> = kinds
@@ -567,131 +398,4 @@ async fn post_chat_message(
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
-}
-
-#[utoipa::path(
-    get,
-    path = "/v1/chats/{id}/runs/{runId}/stream",
-    tag = "workspace",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(
-        ("id" = Uuid, Path, description = "Chat session UUID v7"),
-        ("runId" = Uuid, Path, description = "Chat run UUID v7")
-    ),
-    responses(
-        (status = 200, description = "SSE frames after Last-Event-ID", body = String),
-        (status = 400, description = "Malformed Last-Event-ID cursor"),
-        (status = 401, description = "Authentication required"),
-        (status = 404, description = "Run not found for this chat and user")
-    )
-)]
-async fn replay_chat_stream(
-    State(state): State<AppState>,
-    Path((id, run_id)): Path<(Uuid, Uuid)>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let req_id = request_id::current();
-    let result: ApiResult = async {
-        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
-        let Some(pool) = &state.db else {
-            return Err(ApiError::new(ErrorCode::Unavailable));
-        };
-        let mut tx = pool
-            .begin_tenant(principal.tenant_id, Some(principal.user_id))
-            .await
-            .map_err(|_| internal())?;
-        let found = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM chat_runs WHERE id = $1 AND session_id = $2 AND user_id = $3",
-        )
-        .bind(run_id)
-        .bind(id)
-        .bind(principal.user_id.as_uuid())
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        if found.is_none() {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        let _ = tx.commit().await;
-
-        let typed_run = RunId::from_uuid(run_id);
-        let last_event_id = headers
-            .get("last-event-id")
-            .and_then(|value| value.to_str().ok());
-        let cursor = match last_event_id {
-            Some(raw) => {
-                let (run, _) = raw
-                    .rsplit_once(':')
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
-                if run != run_id.to_string() {
-                    return Err(ApiError::new(ErrorCode::InvalidRequest));
-                }
-                raw.to_owned()
-            }
-            None => format!("{run_id}:0"),
-        };
-        let outcome = replay_after(state.redis_url.as_deref(), typed_run, Some(&cursor))
-            .await
-            .map_err(|err| match err {
-                StoreError::InvalidCursor => ApiError::new(ErrorCode::InvalidRequest),
-                StoreError::NotFound => ApiError::new(ErrorCode::NotFound),
-                StoreError::InvalidUrl
-                | StoreError::Transport
-                | StoreError::Protocol
-                | StoreError::Redis => internal(),
-            })?;
-        let body = outcome.events.iter().map(frame).collect();
-        Ok(sse_response(body, typed_run))
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&req_id))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::{detect_provider_family, resolve_model_id};
-    use crate::AppState;
-
-    #[test]
-    fn tokenhub_provider_detection_and_model_aliases_resolve_cleanly() {
-        assert_eq!(
-            detect_provider_family("https://tokenhub-intl.tencentcloudmaas.com/v1"),
-            "tokenhub"
-        );
-        assert_eq!(
-            detect_provider_family("https://tokenhub.tencentmaas.com/v1"),
-            "tokenhub"
-        );
-        assert_eq!(
-            detect_provider_family("https://api.openai.com/v1"),
-            "openai-compatible"
-        );
-
-        let state = AppState {
-            llm_default_model: Arc::from("hy4-flash"),
-            ..AppState::default()
-        };
-        assert_eq!(resolve_model_id(&state, None), "hy4-flash");
-        assert_eq!(resolve_model_id(&state, Some("auto")), "hy4-flash");
-        assert_eq!(resolve_model_id(&state, Some("nano")), "hy4-flash");
-        assert_eq!(
-            resolve_model_id(&state, Some("swift")),
-            "deepseek-v4.1-flash-1017"
-        );
-        assert_eq!(resolve_model_id(&state, Some("prime")), "hy4");
-        for explicit in [
-            "mimo-v2.6-pro",
-            "kimi-k3.1-pro",
-            "glm-5.3",
-            "glm-5.3-flash",
-            "minimax-m3.1-flash",
-            "minimax-m3",
-        ] {
-            assert_eq!(resolve_model_id(&state, Some(explicit)), explicit);
-        }
-    }
 }

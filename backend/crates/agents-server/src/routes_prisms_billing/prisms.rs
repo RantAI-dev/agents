@@ -1,25 +1,24 @@
 //! Prism CRUD, immutable versions, and 256-bit public share links.
 
-use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::{AccessLevel, AuthzRequest, OrgUnitStore, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId, format_iso_utc};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::patching::apply_data_rid_patches;
-use agents_prism::{ManifestFileEntry, PrismKind, build_manifest, generate_public_share_token};
+use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::dto::{
-    CreatePrismRequest, CreatePrismVersionRequest, CreatePublicLinkRequest, ListQuery,
-    PrismDetailDto, PrismDto, PrismVersionDto, PrismsPage, PublicLinkResponse,
+    CreatePrismRequest, CreatePrismVersionRequest, ListQuery, PrismDetailDto, PrismDto,
+    PrismVersionDto, PrismsPage,
 };
-use super::shared::{authenticate, authorize, tenant_tx};
+use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
@@ -208,14 +207,15 @@ async fn create_prism(
     }
     if sqlx::query(
         "INSERT INTO prism_versions \
-           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256) \
-         VALUES ($1, $2, $3, 1, $4, $5)",
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6)",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
     .bind(prism_uuid)
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
+    .bind(body.body_content.unwrap_or_default())
     .execute(tx.conn())
     .await
     .is_err()
@@ -309,27 +309,31 @@ async fn get_prism(
     {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
-    let version_rows: Vec<(Uuid, i32, String, String, DateTime<Utc>)> = match sqlx::query_as(
-        "SELECT id, version, manifest_object_key, content_sha256, created_at \
+    let version_rows: Vec<(Uuid, i32, String, String, DateTime<Utc>, String)> =
+        match sqlx::query_as(
+            "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content \
          FROM prism_versions WHERE tenant_id = $1 AND prism_id = $2 ORDER BY version DESC",
-    )
-    .bind(principal.tenant_id.as_uuid())
-    .bind(id)
-    .fetch_all(tx.conn())
-    .await
-    {
-        Ok(value) => value,
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-    };
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        {
+            Ok(value) => value,
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+        };
     let versions = version_rows
         .into_iter()
-        .map(|(vid, version, key, sha, at)| PrismVersionDto {
-            id: vid,
-            version,
-            manifest_object_key: key,
-            content_sha256: sha,
-            created_at: format_iso_utc(at),
-        })
+        .map(
+            |(vid, version, key, sha, at, body_content)| PrismVersionDto {
+                id: vid,
+                version,
+                manifest_object_key: key,
+                content_sha256: sha,
+                body_content,
+                created_at: format_iso_utc(at),
+            },
+        )
         .collect();
     match tx.commit().await {
         Ok(()) => Json(PrismDetailDto {
@@ -409,6 +413,7 @@ async fn create_prism_version(
     };
     let entry_file = body.entry_file.unwrap_or_else(|| "index.html".to_owned());
     let mut files = body.files.unwrap_or_default();
+    let mut body_content = body.body_content;
     if let Some(patch) = body.patch.as_ref() {
         let Some(base_html) = body.base_html.as_deref() else {
             return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
@@ -424,6 +429,7 @@ async fn create_prism_version(
             size_bytes: u64::try_from(patched.len()).unwrap_or_default(),
             sha256_hex: sha256_hex(&patched),
         });
+        body_content.get_or_insert(patched);
     }
     if files.is_empty() {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
@@ -445,12 +451,13 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(err) => return ApiError::from(err).into_response(&req_id),
     };
+    let body_content = body_content.unwrap_or_default();
     let version_id = Uuid::now_v7();
     let created = Utc::now();
     if sqlx::query(
         "INSERT INTO prism_versions \
-           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, body_content) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -459,6 +466,7 @@ async fn create_prism_version(
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
     .bind(created)
+    .bind(&body_content)
     .execute(tx.conn())
     .await
     .is_err()
@@ -484,6 +492,7 @@ async fn create_prism_version(
             version,
             manifest_object_key: manifest.s3_object_key(),
             content_sha256: manifest.content_sha256,
+            body_content,
             created_at: format_iso_utc(created),
         })
         .into_response(),
@@ -492,119 +501,35 @@ async fn create_prism_version(
 }
 
 #[utoipa::path(
-    post,
-    path = "/v1/prisms/{id}/public-links",
-    tag = "prisms",
+    delete, path = "/v1/prisms/{id}", tag = "prisms",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path, description = "Prism UUID v7")),
-    request_body = CreatePublicLinkRequest,
-    responses(
-        (status = 200, description = "Opaque 256-bit public link; only its hash is stored", body = PublicLinkResponse),
-        (status = 400, description = "Invalid TTL"),
-        (status = 404, description = "Missing, ungranted, or cross-tenant prism")
-    )
+    params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Prism soft-deleted"), (status = 404, description = "Prism not found"))
 )]
-async fn create_public_link(
+async fn delete_prism(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Json(body): Json<CreatePublicLinkRequest>,
 ) -> Response {
-    let req_id = request_id::current();
-    let principal = match authenticate(&state, &method, &uri, &headers).await {
-        Ok(value) => value,
-        Err(err) => return err.into_response(&req_id),
-    };
-    let ttl = body.ttl_seconds.unwrap_or(3600).clamp(60, 604_800);
-    let (token, hash) = generate_public_share_token();
-    let expires_at = Utc::now().checked_add_signed(Duration::seconds(ttl));
-    let version: i32 = {
-        let mut tx = match tenant_tx(&state, &principal).await {
-            Ok(value) => value,
-            Err(err) => return err.into_response(&req_id),
-        };
-        let row: Option<i32> = match sqlx::query_scalar(
-            "SELECT latest_version FROM prisms \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await
-        {
-            Ok(value) => value,
-            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-        };
-        let Some(version) = row else {
-            return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-        };
-        // M6: Public internet publishing requires Admin level on the prism + audit trail.
-        if authorize(
-            &mut tx,
-            &AuthzRequest {
-                user_id: principal.user_id,
-                feature_key: "prisms".to_owned(),
-                permission: "prism.share".to_owned(),
-                resource_kind: "prism".to_owned(),
-                resource_id: id,
-                required_level: AccessLevel::Admin,
-                target_org_unit_id: None,
-            },
-            ErrorCode::NotFound,
-        )
-        .await
-        .is_err()
-        {
-            return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-        }
-        // M8: Persist via narrow SECURITY DEFINER function inside TenantTx (zero maintenance pool).
-        if sqlx::query("SELECT create_prism_public_link_for_app($1, $2, $3, $4)")
-            .bind(hash.as_slice())
+    let result: Result<_, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(principal.user_id, "prisms", "prism", id, "delete", AccessLevel::Admin);
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let updated = sqlx::query("UPDATE prisms SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
             .bind(id)
-            .bind(version)
-            .bind(expires_at)
             .execute(tx.conn())
             .await
-            .is_err()
-        {
-            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if updated.rows_affected() == 0 {
+            return Err(ApiError::new(ErrorCode::NotFound));
         }
-        if AuditStore::record(
-            &mut tx,
-            &AuditRecordInput {
-                actor_user_id: Some(principal.user_id),
-                action: "prism.public_link.created".to_owned(),
-                resource_kind: "prism".to_owned(),
-                resource_id: Some(id),
-                outcome: AuditOutcome::Allowed,
-                ip_addr: None,
-                request_id: req_id.clone(),
-                metadata: serde_json::json!({ "version": version }),
-            },
-        )
-        .await
-        .is_err()
-        {
-            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-        }
-        match tx.commit().await {
-            Ok(()) => version,
-            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-        }
-    };
-    let url = format!(
-        "{}/s/{token}",
-        state.content_origin_base.trim_end_matches('/')
-    );
-    Json(PublicLinkResponse {
-        token,
-        url,
-        version,
-        expires_at: expires_at.map(format_iso_utc),
-    })
-    .into_response()
+        tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }.await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -613,5 +538,6 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_prism))
         .routes(routes!(get_prism))
         .routes(routes!(create_prism_version))
-        .routes(routes!(create_public_link))
+        .routes(routes!(delete_prism))
+        .merge(super::prism_links::router())
 }

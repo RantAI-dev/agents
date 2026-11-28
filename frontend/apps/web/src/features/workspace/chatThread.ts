@@ -1,4 +1,5 @@
 import type {
+  ChatCitationDto,
   ChatDetailDto,
   ChatSessionDto,
   ChatStreamEvent,
@@ -15,6 +16,8 @@ export interface ThreadMessage {
   content: string;
   /** `sending` until the server echoes the persisted (redacted) user text back. */
   status: "sending" | "streaming" | "done" | "failed";
+  /** Grounded KB citations attached to assistant turns (always empty in Incognito). */
+  citations?: readonly ChatCitationDto[];
 }
 
 export interface ChatThread {
@@ -90,6 +93,15 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
         })),
       };
     }
+    case "citations":
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => ({
+          ...m,
+          citations: event.citations,
+        })),
+      };
     case "failed":
       return {
         ...state,
@@ -182,6 +194,12 @@ export interface TurnInput {
   text: string;
   /** Picker id; `auto` leaves routing to the server. */
   model: string;
+  /** Optional project binding for new chats. */
+  projectId?: string | null;
+  /** Optional agent binding for new chats & turns. */
+  agentId?: string | null;
+  /** Optional explicit KB IDs to ground this turn (ignored in Incognito). */
+  kbIds?: readonly string[];
 }
 
 /**
@@ -203,13 +221,22 @@ export async function runChatTurn(
       created = await api.createChat({
         title: titleFrom(input.text),
         isIncognito: input.incognito,
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.agentId ? { agentId: input.agentId } : {}),
       });
       dispatch({ type: "chat-created", chat: created });
       chatId = created.id;
     }
     const result = await api.sendChatMessageStream(
       chatId,
-      { content: input.text, model: input.model === "auto" ? null : input.model },
+      {
+        content: input.text,
+        model: input.model === "auto" ? null : input.model,
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(!input.incognito && input.kbIds && input.kbIds.length > 0
+          ? { kbIds: [...input.kbIds] }
+          : {}),
+      },
       (event) => dispatch({ type: "stream-event", turn, event }),
       signal,
     );
@@ -234,6 +261,7 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         role: m.role === "user" ? "user" : "assistant",
         content: m.content,
         status: "done",
+        ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
       })),
   };
 }

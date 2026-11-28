@@ -1,0 +1,265 @@
+import type { McpServerDto, McpToolDto } from "@rantai/api-client";
+import { Badge, Button, Icon, Switch } from "@rantai/ui";
+import { useEffect, useState } from "react";
+import type { RantaiApi } from "../../lib/api";
+import { failureCopy, failureOf, useResource } from "../../lib/resource";
+import {
+  CREDENTIAL_MODES,
+  type CredentialMode,
+  EMPTY_SERVER_DRAFT,
+  type ServerDraft,
+  connectServer,
+  credentialLabel,
+  disconnectServer,
+  serverRequest,
+  setServerEnabled,
+  setToolDelegated,
+  shortPin,
+} from "./tools";
+
+export function ConnectServerForm({
+  busy,
+  onConnect,
+  onCancel,
+}: {
+  busy: boolean;
+  onConnect: (draft: ServerDraft) => Promise<boolean>;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState<ServerDraft>(EMPTY_SERVER_DRAFT);
+  const set = (patch: Partial<ServerDraft>) => setDraft((d) => ({ ...d, ...patch }));
+  return (
+    <form
+      className="tl-form"
+      aria-label="Connect MCP server"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onConnect(draft).then((ok) => {
+          if (ok) setDraft(EMPTY_SERVER_DRAFT);
+        });
+      }}
+    >
+      <div className="tl-form__grid">
+        <label className="field">
+          <span className="field__label">Name</span>
+          <input
+            className="field__input"
+            value={draft.name}
+            placeholder="Linear"
+            onChange={(e) => set({ name: e.target.value })}
+          />
+        </label>
+        <label className="field">
+          <span className="field__label">Endpoint URL</span>
+          <input
+            className="field__input rai-mono"
+            value={draft.endpointUrl}
+            placeholder="https://mcp.example.com/mcp"
+            onChange={(e) => set({ endpointUrl: e.target.value })}
+          />
+        </label>
+        <label className="field">
+          <span className="field__label">Credentials</span>
+          <select
+            className="field__input"
+            value={draft.credentialMode}
+            onChange={(e) => {
+              const mode = CREDENTIAL_MODES.find((m) => m.value === e.target.value);
+              if (mode) set({ credentialMode: mode.value as CredentialMode });
+            }}
+          >
+            {CREDENTIAL_MODES.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field__label">Tool name (optional)</span>
+          <input
+            className="field__input rai-mono"
+            value={draft.toolName}
+            placeholder="search_issues"
+            onChange={(e) => set({ toolName: e.target.value })}
+          />
+        </label>
+      </div>
+      <label className="field">
+        <span className="field__label">Tool description (optional)</span>
+        <input
+          className="field__input"
+          value={draft.toolDescription}
+          onChange={(e) => set({ toolDescription: e.target.value })}
+        />
+      </label>
+      <div className="tl-form__actions">
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          type="submit"
+          disabled={busy || serverRequest(draft) === null}
+        >
+          Connect
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export interface ServerCardProps {
+  server: McpServerDto;
+  busy: boolean;
+  onToggle: (enabled: boolean) => void;
+  onToggleTool: (tool: McpToolDto, enabled: boolean) => void;
+  onDelete: () => void;
+}
+
+export function ServerCard({ server, busy, onToggle, onToggleTool, onDelete }: ServerCardProps) {
+  return (
+    <li className="tl-card">
+      <div className="tl-card__head">
+        <span className="tl-tile" aria-hidden="true">
+          <Icon name="server" size={15} />
+        </span>
+        <div className="tl-card__meta">
+          <span className="tl-card__name">{server.name}</span>
+          <span className="tl-card__url rai-mono">{server.endpointUrl}</span>
+        </div>
+        <Badge tone="neutral">{credentialLabel(server.credentialMode)}</Badge>
+        <Switch
+          checked={server.isEnabled}
+          disabled={busy}
+          label={`${server.isEnabled ? "Disable" : "Enable"} ${server.name}`}
+          onCheckedChange={onToggle}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          aria-label={`Delete ${server.name}`}
+          onClick={onDelete}
+        >
+          Delete
+        </Button>
+      </div>
+      <div className="tl-pins">
+        <span className="tl-eyebrow">Pinned tools</span>
+        {server.tools.length === 0 ? (
+          <p className="tl-note">No tools pinned on this server.</p>
+        ) : (
+          <ul className="tl-pins__list">
+            {server.tools.map((t) => (
+              <li key={t.id} className="tl-pin">
+                <span className="tl-pin__name rai-mono">{t.toolName}</span>
+                {t.description ? <span className="tl-pin__desc">{t.description}</span> : null}
+                <span className="tl-pin__sha rai-mono" title={t.schemaSha256}>
+                  <Icon name="lock" size={11} />
+                  {shortPin(t.schemaSha256)}
+                </span>
+                <span className="tl-pin__switch">
+                  <span className="tl-pin__label">Delegated</span>
+                  <Switch
+                    checked={t.isDelegatedEnabled}
+                    disabled={busy || !server.isEnabled}
+                    label={`Delegated approval for ${t.toolName}`}
+                    onCheckedChange={(on) => onToggleTool(t, on)}
+                  />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** MCP servers: connect by URL, enable/disable, and per-tool delegated approval with schema pins. */
+export function McpServersPanel({
+  api,
+  defaultConnecting = false,
+}: {
+  api: RantaiApi;
+  defaultConnecting?: boolean;
+}) {
+  const [resource] = useResource(() => api.listMcpServers(), api);
+  const [servers, setServers] = useState<McpServerDto[] | null>(null);
+  const [connecting, setConnecting] = useState(defaultConnecting);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (resource.kind === "ready") setServers(resource.data.data);
+  }, [resource]);
+
+  const list = servers ?? [];
+  const run = async (change: () => Promise<McpServerDto[] | null>): Promise<boolean> => {
+    setBusy(true);
+    try {
+      const next = await change();
+      if (next) setServers(next);
+      setError(null);
+      return next !== null;
+    } catch (err) {
+      setError(failureOf(err).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="tl-section" aria-label="MCP servers">
+      <div className="tl-section__head">
+        <span className="tl-eyebrow">Connected MCP servers</span>
+        {connecting ? null : (
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Icon name="plus" size={14} />}
+            onClick={() => setConnecting(true)}
+          >
+            Connect MCP server
+          </Button>
+        )}
+      </div>
+      {connecting ? (
+        <ConnectServerForm
+          busy={busy}
+          onCancel={() => setConnecting(false)}
+          onConnect={async (draft) => {
+            const ok = await run(() => connectServer(api, list, draft));
+            if (ok) setConnecting(false);
+            return ok;
+          }}
+        />
+      ) : null}
+      {error ? (
+        <p className="tl-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {resource.kind === "loading" ? <p className="tl-note">Loading servers…</p> : null}
+      {resource.kind === "error" ? <p className="tl-note">{failureCopy(resource.reason)}</p> : null}
+      {resource.kind === "ready" && list.length === 0 ? (
+        <p className="tl-note">No MCP servers connected yet.</p>
+      ) : null}
+      <ul className="tl-cards">
+        {list.map((s) => (
+          <ServerCard
+            key={s.id}
+            server={s}
+            busy={busy}
+            onToggle={(on) => void run(() => setServerEnabled(api, list, s.id, on))}
+            onToggleTool={(tool, on) => void run(() => setToolDelegated(api, list, s.id, tool, on))}
+            onDelete={() => void run(() => disconnectServer(api, list, s.id))}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}

@@ -140,6 +140,7 @@ export class FakeRantaiServer {
             id: "0193a000-0000-7000-8000-0000000000b1",
             name: "Ops",
             description: "",
+            instructions: "",
             createdAt: NOW,
             updatedAt: NOW,
           },

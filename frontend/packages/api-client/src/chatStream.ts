@@ -1,11 +1,15 @@
 // Typed chat-run events decoded from the server's canonical SSE frames
 // (`id: {run_id}:{seq}` on data frames, no id on `done`).
 
+import type { components } from "@rantai/contracts";
 import type { SseFrame } from "./sse";
+
+type ChatCitation = components["schemas"]["ChatCitationDto"];
 
 export type ChatStreamEvent =
   | { type: "start"; id: string | null }
   | { type: "delta"; id: string | null; text: string }
+  | { type: "citations"; id: string | null; citations: ChatCitation[] }
   | { type: "tool_call"; id: string | null; callId: string; name: string }
   | { type: "tool_result"; id: string | null; callId: string }
   | { type: "heartbeat"; id: string | null }
@@ -33,6 +37,27 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function parseCitations(raw: unknown): ChatCitation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatCitation[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.docId !== "string" || typeof row.title !== "string") continue;
+    out.push({
+      index: typeof row.index === "number" ? row.index : out.length + 1,
+      docId: row.docId,
+      kbId: str(row.kbId),
+      title: row.title,
+      filename: str(row.filename),
+      snippet: str(row.snippet),
+      page: typeof row.page === "number" ? row.page : 1,
+      score: typeof row.score === "number" ? row.score : 0,
+    });
+  }
+  return out;
+}
+
 /** Unknown event names decode to null so newer servers never break older clients. */
 export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
   const data = parseData(frame.data);
@@ -42,6 +67,8 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
       return { type: "start", id };
     case "delta":
       return { type: "delta", id, text: str(data.text) };
+    case "citations":
+      return { type: "citations", id, citations: parseCitations(data.citations) };
     case "tool_call":
       return { type: "tool_call", id, callId: str(data.call_id), name: str(data.name) };
     case "tool_result":

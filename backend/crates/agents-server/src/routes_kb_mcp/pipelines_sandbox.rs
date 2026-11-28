@@ -1,0 +1,278 @@
+//! Pipeline definitions and persisted runs, plus deck and layout validation.
+
+use agents_db::rbac::AccessLevel;
+use agents_kernel::{ErrorCode, format_iso_utc};
+use agents_pipeline::{MAX_PIPELINE_STEPS, PipelineEngine};
+use agents_sandbox::{evaluate_layout_guard, validate_deck};
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use sqlx::types::Json as Jsonb;
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
+
+use super::dto::{
+    CreatePipelineRequest, DeckFieldError, PipelineDto, PipelineRunDto, PipelineStepDto,
+    PipelinesPage, RunPipelineRequest, ValidateDeckRequest, ValidateDeckResponse,
+};
+use super::pipeline_execution::{definitions, execute, run_status, step_states};
+use super::{grant_creator, invalid, not_found, valid_name, visible_resource_ids, write_error};
+use crate::AppState;
+use crate::http::request_id;
+use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
+use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
+
+const PIPELINE_COLUMNS: &str = "id, name, description, steps_json, version, created_at, updated_at";
+
+#[derive(sqlx::FromRow)]
+struct PipelineRow {
+    id: Uuid,
+    name: String,
+    description: String,
+    steps_json: Jsonb<Vec<PipelineStepDto>>,
+    version: i32,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<PipelineRow> for PipelineDto {
+    fn from(row: PipelineRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            description: row.description,
+            steps: row.steps_json.0,
+            version: row.version,
+            created_at: format_iso_utc(row.created_at),
+            updated_at: format_iso_utc(row.updated_at),
+        }
+    }
+}
+
+#[utoipa::path(
+    get, path = "/v1/pipelines", tag = "pipelines",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("cursor" = Option<Uuid>, Query), ("limit" = Option<i64>, Query)),
+    responses((status = 200, body = PipelinesPage))
+)]
+async fn list_pipelines(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let ids =
+            visible_resource_ids(&mut tx, principal.user_id, "pipelines", "pipeline", &[]).await?;
+        let limit = page_limit(query.limit);
+        let rows: Vec<PipelineRow> = sqlx::query_as(&format!(
+            "SELECT {PIPELINE_COLUMNS} FROM pipelines WHERE id = ANY($1) AND deleted_at IS NULL
+                AND ($2::uuid IS NULL OR id < $2) ORDER BY id DESC LIMIT $3",
+        ))
+        .bind(ids)
+        .bind(query.cursor)
+        .bind(limit)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let next_cursor = next_cursor(&rows, |row| row.id, limit);
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(PipelinesPage {
+            data: rows.into_iter().map(Into::into).collect(),
+            next_cursor,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/pipelines", tag = "pipelines",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = CreatePipelineRequest,
+    responses((status = 201, body = PipelineDto), (status = 400))
+)]
+async fn create_pipeline(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(mut body): Json<CreatePipelineRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        if !valid_name(&body.name)
+            || !(1..=MAX_PIPELINE_STEPS).contains(&body.steps.len())
+            || body
+                .steps
+                .iter()
+                .any(|step| !valid_name(&step.name) || !valid_name(&step.tool_name))
+        {
+            return Err(invalid());
+        }
+        let defs = definitions(&body.steps);
+        PipelineEngine::validate_definitions(&defs).map_err(|_| invalid())?;
+        for (step, def) in body.steps.iter_mut().zip(defs) {
+            step.index = Some(def.index);
+            step.requires_approval = Some(def.requires_approval);
+            step.schema_sha256 = Some(def.schema_sha256);
+            step.args_hash = Some(def.args_hash);
+        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let id = Uuid::now_v7();
+        let row: PipelineRow = sqlx::query_as(&format!(
+            "INSERT INTO pipelines (id, tenant_id, owner_user_id, name, description, steps_json)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING {PIPELINE_COLUMNS}",
+        ))
+        .bind(id)
+        .bind(principal.tenant_id.as_uuid())
+        .bind(principal.user_id.as_uuid())
+        .bind(body.name.trim())
+        .bind(body.description.unwrap_or_default())
+        .bind(Jsonb(body.steps))
+        .fetch_one(tx.conn())
+        .await
+        .map_err(write_error)?;
+        grant_creator(&mut tx, principal.user_id, "pipeline", id).await?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok((StatusCode::CREATED, Json(PipelineDto::from(row))).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    delete, path = "/v1/pipelines/{id}", tag = "pipelines",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 404))
+)]
+async fn delete_pipeline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(principal.user_id, "pipelines", "pipeline", id, "delete", AccessLevel::Admin);
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let deleted = sqlx::query(
+            "UPDATE pipelines SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id).execute(tx.conn()).await.map_err(|_| internal())?;
+        if deleted.rows_affected() == 0 {
+            return Err(not_found());
+        }
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }.await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/pipelines/{id}/run", tag = "pipelines",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = RunPipelineRequest,
+    responses((status = 200, body = PipelineRunDto), (status = 400), (status = 404))
+)]
+async fn run_pipeline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<RunPipelineRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(principal.user_id, "pipelines", "pipeline", id, "run", AccessLevel::Edit);
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let (steps, version): (Jsonb<Vec<PipelineStepDto>>, i32) = sqlx::query_as(
+            "SELECT steps_json, version FROM pipelines WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(id).fetch_optional(tx.conn()).await.map_err(|_| internal())?.ok_or_else(not_found)?;
+        let defs = definitions(&steps.0);
+        let approved = body.approved_step_indices.unwrap_or_default();
+        if approved.iter().any(|&index| index >= defs.len()) {
+            return Err(invalid());
+        }
+        PipelineEngine::validate_definitions(&defs).map_err(|_| internal())?;
+        let run = execute(&mut tx, &principal, id, version, &defs, &approved).await?;
+        let run_id = run.run_id.as_uuid();
+        let status = run_status(run.status);
+        let step_states = step_states(run);
+        let (created_at, updated_at): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+            "INSERT INTO pipeline_runs (id, tenant_id, pipeline_id, actor_user_id, status, step_states_json)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at, updated_at",
+        )
+        .bind(run_id).bind(principal.tenant_id.as_uuid()).bind(id).bind(principal.user_id.as_uuid())
+        .bind(status).bind(Jsonb(&step_states)).fetch_one(tx.conn()).await.map_err(write_error)?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(PipelineRunDto { id: run_id, pipeline_id: id, status: status.to_owned(), step_states,
+            created_at: format_iso_utc(created_at), updated_at: format_iso_utc(updated_at) }).into_response())
+    }.await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/sandbox/validate-deck", tag = "sandbox",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = ValidateDeckRequest,
+    responses((status = 200, body = ValidateDeckResponse), (status = 401))
+)]
+async fn validate_deck_route(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<ValidateDeckRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let tx = tenant_tx(&state, &principal).await?;
+        tx.commit().await.map_err(|_| internal())?;
+        let deck_error = validate_deck(&body.deck).err().map(|errors| {
+            errors
+                .into_iter()
+                .map(|err| DeckFieldError {
+                    field: err.field,
+                    code: err.code.to_owned(),
+                    message: err.message,
+                })
+                .collect()
+        });
+        let layout_violations = body
+            .layout_report
+            .as_ref()
+            .and_then(|report| evaluate_layout_guard(report).err())
+            .unwrap_or_default();
+        Ok(Json(ValidateDeckResponse {
+            valid: deck_error.is_none(),
+            deck_error,
+            layout_ok: layout_violations.is_empty(),
+            layout_violations,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_pipelines, create_pipeline))
+        .routes(routes!(delete_pipeline))
+        .routes(routes!(run_pipeline))
+        .routes(routes!(validate_deck_route))
+}

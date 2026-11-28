@@ -8,42 +8,71 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::dto::{
     AgentDto, AgentsPage, ApprovalDto, CreateAgentRequest, CreateApprovalRequest, ListQuery,
-    RiskTier, VerifyApprovalRequest, VerifyApprovalResponse,
+    RiskTier, UpdateAgentRequest, VerifyApprovalRequest, VerifyApprovalResponse,
 };
-use super::shared::{authenticate, authorize, tenant_tx};
+use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
-type AgentRow = (
-    Uuid,
-    String,
-    String,
-    String,
-    String,
-    String,
-    i32,
-    DateTime<Utc>,
-);
+const AGENT_COLUMNS: &str = "id, name, description, intended_purpose, risk_tier, system_prompt, \
+    model_id, opening_questions, cite_sources, only_from_sources, memory_enabled, answer_length, \
+    refused_topics, status, kb_ids, tool_ids, version, created_at";
 
-type AgentDetailRow = (String, String, String, String, String, i32, DateTime<Utc>);
+#[derive(sqlx::FromRow)]
+struct AgentRow {
+    id: Uuid,
+    name: String,
+    description: String,
+    intended_purpose: String,
+    risk_tier: String,
+    system_prompt: String,
+    model_id: String,
+    opening_questions: Jsonb<Vec<String>>,
+    cite_sources: bool,
+    only_from_sources: bool,
+    memory_enabled: bool,
+    answer_length: String,
+    refused_topics: String,
+    status: String,
+    kb_ids: Vec<Uuid>,
+    tool_ids: Vec<Uuid>,
+    version: i32,
+    created_at: DateTime<Utc>,
+}
 
 fn agent_dto(row: AgentRow) -> AgentDto {
     AgentDto {
-        id: row.0,
-        name: row.1,
-        description: row.2,
-        intended_purpose: row.3,
-        risk_tier: row.4,
-        system_prompt: row.5,
-        version: row.6,
-        created_at: format_iso_utc(row.7),
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        intended_purpose: row.intended_purpose,
+        risk_tier: row.risk_tier,
+        system_prompt: row.system_prompt,
+        model_id: row.model_id,
+        opening_questions: row.opening_questions.0,
+        cite_sources: row.cite_sources,
+        only_from_sources: row.only_from_sources,
+        memory_enabled: row.memory_enabled,
+        answer_length: row.answer_length,
+        refused_topics: row.refused_topics,
+        status: row.status,
+        kb_ids: row.kb_ids,
+        tool_ids: row.tool_ids,
+        version: row.version,
+        created_at: format_iso_utc(row.created_at),
     }
+}
+
+fn valid_agent_config(answer_length: Option<&str>, status: Option<&str>) -> bool {
+    answer_length.is_none_or(|value| matches!(value, "short" | "balanced" | "thorough"))
+        && status.is_none_or(|value| matches!(value, "draft" | "published"))
 }
 
 #[utoipa::path(
@@ -81,9 +110,8 @@ async fn list_agents(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let rows: Vec<AgentRow> = match sqlx::query_as(
-        "SELECT a.id, a.name, a.description, a.intended_purpose, a.risk_tier, \
-                a.system_prompt, a.version, a.created_at \
+    let rows: Vec<AgentRow> = match sqlx::query_as(&format!(
+        "SELECT {AGENT_COLUMNS} \
          FROM agents a \
          WHERE a.tenant_id = $1 AND a.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR a.id < $2::uuid) \
@@ -95,7 +123,7 @@ async fn list_agents(
                     OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4))) \
            ) \
          ORDER BY a.id DESC LIMIT $5",
-    )
+    ))
     .bind(principal.tenant_id.as_uuid())
     .bind(query.cursor)
     .bind(principal.user_id.as_uuid())
@@ -108,7 +136,7 @@ async fn list_agents(
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
     let next_cursor = if i64::try_from(rows.len()).unwrap_or_default() == limit {
-        rows.last().map(|row| row.0)
+        rows.last().map(|row| row.id)
     } else {
         None
     };
@@ -143,7 +171,10 @@ async fn create_agent(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    if body.name.trim().is_empty() || body.name.chars().count() > 200 {
+    if body.name.trim().is_empty()
+        || body.name.chars().count() > 200
+        || !valid_agent_config(body.answer_length.as_deref(), body.status.as_deref())
+    {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     }
     let name = body.name.trim().to_owned();
@@ -156,13 +187,17 @@ async fn create_agent(
         Err(err) => return err.into_response(&req_id),
     };
     let agent_uuid = Uuid::now_v7();
-    let created = Utc::now();
-    if sqlx::query(
-        "INSERT INTO agents \
-           (id, tenant_id, owner_user_id, name, description, intended_purpose, risk_tier, \
-            system_prompt, version, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $9)",
-    )
+    let row: AgentRow = match sqlx::query_as(&format!(
+        "INSERT INTO agents
+           (id, tenant_id, owner_user_id, name, description, intended_purpose, risk_tier,
+            system_prompt, model_id, opening_questions, cite_sources, only_from_sources,
+            memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, 'auto'),
+                 COALESCE($10, '[]'::jsonb), COALESCE($11, true), COALESCE($12, false),
+                 COALESCE($13, true), COALESCE($14, 'balanced'), COALESCE($15, ''),
+                 COALESCE($16, 'published'), COALESCE($17, '{{}}'), COALESCE($18, '{{}}'))
+         RETURNING {AGENT_COLUMNS}"
+    ))
     .bind(agent_uuid)
     .bind(principal.tenant_id.as_uuid())
     .bind(principal.user_id.as_uuid())
@@ -171,13 +206,22 @@ async fn create_agent(
     .bind(&intended_purpose)
     .bind(risk_tier)
     .bind(&system_prompt)
-    .bind(created)
-    .execute(tx.conn())
+    .bind(body.model_id)
+    .bind(body.opening_questions.map(Jsonb))
+    .bind(body.cite_sources)
+    .bind(body.only_from_sources)
+    .bind(body.memory_enabled)
+    .bind(body.answer_length)
+    .bind(body.refused_topics)
+    .bind(body.status)
+    .bind(body.kb_ids)
+    .bind(body.tool_ids)
+    .fetch_one(tx.conn())
     .await
-    .is_err()
     {
-        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-    }
+        Ok(row) => row,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    };
     if RbacStore::upsert_resource_grant(
         &mut tx,
         "agent",
@@ -192,17 +236,7 @@ async fn create_agent(
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
     match tx.commit().await {
-        Ok(()) => Json(agent_dto((
-            agent_uuid,
-            name,
-            description,
-            intended_purpose,
-            risk_tier.to_owned(),
-            system_prompt,
-            1,
-            created,
-        )))
-        .into_response(),
+        Ok(()) => Json(agent_dto(row)).into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
 }
@@ -235,21 +269,16 @@ async fn get_agent(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let row: Option<AgentDetailRow> = match sqlx::query_as(
-        "SELECT name, description, intended_purpose, risk_tier, system_prompt, version, \
-                    created_at \
-             FROM agents WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
-    )
-    .bind(principal.tenant_id.as_uuid())
+    let row: AgentRow = match sqlx::query_as(&format!(
+        "SELECT {AGENT_COLUMNS} FROM agents WHERE id = $1 AND deleted_at IS NULL",
+    ))
     .bind(id)
     .fetch_optional(tx.conn())
     .await
     {
-        Ok(value) => value,
+        Ok(Some(row)) => row,
+        Ok(None) => return ApiError::new(ErrorCode::NotFound).into_response(&req_id),
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-    };
-    let Some((name, description, purpose, tier, prompt, version, created)) = row else {
-        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if authorize(
         &mut tx,
@@ -270,19 +299,109 @@ async fn get_agent(
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
     match tx.commit().await {
-        Ok(()) => Json(agent_dto((
-            id,
-            name,
-            description,
-            purpose,
-            tier,
-            prompt,
-            version,
-            created,
-        )))
-        .into_response(),
+        Ok(()) => Json(agent_dto(row)).into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
+}
+
+#[utoipa::path(
+    patch, path = "/v1/agents/{id}", tag = "agents",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UpdateAgentRequest,
+    responses((status = 200, description = "Updated agent", body = AgentDto),
+              (status = 400, description = "Invalid agent metadata"),
+              (status = 404, description = "Agent not found"))
+)]
+async fn update_agent(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdateAgentRequest>,
+) -> Response {
+    let result: Result<_, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let name = body.name.as_deref().map(str::trim);
+        if name.is_some_and(|name| name.is_empty() || name.chars().count() > 200)
+            || !valid_agent_config(body.answer_length.as_deref(), body.status.as_deref())
+        {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(principal.user_id, "agents", "agent", id, "edit", AccessLevel::Edit);
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let publish = body.publish == Some(true) || body.status.as_deref() == Some("published");
+        let row: AgentRow = sqlx::query_as(&format!(
+            "UPDATE agents SET name = COALESCE($2, name), description = COALESCE($3, description),
+              intended_purpose = COALESCE($4, intended_purpose), risk_tier = COALESCE($5, risk_tier),
+              system_prompt = COALESCE($6, system_prompt), model_id = COALESCE($7, model_id),
+              opening_questions = COALESCE($8, opening_questions), cite_sources = COALESCE($9, cite_sources),
+              only_from_sources = COALESCE($10, only_from_sources), memory_enabled = COALESCE($11, memory_enabled),
+              answer_length = COALESCE($12, answer_length), refused_topics = COALESCE($13, refused_topics),
+              status = CASE WHEN $14 THEN 'published' ELSE COALESCE($15, status) END,
+              kb_ids = COALESCE($16, kb_ids), tool_ids = COALESCE($17, tool_ids),
+              version = version + CASE WHEN $14 THEN 1 ELSE 0 END, updated_at = now()
+             WHERE id = $1 AND deleted_at IS NULL RETURNING {AGENT_COLUMNS}"
+        ))
+        .bind(id)
+        .bind(name)
+        .bind(body.description)
+        .bind(body.intended_purpose)
+        .bind(body.risk_tier.map(RiskTier::as_str))
+        .bind(body.system_prompt)
+        .bind(body.model_id)
+        .bind(body.opening_questions.map(Jsonb))
+        .bind(body.cite_sources)
+        .bind(body.only_from_sources)
+        .bind(body.memory_enabled)
+        .bind(body.answer_length)
+        .bind(body.refused_topics)
+        .bind(publish)
+        .bind(body.status)
+        .bind(body.kb_ids)
+        .bind(body.tool_ids)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(Json(agent_dto(row)).into_response())
+    }.await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    delete, path = "/v1/agents/{id}", tag = "agents",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    responses((status = 204, description = "Agent soft-deleted"), (status = 404, description = "Agent not found"))
+)]
+async fn delete_agent(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: Result<_, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(principal.user_id, "agents", "agent", id, "delete", AccessLevel::Admin);
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let updated = sqlx::query("UPDATE agents SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
+            .bind(id)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if updated.rows_affected() == 0 {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }.await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
 #[utoipa::path(
@@ -444,6 +563,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_agents))
         .routes(routes!(create_agent))
         .routes(routes!(get_agent))
+        .routes(routes!(update_agent))
+        .routes(routes!(delete_agent))
         .routes(routes!(create_approval))
         .routes(routes!(verify_approval))
 }

@@ -1,0 +1,153 @@
+/* Projects: grid of project cards and the create/edit dialog. Colours only from --rai-* tokens. */
+
+.pj-page {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  max-width: 1140px;
+  margin: 0 auto;
+  padding: 34px 36px 44px;
+}
+.pj-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.pj-title {
+  margin: 0;
+  font-family: var(--rai-font-display);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+}
+.pj-state {
+  display: grid;
+  place-items: center;
+  min-height: 280px;
+}
+.pj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pj-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--rai-hair);
+  border-radius: 16px;
+  background: var(--rai-bg-elevated);
+  box-shadow: var(--rai-shadow-soft);
+  transition: border-color 160ms var(--rai-ease);
+}
+.pj-card:hover {
+  border-color: var(--rai-accent-ring);
+}
+.pj-card__main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1;
+  padding: 16px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.pj-card__main:disabled {
+  cursor: default;
+}
+.pj-card__icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 4px;
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent);
+}
+.pj-card__name {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.pj-card__desc {
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+.pj-card__meta {
+  font-family: var(--rai-font-mono);
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.pj-card__foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 12px;
+  border-top: 1px solid var(--rai-hair);
+}
+
+/* Dialog */
+.pj-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pj-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--rai-text-secondary);
+}
+.pj-field :is(input, textarea) {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+.pj-field textarea {
+  line-height: 1.55;
+  resize: vertical;
+}
+.pj-field :is(input, textarea):focus {
+  outline: none;
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
+}
+.pj-form__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pj-spacer {
+  flex: 1;
+}
+.pj-muted {
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.pj-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--rai-danger);
+}
+
+@media (max-width: 760px) {
+  .pj-page {
+    padding: 24px 16px 36px;
+  }
+}

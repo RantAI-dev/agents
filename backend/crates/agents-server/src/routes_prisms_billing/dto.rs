@@ -33,6 +33,7 @@ pub struct PrismVersionDto {
     pub version: i32,
     pub manifest_object_key: String,
     pub content_sha256: String,
+    pub body_content: String,
     pub created_at: String,
 }
 
@@ -57,6 +58,8 @@ pub struct CreatePrismRequest {
     pub title: String,
     pub entry_file: String,
     pub files: Vec<ManifestFileEntry>,
+    #[serde(default)]
+    pub body_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -66,6 +69,8 @@ pub struct CreatePrismVersionRequest {
     pub files: Option<Vec<ManifestFileEntry>>,
     pub base_html: Option<String>,
     pub patch: Option<Vec<RidPatchOp>>,
+    #[serde(default)]
+    pub body_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -111,6 +116,16 @@ pub struct AgentDto {
     pub intended_purpose: String,
     pub risk_tier: String,
     pub system_prompt: String,
+    pub model_id: String,
+    pub opening_questions: Vec<String>,
+    pub cite_sources: bool,
+    pub only_from_sources: bool,
+    pub memory_enabled: bool,
+    pub answer_length: String,
+    pub refused_topics: String,
+    pub status: String,
+    pub kb_ids: Vec<Uuid>,
+    pub tool_ids: Vec<Uuid>,
     pub version: i32,
     pub created_at: String,
 }
@@ -130,6 +145,63 @@ pub struct CreateAgentRequest {
     pub intended_purpose: Option<String>,
     pub risk_tier: Option<RiskTier>,
     pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub opening_questions: Option<Vec<String>>,
+    #[serde(default)]
+    pub cite_sources: Option<bool>,
+    #[serde(default)]
+    pub only_from_sources: Option<bool>,
+    #[serde(default)]
+    pub memory_enabled: Option<bool>,
+    #[serde(default)]
+    pub answer_length: Option<String>,
+    #[serde(default)]
+    pub refused_topics: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub kb_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub tool_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateAgentRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub intended_purpose: Option<String>,
+    #[serde(default)]
+    pub risk_tier: Option<RiskTier>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub opening_questions: Option<Vec<String>>,
+    #[serde(default)]
+    pub cite_sources: Option<bool>,
+    #[serde(default)]
+    pub only_from_sources: Option<bool>,
+    #[serde(default)]
+    pub memory_enabled: Option<bool>,
+    #[serde(default)]
+    pub answer_length: Option<String>,
+    #[serde(default)]
+    pub refused_topics: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub kb_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub tool_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub publish: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

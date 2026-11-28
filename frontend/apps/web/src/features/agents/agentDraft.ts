@@ -1,0 +1,301 @@
+// The agent being built or edited, kept local until the user saves; plus the pure rules the
+// builder chat and the editor's Build panel apply to it.
+
+import type {
+  AgentDto,
+  CreateAgentRequest,
+  RiskTier,
+  UpdateAgentRequest,
+} from "@rantai/api-client";
+
+export type AnswerLength = "short" | "balanced" | "thorough";
+
+export interface AgentDraft {
+  name: string;
+  description: string;
+  intendedPurpose: string;
+  modelId: string;
+  systemPrompt: string;
+  openingQuestions: string[];
+  kbIds: string[];
+  toolIds: string[];
+  citeSources: boolean;
+  onlyFromSources: boolean;
+  riskTier: RiskTier;
+  memoryEnabled: boolean;
+  answerLength: AnswerLength;
+  refusedTopics: string;
+}
+
+export const RISK_TIERS: readonly RiskTier[] = ["low", "medium", "high"];
+export const ANSWER_LENGTHS: readonly AnswerLength[] = ["short", "balanced", "thorough"];
+export const PROMPT_VARIABLES = ["{{user_name}}", "{{today}}", "{{project}}"] as const;
+
+export function emptyDraft(): AgentDraft {
+  return {
+    name: "",
+    description: "",
+    intendedPurpose: "",
+    modelId: "auto",
+    systemPrompt: "",
+    openingQuestions: [],
+    kbIds: [],
+    toolIds: [],
+    citeSources: false,
+    onlyFromSources: false,
+    riskTier: "low",
+    memoryEnabled: false,
+    answerLength: "balanced",
+    refusedTopics: "",
+  };
+}
+
+export function asRiskTier(value: string): RiskTier {
+  return value === "medium" || value === "high" ? value : "low";
+}
+
+export function asAnswerLength(value: string): AnswerLength {
+  return value === "short" || value === "thorough" ? value : "balanced";
+}
+
+export function draftFromAgent(agent: AgentDto): AgentDraft {
+  return {
+    name: agent.name,
+    description: agent.description,
+    intendedPurpose: agent.intendedPurpose,
+    modelId: agent.modelId || "auto",
+    systemPrompt: agent.systemPrompt,
+    openingQuestions: [...agent.openingQuestions],
+    kbIds: [...agent.kbIds],
+    toolIds: [...agent.toolIds],
+    citeSources: agent.citeSources,
+    onlyFromSources: agent.onlyFromSources,
+    riskTier: asRiskTier(agent.riskTier),
+    memoryEnabled: agent.memoryEnabled,
+    answerLength: asAnswerLength(agent.answerLength),
+    refusedTopics: agent.refusedTopics,
+  };
+}
+
+function fields(draft: AgentDraft) {
+  return {
+    description: draft.description.trim(),
+    intendedPurpose: draft.intendedPurpose.trim(),
+    modelId: draft.modelId,
+    systemPrompt: draft.systemPrompt,
+    openingQuestions: draft.openingQuestions.map((q) => q.trim()).filter(Boolean),
+    kbIds: draft.kbIds,
+    toolIds: draft.toolIds,
+    citeSources: draft.citeSources,
+    onlyFromSources: draft.onlyFromSources,
+    riskTier: draft.riskTier,
+    memoryEnabled: draft.memoryEnabled,
+    answerLength: draft.answerLength,
+    refusedTopics: draft.refusedTopics,
+  };
+}
+
+export function draftToCreate(draft: AgentDraft): CreateAgentRequest {
+  return { name: draft.name.trim() || "Untitled agent", ...fields(draft), status: "draft" };
+}
+
+export function draftToUpdate(draft: AgentDraft, publish: boolean): UpdateAgentRequest {
+  return {
+    name: draft.name.trim() || "Untitled agent",
+    ...fields(draft),
+    status: publish ? "published" : "draft",
+    ...(publish ? { publish: true } : {}),
+  };
+}
+
+export function isDirty(draft: AgentDraft, agent: AgentDto): boolean {
+  return JSON.stringify(draft) !== JSON.stringify(draftFromAgent(agent));
+}
+
+export function toggleId(ids: readonly string[], id: string): string[] {
+  return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+}
+
+export function insertVariable(prompt: string, variable: string): string {
+  if (!prompt) return variable;
+  return /\s$/.test(prompt) ? `${prompt}${variable}` : `${prompt} ${variable}`;
+}
+
+// ---- List ----
+
+export type AgentFilter = "all" | "published" | "drafts";
+
+export function filterAgents(
+  agents: readonly AgentDto[],
+  filter: AgentFilter,
+  query: string,
+): AgentDto[] {
+  const q = query.trim().toLowerCase();
+  return agents.filter((a) => {
+    if (filter === "published" && a.status !== "published") return false;
+    if (filter === "drafts" && a.status !== "draft") return false;
+    if (!q) return true;
+    return `${a.name} ${a.description}`.toLowerCase().includes(q);
+  });
+}
+
+/** Quiet card metadata; counts only when they say something. */
+export function agentMeta(agent: AgentDto): string[] {
+  const kb = agent.kbIds.length;
+  const tools = agent.toolIds.length;
+  return [
+    agent.modelId || "auto",
+    `v${agent.version}`,
+    `${kb} ${kb === 1 ? "KB" : "KBs"}`,
+    `${tools} ${tools === 1 ? "tool" : "tools"}`,
+  ];
+}
+
+// ---- Starter templates ----
+
+export interface StarterTemplate {
+  id: string;
+  label: string;
+  hint: string;
+  draft: Partial<AgentDraft>;
+}
+
+export const STARTER_TEMPLATES: readonly StarterTemplate[] = [
+  {
+    id: "support-triage",
+    label: "Support Triage",
+    hint: "Sorts tickets, drafts replies",
+    draft: {
+      name: "Support Triage",
+      description: "Sorts incoming tickets by urgency and drafts a first reply.",
+      intendedPurpose: "Customer support",
+      systemPrompt:
+        "You triage support tickets for {{project}}. Classify urgency (low, medium, high), name the product area, and draft a short, friendly first reply.",
+      openingQuestions: ["Triage this ticket", "Draft a reply to this customer"],
+      answerLength: "short",
+    },
+  },
+  {
+    id: "policy-qa",
+    label: "Policy & Contract Q&A",
+    hint: "Answers from your documents",
+    draft: {
+      name: "Policy & Contract Q&A",
+      description: "Answers questions from company policies and contracts, with sources.",
+      intendedPurpose: "Internal docs Q&A",
+      systemPrompt:
+        "Answer questions using only the attached policies and contracts. Quote the passage you rely on. If the sources do not cover it, say so.",
+      openingQuestions: ["What does our leave policy say?", "Summarize the payment terms"],
+      citeSources: true,
+      onlyFromSources: true,
+      riskTier: "medium",
+    },
+  },
+  {
+    id: "release-notes",
+    label: "Release Notes Writer",
+    hint: "Turns changes into notes",
+    draft: {
+      name: "Release Notes Writer",
+      description: "Turns merged changes into clear, customer-facing release notes.",
+      intendedPurpose: "Writing",
+      systemPrompt:
+        "Turn the changes the user pastes into release notes grouped as New, Improved and Fixed. Plain words, no internal ticket numbers.",
+      openingQuestions: ["Write notes for these changes"],
+      answerLength: "balanced",
+    },
+  },
+];
+
+export function draftFromTemplate(template: StarterTemplate | null): AgentDraft {
+  return { ...emptyDraft(), ...(template ? template.draft : {}) };
+}
+
+// ---- Builder chat (Create agent) ----
+
+export interface BuilderStep {
+  id: "purpose" | "length" | "sources";
+  question: string;
+  chips: readonly string[];
+}
+
+export const BUILDER_STEPS: readonly BuilderStep[] = [
+  {
+    id: "purpose",
+    question: "What should this agent do?",
+    chips: ["Customer support", "Internal docs Q&A", "Code reviewer", "Writing"],
+  },
+  {
+    id: "length",
+    question: "How long should answers be?",
+    chips: ["Short", "Balanced", "Thorough"],
+  },
+  {
+    id: "sources",
+    question: "Should it cite sources?",
+    chips: ["Cite sources", "Only from sources", "No sources"],
+  },
+];
+
+const PURPOSES: Record<string, Partial<AgentDraft>> = {
+  "Customer support": {
+    name: "Support assistant",
+    description: "Answers customer questions politely and escalates when unsure.",
+    systemPrompt:
+      "You help customers of {{project}}. Be warm and brief. If you are not sure, say so and offer to escalate.",
+    openingQuestions: ["How do I reset my password?", "Where is my order?"],
+  },
+  "Internal docs Q&A": {
+    name: "Docs Q&A",
+    description: "Answers questions from internal documents.",
+    systemPrompt: "Answer from the attached documents. Quote what you rely on.",
+    openingQuestions: ["What does the handbook say about travel?"],
+    citeSources: true,
+  },
+  "Code reviewer": {
+    name: "Code reviewer",
+    description: "Reviews code for bugs, clarity and risky changes.",
+    systemPrompt:
+      "Review the code the user shares. List real bugs first, then clarity issues. Suggest the smallest fix.",
+    openingQuestions: ["Review this diff"],
+    riskTier: "medium",
+  },
+  Writing: {
+    name: "Writing assistant",
+    description: "Drafts and edits clear, plain-language text.",
+    systemPrompt: "Help the user write clearly. Keep their voice; cut filler.",
+    openingQuestions: ["Tighten this paragraph"],
+  },
+};
+
+/** One-tap or typed answer to a builder question, folded into the draft. */
+export function applyBuilderAnswer(
+  draft: AgentDraft,
+  step: BuilderStep["id"],
+  answer: string,
+): AgentDraft {
+  const text = answer.trim();
+  if (!text) return draft;
+  switch (step) {
+    case "purpose": {
+      const preset = PURPOSES[text];
+      if (preset) return { ...draft, ...preset, intendedPurpose: text };
+      const name = text.length > 40 ? `${text.slice(0, 40).trim()}…` : text;
+      return {
+        ...draft,
+        intendedPurpose: text,
+        name: draft.name || name,
+        description: draft.description || text,
+        systemPrompt: draft.systemPrompt || `You help with: ${text}.`,
+      };
+    }
+    case "length":
+      return { ...draft, answerLength: asAnswerLength(text.toLowerCase()) };
+    case "sources": {
+      const t = text.toLowerCase();
+      if (t.startsWith("only")) return { ...draft, citeSources: true, onlyFromSources: true };
+      if (t.startsWith("no")) return { ...draft, citeSources: false, onlyFromSources: false };
+      return { ...draft, citeSources: true };
+    }
+  }
+}

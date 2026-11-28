@@ -1,0 +1,330 @@
+//! Chat list and chat thread controllers.
+//!
+//! Both read the live `MobileApi` through an `ApiSource` on every call, so after an account switch
+//! they talk to the new account only. Results that land after `reset()` (or that the closed facade
+//! fences with `StaleSessionError`) are dropped instead of rendered.
+
+import type { ChatMessageDto, ChatSessionDto, ChatStreamEvent } from "@rantai/api-client";
+import type { MobileApi } from "../api/mobileApi";
+import { StaleSessionError } from "../api/mobileApi";
+import { ChatRunSession, type SetTimer } from "../api/runStream";
+import type { AppStateStatus, CursorStore } from "../stream/sseResume";
+import type { MobileRoute } from "./navigation";
+import { type AccountScoped, Observable } from "./observable";
+
+export type ApiSource = () => MobileApi | null;
+
+export class NotSignedInError extends Error {
+  override readonly name = "NotSignedInError";
+}
+
+export function requireApi(source: ApiSource): MobileApi {
+  const api = source();
+  if (api === null || api.isClosed) throw new NotSignedInError("no active account");
+  return api;
+}
+
+export type LoadStatus = "idle" | "loading" | "refreshing" | "ready" | "error";
+
+export interface ChatListState {
+  readonly status: LoadStatus;
+  readonly items: readonly ChatSessionDto[];
+  readonly nextCursor: string | null;
+  readonly error: unknown;
+}
+
+export interface StartChatInput {
+  readonly title?: string;
+  readonly incognito?: boolean;
+  readonly projectId?: string;
+}
+
+const EMPTY_LIST: ChatListState = Object.freeze({
+  status: "idle",
+  items: Object.freeze([]),
+  nextCursor: null,
+  error: null,
+});
+
+export class ChatListController extends Observable<ChatListState> implements AccountScoped {
+  private generation = 0;
+
+  constructor(private readonly source: ApiSource) {
+    super(EMPTY_LIST);
+  }
+
+  load(): Promise<void> {
+    return this.fetchPage("loading", undefined);
+  }
+
+  /** Pull-to-refresh: replaces the list with the first page. */
+  refresh(): Promise<void> {
+    return this.fetchPage("refreshing", undefined);
+  }
+
+  async loadMore(): Promise<void> {
+    const cursor = this.state.nextCursor;
+    if (cursor === null || this.state.status === "loading") return;
+    await this.fetchPage("loading", cursor);
+  }
+
+  /** Creates a chat and returns the thread route. Incognito chats never enter the list. */
+  async startChat(input: StartChatInput = {}): Promise<MobileRoute> {
+    const generation = this.generation;
+    const chat = await requireApi(this.source).createChat({
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.incognito === true ? { isIncognito: true } : {}),
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+    });
+    if (generation === this.generation && !chat.isIncognito) {
+      this.patch({ items: [chat, ...this.state.items.filter((c) => c.id !== chat.id)] });
+    }
+    return { name: "chat_thread", chatId: chat.id };
+  }
+
+  reset(): void {
+    this.generation += 1;
+    this.set(EMPTY_LIST);
+  }
+
+  private async fetchPage(status: LoadStatus, cursor: string | undefined): Promise<void> {
+    const generation = this.generation;
+    this.patch({ status, error: null });
+    try {
+      const page = await requireApi(this.source).listChats(cursor);
+      if (generation !== this.generation) return;
+      // The server already omits incognito chats; filtering again keeps that a client invariant.
+      const visible = page.data.filter((c) => !c.isIncognito);
+      const items = cursor === undefined ? visible : [...this.state.items, ...visible];
+      this.set({ status: "ready", items, nextCursor: page.nextCursor ?? null, error: null });
+    } catch (err) {
+      if (generation !== this.generation || err instanceof StaleSessionError) return;
+      this.patch({ status: "error", error: err });
+    }
+  }
+}
+
+export type MessageRole = "user" | "assistant" | "system" | "tool";
+export type MessageStatus = "complete" | "streaming" | "failed";
+
+export interface MessageItem {
+  readonly key: string;
+  readonly role: MessageRole;
+  readonly text: string;
+  readonly status: MessageStatus;
+  readonly toolCalls: readonly string[];
+}
+
+export type StreamingStatus =
+  | "idle"
+  | "streaming"
+  | "suspended"
+  | "reconnecting"
+  | "refetching"
+  | "failed";
+
+export interface ChatThreadState {
+  readonly status: LoadStatus;
+  readonly session: ChatSessionDto | null;
+  readonly messages: readonly MessageItem[];
+  readonly streaming: StreamingStatus;
+  readonly error: unknown;
+  /** Set when the last send failed; `retry()` resends it. */
+  readonly retryContent: string | null;
+}
+
+export interface ChatThreadConfig {
+  readonly source: ApiSource;
+  readonly chatId: string;
+  readonly cursors?: CursorStore;
+  readonly setTimer?: SetTimer;
+  readonly now?: () => number;
+  readonly graceWindowMs?: number;
+}
+
+function toRole(role: string): MessageRole {
+  return role === "user" || role === "system" || role === "tool" ? role : "assistant";
+}
+
+export function toMessageItem(message: ChatMessageDto): MessageItem {
+  return {
+    key: message.id,
+    role: toRole(message.role),
+    text: message.content,
+    status: "complete",
+    toolCalls: [],
+  };
+}
+
+const INITIAL_THREAD: ChatThreadState = Object.freeze({
+  status: "idle",
+  session: null,
+  messages: Object.freeze([]),
+  streaming: "idle",
+  error: null,
+  retryContent: null,
+});
+
+export class ChatThreadController extends Observable<ChatThreadState> implements AccountScoped {
+  private run: ChatRunSession | null = null;
+  private localSeq = 0;
+  private disposed = false;
+
+  constructor(private readonly config: ChatThreadConfig) {
+    super(INITIAL_THREAD);
+  }
+
+  get chatId(): string {
+    return this.config.chatId;
+  }
+
+  async load(): Promise<void> {
+    this.patch({ status: "loading", error: null });
+    try {
+      const detail = await requireApi(this.config.source).getChat(this.config.chatId);
+      if (this.disposed) return;
+      this.patch({
+        status: "ready",
+        session: detail.session,
+        messages: detail.messages.map(toMessageItem),
+      });
+    } catch (err) {
+      if (!this.disposed && !(err instanceof StaleSessionError)) {
+        this.patch({ status: "error", error: err });
+      }
+    }
+  }
+
+  /** Sends one message and streams the reply. Resolves when the first connection ends. */
+  async send(content: string): Promise<void> {
+    const text = content.trim();
+    if (text === "" || this.disposed || this.isBusy()) return;
+    const api = requireApi(this.config.source);
+    this.localSeq += 1;
+    const userKey = `local-user-${this.localSeq}`;
+    const replyKey = `local-reply-${this.localSeq}`;
+    const run = new ChatRunSession({
+      api,
+      chatId: this.config.chatId,
+      onEvent: (event) => this.onEvent(run, replyKey, event),
+      onRefetch: (chat) => {
+        if (this.run !== run || chat === null) return;
+        this.patch({ session: chat.session, messages: chat.messages.map(toMessageItem) });
+        this.sync();
+      },
+      ...(this.config.cursors !== undefined ? { cursors: this.config.cursors } : {}),
+      ...(this.config.setTimer !== undefined ? { setTimer: this.config.setTimer } : {}),
+      ...(this.config.now !== undefined ? { now: this.config.now } : {}),
+      ...(this.config.graceWindowMs !== undefined
+        ? { graceWindowMs: this.config.graceWindowMs }
+        : {}),
+    });
+    this.run?.dispose();
+    this.run = run;
+    this.patch({
+      messages: [
+        ...this.state.messages,
+        { key: userKey, role: "user", text, status: "complete", toolCalls: [] },
+        { key: replyKey, role: "assistant", text: "", status: "streaming", toolCalls: [] },
+      ],
+      streaming: "streaming",
+      error: null,
+      retryContent: null,
+    });
+    await run.send(text);
+    if (this.run !== run || this.disposed) return;
+    if (run.error !== null) {
+      // Failed before any frame: drop both optimistic rows so retry does not duplicate them.
+      this.patch({
+        messages: this.state.messages.filter((m) => m.key !== userKey && m.key !== replyKey),
+        streaming: "failed",
+        error: run.error,
+        retryContent: text,
+      });
+      return;
+    }
+    this.sync();
+  }
+
+  retry(): Promise<void> {
+    const content = this.state.retryContent;
+    if (content === null) return Promise.resolve();
+    this.patch({ retryContent: null, streaming: "idle" });
+    return this.send(content);
+  }
+
+  /** Wire to React Native `AppState`; backgrounding closes the socket, foreground resumes it. */
+  appState(status: AppStateStatus): void {
+    this.run?.appState(status);
+    this.sync();
+  }
+
+  stop(): void {
+    this.run?.stop();
+    this.sync();
+  }
+
+  /** Resolves once the active run's current connection and its effects have settled. */
+  async idle(): Promise<void> {
+    const run = this.run;
+    if (run === null) return;
+    await run.idle();
+    await run.controller.settled();
+    this.sync();
+  }
+
+  reset(): void {
+    this.dispose();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.run?.dispose();
+    this.run = null;
+  }
+
+  private isBusy(): boolean {
+    const s = this.state.streaming;
+    return s === "streaming" || s === "suspended" || s === "reconnecting" || s === "refetching";
+  }
+
+  private onEvent(run: ChatRunSession, replyKey: string, event: ChatStreamEvent): void {
+    if (this.run !== run || this.disposed) return;
+    this.patch({
+      messages: this.state.messages.map((m) => {
+        if (m.key !== replyKey) return m;
+        if (event.type === "delta") return { ...m, text: run.transcript };
+        if (event.type === "tool_call") return { ...m, toolCalls: [...m.toolCalls, event.name] };
+        if (event.type === "done") return { ...m, status: "complete" };
+        if (event.type === "failed") return { ...m, status: "failed" };
+        return m;
+      }),
+      ...(event.type === "failed" ? { error: event.reason } : {}),
+    });
+    this.sync();
+  }
+
+  /** Mirrors the run reducer's phase into the view state. */
+  private sync(): void {
+    const run = this.run;
+    if (run === null || this.disposed) return;
+    const phase = run.state.phase.kind;
+    const failed = this.state.messages.some((m) => m.status === "failed");
+    const streaming: StreamingStatus =
+      phase === "streaming" || phase === "suspended" || phase === "reconnecting"
+        ? phase
+        : phase === "refetching"
+          ? "refetching"
+          : failed
+            ? "failed"
+            : "idle";
+    if (phase === "finished" || phase === "cancelled") {
+      const messages = this.state.messages.map((m) =>
+        m.status === "streaming" ? { ...m, status: "complete" as const } : m,
+      );
+      this.patch({ streaming, messages });
+      return;
+    }
+    if (streaming !== this.state.streaming) this.patch({ streaming });
+  }
+}

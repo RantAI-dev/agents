@@ -6,23 +6,24 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::common::{
-    ApiResult, CreateProjectRequest, PageQuery, ProjectDto, ProjectPage, internal, next_cursor,
-    page_limit, project_dto,
+    ApiResult, CreateProjectRequest, PageQuery, ProjectDto, ProjectPage, ProjectRow,
+    UpdateProjectRequest, internal, next_cursor, page_limit, project_dto,
 };
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_prisms_billing::shared::{authorize, resource_request, tenant_tx};
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_projects))
         .routes(routes!(create_project))
         .routes(routes!(delete_project))
+        .routes(routes!(update_project))
 }
 
 // ---------------------------------------------------------------------------
@@ -60,8 +61,8 @@ async fn list_projects(
             .begin_tenant(principal.tenant_id, Some(principal.user_id))
             .await
             .map_err(|_| internal())?;
-        let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
-            "SELECT p.id, p.name, p.description, p.created_at, p.updated_at FROM projects p \
+        let rows = sqlx::query_as::<_, ProjectRow>(
+            "SELECT p.id, p.name, p.description, p.instructions, p.created_at, p.updated_at FROM projects p \
              WHERE p.deleted_at IS NULL \
                AND (p.owner_user_id = $3 OR EXISTS ( \
                  SELECT 1 FROM resource_grants g \
@@ -81,7 +82,7 @@ async fn list_projects(
         .map_err(|_| internal())?;
         let cursor = next_cursor(&rows, |row| row.0, page_limit(query.limit));
         let data = rows.into_iter().map(project_dto).collect();
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(Json(ProjectPage {
             data,
             next_cursor: cursor,
@@ -149,14 +150,14 @@ async fn create_project(
         )
         .await
         .map_err(|_| internal())?;
-        let row = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
-            "SELECT id, name, description, created_at, updated_at FROM projects WHERE id = $1",
+        let row = sqlx::query_as::<_, ProjectRow>(
+            "SELECT id, name, description, instructions, created_at, updated_at FROM projects WHERE id = $1",
         )
         .bind(id)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok((axum::http::StatusCode::CREATED, Json(project_dto(row))).into_response())
     }
     .await;
@@ -213,9 +214,73 @@ async fn delete_project(
         if affected == 0 {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(axum::http::StatusCode::NO_CONTENT.into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    patch, path = "/v1/projects/{id}", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UpdateProjectRequest,
+    responses((status = 200, description = "Updated project", body = ProjectDto),
+              (status = 400, description = "Invalid project name"),
+              (status = 404, description = "Project not found"))
+)]
+async fn update_project(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdateProjectRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let name = body.name.as_deref().map(str::trim);
+        if name.is_some_and(|name| name.is_empty() || name.chars().count() > 200) {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let owner = sqlx::query_scalar::<_, Uuid>(
+            "SELECT owner_user_id FROM projects WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        if owner != principal.user_id.as_uuid() {
+            let req = resource_request(
+                principal.user_id,
+                "projects",
+                "project",
+                id,
+                "edit",
+                AccessLevel::Edit,
+            );
+            authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        }
+        let row = sqlx::query_as::<_, ProjectRow>(
+            "UPDATE projects SET name = COALESCE($2, name), description = COALESCE($3, description),
+                instructions = COALESCE($4, instructions), updated_at = now()
+             WHERE id = $1 AND deleted_at IS NULL
+             RETURNING id, name, description, instructions, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(body.description)
+        .bind(body.instructions)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(project_dto(row)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }

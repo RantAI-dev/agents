@@ -4,8 +4,11 @@
 //! short `TenantTx` pinned to both the tenant and the user (0006 user-level `FORCE ROW LEVEL
 //! SECURITY`). No tenant query is made on the raw pool.
 
+mod chat_context;
+mod chat_replay;
+mod chat_replies;
 mod chats;
-mod common;
+pub(crate) mod common;
 mod memory;
 mod projects;
 mod stream_store;

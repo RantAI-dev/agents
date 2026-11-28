@@ -1,0 +1,280 @@
+import { describe, expect, test } from "bun:test";
+import type { McpApprovalDto, McpServerDto, PipelineDto, PipelineRunDto } from "@rantai/api-client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { json, mockApi } from "../../lib/testing";
+import { ApprovalRows } from "./ApprovalsPanel";
+import { ServerCard } from "./McpServersPanel";
+import { PipelineCard } from "./PipelinesPanel";
+import { TOOLS_TABS, tabAfter } from "./ToolsView";
+import {
+  EMPTY_SERVER_DRAFT,
+  MAX_STEPS,
+  addStep,
+  approvalState,
+  connectServer,
+  disconnectServer,
+  emptyPipelineDraft,
+  mintAndVerify,
+  pipelineSteps,
+  removePipeline,
+  savePipeline,
+  serverRequest,
+  setServerEnabled,
+  setToolDelegated,
+  startRun,
+} from "./tools";
+
+const SHA = "9f2c4be1a7d3f0c85e61b2a94d7c3e10f5a8b6d2c4e9f1a3b5c7d9e0f2a4b6c8";
+const TOOL = {
+  id: "0193b5c2-0000-7000-8000-00000000b101",
+  toolName: "search_issues",
+  description: "Find Linear issues",
+  schemaSha256: SHA,
+  isDelegatedEnabled: false,
+  pinnedParams: {},
+};
+const SERVER: McpServerDto = {
+  id: "0193b5c2-0000-7000-8000-00000000b001",
+  name: "Linear",
+  endpointUrl: "https://mcp.linear.app/mcp",
+  credentialMode: "tenant_service",
+  isEnabled: true,
+  createdAt: "2026-11-28T08:30:00.000Z",
+  tools: [TOOL],
+};
+const noop = () => undefined;
+
+describe("MCP servers", () => {
+  test("connect posts name, URL, credential mode and the optional tool", async () => {
+    const { api, seen } = mockApi(() => json(SERVER, 201));
+    const draft = {
+      ...EMPTY_SERVER_DRAFT,
+      name: " Linear ",
+      endpointUrl: "https://mcp.linear.app/mcp",
+      credentialMode: "tenant_service" as const,
+      toolName: "search_issues",
+      toolDescription: "Find Linear issues",
+    };
+    expect(await connectServer(api, [], draft)).toEqual([SERVER]);
+    expect(seen[0]?.body).toEqual({
+      name: "Linear",
+      endpointUrl: "https://mcp.linear.app/mcp",
+      credentialMode: "tenant_service",
+      tools: [{ toolName: "search_issues", description: "Find Linear issues" }],
+    });
+  });
+
+  test("an invalid endpoint is rejected before any request", async () => {
+    const { api, seen } = mockApi(() => json(SERVER, 201));
+    expect(serverRequest({ ...EMPTY_SERVER_DRAFT, name: "x", endpointUrl: "ftp://x" })).toBeNull();
+    expect(await connectServer(api, [], { ...EMPTY_SERVER_DRAFT, name: "x" })).toBeNull();
+    expect(seen).toHaveLength(0);
+  });
+
+  test("toggle server, toggle delegated tool, and delete hit the right endpoints", async () => {
+    const off = { ...SERVER, isEnabled: false };
+    const delegated = { ...SERVER, tools: [{ ...TOOL, isDelegatedEnabled: true }] };
+    let patch = 0;
+    const { api, seen } = mockApi((req) => {
+      if (req.method === "DELETE") return new Response(null, { status: 204 });
+      patch += 1;
+      return json(patch === 1 ? off : delegated);
+    });
+    expect(await setServerEnabled(api, [SERVER], SERVER.id, false)).toEqual([off]);
+    expect(await setToolDelegated(api, [SERVER], SERVER.id, TOOL, true)).toEqual([delegated]);
+    expect(await disconnectServer(api, [SERVER], SERVER.id)).toEqual([]);
+    expect(seen.map((s) => [s.method, s.path, s.body])).toEqual([
+      ["PATCH", `/v1/mcp/servers/${SERVER.id}`, { isEnabled: false }],
+      [
+        "PATCH",
+        `/v1/mcp/servers/${SERVER.id}`,
+        { toolUpdates: [{ toolId: TOOL.id, isDelegatedEnabled: true }] },
+      ],
+      ["DELETE", `/v1/mcp/servers/${SERVER.id}`, null],
+    ]);
+  });
+
+  test("server card shows switch, credential badge, mono endpoint and pinned tools", () => {
+    const html = renderToStaticMarkup(
+      <ServerCard
+        server={SERVER}
+        busy={false}
+        onToggle={noop}
+        onToggleTool={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain("Workspace service");
+    expect(html).toContain('rai-mono">https://mcp.linear.app/mcp');
+    expect(html).toContain("search_issues");
+    expect(html).toContain("9f2c4be1a7d3…");
+    expect(html).toContain('aria-label="Delegated approval for search_issues"');
+    expect(html).toContain('aria-label="Delete Linear"');
+  });
+});
+
+describe("approvals", () => {
+  const NOW = 1_800_000_000;
+  const base: McpApprovalDto = {
+    approvalId: "0193b5c2-0000-7000-8000-00000000c001",
+    serverId: SERVER.id,
+    toolName: "search_issues",
+    resourceVersion: 3,
+    expiresAtUnix: NOW + 120,
+    createdAt: "2026-11-28T08:30:00.000Z",
+  };
+
+  test("status is consumed, expired or active", () => {
+    expect(approvalState(base, NOW)).toBe("active");
+    expect(approvalState({ ...base, expiresAtUnix: NOW - 1 }, NOW)).toBe("expired");
+    expect(approvalState({ ...base, consumedAt: "2026-11-28T08:31:00Z" }, NOW)).toBe("consumed");
+  });
+
+  test("lists tool, status pill, version and expiry", () => {
+    const html = renderToStaticMarkup(
+      <ApprovalRows
+        nowUnix={NOW}
+        approvals={[
+          base,
+          { ...base, approvalId: "c2", consumedAt: "2026-11-28T08:31:00Z" },
+          { ...base, approvalId: "c3", expiresAtUnix: NOW - 5 },
+        ]}
+      />,
+    );
+    expect(html).toContain("Active");
+    expect(html).toContain("Consumed");
+    expect(html).toContain("Expired");
+    expect(html).toContain("v3");
+    expect(html).toContain("in 2m");
+  });
+
+  test("mint binds the tool pin and args, then verifies the same approval", async () => {
+    const { api, seen } = mockApi((req) =>
+      req.path.endsWith("/verify")
+        ? json({ verified: true })
+        : json({ ...base, approvalId: base.approvalId }, 201),
+    );
+    const out = await mintAndVerify(api, {
+      server: SERVER,
+      tool: TOOL,
+      args: { q: "x" },
+      verifyArgs: { q: "x" },
+      ttlSeconds: 120,
+    });
+    expect(out.verified).toBe(true);
+    expect(seen.map((s) => s.path)).toEqual(["/v1/mcp/approvals", "/v1/mcp/approvals/verify"]);
+    expect(seen[0]?.body).toEqual({
+      serverId: SERVER.id,
+      toolName: "search_issues",
+      toolSchemaSha256: SHA,
+      resourceVersion: 1,
+      args: { q: "x" },
+      ttlSeconds: 120,
+    });
+    expect(seen[1]?.body).toMatchObject({ approvalId: base.approvalId, resourceVersion: 3 });
+  });
+});
+
+describe("pipelines", () => {
+  const PIPE: PipelineDto = {
+    id: "0193b5c2-0000-7000-8000-00000000e001",
+    name: "Invoice triage",
+    description: "",
+    version: 1,
+    createdAt: "2026-11-28T08:30:00.000Z",
+    updatedAt: "2026-11-28T08:30:00.000Z",
+    steps: [
+      { index: 0, name: "Fetch", toolName: "echo", requiresApproval: false },
+      { index: 1, name: "Post", toolName: "echo", requiresApproval: true },
+    ],
+  };
+
+  test("builder caps at four steps and defaults tools to echo", () => {
+    let draft = emptyPipelineDraft();
+    for (let i = 0; i < 6; i++) draft = addStep(draft);
+    expect(draft.steps).toHaveLength(MAX_STEPS);
+    expect(pipelineSteps(draft)).toBeNull();
+    draft = { ...draft, name: "Triage" };
+    expect(pipelineSteps(draft)?.map((s) => [s.index, s.toolName])).toEqual([
+      [0, "echo"],
+      [1, "echo"],
+      [2, "echo"],
+      [3, "echo"],
+    ]);
+  });
+
+  test("create, run with approvals, and delete", async () => {
+    const run: PipelineRunDto = {
+      id: "r1",
+      pipelineId: PIPE.id,
+      status: "succeeded",
+      createdAt: PIPE.createdAt,
+      updatedAt: PIPE.updatedAt,
+      stepStates: [
+        { index: 0, status: "succeeded" },
+        { index: 1, status: "succeeded" },
+      ],
+    };
+    const { api, seen } = mockApi((req) => {
+      if (req.method === "DELETE") return new Response(null, { status: 204 });
+      return req.path.endsWith("/run") ? json(run) : json(PIPE, 201);
+    });
+    const draft = {
+      name: "Invoice triage",
+      description: "",
+      steps: [
+        { name: "Fetch", toolName: "", requiresApproval: false },
+        { name: "Post", toolName: "echo", requiresApproval: true },
+      ],
+    };
+    expect(await savePipeline(api, [], draft)).toEqual([PIPE]);
+    expect(await startRun(api, PIPE.id, [1])).toEqual(run);
+    expect(await removePipeline(api, [PIPE], PIPE.id)).toEqual([]);
+    expect(seen.map((s) => [s.method, s.path, s.body])).toEqual([
+      ["POST", "/v1/pipelines", { name: "Invoice triage", steps: PIPE.steps }],
+      ["POST", `/v1/pipelines/${PIPE.id}/run`, { approvedStepIndices: [1] }],
+      ["DELETE", `/v1/pipelines/${PIPE.id}`, null],
+    ]);
+  });
+
+  test("a run shows persisted step statuses", () => {
+    const run: PipelineRunDto = {
+      id: "r1",
+      pipelineId: PIPE.id,
+      status: "awaiting_approval",
+      createdAt: PIPE.createdAt,
+      updatedAt: PIPE.updatedAt,
+      stepStates: [
+        { index: 0, status: "succeeded" },
+        { index: 1, status: "awaiting_approval" },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <PipelineCard pipeline={PIPE} run={run} busy={false} onRun={noop} onDelete={noop} />,
+    );
+    expect(html).toContain("Run pipeline");
+    expect(html).toContain("Run with approvals");
+    expect(html).toContain('data-status="succeeded"');
+    expect(html).toContain('data-status="awaiting_approval"');
+    expect(html).toContain("Awaiting approval");
+    const failed = renderToStaticMarkup(
+      <PipelineCard
+        pipeline={PIPE}
+        run={{ ...run, status: "failed", stepStates: [{ index: 0, status: "failed" }] }}
+        busy={false}
+        onRun={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(failed).toContain('data-status="failed"');
+  });
+
+  test("tabs are MCP Servers, Approvals, Pipelines with arrow-key wrap", () => {
+    expect(TOOLS_TABS.map((t) => t.label)).toEqual(["MCP Servers", "Approvals", "Pipelines"]);
+    expect(tabAfter("servers", "ArrowLeft")).toBe("pipelines");
+    expect(tabAfter("pipelines", "ArrowRight")).toBe("servers");
+    expect(tabAfter("approvals", "Enter")).toBeNull();
+  });
+});

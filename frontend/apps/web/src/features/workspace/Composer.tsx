@@ -1,3 +1,4 @@
+import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
 import { useState } from "react";
 import { ModelPicker } from "./ModelPicker";
@@ -14,6 +15,14 @@ export interface ComposerProps {
   docked?: boolean;
   /** Blocks sending while a response is still streaming. */
   busy?: boolean;
+  agents?: readonly AgentDto[];
+  selectedAgentId?: string | null;
+  onSelectAgent?: (id: string | null) => void;
+  projects?: readonly ProjectDto[];
+  selectedProjectId?: string | null;
+  onSelectProject?: (id: string | null) => void;
+  activeKbs?: readonly KbDto[];
+  onRemoveKb?: (id: string) => void;
 }
 
 const SUGGESTIONS = [
@@ -30,13 +39,25 @@ export function Composer({
   onSend,
   docked = false,
   busy = false,
+  agents = [],
+  selectedAgentId = null,
+  onSelectAgent,
+  projects = [],
+  selectedProjectId = null,
+  onSelectProject,
+  activeKbs = [],
+  onRemoveKb,
 }: ComposerProps) {
   const [text, setText] = useState("");
+  const [openMenu, setOpenMenu] = useState<"agent" | "project" | null>(null);
   const copy = incognitoCopy(incognito, firstName);
   const canSend = text.trim().length > 0 && !busy;
+  const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+  const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
 
   const send = () => {
     if (!canSend) return;
+    setOpenMenu(null);
     onSend?.(text.trim());
     setText("");
   };
@@ -62,19 +83,139 @@ export function Composer({
           }}
         >
           <div className="composer__ctx">
-            <span className="composer__agent">
-              <span className="composer__agent-tile" aria-hidden="true">
-                <Icon name="bot" size={12} />
-              </span>
-              Auto
-            </span>
+            <div className="ctx-pick">
+              {onSelectAgent && agents.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    className={cx("ctx-pick__btn", activeAgent && "ctx-pick__btn--active")}
+                    aria-expanded={openMenu === "agent"}
+                    onClick={() => setOpenMenu((m) => (m === "agent" ? null : "agent"))}
+                  >
+                    <span className="composer__agent-tile" aria-hidden="true">
+                      <Icon name="bot" size={12} />
+                    </span>
+                    <span>{activeAgent ? activeAgent.name : "Auto"}</span>
+                    <Icon name="chevron-down" size={12} />
+                  </button>
+                  {openMenu === "agent" ? (
+                    <div className="ctx-pick__menu" role="menu" aria-label="Select agent">
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        className="ctx-pick__opt"
+                        aria-checked={selectedAgentId === null}
+                        onClick={() => {
+                          onSelectAgent(null);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>Auto</span>
+                      </button>
+                      {agents.map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          role="menuitemradio"
+                          className="ctx-pick__opt"
+                          aria-checked={selectedAgentId === a.id}
+                          onClick={() => {
+                            onSelectAgent(a.id);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span>{a.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <span className="composer__agent">
+                  <span className="composer__agent-tile" aria-hidden="true">
+                    <Icon name="bot" size={12} />
+                  </span>
+                  {activeAgent ? activeAgent.name : "Auto"}
+                </span>
+              )}
+            </div>
+
             {copy.note ? (
               <span className="composer__note" role="note">
                 <Icon name="ghost" size={13} />
                 {copy.note}
               </span>
             ) : (
-              <span className="composer__meta">No project</span>
+              <>
+                {activeKbs.map((kb) => (
+                  <span key={kb.id} className="ctx-kb-chip">
+                    <Icon name="doc" size={11} />
+                    <span>{kb.name}</span>
+                    {onRemoveKb ? (
+                      <button
+                        type="button"
+                        className="ctx-kb-chip__x"
+                        aria-label={`Remove ${kb.name}`}
+                        onClick={() => onRemoveKb(kb.id)}
+                      >
+                        <Icon name="x" size={10} />
+                      </button>
+                    ) : null}
+                  </span>
+                ))}
+                <div className="ctx-pick composer__meta">
+                  {onSelectProject && projects.length > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        className={cx(
+                          "ctx-pick__btn",
+                          activeProject ? "ctx-pick__btn--active" : "ctx-pick__btn--muted",
+                        )}
+                        aria-expanded={openMenu === "project"}
+                        onClick={() => setOpenMenu((m) => (m === "project" ? null : "project"))}
+                      >
+                        <Icon name="projects" size={12} />
+                        <span>{activeProject ? activeProject.name : "No project"}</span>
+                        <Icon name="chevron-down" size={12} />
+                      </button>
+                      {openMenu === "project" ? (
+                        <div className="ctx-pick__menu" role="menu" aria-label="Select project">
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            className="ctx-pick__opt"
+                            aria-checked={selectedProjectId === null}
+                            onClick={() => {
+                              onSelectProject(null);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <span>No project</span>
+                          </button>
+                          {projects.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              role="menuitemradio"
+                              className="ctx-pick__opt"
+                              aria-checked={selectedProjectId === p.id}
+                              onClick={() => {
+                                onSelectProject(p.id);
+                                setOpenMenu(null);
+                              }}
+                            >
+                              <span>{p.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span>{activeProject ? activeProject.name : "No project"}</span>
+                  )}
+                </div>
+              </>
             )}
           </div>
           <div className="composer__body">

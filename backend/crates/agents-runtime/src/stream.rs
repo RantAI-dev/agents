@@ -23,6 +23,7 @@ pub enum StreamEventKind {
     ToolCallStarted { call_id: String, name: String },
     ToolResult { call_id: String },
     Heartbeat,
+    Citations { citations: Vec<serde_json::Value> },
     RunCompleted,
     RunFailed { reason: String },
 }

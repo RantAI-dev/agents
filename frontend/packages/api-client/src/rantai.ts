@@ -17,10 +17,12 @@ export type CapabilitiesResponse = Schemas["CapabilitiesResponse"];
 export type ProjectPage = Schemas["ProjectPage"];
 export type ProjectDto = Schemas["ProjectDto"];
 export type CreateProjectRequest = Schemas["CreateProjectRequest"];
+export type UpdateProjectRequest = Schemas["UpdateProjectRequest"];
 export type ChatPage = Schemas["ChatPage"];
 export type ChatSessionDto = Schemas["ChatSessionDto"];
 export type ChatDetailDto = Schemas["ChatDetailDto"];
 export type ChatMessageDto = Schemas["ChatMessageDto"];
+export type ChatCitationDto = Schemas["ChatCitationDto"];
 export type CreateChatRequest = Schemas["CreateChatRequest"];
 export type PostMessageRequest = Schemas["PostMessageRequest"];
 export type MemoryPage = Schemas["MemoryPage"];
@@ -28,7 +30,48 @@ export type MemoryDto = Schemas["MemoryDto"];
 export type CreateMemoryRequest = Schemas["CreateMemoryRequest"];
 export type PersonalizationDto = Schemas["PersonalizationDto"];
 export type PatchPersonalizationRequest = Schemas["PatchPersonalizationRequest"];
+export type AgentDto = Schemas["AgentDto"];
+export type AgentsPage = Schemas["AgentsPage"];
+export type CreateAgentRequest = Schemas["CreateAgentRequest"];
+export type UpdateAgentRequest = Schemas["UpdateAgentRequest"];
+export type RiskTier = Schemas["RiskTier"];
+export type PrismDto = Schemas["PrismDto"];
+export type PrismDetailDto = Schemas["PrismDetailDto"];
+export type PrismVersionDto = Schemas["PrismVersionDto"];
+export type PrismKind = Schemas["PrismKind"];
 export type PrismsPage = Schemas["PrismsPage"];
+export type CreatePrismRequest = Schemas["CreatePrismRequest"];
+export type CreatePrismVersionRequest = Schemas["CreatePrismVersionRequest"];
+export type CreatePublicLinkRequest = Schemas["CreatePublicLinkRequest"];
+export type PublicLinkResponse = Schemas["PublicLinkResponse"];
+export type PreviewUrlRequest = Schemas["PreviewUrlRequest"];
+export type PreviewUrlResponse = Schemas["PreviewUrlResponse"];
+export type KbDto = Schemas["KbDto"];
+export type KbPage = Schemas["KbPage"];
+export type CreateKbRequest = Schemas["CreateKbRequest"];
+export type KbDocumentDto = Schemas["KbDocumentDto"];
+export type KbDocumentsPage = Schemas["KbDocumentsPage"];
+export type CreateKbDocumentRequest = Schemas["CreateKbDocumentRequest"];
+export type KbSearchRequest = Schemas["KbSearchRequest"];
+export type KbSearchResponse = Schemas["KbSearchResponse"];
+export type McpServerDto = Schemas["McpServerDto"];
+export type McpServersPage = Schemas["McpServersPage"];
+export type McpToolDto = Schemas["McpToolDto"];
+export type CreateMcpServerRequest = Schemas["CreateMcpServerRequest"];
+export type UpdateMcpServerRequest = Schemas["UpdateMcpServerRequest"];
+export type McpApprovalDto = Schemas["McpApprovalDto"];
+export type McpApprovalsPage = Schemas["McpApprovalsPage"];
+export type CreateApprovalRequest = Schemas["CreateApprovalRequest"];
+export type ApprovalDto = Schemas["ApprovalDto"];
+export type VerifyApprovalRequest = Schemas["VerifyApprovalRequest"];
+export type VerifyApprovalResponse = Schemas["VerifyApprovalResponse"];
+export type PipelineDto = Schemas["PipelineDto"];
+export type PipelinesPage = Schemas["PipelinesPage"];
+export type CreatePipelineRequest = Schemas["CreatePipelineRequest"];
+export type PipelineRunDto = Schemas["PipelineRunDto"];
+export type RunPipelineRequest = Schemas["RunPipelineRequest"];
+export type ValidateDeckRequest = Schemas["ValidateDeckRequest"];
+export type ValidateDeckResponse = Schemas["ValidateDeckResponse"];
 export type BillingPlansResponse = Schemas["BillingPlansResponse"];
 export type BillingPlanDto = Schemas["BillingPlanDto"];
 export type CreditsResponse = Schemas["CreditsResponse"];
@@ -147,6 +190,8 @@ export function createRantaiApi(config: ApiClientConfig) {
     listProjects: (cursor?: string) =>
       unwrap(client.GET("/v1/projects", { params: { query: pageQuery(cursor) } })),
     createProject: (body: CreateProjectRequest) => unwrap(client.POST("/v1/projects", { body })),
+    updateProject: (id: string, body: UpdateProjectRequest) =>
+      unwrap(client.PATCH("/v1/projects/{id}", { params: { path: { id } }, body })),
     deleteProject: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/projects/{id}", { params: { path: { id } } })),
     listChats: (cursor?: string) =>
@@ -193,8 +238,76 @@ export function createRantaiApi(config: ApiClientConfig) {
     updatePersonalization: (body: PatchPersonalizationRequest) =>
       unwrap(client.PATCH("/v1/me/personalization", { body })),
 
+    // Agents
+    listAgents: (cursor?: string) =>
+      unwrap(client.GET("/v1/agents", { params: { query: pageQuery(cursor) } })),
+    createAgent: (body: CreateAgentRequest) => unwrap(client.POST("/v1/agents", { body })),
+    getAgent: (id: string) => unwrap(client.GET("/v1/agents/{id}", { params: { path: { id } } })),
+    updateAgent: (id: string, body: UpdateAgentRequest) =>
+      unwrap(client.PATCH("/v1/agents/{id}", { params: { path: { id } }, body })),
+    deleteAgent: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/agents/{id}", { params: { path: { id } } })),
+
+    // Knowledge Base & RAG
+    listKbs: (cursor?: string) =>
+      unwrap(client.GET("/v1/kb", { params: { query: pageQuery(cursor) } })),
+    createKb: (body: CreateKbRequest) => unwrap(client.POST("/v1/kb", { body })),
+    deleteKb: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/kb/{id}", { params: { path: { id } } })),
+    listKbDocuments: (id: string, cursor?: string) =>
+      unwrap(
+        client.GET("/v1/kb/{id}/documents", {
+          params: { path: { id }, query: pageQuery(cursor) },
+        }),
+      ),
+    createKbDocument: (id: string, body: CreateKbDocumentRequest) =>
+      unwrap(client.POST("/v1/kb/{id}/documents", { params: { path: { id } }, body })),
+    deleteKbDocument: (id: string, docId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } }),
+      ),
+    searchKb: (body: KbSearchRequest) => unwrap(client.POST("/v1/kb/search", { body })),
+
+    // MCP Servers, Tools & Approvals
+    listMcpServers: (cursor?: string) =>
+      unwrap(client.GET("/v1/mcp/servers", { params: { query: pageQuery(cursor) } })),
+    createMcpServer: (body: CreateMcpServerRequest) =>
+      unwrap(client.POST("/v1/mcp/servers", { body })),
+    updateMcpServer: (id: string, body: UpdateMcpServerRequest) =>
+      unwrap(client.PATCH("/v1/mcp/servers/{id}", { params: { path: { id } }, body })),
+    deleteMcpServer: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/mcp/servers/{id}", { params: { path: { id } } })),
+    listMcpApprovals: (cursor?: string) =>
+      unwrap(client.GET("/v1/mcp/approvals", { params: { query: pageQuery(cursor) } })),
+    createMcpApproval: (body: CreateApprovalRequest) =>
+      unwrap(client.POST("/v1/mcp/approvals", { body })),
+    verifyMcpApproval: (body: VerifyApprovalRequest) =>
+      unwrap(client.POST("/v1/mcp/approvals/verify", { body })),
+
+    // Pipelines & Sandbox
+    listPipelines: (cursor?: string) =>
+      unwrap(client.GET("/v1/pipelines", { params: { query: pageQuery(cursor) } })),
+    createPipeline: (body: CreatePipelineRequest) => unwrap(client.POST("/v1/pipelines", { body })),
+    deletePipeline: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/pipelines/{id}", { params: { path: { id } } })),
+    runPipeline: (id: string, body: RunPipelineRequest) =>
+      unwrap(client.POST("/v1/pipelines/{id}/run", { params: { path: { id } }, body })),
+    validateDeck: (body: ValidateDeckRequest) =>
+      unwrap(client.POST("/v1/sandbox/validate-deck", { body })),
+
     // Prisms & billing
-    listPrisms: () => unwrap(client.GET("/v1/prisms")),
+    listPrisms: (cursor?: string) =>
+      unwrap(client.GET("/v1/prisms", { params: { query: pageQuery(cursor) } })),
+    createPrism: (body: CreatePrismRequest) => unwrap(client.POST("/v1/prisms", { body })),
+    getPrism: (id: string) => unwrap(client.GET("/v1/prisms/{id}", { params: { path: { id } } })),
+    createPrismVersion: (id: string, body: CreatePrismVersionRequest) =>
+      unwrap(client.POST("/v1/prisms/{id}/versions", { params: { path: { id } }, body })),
+    createPrismPreviewUrl: (id: string, body: PreviewUrlRequest) =>
+      unwrap(client.POST("/v1/prisms/{id}/preview-url", { params: { path: { id } }, body })),
+    createPrismPublicLink: (id: string, body: CreatePublicLinkRequest) =>
+      unwrap(client.POST("/v1/prisms/{id}/public-links", { params: { path: { id } }, body })),
+    deletePrism: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/prisms/{id}", { params: { path: { id } } })),
     listBillingPlans: () => unwrap(client.GET("/v1/billing/plans")),
     getBillingCredits: () => unwrap(client.GET("/v1/billing/credits")),
     createCheckout: (body: CheckoutRequest, idempotencyKey: string) =>

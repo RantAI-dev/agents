@@ -6,6 +6,7 @@
 pub mod http;
 pub mod routes;
 pub mod routes_auth_admin;
+mod routes_kb_mcp;
 pub mod routes_prisms_billing;
 pub mod routes_workspace;
 
@@ -203,6 +204,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .routes(routes!(health))
         .merge(routes::v1_router())
         .merge(routes_auth_admin::router())
+        .merge(routes_kb_mcp::router())
         .merge(routes_workspace::router())
         .merge(routes_prisms_billing::router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
