@@ -1,10 +1,10 @@
 import type { RoleRow } from "@rantai/api-client";
-import { Badge, Button, Card, Icon, cx } from "@rantai/ui";
-import { useId, useState } from "react";
+import { Badge, Button, Card } from "@rantai/ui";
+import { useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureOf, useResource } from "../../../lib/resource";
-import { type AccessResult, FEATURES, PEOPLE, checkAccess } from "../accessCheck";
 import { ADMIN_PERMISSIONS, type AdminAccess, canRead, canWrite, roleRequestFrom } from "../live";
+import { AccessCheckCard } from "./AccessCheckCard";
 import { LiveState, NoAccess } from "./LiveState";
 import { PageHead } from "./PageHead";
 
@@ -127,86 +127,17 @@ function RolesCard({ api, access }: { api: RantaiApi; access: AdminAccess }) {
   );
 }
 
-function CheckAccessPanel() {
-  const personId = useId();
-  const featureId = useId();
-  const [person, setPerson] = useState(PEOPLE[0]?.id ?? "");
-  const [feature, setFeature] = useState(FEATURES[2]?.id ?? "");
-  const [result, setResult] = useState<AccessResult | null>(null);
-
-  return (
-    <Card
-      title="Check access"
-      description="See whether someone can use a feature, and which rule decides it. Nothing is changed."
-    >
-      <form
-        className="check-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setResult(checkAccess(person, feature));
-        }}
-      >
-        <label className="field" htmlFor={personId}>
-          <span className="field__label">Person</span>
-          <select
-            id={personId}
-            className="field__input"
-            value={person}
-            onChange={(e) => {
-              setPerson(e.target.value);
-              setResult(null);
-            }}
-          >
-            {PEOPLE.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} · {p.team}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field" htmlFor={featureId}>
-          <span className="field__label">Feature</span>
-          <select
-            id={featureId}
-            className="field__input"
-            value={feature}
-            onChange={(e) => {
-              setFeature(e.target.value);
-              setResult(null);
-            }}
-          >
-            {FEATURES.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button type="submit" variant="primary">
-          Check
-        </Button>
-      </form>
-      {result ? (
-        <output className={cx("check-result", result.allowed ? "is-yes" : "is-no")}>
-          <b>
-            <Icon name={result.allowed ? "check" : "x"} size={16} />
-            {result.summary}
-          </b>
-          <ol className="check-steps">
-            {result.steps.map((s) => (
-              <li key={s.layer} className={s.passed ? "is-pass" : "is-fail"}>
-                <span className="check-steps__layer">{s.layer}</span>
-                <span>{s.detail}</span>
-              </li>
-            ))}
-          </ol>
-        </output>
-      ) : null}
-    </Card>
-  );
-}
-
-export function RolesSection({ api, access }: { api: RantaiApi; access: AdminAccess }) {
+export function RolesSection({
+  api,
+  access,
+  features,
+  tenantId,
+}: {
+  api: RantaiApi;
+  access: AdminAccess;
+  features: readonly string[];
+  tenantId: string;
+}) {
   return (
     <>
       <PageHead
@@ -214,7 +145,7 @@ export function RolesSection({ api, access }: { api: RantaiApi; access: AdminAcc
         description="Decide what each role can do. Teams and individual grants can narrow it further."
       />
       <RolesCard api={api} access={access} />
-      <CheckAccessPanel />
+      <AccessCheckCard api={api} features={features} tenantId={tenantId} />
     </>
   );
 }

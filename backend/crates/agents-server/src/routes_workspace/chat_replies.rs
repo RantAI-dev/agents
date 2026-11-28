@@ -1,11 +1,9 @@
 //! Model selection and reply generation for workspace chat.
 
 use agents_egress::EgressPolicy;
-use agents_kernel::ApiError;
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
+use agents_llm::client::{LlmClient, LlmRequest};
 use serde_json::json;
 
-use super::common::internal;
 use crate::AppState;
 
 /// Only literal loopback destinations are operator-explicit test/dev stubs. Every other base URL
@@ -71,19 +69,17 @@ fn detect_provider_family(base_url: &str) -> &'static str {
     }
 }
 
-/// Streams an OpenAI-compatible reply, aggregating text deltas and provider token usage. With no
-/// base URL configured the deterministic echo path is preserved for local contract tests.
-pub(super) async fn generate_reply(
+/// Builds the streaming client and OpenAI-compatible request. The message order is
+/// `[system?, ...history, user]`, so every persisted turn is visible to the next model call.
+/// `None` means no LLM is configured and the caller must use the deterministic echo path.
+pub(super) fn build_llm_request(
     state: &AppState,
     content: &str,
     model: &str,
     system_prompt: &str,
-    has_citations: bool,
-) -> Result<(String, u64, u64, &'static str), ApiError> {
-    let Some(base_url) = state.llm_base_url.as_deref() else {
-        let marker = if has_citations { " [1]" } else { "" };
-        return Ok((format!("Echo: {content}{marker}"), 0, 0, "local"));
-    };
+    history: &[(String, String)],
+) -> Option<(LlmClient, LlmRequest, &'static str)> {
+    let base_url = state.llm_base_url.as_deref()?;
     let provider_family = detect_provider_family(base_url);
     let mut builder = LlmClient::builder().deadlines(state.llm_deadlines);
     if is_loopback_base_url(base_url) {
@@ -104,26 +100,15 @@ pub(super) async fn generate_reply(
             .messages
             .push(json!({"role": "system", "content": system_prompt}));
     }
+    for (role, text) in history {
+        request
+            .messages
+            .push(json!({"role": role, "content": text}));
+    }
     request
         .messages
         .push(json!({"role": "user", "content": content}));
-    let mut stream = client.stream(request, Cancel::never());
-    let mut text = String::new();
-    let mut input_tokens = 0;
-    let mut output_tokens = 0;
-    while let Some(delta) = stream.next_delta().await {
-        match delta {
-            Ok(LlmDelta::Done) => break,
-            Ok(LlmDelta::Text(part)) => text.push_str(&part),
-            Ok(LlmDelta::Usage(usage)) => {
-                input_tokens = usage.input_tokens;
-                output_tokens = usage.output_tokens;
-            }
-            Ok(LlmDelta::ToolCallDelta(_)) => {}
-            Err(_) => return Err(internal()),
-        }
-    }
-    Ok((text, input_tokens, output_tokens, provider_family))
+    Some((client, request, provider_family))
 }
 
 #[cfg(test)]

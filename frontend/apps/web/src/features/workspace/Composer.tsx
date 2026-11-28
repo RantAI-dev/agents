@@ -1,7 +1,17 @@
 import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { ModePicker, ProjectPicker } from "./ComposerContext";
 import { ModelPicker } from "./ModelPicker";
+import {
+  ATTACH_ACCEPT,
+  type Attachment,
+  formatBytes,
+  readAttachment,
+  withAttachment,
+} from "./attachments";
+import { isDefaultMode } from "./data";
+import { Glyph } from "./glyphs";
 import { incognitoCopy } from "./incognito";
 import { AgentBand } from "./scene/AgentBand";
 
@@ -21,6 +31,8 @@ export interface ComposerProps {
   projects?: readonly ProjectDto[];
   selectedProjectId?: string | null;
   onSelectProject?: (id: string | null) => void;
+  /** "+ New project" in the project picker. */
+  onNewProject?: () => void;
   activeKbs?: readonly KbDto[];
   onRemoveKb?: (id: string) => void;
 }
@@ -30,6 +42,41 @@ const SUGGESTIONS = [
   { icon: "doc", label: "Summarize content" },
   { icon: "sparkle", label: "Brainstorm ideas" },
 ] as const;
+
+type Backdrop = "dither" | "off";
+const BACKDROP_KEY = "rantai.home.backdrop";
+
+function readBackdrop(): Backdrop {
+  try {
+    return globalThis.localStorage?.getItem(BACKDROP_KEY) === "off" ? "off" : "dither";
+  } catch {
+    return "dither";
+  }
+}
+
+function BackdropToggle({ value, onChange }: { value: Backdrop; onChange: (v: Backdrop) => void }) {
+  const options: { id: Backdrop; label: string }[] = [
+    { id: "dither", label: "Dither" },
+    { id: "off", label: "Off" },
+  ];
+  return (
+    <fieldset className="bg-switch" aria-label="Backdrop">
+      {options.map((o) => (
+        <label key={o.id} className={cx("bg-switch__opt", value === o.id && "is-on")}>
+          <input
+            type="radio"
+            className="sr-only"
+            name="home-backdrop"
+            value={o.id}
+            checked={value === o.id}
+            onChange={() => onChange(o.id)}
+          />
+          {o.label}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
 
 export function Composer({
   incognito,
@@ -45,32 +92,83 @@ export function Composer({
   projects = [],
   selectedProjectId = null,
   onSelectProject,
+  onNewProject,
   activeKbs = [],
   onRemoveKb,
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [openMenu, setOpenMenu] = useState<"agent" | "project" | null>(null);
+  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [backdrop, setBackdrop] = useState<Backdrop>(readBackdrop);
+  const fileRef = useRef<HTMLInputElement>(null);
   const copy = incognitoCopy(incognito, firstName);
-  const canSend = text.trim().length > 0 && !busy;
+  const canSend = (text.trim().length > 0 || attachment !== null) && !busy;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const isKnowledgeMode = !activeAgent && model === "knowledge-chat";
-  const modeLabel = activeAgent
-    ? activeAgent.name
-    : isKnowledgeMode
-      ? "Knowledge Chat"
-      : "Just Chat";
+
+  // Default modes and agents are mutually exclusive, so the badge and the model picker agree.
+  const changeModel = (id: string) => {
+    if (isDefaultMode(id)) onSelectAgent?.(null);
+    onModelChange(id);
+  };
 
   const send = () => {
     if (!canSend) return;
     setOpenMenu(null);
-    onSend?.(text.trim());
+    onSend?.(withAttachment(text.trim(), attachment));
     setText("");
+    setAttachment(null);
+    setAttachError(null);
   };
+
+  const chooseBackdrop = (value: Backdrop) => {
+    setBackdrop(value);
+    try {
+      globalThis.localStorage?.setItem(BACKDROP_KEY, value);
+    } catch {
+      // Storage can be blocked; the choice still holds for this page.
+    }
+  };
+
+  const attach = async (file: File | undefined) => {
+    if (!file) return;
+    const result = await readAttachment(file);
+    if (result.ok) {
+      setAttachment(result.attachment);
+      setAttachError(null);
+    } else {
+      setAttachError(result.error);
+    }
+  };
+
+  const showBand = !docked && !incognito;
+  const suggestions =
+    incognito || docked ? null : (
+      <div className="sugg">
+        {SUGGESTIONS.map((s) => (
+          <button
+            key={s.label}
+            type="button"
+            className="sugg__chip"
+            onClick={() => setText(`${s.label}: `)}
+          >
+            <Icon name={s.icon} size={14} />
+            {s.label}
+          </button>
+        ))}
+      </div>
+    );
 
   return (
     <div className={cx("home", incognito && "home--incognito", docked && "home--docked")}>
-      {docked || incognito ? null : <AgentBand className="home__band" />}
+      {showBand && backdrop === "dither" ? <AgentBand className="home__band" /> : null}
+      {showBand ? (
+        <div className="home__backdrop">
+          <BackdropToggle value={backdrop} onChange={chooseBackdrop} />
+        </div>
+      ) : null}
       {incognito && !docked ? (
         <span className="incog-banner">
           <Icon name="ghost" size={14} />
@@ -78,6 +176,7 @@ export function Composer({
         </span>
       ) : null}
       {docked ? null : <h1 className="home__greeting">{copy.greeting}</h1>}
+      {suggestions}
 
       <div className="composer-wrap">
         <form
@@ -89,68 +188,21 @@ export function Composer({
           }}
         >
           <div className="composer__ctx">
-            <div className="ctx-pick">
-              <button
-                type="button"
-                className={cx(
-                  "ctx-pick__btn",
-                  (activeAgent || isKnowledgeMode) && "ctx-pick__btn--active",
-                )}
-                aria-expanded={openMenu === "agent"}
-                onClick={() => setOpenMenu((m) => (m === "agent" ? null : "agent"))}
-              >
-                <span className="composer__agent-tile" aria-hidden="true">
-                  <Icon name={isKnowledgeMode ? "doc" : "bot"} size={12} />
-                </span>
-                <span>{modeLabel}</span>
-                <Icon name="chevron-down" size={12} />
-              </button>
-              {openMenu === "agent" ? (
-                <div className="ctx-pick__menu" role="menu" aria-label="Select chat mode or agent">
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    className="ctx-pick__opt"
-                    aria-checked={!activeAgent && !isKnowledgeMode}
-                    onClick={() => {
-                      onSelectAgent?.(null);
-                      onModelChange("just-chat");
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span>Just Chat</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    className="ctx-pick__opt"
-                    aria-checked={isKnowledgeMode}
-                    onClick={() => {
-                      onSelectAgent?.(null);
-                      onModelChange("knowledge-chat");
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span>Knowledge Chat</span>
-                  </button>
-                  {agents.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      role="menuitemradio"
-                      className="ctx-pick__opt"
-                      aria-checked={selectedAgentId === a.id}
-                      onClick={() => {
-                        onSelectAgent?.(a.id);
-                        setOpenMenu(null);
-                      }}
-                    >
-                      <span>{a.name}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <ModePicker
+              agents={agents}
+              selectedAgentId={selectedAgentId}
+              model={model}
+              open={openMenu === "agent"}
+              onOpenChange={(open) => setOpenMenu(open ? "agent" : null)}
+              onPickMode={(id) => {
+                changeModel(id);
+                setOpenMenu(null);
+              }}
+              onPickAgent={(id) => {
+                onSelectAgent?.(id);
+                setOpenMenu(null);
+              }}
+            />
 
             {copy.note ? (
               <span className="composer__note" role="note">
@@ -159,6 +211,20 @@ export function Composer({
               </span>
             ) : (
               <>
+                {onSelectProject ? (
+                  <ProjectPicker
+                    projects={projects}
+                    selectedProjectId={selectedProjectId}
+                    open={openMenu === "project"}
+                    onOpenChange={(open) => setOpenMenu(open ? "project" : null)}
+                    onSelect={onSelectProject}
+                    onNewProject={onNewProject}
+                  />
+                ) : (
+                  <span className="composer__meta">
+                    in {activeProject ? activeProject.name : "No project"}
+                  </span>
+                )}
                 {isKnowledgeMode && activeKbs.length === 0 ? (
                   <span className="ctx-kb-chip">
                     <Icon name="doc" size={11} />
@@ -181,62 +247,32 @@ export function Composer({
                     ) : null}
                   </span>
                 ))}
-                <div className="ctx-pick composer__meta">
-                  {onSelectProject && projects.length > 0 ? (
-                    <>
-                      <button
-                        type="button"
-                        className={cx(
-                          "ctx-pick__btn",
-                          activeProject ? "ctx-pick__btn--active" : "ctx-pick__btn--muted",
-                        )}
-                        aria-expanded={openMenu === "project"}
-                        onClick={() => setOpenMenu((m) => (m === "project" ? null : "project"))}
-                      >
-                        <Icon name="projects" size={12} />
-                        <span>{activeProject ? activeProject.name : "No project"}</span>
-                        <Icon name="chevron-down" size={12} />
-                      </button>
-                      {openMenu === "project" ? (
-                        <div className="ctx-pick__menu" role="menu" aria-label="Select project">
-                          <button
-                            type="button"
-                            role="menuitemradio"
-                            className="ctx-pick__opt"
-                            aria-checked={selectedProjectId === null}
-                            onClick={() => {
-                              onSelectProject(null);
-                              setOpenMenu(null);
-                            }}
-                          >
-                            <span>No project</span>
-                          </button>
-                          {projects.map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              role="menuitemradio"
-                              className="ctx-pick__opt"
-                              aria-checked={selectedProjectId === p.id}
-                              onClick={() => {
-                                onSelectProject(p.id);
-                                setOpenMenu(null);
-                              }}
-                            >
-                              <span>{p.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span>{activeProject ? activeProject.name : "No project"}</span>
-                  )}
-                </div>
               </>
             )}
           </div>
           <div className="composer__body">
+            {attachment ? (
+              <div className="composer__files">
+                <span className="file-chip">
+                  <Glyph name="paperclip" size={13} />
+                  <span className="file-chip__name">{attachment.name}</span>
+                  <span className="file-chip__size">{formatBytes(attachment.size)}</span>
+                  <button
+                    type="button"
+                    className="ctx-kb-chip__x"
+                    aria-label={`Remove ${attachment.name}`}
+                    onClick={() => setAttachment(null)}
+                  >
+                    <Icon name="x" size={10} />
+                  </button>
+                </span>
+              </div>
+            ) : null}
+            {attachError ? (
+              <p className="composer__file-error" role="alert">
+                {attachError}
+              </p>
+            ) : null}
             <textarea
               className="composer__input"
               aria-label="Message"
@@ -252,14 +288,29 @@ export function Composer({
               }}
             />
             <div className="composer__bar">
-              <button type="button" className="composer__tool" aria-label="Attach files">
+              <input
+                ref={fileRef}
+                type="file"
+                accept={ATTACH_ACCEPT}
+                className="sr-only"
+                tabIndex={-1}
+                aria-hidden="true"
+                onChange={(event) => {
+                  void attach(event.target.files?.[0]);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="composer__tool"
+                aria-label="Attach file"
+                title="Attach a .txt, .md, .json or .csv file"
+                onClick={() => fileRef.current?.click()}
+              >
                 <Icon name="plus" size={16} />
               </button>
-              <button type="button" className="composer__tool" aria-label="Search the web">
-                <Icon name="globe" size={16} />
-              </button>
               <span className="composer__spacer" />
-              <ModelPicker value={model} onChange={onModelChange} />
+              <ModelPicker value={model} onChange={changeModel} />
               <button
                 type="submit"
                 className="composer__send"
@@ -271,22 +322,6 @@ export function Composer({
             </div>
           </div>
         </form>
-
-        {incognito || docked ? null : (
-          <div className="sugg">
-            {SUGGESTIONS.map((s) => (
-              <button
-                key={s.label}
-                type="button"
-                className="sugg__chip"
-                onClick={() => setText(`${s.label}: `)}
-              >
-                <Icon name={s.icon} size={14} />
-                {s.label}
-              </button>
-            ))}
-          </div>
-        )}
         <p className="hints">
           <kbd>Enter</kbd> send <span aria-hidden="true">·</span> <kbd>Shift+Enter</kbd> new line
         </p>

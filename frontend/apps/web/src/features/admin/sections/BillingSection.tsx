@@ -1,5 +1,9 @@
 import { Badge, Button, Card, EmptyState } from "@rantai/ui";
-import type { Edition } from "../../../lib/api";
+import type { Edition, RantaiApi } from "../../../lib/api";
+import { useResource } from "../../../lib/resource";
+import { creditBreakdown, formatCredits } from "../../settings/billing";
+import { ErasureCard } from "./ErasureCard";
+import { LiveState } from "./LiveState";
 import { PageHead } from "./PageHead";
 
 const MODELS = [
@@ -49,43 +53,56 @@ function ModelsAndInfra() {
   );
 }
 
-function Billing() {
+function Billing({ api }: { api: RantaiApi }) {
+  const [credits] = useResource(() => api.getBillingCredits(), api);
+  const [me] = useResource(() => api.getMe(), api);
+  const plan = me.kind === "ready" ? me.data.planTier : null;
+  const c = credits.kind === "ready" ? credits.data : null;
+  const breakdown = c ? creditBreakdown(c) : null;
   return (
     <>
-      <PageHead
-        title="Billing"
-        description="Your organization's plan, seats, and invoices."
-        actions={<Button size="sm">Manage plan</Button>}
-      />
+      <PageHead title="Billing" description="Your organization's plan and credits." />
       <Card
-        title="Enterprise · 142 seats"
-        description="Renews Dec 28, 2026 · Invoiced monthly in IDR"
-        actions={<Badge tone="accent">Current plan</Badge>}
+        title={plan ? `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan` : "Plan"}
+        description={me.kind === "ready" ? me.data.tenantName : "Loading plan…"}
+        actions={plan ? <Badge tone="accent">Current plan</Badge> : null}
       />
-      <Card title="This month" description="Credits used across the organization.">
-        <div className="kpi-grid kpi-grid--3">
-          <div className="kpi">
-            <span className="kpi__label">Credits used</span>
-            <span className="kpi__value">73%</span>
-            <span className="kpi__sub">Of 600,000</span>
+      <Card title="Credits" description={breakdown?.detail ?? "Credits for frontier models."}>
+        {c ? (
+          <div className="kpi-grid kpi-grid--3">
+            <div className="kpi">
+              <span className="kpi__label">Remaining</span>
+              <span className="kpi__value">{formatCredits(c.totalRemaining)}</span>
+              <span className="kpi__sub">All sources</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi__label">Included</span>
+              <span className="kpi__value">{formatCredits(c.includedRemaining)}</span>
+              <span className="kpi__sub">This period</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi__label">Top-up</span>
+              <span className="kpi__value">{formatCredits(c.topupRemaining)}</span>
+              <span className="kpi__sub">Carries over</span>
+            </div>
           </div>
-          <div className="kpi">
-            <span className="kpi__label">Projected</span>
-            <span className="kpi__value">94%</span>
-            <span className="kpi__sub">By month end</span>
-          </div>
-          <div className="kpi">
-            <span className="kpi__label">Next invoice</span>
-            <span className="kpi__value">Rp 42,5 jt</span>
-            <span className="kpi__sub">Dec 28</span>
-          </div>
-        </div>
+        ) : (
+          <LiveState resource={credits} icon="card" what="credits" />
+        )}
       </Card>
     </>
   );
 }
 
-export function BillingSection({ edition }: { edition: Edition | null }) {
+export function BillingSection({
+  edition,
+  api,
+  orgName,
+}: {
+  edition: Edition | null;
+  api: RantaiApi;
+  orgName: string;
+}) {
   if (edition === null) {
     return (
       <EmptyState
@@ -95,5 +112,10 @@ export function BillingSection({ edition }: { edition: Edition | null }) {
       />
     );
   }
-  return edition === "onprem" ? <ModelsAndInfra /> : <Billing />;
+  return (
+    <>
+      {edition === "onprem" ? <ModelsAndInfra /> : <Billing api={api} />}
+      <ErasureCard api={api} orgName={orgName} />
+    </>
+  );
 }

@@ -53,6 +53,23 @@ pub(super) struct KbDocumentDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbDocumentDetailDto {
+    pub id: Uuid,
+    pub kb_id: Uuid,
+    pub title: String,
+    pub source_type: String,
+    pub filename: String,
+    pub content_text: String,
+    pub page_count: i32,
+    /// Paragraph-aware split of `content_text` into `page_count` roughly equal pages.
+    pub pages: Vec<String>,
+    pub status: String,
+    pub error_message: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct KbDocumentsPage {
     pub data: Vec<KbDocumentDto>,
     pub next_cursor: Option<Uuid>,
@@ -108,6 +125,8 @@ pub(super) struct McpToolDto {
     pub schema_sha256: String,
     pub pinned_params: Value,
     pub is_delegated_enabled: bool,
+    /// Per-action approval policy: `automatic`, `ask` (default), or `disabled`.
+    pub approval_policy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -139,6 +158,9 @@ pub(super) struct CreateMcpToolInput {
     pub pinned_params: Option<Value>,
     #[serde(default)]
     pub is_delegated_enabled: Option<bool>,
+    /// Defaults to `ask`; validated against the `mcp_tools.approval_policy` CHECK constraint.
+    #[serde(default)]
+    pub approval_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -156,7 +178,10 @@ pub(super) struct UpdateMcpServerRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct UpdateMcpToolInput {
     pub tool_id: Uuid,
-    pub is_delegated_enabled: bool,
+    #[serde(default)]
+    pub is_delegated_enabled: Option<bool>,
+    #[serde(default)]
+    pub approval_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureOf, useResource } from "../../../lib/resource";
 import { ADMIN_PERMISSIONS, type AdminAccess, canRead, canWrite } from "../live";
+import { InviteForm } from "./InviteForm";
 import { LiveState, NoAccess } from "./LiveState";
 import { PageHead } from "./PageHead";
 
@@ -186,20 +187,46 @@ function PeopleCard({ api, access }: { api: RantaiApi; access: AdminAccess }) {
   );
 }
 
-export function PeopleSection({ api, access }: { api: RantaiApi; access: AdminAccess }) {
+export function PeopleSection({
+  api,
+  access,
+  initialInviting = false,
+}: {
+  api: RantaiApi;
+  access: AdminAccess;
+  initialInviting?: boolean;
+}) {
+  const canInvite = canWrite(access, ADMIN_PERMISSIONS.usersWrite);
+  const [inviting, setInviting] = useState(initialInviting && canInvite);
+  // Bumped after an invite so the people table remounts and refetches.
+  const [generation, setGeneration] = useState(0);
   return (
     <>
       <PageHead
         title="People & Teams"
         description="Everyone in your organization and the teams they belong to."
         actions={
-          <Button variant="primary" size="sm" icon={<Icon name="plus" size={15} />}>
-            Invite people
-          </Button>
+          canInvite && !inviting ? (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Icon name="plus" size={15} />}
+              onClick={() => setInviting(true)}
+            >
+              Invite people
+            </Button>
+          ) : undefined
         }
       />
+      {inviting ? (
+        <InviteForm
+          api={api}
+          onInvited={() => setGeneration((g) => g + 1)}
+          onClose={() => setInviting(false)}
+        />
+      ) : null}
       <TeamsCard api={api} access={access} />
-      <PeopleCard api={api} access={access} />
+      <PeopleCard key={generation} api={api} access={access} />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import type { PrismDto, PrismKind } from "@rantai/api-client";
 import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { type Resource, failureCopy } from "../../lib/resource";
 import {
   KIND_FILTERS,
@@ -18,7 +18,12 @@ export interface PrismsGalleryProps {
   onCreate: (input: { title: string; kind: PrismKind }) => Promise<void>;
   initialKind?: KindFilter;
   initialCreateOpen?: boolean;
+  /** The Design systems tab's content; owned by the caller because it loads its own data. */
+  designSystems?: ReactNode;
+  initialSection?: GallerySection;
 }
+
+export type GallerySection = "prisms" | "design-systems";
 
 export function PrismsGallery({
   prisms,
@@ -27,7 +32,10 @@ export function PrismsGallery({
   onCreate,
   initialKind = "all",
   initialCreateOpen = false,
+  designSystems,
+  initialSection = "prisms",
 }: PrismsGalleryProps) {
+  const [section, setSection] = useState<GallerySection>(initialSection);
   const [kind, setKind] = useState<KindFilter>(initialKind);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(initialCreateOpen);
@@ -38,87 +46,116 @@ export function PrismsGallery({
     <section className="pz-page" aria-label="Prisms">
       <header className="pz-head">
         <h1 className="pz-title">Prisms</h1>
-        <Button
-          variant="primary"
-          icon={<Icon name="plus" size={15} />}
-          onClick={() => setCreating(true)}
-        >
-          New Prism
-        </Button>
+        {section === "prisms" ? (
+          <Button
+            variant="primary"
+            icon={<Icon name="plus" size={15} />}
+            onClick={() => setCreating(true)}
+          >
+            New Prism
+          </Button>
+        ) : null}
       </header>
 
-      <div className="pz-bar">
-        <div className="pz-pills" role="tablist" aria-label="Filter by kind">
-          {KIND_FILTERS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              role="tab"
-              aria-selected={kind === k}
-              className="pz-pill"
-              onClick={() => setKind(k)}
-            >
-              {k === "all" ? "All" : KIND_LABELS[k]}
-            </button>
-          ))}
-        </div>
-        <label className="pz-search">
-          <Icon name="search" size={14} />
-          <input
-            type="search"
-            placeholder="Search Prisms"
-            aria-label="Search Prisms"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
+      <div className="pz-sections" role="tablist" aria-label="Prisms sections">
+        {(
+          [
+            ["prisms", "Prisms"],
+            ["design-systems", "Design systems"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            id={`pz-section-${id}`}
+            aria-selected={section === id}
+            className="pz-section"
+            onClick={() => setSection(id)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {prisms.kind === "loading" ? (
-        <ul className="pz-grid" aria-busy="true" aria-label="Loading Prisms">
-          {[0, 1, 2].map((i) => (
-            <li key={i} className="pz-card pz-card--skeleton" aria-hidden="true" />
-          ))}
-        </ul>
-      ) : prisms.kind === "error" ? (
-        <div className="pz-state">
-          <EmptyState
-            icon="alert"
-            title="Prisms didn't load"
-            description={failureCopy(prisms.reason)}
-            action={<Button onClick={onRetry}>Try again</Button>}
-          />
-        </div>
-      ) : shown.length === 0 ? (
-        <div className="pz-state">
-          <EmptyState
-            icon="prism"
-            title={all.length === 0 ? "No Prisms yet" : "No matching Prisms"}
-            description={
-              all.length === 0 ? "Pages, decks and diagrams you make live here." : undefined
-            }
-          />
-        </div>
+      {section === "design-systems" ? (
+        designSystems
       ) : (
-        <ul className="pz-grid">
-          {shown.map((p) => (
-            <li key={p.id}>
-              <button type="button" className="pz-card" onClick={() => onOpen(p)}>
-                <span className="pz-thumb" aria-hidden="true">
-                  <Icon name="prism" size={22} />
-                </span>
-                <span className="pz-card__body">
-                  <b className="pz-card__title">{p.title}</b>
-                  <span className="pz-card__meta">
-                    <span className="pz-kind">{KIND_LABELS[asPrismKind(p.kind)]}</span>
-                    <span>v{p.latestVersion}</span>
-                    <span>{new Date(p.createdAt).toLocaleDateString()}</span>
-                  </span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <div className="pz-bar">
+            <div className="pz-pills" role="tablist" aria-label="Filter by kind">
+              {KIND_FILTERS.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={kind === k}
+                  className="pz-pill"
+                  onClick={() => setKind(k)}
+                >
+                  {k === "all" ? "All" : KIND_LABELS[k]}
+                </button>
+              ))}
+            </div>
+            <label className="pz-search">
+              <Icon name="search" size={14} />
+              <input
+                type="search"
+                placeholder="Search Prisms"
+                aria-label="Search Prisms"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          </div>
+
+          {prisms.kind === "loading" ? (
+            <ul className="pz-grid" aria-busy="true" aria-label="Loading Prisms">
+              {[0, 1, 2].map((i) => (
+                <li key={i} className="pz-card pz-card--skeleton" aria-hidden="true" />
+              ))}
+            </ul>
+          ) : prisms.kind === "error" ? (
+            <div className="pz-state">
+              <EmptyState
+                icon="alert"
+                title="Prisms didn't load"
+                description={failureCopy(prisms.reason)}
+                action={<Button onClick={onRetry}>Try again</Button>}
+              />
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="pz-state">
+              <EmptyState
+                icon="prism"
+                title={all.length === 0 ? "No Prisms yet" : "No matching Prisms"}
+                description={
+                  all.length === 0 ? "Pages, decks and diagrams you make live here." : undefined
+                }
+              />
+            </div>
+          ) : (
+            <ul className="pz-grid">
+              {shown.map((p) => (
+                <li key={p.id}>
+                  <button type="button" className="pz-card" onClick={() => onOpen(p)}>
+                    <span className="pz-thumb" aria-hidden="true">
+                      <Icon name="prism" size={22} />
+                    </span>
+                    <span className="pz-card__body">
+                      <b className="pz-card__title">{p.title}</b>
+                      <span className="pz-card__meta">
+                        <span className="pz-kind">{KIND_LABELS[asPrismKind(p.kind)]}</span>
+                        <span>v{p.latestVersion}</span>
+                        <span>{new Date(p.createdAt).toLocaleDateString()}</span>
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
 
       <NewPrismModal open={creating} onClose={() => setCreating(false)} onCreate={onCreate} />

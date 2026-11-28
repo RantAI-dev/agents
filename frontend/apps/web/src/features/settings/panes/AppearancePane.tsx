@@ -1,23 +1,25 @@
 import { Segmented, type ThemeMode, cx, tokens, useTheme } from "@rantai/ui";
-import { useId, useState } from "react";
+import { useId } from "react";
+import type { RantaiApi } from "../../../lib/api";
 import { Row, Section } from "../Row";
+import { usePreferences } from "../preferences";
+import { PrefsNote } from "./PreferencePanes";
 
 const THEMES: ReadonlyArray<{ id: ThemeMode; label: string }> = [
   { id: "dark", label: "Dark" },
   { id: "light", label: "Light" },
 ];
 
-type Width = "narrow" | "standard" | "wide";
 const WIDTHS = [
   { value: "narrow", label: "Narrow" },
   { value: "standard", label: "Standard" },
   { value: "wide", label: "Wide" },
 ] as const;
 
-export function AppearancePane() {
+export function AppearancePane({ api }: { api: RantaiApi }) {
   const { theme, setTheme } = useTheme();
   const name = useId();
-  const [width, setWidth] = useState<Width>("standard");
+  const state = usePreferences(api);
   return (
     <>
       <Section title="Theme">
@@ -52,9 +54,17 @@ export function AppearancePane() {
       </Section>
       <Section>
         <Row label="Chat width" description="How wide chats and answers can grow.">
-          <Segmented label="Chat width" options={WIDTHS} value={width} onChange={setWidth} />
+          <Segmented
+            label="Chat width"
+            options={WIDTHS}
+            value={state.prefs.chatWidth}
+            onChange={(w) => {
+              if (state.ready) state.set("chatWidth", w);
+            }}
+          />
         </Row>
       </Section>
+      <PrefsNote state={state} />
     </>
   );
 }

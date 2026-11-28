@@ -7,9 +7,12 @@ import type { RantaiApi } from "../../lib/api";
 
 export const DEFAULT_PERSONALIZATION: PersonalizationDto = {
   displayRole: "",
+  nickname: "",
+  workType: "",
   stylePreferences: "",
   memoryEnabled: true,
   sensitiveTopicsEnabled: false,
+  preferencesJson: {},
   updatedAt: null,
 };
 

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ThemeProvider, type ThemeStorage } from "@rantai/ui";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Edition } from "../../lib/api";
+import { json, mockApi } from "../../lib/testing";
 import { SAMPLE_USER } from "../workspace/data";
 import { SettingsModal } from "./SettingsModal";
 import { AppearancePane } from "./panes/AppearancePane";
@@ -75,10 +76,10 @@ describe("settings tabs", () => {
     }
   });
 
-  test("API keys is a direct link that opens a new tab", () => {
+  test("the rail has no dead API keys link", () => {
     const html = modal("account");
-    expect(html).toMatch(/<a class="s-tab s-rail__foot" href="\/api-keys" target="_blank"/);
-    expect(html).toContain("API keys");
+    expect(html).not.toContain("/api-keys");
+    expect(html).not.toContain("API keys");
   });
 
   test("billing shows a plan on Cloud and BYOK status on-prem", () => {
@@ -99,7 +100,7 @@ describe("appearance theme switcher", () => {
     const render = (initialTheme: "dark" | "light") =>
       renderToStaticMarkup(
         <ThemeProvider storage={storage} initialTheme={initialTheme}>
-          <AppearancePane />
+          <AppearancePane api={mockApi(() => json({})).api} />
         </ThemeProvider>,
       );
     const checkedLabel = (html: string) =>

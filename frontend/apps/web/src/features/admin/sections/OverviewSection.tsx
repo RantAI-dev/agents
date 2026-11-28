@@ -1,28 +1,89 @@
-import { Card } from "@rantai/ui";
-import type { Edition } from "../../../lib/api";
+import { Button, Card, Icon } from "@rantai/ui";
+import type { Edition, RantaiApi } from "../../../lib/api";
+import { useResource } from "../../../lib/resource";
+import { formatCount, modelShares, usageKpis } from "../../settings/usage";
+import { downloadCsv, usageCsv } from "../gate";
+import { ADMIN_PERMISSIONS, type AdminAccess, canRead } from "../live";
+import { LiveState } from "./LiveState";
 import { PageHead } from "./PageHead";
 
-const BY_TEAM = [
-  { team: "Legal & Compliance", people: 28, share: 40 },
-  { team: "Product & Engineering", people: 54, share: 34 },
-  { team: "Finance & Ops", people: 31, share: 18 },
-  { team: "People & HR", people: 29, share: 8 },
-];
+interface OrgCounts {
+  people: number | null;
+  active: number | null;
+  roles: number | null;
+  teams: number | null;
+}
 
-export function OverviewSection({ edition }: { edition: Edition | null }) {
-  const kpis = [
-    { label: "Active people", value: "142", sub: "This month" },
-    { label: "Chats", value: "18,420", sub: "+12% from last month" },
-    { label: "Agents in use", value: "37", sub: "9 shared org-wide" },
-    edition === "onprem"
-      ? { label: "Model spend", value: "$1,428", sub: "Your own provider keys" }
-      : { label: "Credits used", value: "73%", sub: "Of this month's plan" },
+/** Each count is independent: a list the admin can't read shows "—" instead of failing the page. */
+async function loadCounts(api: RantaiApi, access: AdminAccess): Promise<OrgCounts> {
+  const [users, roles, units] = await Promise.all([
+    canRead(access, ADMIN_PERMISSIONS.usersRead) ? api.listAdminUsers().catch(() => null) : null,
+    canRead(access, ADMIN_PERMISSIONS.rolesRead) ? api.listAdminRoles().catch(() => null) : null,
+    canRead(access, ADMIN_PERMISSIONS.orgUnitsRead)
+      ? api.listAdminOrgUnits().catch(() => null)
+      : null,
+  ]);
+  return {
+    people: users ? users.data.length : null,
+    active: users ? users.data.filter((u) => u.status === "active").length : null,
+    roles: roles ? roles.data.length : null,
+    teams: units ? units.data.length : null,
+  };
+}
+
+const show = (n: number | null) => (n === null ? "—" : formatCount(n));
+
+export function OverviewSection({
+  edition,
+  api,
+  access,
+}: {
+  edition: Edition | null;
+  api: RantaiApi;
+  access: AdminAccess;
+}) {
+  const [summary] = useResource(() => api.getUsageSummary(), api);
+  // Keyed on the permission list, not the object, so a re-render never refetches.
+  const permKey = access.permissions ? [...access.permissions].sort().join(",") : "";
+  const [counts] = useResource(() => loadCounts(api, access), permKey);
+  const usage = summary.kind === "ready" ? summary.data : null;
+  const org = counts.kind === "ready" ? counts.data : null;
+  const shares = usage ? modelShares(usage) : [];
+
+  const exportCsv = () => {
+    if (!usage) return;
+    const day = new Date().toISOString().slice(0, 10);
+    downloadCsv(`rantai-usage-${day}.csv`, usageCsv(usage));
+  };
+
+  const people = [
+    {
+      label: "People",
+      value: show(org?.people ?? null),
+      sub: `${show(org?.active ?? null)} active`,
+    },
+    { label: "Roles", value: show(org?.roles ?? null), sub: "Defined in this organization" },
+    { label: "Teams", value: show(org?.teams ?? null), sub: "Org units" },
   ];
+
   return (
     <>
-      <PageHead title="Overview" description="How your organization is using RantAI this month." />
+      <PageHead
+        title="Overview"
+        description={`How your organization is using RantAI${usage ? ` over the last ${usage.windowDays} days` : ""}.`}
+        actions={
+          <Button
+            size="sm"
+            icon={<Icon name="doc" size={14} />}
+            disabled={!usage}
+            onClick={exportCsv}
+          >
+            Export CSV
+          </Button>
+        }
+      />
       <div className="kpi-grid">
-        {kpis.map((k) => (
+        {people.map((k) => (
           <div key={k.label} className="kpi">
             <span className="kpi__label">{k.label}</span>
             <span className="kpi__value">{k.value}</span>
@@ -30,34 +91,58 @@ export function OverviewSection({ edition }: { edition: Edition | null }) {
           </div>
         ))}
       </div>
-      <Card title="Usage by team" description="Share of this month's activity.">
-        <table className="adm-tbl">
-          <thead>
-            <tr>
-              <th>Team</th>
-              <th>People</th>
-              <th>Share</th>
-            </tr>
-          </thead>
-          <tbody>
-            {BY_TEAM.map((t) => (
-              <tr key={t.team}>
-                <td>
-                  <b>{t.team}</b>
-                </td>
-                <td className="num">{t.people}</td>
-                <td>
-                  <span className="share">
-                    <span className="share__track">
-                      <span style={{ width: `${t.share}%` }} />
-                    </span>
-                    <span className="num">{t.share}%</span>
-                  </span>
-                </td>
+      {usage ? (
+        <div className="kpi-grid">
+          {usageKpis(usage).map((k) => (
+            <div key={k.label} className="kpi">
+              <span className="kpi__label">{k.label}</span>
+              <span className="kpi__value">{k.value}</span>
+              <span className="kpi__sub">
+                {k.label === "Estimated cost" && edition === "onprem"
+                  ? "At your providers' list prices"
+                  : `Last ${usage.windowDays} days`}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <LiveState resource={summary} icon="gauge" what="usage" />
+      )}
+      <Card title="Usage by model" description="Share of tokens in this window.">
+        {usage && shares.length === 0 ? <p className="adm-live">No usage yet.</p> : null}
+        {shares.length > 0 ? (
+          <table className="adm-tbl">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Requests</th>
+                <th>Tokens</th>
+                <th>Cost</th>
+                <th>Share</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {shares.map((m) => (
+                <tr key={m.model}>
+                  <td>
+                    <b>{m.label}</b>
+                  </td>
+                  <td className="num">{formatCount(m.requests)}</td>
+                  <td className="num">{formatCount(m.tokens)}</td>
+                  <td className="num">{m.cost}</td>
+                  <td>
+                    <span className="share">
+                      <span className="share__track">
+                        <span style={{ width: `${m.percent}%` }} />
+                      </span>
+                      <span className="num">{m.percent}%</span>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
       </Card>
     </>
   );

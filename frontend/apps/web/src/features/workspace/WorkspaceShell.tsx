@@ -23,7 +23,8 @@ import {
   threadReducer,
   withCreatedChat,
 } from "./chatThread";
-import { PRIMARY_NAV, type RecentChat, SAMPLE_USER } from "./data";
+import { useCurrentUser } from "./currentUser";
+import { PRIMARY_NAV, type RecentChat } from "./data";
 import {
   INITIAL_WORKSPACE,
   type WorkspaceAction,
@@ -92,13 +93,17 @@ export function WorkspaceShell({
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("account");
-  const user = SAMPLE_USER;
+  const [renamed, setRenamed] = useState<Record<string, string>>({});
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(new Set());
+  const user = useCurrentUser(api, () => onNavigatePath?.("/login", true));
   const activeView = routeView ?? view;
   const activeItem = PRIMARY_NAV.find((n) => n.id === activeView);
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
   const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
   const projects = projectsOverride ?? live.projects;
-  const recents = [...created, ...live.recents.filter((r) => !created.some((c) => c.id === r.id))];
+  const recents = [...created, ...live.recents.filter((r) => !created.some((c) => c.id === r.id))]
+    .filter((r) => !deleted.has(r.id))
+    .map((r) => (renamed[r.id] ? { ...r, title: renamed[r.id] ?? r.title } : r));
 
   // Sync browser Back/Forward and direct URL loads (`/agents`, `/tools`, `/chat/:id`).
   useEffect(() => {
@@ -200,10 +205,43 @@ export function WorkspaceShell({
     setActiveKbs((prev) => (prev.some((x) => x.id === kb.id) ? prev : [...prev, kb]));
   };
 
-  const openBilling = () => {
-    setSettingsTab("billing");
+  const openSettingsAt = (tab: SettingsTabId) => {
+    setSettingsTab(tab);
     setSettingsOpen(true);
   };
+
+  const signOut = async () => {
+    streamRef.current?.abort();
+    await api.logout().catch(() => undefined);
+    onNavigatePath?.("/login", true);
+  };
+
+  const renameChat = async (id: string, title: string) => {
+    const before = renamed[id];
+    setRenamed((map) => ({ ...map, [id]: title }));
+    try {
+      await api.updateChat(id, { title });
+    } catch {
+      setRenamed((map) => {
+        const { [id]: _, ...rest } = map;
+        return before ? { ...rest, [id]: before } : rest;
+      });
+    }
+  };
+
+  const deleteChat = async (id: string) => {
+    try {
+      await api.deleteChat(id);
+    } catch {
+      return;
+    }
+    setDeleted((set) => new Set(set).add(id));
+    setCreated((list) => list.filter((c) => c.id !== id));
+    if (thread.chatId === id) go({ type: "new-chat" });
+  };
+
+  /** Retry re-sends the prompt as a new turn; the earlier answer stays in the history. */
+  const retry = (prompt: string) => send(prompt);
 
   const hasThread = thread.messages.length > 0;
   const composer = (
@@ -221,6 +259,7 @@ export function WorkspaceShell({
       projects={projects}
       selectedProjectId={selectedProjectId}
       onSelectProject={setSelectedProjectId}
+      onNewProject={() => go({ type: "navigate", view: "projects" })}
       activeKbs={activeKbs}
       onRemoveKb={(id) => setActiveKbs((list) => list.filter((kb) => kb.id !== id))}
     />
@@ -257,10 +296,14 @@ export function WorkspaceShell({
         return <KnowledgeView api={api} onAskKnowledge={askKnowledge} />;
       case "chat":
         return hasThread ? (
-          <div className="convo">
-            <ChatThreadView thread={thread} />
-            {composer}
-          </div>
+          <ChatThreadView
+            thread={thread}
+            api={api}
+            onRetry={retry}
+            chatTitle={recents.find((r) => r.id === thread.chatId)?.title ?? null}
+            agentName={liveExtras.agents.find((a) => a.id === selectedAgentId)?.name ?? null}
+            footer={composer}
+          />
         ) : (
           composer
         );
@@ -277,12 +320,15 @@ export function WorkspaceShell({
         activeNav={activeItem?.id ?? null}
         onNavigate={(id) => go({ type: "navigate", view: id })}
         onNewChat={() => go({ type: "new-chat" })}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenBilling={openBilling}
+        onOpenSettings={() => openSettingsAt("account")}
+        onOpenBilling={() => openSettingsAt("billing")}
+        onOpenUsage={() => openSettingsAt("usage")}
         creditsRemaining={edition === "cloud" ? liveExtras.credits : null}
         onOpenRecent={openRecent}
         activeChatId={thread.incognito ? null : thread.chatId}
-        onSignOut={() => void api.logout().catch(() => undefined)}
+        onSignOut={() => void signOut()}
+        onRenameChat={renameChat}
+        onDeleteChat={deleteChat}
       />
       <main className="main">
         <WorkspaceHeader

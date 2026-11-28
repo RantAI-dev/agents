@@ -1,18 +1,33 @@
-import { Icon } from "@rantai/ui";
+import { Icon, type IconName } from "@rantai/ui";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { CurrentUser } from "./data";
 
 export interface UserMenuProps {
   user: CurrentUser;
   collapsed: boolean;
   onOpenSettings: () => void;
-  /** Ends the server session; the link still navigates to sign-in either way. */
+  /** Settings → Usage; falls back to plain Settings. */
+  onOpenUsage?: () => void;
+  /** Settings → Billing ("View all plans"); falls back to plain Settings. */
+  onOpenPlans?: () => void;
+  /** Ends the server session and leaves for sign-in; without it the item is a plain link. */
   onSignOut?: () => void;
+  /** Opens the menu on first render (tests, deep links). */
+  defaultOpen?: boolean;
 }
 
-export function UserMenu({ user, collapsed, onOpenSettings, onSignOut }: UserMenuProps) {
-  const [open, setOpen] = useState(false);
+export function UserMenu({
+  user,
+  collapsed,
+  onOpenSettings,
+  onOpenUsage,
+  onOpenPlans,
+  onSignOut,
+  defaultOpen = false,
+}: UserMenuProps) {
+  const [open, setOpen] = useState(defaultOpen);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,24 +46,29 @@ export function UserMenu({ user, collapsed, onOpenSettings, onSignOut }: UserMen
     };
   }, [open]);
 
-  const initial = user.name.slice(0, 1).toUpperCase();
+  const initial = (user.name || user.email).slice(0, 1).toUpperCase();
+  const item = (key: string, icon: IconName, label: string, run: () => void): ReactNode => (
+    <button
+      key={key}
+      type="button"
+      role="menuitem"
+      className="user-pop__item"
+      onClick={() => {
+        setOpen(false);
+        run();
+      }}
+    >
+      <Icon name={icon} size={17} />
+      <span>{label}</span>
+    </button>
+  );
   return (
     <div className="user-menu" ref={rootRef}>
       {open ? (
         <div className="user-pop" role="menu" aria-label="Account menu">
           <div className="user-pop__email">{user.email}</div>
-          <button
-            type="button"
-            role="menuitem"
-            className="user-pop__item"
-            onClick={() => {
-              setOpen(false);
-              onOpenSettings();
-            }}
-          >
-            <Icon name="settings" size={17} />
-            <span>Settings</span>
-          </button>
+          {item("settings", "settings", "Settings", onOpenSettings)}
+          {item("usage", "gauge", "Usage", onOpenUsage ?? onOpenSettings)}
           {user.isAdmin ? (
             <Link to="/admin" role="menuitem" className="user-pop__item">
               <Icon name="shield" size={17} />
@@ -56,10 +76,16 @@ export function UserMenu({ user, collapsed, onOpenSettings, onSignOut }: UserMen
             </Link>
           ) : null}
           <div className="user-pop__sep" />
-          <Link to="/login" role="menuitem" className="user-pop__item" onClick={onSignOut}>
-            <Icon name="logout" size={17} />
-            <span>Sign out</span>
-          </Link>
+          {item("plans", "card", "View all plans", onOpenPlans ?? onOpenSettings)}
+          <div className="user-pop__sep" />
+          {onSignOut ? (
+            item("logout", "logout", "Log out", onSignOut)
+          ) : (
+            <Link to="/login" role="menuitem" className="user-pop__item">
+              <Icon name="logout" size={17} />
+              <span>Log out</span>
+            </Link>
+          )}
         </div>
       ) : null}
       <button
@@ -77,7 +103,7 @@ export function UserMenu({ user, collapsed, onOpenSettings, onSignOut }: UserMen
           <>
             <span className="user-line">
               <b>{user.name}</b>
-              <span>· {user.plan}</span>
+              {user.plan ? <span>· {user.plan}</span> : null}
             </span>
             <Icon name="chevron-down" size={15} className="user-trigger__chev" />
           </>

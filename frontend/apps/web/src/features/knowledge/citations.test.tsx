@@ -3,9 +3,18 @@ import type { ChatCitationDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatThreadView } from "../workspace/ChatThreadView";
 import { type ChatThread, emptyThread } from "../workspace/chatThread";
-import { CitationViewer } from "./CitationViewer";
+import { CitationViewer, DocumentPages } from "./CitationViewer";
 import { CitedText, SourcesCard } from "./CitedAnswer";
-import { matchesInDocument, orderedSources, parseCitedText, stepSource } from "./citations";
+import {
+  clampPage,
+  documentText,
+  highlightPassage,
+  matchesInDocument,
+  orderedSources,
+  parseCitedText,
+  stepSource,
+  textFilename,
+} from "./citations";
 
 function cite(index: number, over: Partial<ChatCitationDto> = {}): ChatCitationDto {
   return {
@@ -138,5 +147,105 @@ describe("source viewer", () => {
   test("the match pill counts passages from the same document", () => {
     const sameDoc = [cite(1), cite(2, { docId: cite(1).docId })];
     expect(matchesInDocument(sameDoc, cite(1))).toBe(2);
+  });
+});
+
+describe("full-document viewer", () => {
+  const PAGES = [
+    "Clause 1. Definitions apply throughout.",
+    "4.1 Invoices state the PO number.\n\n4.2 Payment is due within  thirty days\nof a valid invoice.",
+    "Clause 9. Governing law.",
+  ];
+  const doc = { pages: PAGES, contentText: PAGES.join("\n\n") };
+  const at2 = cite(1, {
+    page: 2,
+    snippet: "Payment is due within thirty days of a valid invoice.",
+  });
+
+  test("finds the quoted passage across whitespace and case drift", () => {
+    const page = PAGES[1] ?? "";
+    const hit = highlightPassage(page, "payment is due within thirty days of a valid invoice.");
+    expect(hit?.match).toBe("Payment is due within  thirty days\nof a valid invoice.");
+    expect(`${hit?.before}${hit?.match}${hit?.after}`).toBe(page);
+    expect(highlightPassage("4.1 Invoices", "4.1")).toEqual({
+      before: "",
+      match: "4.1",
+      after: " Invoices",
+    });
+    expect(highlightPassage(page, "Not on this page")).toBeNull();
+    expect(highlightPassage(page, "   ")).toBeNull();
+  });
+
+  test("renders the cited page with the passage marked and real page navigation", () => {
+    const html = renderToStaticMarkup(
+      <DocumentPages doc={doc} citation={at2} page={2} onPage={noop} />,
+    );
+    expect(html).toContain("Page 2 of 3");
+    expect(html).toMatch(/<mark class="src-paper__mark" data-cite="1">.*Payment is due within/);
+    expect(html).toContain("4.1 Invoices state the PO number.");
+    expect(html).not.toMatch(/aria-label="Previous page"[^>]*disabled/);
+    expect(html).not.toMatch(/aria-label="Next page"[^>]*disabled/);
+    expect(html).not.toContain("Back to p.");
+  });
+
+  test("other pages show their own text, clamp at the ends, and offer a way back", () => {
+    const first = renderToStaticMarkup(
+      <DocumentPages doc={doc} citation={at2} page={1} onPage={noop} />,
+    );
+    expect(first).toContain("Page 1 of 3");
+    expect(first).toContain("Clause 1. Definitions");
+    expect(first).not.toContain("src-paper__mark");
+    expect(first).toMatch(
+      /disabled=""[^>]*aria-label="Previous page"|aria-label="Previous page"[^>]*disabled=""/,
+    );
+    expect(first).toContain("Back to p.2");
+    const past = renderToStaticMarkup(
+      <DocumentPages doc={doc} citation={at2} page={99} onPage={noop} />,
+    );
+    expect(past).toContain("Page 3 of 3");
+    expect(past).toMatch(
+      /disabled=""[^>]*aria-label="Next page"|aria-label="Next page"[^>]*disabled=""/,
+    );
+  });
+
+  test("a passage the page text does not contain falls back to the quote callout", () => {
+    const html = renderToStaticMarkup(
+      <DocumentPages doc={doc} citation={cite(3, { page: 2 })} page={2} onPage={noop} />,
+    );
+    expect(html).toContain('class="src-paper__quote" data-cite="3"');
+    expect(html).toContain("Passage number 3.");
+  });
+
+  test("with an api the viewer starts loading the document instead of the snippet only", () => {
+    const api = { getKbDocument: () => new Promise<never>(() => undefined) };
+    const html = renderToStaticMarkup(
+      <CitationViewer citations={CITES} activeIndex={1} onSelect={noop} onClose={noop} api={api} />,
+    );
+    expect(html).toContain("Loading the full document");
+    expect(html).toContain("Passage number 1.");
+    expect(html).toContain("Copy quote");
+  });
+
+  test("page and download helpers", () => {
+    expect(clampPage(0, 3)).toBe(1);
+    expect(clampPage(7, 3)).toBe(3);
+    expect(clampPage(2, 0)).toBe(1);
+    expect(textFilename("Standard clauses 2026.pdf")).toBe("Standard clauses 2026.txt");
+    expect(textFilename("README")).toBe("README.txt");
+    expect(documentText(doc)).toBe(PAGES.join("\n\n"));
+    expect(documentText({ pages: [], contentText: "raw" })).toBe("raw");
+  });
+
+  test("the citation popover offers Copy quote", () => {
+    const html = renderToStaticMarkup(
+      <CitedText
+        text={ANSWER}
+        citations={CITES}
+        activeSource={null}
+        onOpenSource={noop}
+        defaultOpenCite={1}
+      />,
+    );
+    expect(html).toContain("Copy quote");
   });
 });

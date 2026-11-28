@@ -1,20 +1,25 @@
-import { Badge, Button, Icon } from "@rantai/ui";
+import type { RantaiApi } from "@rantai/api-client";
+import { Badge, Button, Eyebrow, Icon, PixelAgentTile } from "@rantai/ui";
 import { type FormEvent, useState } from "react";
 import { MODEL_OPTIONS } from "../workspace/data";
+import { ChangeList } from "./EditorSidePanel";
 import { type AgentDraft, BUILDER_STEPS, applyBuilderAnswer } from "./agentDraft";
-import { applyBuildRequest } from "./buildRequest";
+import { agentGlyph, diffDrafts, draftWithAi } from "./aiDraft";
+import type { DraftChange } from "./buildRequest";
 
 interface BuilderLine {
   id: number;
   from: "builder" | "user";
   text: string;
+  changes?: DraftChange[];
 }
 
 export interface CreateAgentViewProps {
+  api: RantaiApi;
   initialDraft: AgentDraft;
   onBack: () => void;
-  /** Persists the draft; nothing is saved before this. */
-  onCreate: (draft: AgentDraft) => Promise<void>;
+  /** Persists the draft (published when `publish`); nothing is saved before this. */
+  onCreate: (draft: AgentDraft, publish: boolean) => Promise<void>;
   initialManual?: boolean;
 }
 
@@ -34,6 +39,7 @@ export function modelLabel(id: string): string {
 }
 
 export function CreateAgentView({
+  api,
   initialDraft,
   onBack,
   onCreate,
@@ -44,46 +50,71 @@ export function CreateAgentView({
   const [step, setStep] = useState(0);
   const [input, setInput] = useState("");
   const [manual, setManual] = useState(initialManual);
-  const [saving, setSaving] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const current = BUILDER_STEPS[step];
 
-  const answer = (text: string) => {
+  const say = (said: string, reply: string, changes: DraftChange[] = []) =>
+    setLines((l) => [
+      ...l,
+      { id: l.length, from: "user", text: said },
+      { id: l.length + 1, from: "builder", text: reply, changes },
+    ]);
+
+  const nextPrompt = (at: number) =>
+    BUILDER_STEPS[at]?.question ??
+    "Your draft is ready. Save or publish it, or tell me what to change.";
+
+  /** One-tap chips stay instant and local; they map onto a known field. */
+  const pick = (chip: string) => {
+    if (!current) return;
+    setDraft((d) => applyBuilderAnswer(d, current.id, chip));
+    say(chip, nextPrompt(step + 1));
+    setStep((s) => s + 1);
+  };
+
+  /** Typed text goes to the drafting model; offline, the step's own rule answers instead. */
+  const ask = (text: string) => {
     const t = text.trim();
-    if (!t) return;
-    const base = lines.length;
-    const said: BuilderLine = { id: base, from: "user", text: t };
-    if (current) {
-      setDraft((d) => applyBuilderAnswer(d, current.id, t));
-      const next = BUILDER_STEPS[step + 1];
-      const reply = next
-        ? next.question
-        : "Your draft is ready. Create it, or tell me what to change.";
-      setLines((l) => [...l, said, { id: base + 1, from: "builder", text: reply }]);
-      setStep((s) => s + 1);
-    } else {
-      const { draft: changed, changes } = applyBuildRequest(draft, t);
-      setDraft(changed);
-      const reply =
-        changes.length > 0
-          ? `Updated ${changes.map((c) => c.label.toLowerCase()).join(", ")}.`
-          : "Nothing to change there.";
-      setLines((l) => [...l, said, { id: base + 1, from: "builder", text: reply }]);
-    }
+    if (!t || thinking) return;
     setInput("");
+    setThinking(true);
+    const asked = current;
+    const prompt = asked ? `${asked.question}\nAnswer: ${t}` : t;
+    void draftWithAi(api, draft, prompt).then((result) => {
+      const local =
+        result.source === "offline" && asked ? applyBuilderAnswer(draft, asked.id, t) : null;
+      const next = local ?? result.draft;
+      setDraft(next);
+      const changes = local ? diffDrafts(draft, local) : result.changes;
+      if (asked) {
+        say(t, nextPrompt(step + 1), changes);
+        setStep((s) => s + 1);
+      } else {
+        say(
+          t,
+          changes.length === 0
+            ? "Nothing to change there."
+            : result.summary || "Updated the draft.",
+          changes,
+        );
+      }
+      setThinking(false);
+    });
   };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    answer(input);
+    ask(input);
   };
 
-  const create = () => {
-    setSaving(true);
+  const save = (publish: boolean) => {
+    setSaving(publish ? "publish" : "draft");
     setError(null);
-    onCreate(draft).catch(() => {
-      setError("Couldn't create the agent. Try again.");
-      setSaving(false);
+    onCreate(draft, publish).catch(() => {
+      setError(publish ? "Couldn't publish the agent. Try again." : "Couldn't save the draft.");
+      setSaving(null);
     });
   };
 
@@ -106,8 +137,11 @@ export function CreateAgentView({
         <Button variant="ghost" size="sm" onClick={() => setManual((m) => !m)}>
           {manual ? "Back to chat" : "Fill in manually"}
         </Button>
-        <Button variant="primary" size="sm" disabled={saving} onClick={create}>
-          {saving ? "Creating…" : "Create agent"}
+        <Button size="sm" disabled={saving !== null} onClick={() => save(false)}>
+          {saving === "draft" ? "Saving…" : "Save draft"}
+        </Button>
+        <Button variant="primary" size="sm" disabled={saving !== null} onClick={() => save(true)}>
+          {saving === "publish" ? "Publishing…" : "Publish agent"}
         </Button>
       </header>
 
@@ -158,14 +192,33 @@ export function CreateAgentView({
                         <Icon name="sparkle" size={13} />
                       </span>
                     ) : null}
-                    <span>{line.text}</span>
+                    <span className="ag-msg__body">
+                      <span>{line.text}</span>
+                      {line.changes && line.changes.length > 0 ? (
+                        <ChangeList changes={line.changes} />
+                      ) : null}
+                    </span>
                   </li>
                 ))}
+                {thinking ? (
+                  <li className="ag-msg ag-msg--thinking">
+                    <span className="ag-msg__tag">
+                      <Icon name="sparkle" size={13} />
+                    </span>
+                    <span>Drafting…</span>
+                  </li>
+                ) : null}
               </ol>
               {current ? (
                 <div className="ag-chips" aria-label="Quick answers">
                   {current.chips.map((c) => (
-                    <button key={c} type="button" className="ag-chip" onClick={() => answer(c)}>
+                    <button
+                      key={c}
+                      type="button"
+                      className="ag-chip"
+                      disabled={thinking}
+                      onClick={() => pick(c)}
+                    >
                       {c}
                     </button>
                   ))}
@@ -184,7 +237,7 @@ export function CreateAgentView({
                   size="sm"
                   iconOnly
                   aria-label="Send"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() || thinking}
                   icon={<Icon name="arrow-up" size={15} />}
                 />
               </form>
@@ -203,9 +256,7 @@ function DraftPreview({ draft, error }: { draft: AgentDraft; error: string | nul
     <aside className="ag-preview" aria-label="Draft preview">
       <div className="ag-preview__card">
         <div className="ag-preview__head">
-          <span className="ag-avatar" aria-hidden="true">
-            <Icon name="bot" size={18} />
-          </span>
+          <PixelAgentTile glyph={agentGlyph(draft)} />
           <div className="ag-preview__titles">
             <b>{draft.name || "Untitled agent"}</b>
             <span>{draft.description || "No description yet"}</span>
@@ -233,14 +284,14 @@ function DraftPreview({ draft, error }: { draft: AgentDraft; error: string | nul
           </div>
         </dl>
         <div className="ag-preview__section">
-          <span className="ag-label">Instructions</span>
+          <Eyebrow>Instructions</Eyebrow>
           <pre className="ag-inset">
             {draft.systemPrompt || "Instructions appear as you answer."}
           </pre>
         </div>
         {draft.openingQuestions.length > 0 ? (
           <div className="ag-preview__section">
-            <span className="ag-label">Opening questions</span>
+            <Eyebrow count={draft.openingQuestions.length}>Opening questions</Eyebrow>
             <ul className="ag-questions">
               {draft.openingQuestions.map((q) => (
                 <li key={q}>{q}</li>

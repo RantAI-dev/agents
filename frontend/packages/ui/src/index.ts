@@ -3,8 +3,18 @@ export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from ".
 export { Card, type CardProps } from "./Card";
 export { cx } from "./cx";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
+export { Eyebrow, type EyebrowProps } from "./Eyebrow";
 export { Icon, type IconName, type IconProps } from "./Icon";
 export { Modal, type ModalProps } from "./Modal";
+export {
+  PIXEL_GLYPHS,
+  PixelAgentTile,
+  type PixelAgentTileProps,
+  PixelIcon,
+  type PixelIconProps,
+  type PixelGlyph,
+  type PixelTileSize,
+} from "./PixelAgentTile";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
 export { Switch, type SwitchProps } from "./Switch";
 export {

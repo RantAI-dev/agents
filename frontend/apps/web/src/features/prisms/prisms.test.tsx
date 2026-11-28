@@ -133,7 +133,7 @@ describe("prism gallery", () => {
 });
 
 describe("prism studio", () => {
-  const studio = (tab: "preview" | "source") =>
+  const studio = (tab: "ask" | "source") =>
     renderToStaticMarkup(
       <PrismStudio
         api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
@@ -146,7 +146,7 @@ describe("prism studio", () => {
     );
 
   test("renders the latest version in a script-less sandboxed iframe", () => {
-    const html = studio("preview");
+    const html = studio("ask");
     expect(html).toContain('sandbox=""');
     expect(html).toContain('title="Q3 Pricing Page preview"');
     expect(html).toMatch(/<option value="2" selected="">v2<\/option>/);
@@ -154,6 +154,9 @@ describe("prism studio", () => {
     expect(html).toContain(">Share<");
     expect(html).not.toContain("Validate Deck");
     expect(html).not.toMatch(/<script>alert/);
+    expect(html).toContain("pz-split");
+    expect(html).toContain('aria-label="Ask agent to edit"');
+    expect(html).toContain("saves it as v3");
   });
 
   test("source tab offers Save of the next version", () => {

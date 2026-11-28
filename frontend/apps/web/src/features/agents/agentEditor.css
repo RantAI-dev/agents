@@ -218,3 +218,61 @@
 .ag-cap {
   text-transform: capitalize;
 }
+
+/* Builder replies with a diff, the Test toolbar and Markdown replies */
+.ag-msg__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ag-msg--thinking {
+  color: var(--rai-text-muted);
+}
+.ag-msg--agent {
+  max-width: 100%;
+}
+.ag-md {
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.ag-md > :first-child {
+  margin-top: 0;
+}
+.ag-md > :last-child {
+  margin-bottom: 0;
+}
+.ag-test__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ag-test__bar .ag-note {
+  margin: 0;
+}
+
+/* Access grants and pipelines */
+.ag-grant__level,
+.ag-grant-add select,
+.ag-grant-add input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+.ag-grant-add {
+  flex-wrap: wrap;
+}
+.ag-grant-add > :first-child {
+  flex: 1;
+  min-width: 160px;
+}
+.ag-pipe .rai-badge {
+  flex: none;
+}

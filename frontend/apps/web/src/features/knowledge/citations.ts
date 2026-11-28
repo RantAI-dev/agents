@@ -71,3 +71,49 @@ export function matchesInDocument(
 export function formatScore(score: number): string {
   return Number.isFinite(score) ? score.toFixed(2) : "—";
 }
+
+/** A page split around the quoted passage, so the viewer can mark it in place. */
+export interface HighlightedPage {
+  before: string;
+  match: string;
+  after: string;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Finds `snippet` in `page`, tolerating the whitespace and case drift between a chunk and the
+ * stored document text. Null when the passage is not on this page.
+ */
+export function highlightPassage(page: string, snippet: string): HighlightedPage | null {
+  const words = snippet.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  const exact = page.indexOf(snippet.trim());
+  if (exact >= 0) {
+    const end = exact + snippet.trim().length;
+    return { before: page.slice(0, exact), match: page.slice(exact, end), after: page.slice(end) };
+  }
+  const found = new RegExp(words.map(escapeRegExp).join("\\s+"), "i").exec(page);
+  if (!found) return null;
+  const end = found.index + found[0].length;
+  return { before: page.slice(0, found.index), match: found[0], after: page.slice(end) };
+}
+
+/** Citation pages are 1-based; clamp into the document so a stale page never shows blank. */
+export function clampPage(page: number, pageCount: number): number {
+  if (pageCount <= 0) return 1;
+  return Math.min(pageCount, Math.max(1, Math.trunc(page) || 1));
+}
+
+/** `contract.pdf` → `contract.txt`: the download is the extracted text, not the original file. */
+export function textFilename(filename: string): string {
+  const base = filename.replace(/\.[^./\\]+$/, "") || "document";
+  return `${base}.txt`;
+}
+
+/** Whole-document text for download: pages in order, or the raw text when unpaged. */
+export function documentText(doc: { pages: readonly string[]; contentText: string }): string {
+  return doc.pages.length > 0 ? doc.pages.join("\n\n") : doc.contentText;
+}

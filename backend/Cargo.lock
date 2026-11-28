@@ -282,6 +282,7 @@ dependencies = [
  "agents-worker",
  "axum",
  "chrono",
+ "futures-core",
  "http-body-util",
  "serde",
  "serde_json",

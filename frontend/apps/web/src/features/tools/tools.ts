@@ -103,6 +103,56 @@ export async function setToolDelegated(
   return swap(list, next);
 }
 
+export type ApprovalPolicy = "automatic" | "ask" | "disabled";
+
+export const APPROVAL_POLICIES: ReadonlyArray<{
+  value: ApprovalPolicy;
+  label: string;
+  tone: BadgeTone;
+}> = [
+  { value: "automatic", label: "Automatic", tone: "success" },
+  { value: "ask", label: "Ask", tone: "warning" },
+  { value: "disabled", label: "Disabled", tone: "neutral" },
+];
+
+/** Unknown values read as `ask`, the server's default and the safe reading of a typo. */
+export function asApprovalPolicy(value: string): ApprovalPolicy {
+  return value === "automatic" || value === "disabled" ? value : "ask";
+}
+
+export function policyInfo(value: string): { label: string; tone: BadgeTone } {
+  const policy = asApprovalPolicy(value);
+  const found = APPROVAL_POLICIES.find((p) => p.value === policy);
+  return found ?? { label: "Ask", tone: "warning" };
+}
+
+export async function setToolPolicy(
+  api: RantaiApi,
+  list: readonly McpServerDto[],
+  serverId: string,
+  tool: McpToolDto,
+  approvalPolicy: ApprovalPolicy,
+): Promise<McpServerDto[]> {
+  const next = await api.updateMcpServer(serverId, {
+    toolUpdates: [{ toolId: tool.id, approvalPolicy }],
+  });
+  return swap(list, next);
+}
+
+/** Case-insensitive match on server name, endpoint, or any tool's name or description. */
+export function filterServers(list: readonly McpServerDto[], query: string): McpServerDto[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...list];
+  return list.filter(
+    (s) =>
+      s.name.toLowerCase().includes(q) ||
+      s.endpointUrl.toLowerCase().includes(q) ||
+      s.tools.some(
+        (t) => t.toolName.toLowerCase().includes(q) || t.description.toLowerCase().includes(q),
+      ),
+  );
+}
+
 export async function disconnectServer(
   api: RantaiApi,
   list: readonly McpServerDto[],

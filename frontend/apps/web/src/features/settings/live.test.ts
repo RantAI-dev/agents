@@ -12,9 +12,12 @@ import {
 
 const SAVED: PersonalizationDto = {
   displayRole: "Contract lawyer",
+  nickname: "",
+  workType: "",
   stylePreferences: "Be concise.",
   memoryEnabled: true,
   sensitiveTopicsEnabled: false,
+  preferencesJson: {},
   updatedAt: "2026-11-28T08:30:00.000Z",
 };
 

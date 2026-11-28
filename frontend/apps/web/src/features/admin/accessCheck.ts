@@ -1,98 +1,90 @@
-export interface Person {
-  id: string;
-  name: string;
-  team: string;
-  role: string;
+// Access Check Simulator: a dry run of the server's 5-layer authorization
+// (Platform → Tenant → Role → Scope → Grant) via `POST /v1/admin/access-check`. Nothing changes.
+
+import type { AccessCheckRequest, AccessCheckResponse } from "@rantai/api-client";
+import type { RantaiApi } from "../../lib/api";
+
+export const REQUIRED_LEVELS = ["view", "edit", "admin"] as const;
+export type RequiredLevel = (typeof REQUIRED_LEVELS)[number];
+
+export const RESOURCE_KINDS = ["tenant", "agent", "prism", "kb", "mcp_server", "pipeline"] as const;
+
+export interface AccessCheckDraft {
+  userId: string;
+  featureKey: string;
+  permission: string;
+  resourceKind: string;
+  resourceId: string;
+  requiredLevel: RequiredLevel;
+  targetOrgUnitId: string;
 }
 
-export interface Feature {
-  id: string;
-  label: string;
+export function accessCheckRequest(
+  draft: AccessCheckDraft,
+): { ok: true; body: AccessCheckRequest } | { ok: false; message: string } {
+  const userId = draft.userId.trim();
+  const featureKey = draft.featureKey.trim();
+  const permission = draft.permission.trim();
+  const resourceKind = draft.resourceKind.trim();
+  const resourceId = draft.resourceId.trim();
+  if (!userId) return { ok: false, message: "Pick a person." };
+  if (!featureKey) return { ok: false, message: "Pick a feature." };
+  if (!permission) return { ok: false, message: "Enter the permission to check." };
+  if (!resourceKind || !resourceId) return { ok: false, message: "Name the resource." };
+  const org = draft.targetOrgUnitId.trim();
+  return {
+    ok: true,
+    body: {
+      userId,
+      featureKey,
+      permission,
+      resourceKind,
+      resourceId,
+      requiredLevel: draft.requiredLevel,
+      ...(org ? { targetOrgUnitId: org } : {}),
+    },
+  };
 }
 
-export interface AccessStep {
-  layer: string;
+export function runAccessCheck(
+  api: RantaiApi,
+  body: AccessCheckRequest,
+): Promise<AccessCheckResponse> {
+  return api.runAdminAccessCheck(body);
+}
+
+export interface DecisionCopy {
+  title: string;
   detail: string;
-  passed: boolean;
+  tone: "success" | "warning" | "danger";
 }
 
-export interface AccessResult {
-  allowed: boolean;
-  summary: string;
-  steps: AccessStep[];
-}
-
-export const PEOPLE: readonly Person[] = [
-  { id: "dina", name: "Dina Pratama", team: "Legal", role: "Member" },
-  { id: "budi", name: "Budi Santoso", team: "People & HR", role: "Member" },
-  { id: "maya", name: "Maya Lestari", team: "Product", role: "Agent Builder" },
-  { id: "shiro", name: "Shiro", team: "Product", role: "Admin" },
-];
-
-export const FEATURES: readonly Feature[] = [
-  { id: "chat", label: "Chat" },
-  { id: "agents.create", label: "Create agents" },
-  { id: "tools.docusign", label: "Use DocuSign" },
-  { id: "prisms.share", label: "Share Prisms outside the org" },
-];
-
-/** Which roles may use a feature, which teams have it granted, and what the org turned off. */
-const POLICY = {
-  orgDisabled: new Set(["prisms.share"]),
-  roleAllows: {
-    Admin: ["chat", "agents.create", "tools.docusign", "prisms.share"],
-    "Agent Builder": ["chat", "agents.create"],
-    Member: ["chat", "tools.docusign"],
-  } as Record<string, readonly string[]>,
-  teamGrants: {
-    "tools.docusign": ["Legal"],
-  } as Record<string, readonly string[]>,
-};
-
-/**
- * Dry-run of the access layers, outermost first. Evaluation stops at the first layer
- * that says no, so admins see exactly where access is blocked.
- */
-export function checkAccess(personId: string, featureId: string): AccessResult {
-  const person = PEOPLE.find((p) => p.id === personId);
-  const feature = FEATURES.find((f) => f.id === featureId);
-  if (!person || !feature) {
-    return { allowed: false, summary: "Pick a person and a feature to check.", steps: [] };
-  }
-
-  const grantedTeams = POLICY.teamGrants[feature.id];
-  const layers: Array<{ layer: string; passed: boolean; yes: string; no: string }> = [
-    { layer: "Workspace", passed: true, yes: "Feature is available", no: "" },
-    {
-      layer: "Organization",
-      passed: !POLICY.orgDisabled.has(feature.id),
-      yes: "Turned on for everyone",
-      no: "Turned off for the whole organization",
-    },
-    {
-      layer: "Role",
-      passed: (POLICY.roleAllows[person.role] ?? []).includes(feature.id),
-      yes: `${person.role} role includes it`,
-      no: `${person.role} role doesn't include it`,
-    },
-    {
-      layer: "Team",
-      passed: !grantedTeams || grantedTeams.includes(person.team) || person.role === "Admin",
-      yes: grantedTeams ? `Granted to ${person.team}` : "No team restriction",
-      no: `Only granted to ${grantedTeams?.join(", ") ?? ""}`,
-    },
-  ];
-
-  const steps: AccessStep[] = [];
-  for (const l of layers) {
-    steps.push({ layer: l.layer, detail: l.passed ? l.yes : l.no, passed: l.passed });
-    if (!l.passed) {
+/** What each server decision means, in the words the 5-layer model uses. */
+export function decisionCopy(decision: string): DecisionCopy {
+  switch (decision) {
+    case "allow":
       return {
-        allowed: false,
-        summary: `${person.name} can't ${feature.label.toLowerCase()}.`,
-        steps,
+        title: "Allowed",
+        detail: "Every layer passed: platform, tenant, role, scope and resource grant.",
+        tone: "success",
       };
-    }
+    case "deny_forbidden":
+      return {
+        title: "Denied · forbidden",
+        detail:
+          "They can see the resource, but the feature is off or their role or grant doesn't allow this action. Shown to them as 403.",
+        tone: "warning",
+      };
+    case "deny_not_found":
+      return {
+        title: "Denied · not found",
+        detail:
+          "Their role, scope or grant doesn't let them see the resource at all. Shown to them as 404, so it never leaks that it exists.",
+        tone: "danger",
+      };
+    default:
+      return { title: decision, detail: "Unrecognized decision from the server.", tone: "danger" };
   }
-  return { allowed: true, summary: `${person.name} can ${feature.label.toLowerCase()}.`, steps };
 }
+
+export const AUTHZ_LAYERS = ["Platform", "Tenant", "Role", "Scope", "Grant"] as const;

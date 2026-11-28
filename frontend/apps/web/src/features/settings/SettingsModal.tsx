@@ -12,7 +12,7 @@ import {
   PrivacyPane,
 } from "./panes/PreferencePanes";
 import { UsagePane } from "./panes/UsagePane";
-import { API_KEYS_URL, SETTINGS_TABS, type SettingsTabId, filterTabs, tabAfterKey } from "./tabs";
+import { SETTINGS_TABS, type SettingsTabId, filterTabs, tabAfterKey } from "./tabs";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -32,21 +32,21 @@ function Pane({
 }: { tab: SettingsTabId; user: CurrentUser; edition: Edition | null; api: RantaiApi }) {
   switch (tab) {
     case "account":
-      return <AccountPane user={user} />;
+      return <AccountPane api={api} user={user} />;
     case "billing":
       return <BillingPane edition={edition} api={api} />;
     case "usage":
       return <UsagePane api={api} />;
     case "appearance":
-      return <AppearancePane />;
+      return <AppearancePane api={api} />;
     case "personalization":
       return <PersonalizationPane api={api} />;
     case "capabilities":
-      return <CapabilitiesPane />;
+      return <CapabilitiesPane api={api} />;
     case "notifications":
-      return <NotificationsPane />;
+      return <NotificationsPane api={api} />;
     case "privacy":
-      return <PrivacyPane />;
+      return <PrivacyPane api={api} />;
   }
 }
 
@@ -111,12 +111,6 @@ export function SettingsModal({
           ))}
           {visible.length === 0 ? <p className="s-rail__none">No matching settings</p> : null}
         </div>
-        <a className="s-tab s-rail__foot" href={API_KEYS_URL} target="_blank" rel="noreferrer">
-          <Icon name="key" size={17} />
-          <span>API keys</span>
-          <Icon name="external" size={14} className="s-tab__tail" />
-          <span className="sr-only">(opens in a new tab)</span>
-        </a>
       </aside>
       <div
         className="s-content"

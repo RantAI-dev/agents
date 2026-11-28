@@ -12,8 +12,8 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::dto::{
-    CreateKbDocumentRequest, CreateKbRequest, KbDocumentDto, KbDocumentsPage, KbDto, KbPage,
-    KbSearchRequest, KbSearchResponse,
+    CreateKbDocumentRequest, CreateKbRequest, KbDocumentDetailDto, KbDocumentDto, KbDocumentsPage,
+    KbDto, KbPage, KbSearchRequest, KbSearchResponse,
 };
 use super::retrieval::{search_documents, visible_kbs};
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
@@ -67,6 +67,47 @@ impl From<DocumentRow> for KbDocumentDto {
             created_at: format_iso_utc(row.created_at),
         }
     }
+}
+
+/// Splits content on blank lines into at least one paragraph-aware page. Paragraphs are kept
+/// intact and packed towards `page_count` roughly equal character budgets; short inputs yield one
+/// page, and empty inputs still yield a single (empty) page.
+fn split_pages(content: &str, page_count: i32) -> Vec<String> {
+    let count = usize::try_from(page_count.max(1)).unwrap_or(1);
+    let paragraphs: Vec<&str> = content
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty())
+        .collect();
+    if paragraphs.is_empty() {
+        return vec![content.to_owned()];
+    }
+    let total: usize = paragraphs.iter().map(|p| p.chars().count()).sum();
+    let budget = total.div_ceil(count);
+    let mut pages: Vec<String> = Vec::with_capacity(count);
+    let mut current = String::new();
+    let mut current_len = 0usize;
+    for paragraph in paragraphs {
+        let len = paragraph.chars().count();
+        if !current.is_empty() && current_len + len > budget && pages.len() + 1 < count {
+            pages.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+            current_len += 2;
+        }
+        current.push_str(paragraph);
+        current_len += len;
+    }
+    if !current.is_empty() {
+        pages.push(current);
+    }
+    while pages.len() < count {
+        pages.push(String::new());
+    }
+    pages.truncate(count);
+    pages
 }
 
 async fn require_kb(
@@ -250,6 +291,53 @@ async fn list_documents(
 }
 
 #[utoipa::path(
+    get, path = "/v1/kb/{id}/documents/{docId}", tag = "kb",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path), ("docId" = Uuid, Path)),
+    responses((status = 200, body = KbDocumentDetailDto), (status = 404))
+)]
+async fn get_document(
+    State(state): State<AppState>,
+    Path((id, doc_id)): Path<(Uuid, Uuid)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, "view", AccessLevel::View).await?;
+        let row: DocumentRow = sqlx::query_as::<_, DocumentRow>(&format!(
+            "SELECT {DOCUMENT_COLUMNS} FROM kb_documents WHERE kb_id = $1 AND id = $2"
+        ))
+        .bind(id)
+        .bind(doc_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(not_found)?;
+        let pages = split_pages(&row.content_text, row.page_count);
+        let detail = KbDocumentDetailDto {
+            id: row.id,
+            kb_id: row.kb_id,
+            title: row.title,
+            source_type: row.source_type,
+            filename: row.filename,
+            content_text: row.content_text,
+            page_count: row.page_count,
+            pages,
+            status: row.status,
+            error_message: row.error_message,
+            created_at: format_iso_utc(row.created_at),
+        };
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(detail).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
     post, path = "/v1/kb/{id}/documents", tag = "kb",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
@@ -377,6 +465,6 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_kbs, create_kb))
         .routes(routes!(delete_kb))
         .routes(routes!(list_documents, create_document))
-        .routes(routes!(delete_document))
+        .routes(routes!(get_document, delete_document))
         .routes(routes!(search_kbs))
 }

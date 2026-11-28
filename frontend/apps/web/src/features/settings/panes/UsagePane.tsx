@@ -2,24 +2,29 @@ import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, useResource } from "../../../lib/resource";
 import { LiveNote, Meter, Row, Section } from "../Row";
 import { creditBreakdown } from "../billing";
-
-const BY_FEATURE = [
-  { label: "Chats", percent: 48 },
-  { label: "Prisms", percent: 31 },
-  { label: "Agents", percent: 16 },
-  { label: "Knowledge", percent: 5 },
-];
+import { formatCount, modelShares, usageKpis } from "../usage";
 
 export function UsagePane({ api }: { api: RantaiApi }) {
+  const [summary] = useResource(() => api.getUsageSummary(), api);
   const [credits] = useResource(() => api.getBillingCredits(), api);
   const live = credits.kind === "ready" ? creditBreakdown(credits.data) : null;
+  const usage = summary.kind === "ready" ? summary.data : null;
+  const shares = usage ? modelShares(usage) : [];
   return (
     <>
-      <Section>
-        <Row label="RantAI models" description="Weekly allowance · Resets Monday 07:00">
-          <span className="usage-num">62% used</span>
-        </Row>
-        <Meter percent={62} label="RantAI models allowance used" />
+      <Section title={`Workspace · last ${usage?.windowDays ?? 30} days`}>
+        {usage ? (
+          <div className="usage-kpis">
+            {usageKpis(usage).map((k) => (
+              <div key={k.label} className="usage-kpi">
+                <span className="usage-kpi__label">{k.label}</span>
+                <b className="usage-num">{k.value}</b>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {summary.kind === "loading" ? <LiveNote>Loading usage…</LiveNote> : null}
+        {summary.kind === "error" ? <LiveNote>{failureCopy(summary.reason)}</LiveNote> : null}
       </Section>
       <Section>
         <Row label="Other models" description={live ? live.detail : "Credits for frontier models"}>
@@ -28,15 +33,19 @@ export function UsagePane({ api }: { api: RantaiApi }) {
         {credits.kind === "loading" ? <LiveNote>Loading credits…</LiveNote> : null}
         {credits.kind === "error" ? <LiveNote>{failureCopy(credits.reason)}</LiveNote> : null}
       </Section>
-      <Section title="This week by feature">
+      <Section title="By model">
+        {usage && shares.length === 0 ? <LiveNote>No usage in this window yet.</LiveNote> : null}
         <div className="usage-list">
-          {BY_FEATURE.map((f) => (
-            <div key={f.label} className="usage-item">
+          {shares.map((m) => (
+            <div key={m.model} className="usage-item">
               <div className="usage-item__head">
-                <span>{f.label}</span>
-                <span>{f.percent}%</span>
+                <span>{m.label}</span>
+                <span className="usage-item__meta">
+                  {formatCount(m.requests)} req · {formatCount(m.tokens)} tokens · {m.cost}
+                </span>
+                <span>{m.percent}%</span>
               </div>
-              <Meter percent={f.percent} label={`${f.label} share of usage`} />
+              <Meter percent={m.percent} label={`${m.label} share of tokens`} />
             </div>
           ))}
         </div>

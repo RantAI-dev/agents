@@ -28,6 +28,7 @@ agents-telemetry.workspace = true
 agents-worker = { path = "../agents-worker" }
 axum.workspace = true
 chrono.workspace = true
+futures-core = "0.3"
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

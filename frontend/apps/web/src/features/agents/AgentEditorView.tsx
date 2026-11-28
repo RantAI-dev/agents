@@ -1,8 +1,8 @@
-import type { AgentDto, RantaiApi } from "@rantai/api-client";
-import { Badge, Button, Icon } from "@rantai/ui";
+import type { AgentDto, PipelineDto, RantaiApi } from "@rantai/api-client";
+import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useEffect, useState } from "react";
+import { AccessPane } from "./AccessPane";
 import {
-  AccessPane,
   AdvancedPane,
   EDITOR_TABS,
   type EditorTab,
@@ -11,8 +11,15 @@ import {
   ToolsPane,
 } from "./EditorPanes";
 import { EditorSidePanel } from "./EditorSidePanel";
+import { PipelinePane } from "./PipelinePane";
 import { type AgentDraft, draftFromAgent, isDirty } from "./agentDraft";
-import { type EditorSources, loadEditorSources, saveAgentDraft } from "./agentsApi";
+import {
+  type AccessData,
+  type EditorSources,
+  loadEditorSources,
+  saveAgentDraft,
+} from "./agentsApi";
+import { agentGlyph } from "./aiDraft";
 
 export interface AgentEditorViewProps {
   api: RantaiApi;
@@ -23,6 +30,9 @@ export interface AgentEditorViewProps {
   initialTab?: EditorTab;
   /** Preloaded knowledge and tools (tests); otherwise fetched on mount. */
   initialSources?: EditorSources;
+  /** Preloaded grants and pipelines (tests); otherwise each pane fetches its own. */
+  initialAccess?: AccessData;
+  initialPipelines?: PipelineDto[];
 }
 
 export function AgentEditorView({
@@ -33,6 +43,8 @@ export function AgentEditorView({
   onDelete,
   initialTab = "general",
   initialSources,
+  initialAccess,
+  initialPipelines,
 }: AgentEditorViewProps) {
   const [agent, setAgent] = useState(initialAgent);
   const [draft, setDraft] = useState<AgentDraft>(() => draftFromAgent(initialAgent));
@@ -99,6 +111,7 @@ export function AgentEditorView({
           icon={<Icon name="chevron-left" size={16} />}
           onClick={back}
         />
+        <PixelAgentTile glyph={agentGlyph(agent)} size="sm" />
         <span className="ag-topbar__title">{agent.name}</span>
         <span className="ag-version">v{agent.version}</span>
         <Badge tone={published ? "success" : "warning"} dot>
@@ -151,8 +164,19 @@ export function AgentEditorView({
             {tab === "tools" ? (
               <ToolsPane draft={draft} onChange={setDraft} servers={sources.servers} />
             ) : null}
+            {tab === "pipeline" ? (
+              <PipelinePane api={api} {...(initialPipelines ? { initialPipelines } : {})} />
+            ) : null}
             {tab === "access" ? (
-              <AccessPane draft={draft} onChange={setDraft} onDelete={remove} deleting={deleting} />
+              <AccessPane
+                api={api}
+                agentId={agent.id}
+                draft={draft}
+                onChange={setDraft}
+                onDelete={remove}
+                deleting={deleting}
+                {...(initialAccess ? { initialAccess } : {})}
+              />
             ) : null}
             {tab === "advanced" ? <AdvancedPane draft={draft} onChange={setDraft} /> : null}
           </div>

@@ -2,6 +2,7 @@ import { Icon, cx } from "@rantai/ui";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { BrandMark } from "./BrandMark";
+import { RecentRow } from "./RecentRow";
 import { UserMenu } from "./UserMenu";
 import { type CurrentUser, type NavItem, PRIMARY_NAV, type RecentChat } from "./data";
 
@@ -15,10 +16,13 @@ export interface SidebarProps {
   onNewChat: () => void;
   onOpenSettings: () => void;
   onOpenBilling?: () => void;
+  onOpenUsage?: () => void;
   creditsRemaining?: number | null;
   onOpenRecent?: (id: string) => void;
   activeChatId?: string | null;
   onSignOut?: () => void;
+  onRenameChat?: (id: string, title: string) => Promise<void> | void;
+  onDeleteChat?: (id: string) => Promise<void> | void;
 }
 
 export function Sidebar({
@@ -31,10 +35,13 @@ export function Sidebar({
   onNewChat,
   onOpenSettings,
   onOpenBilling,
+  onOpenUsage,
   creditsRemaining = null,
   onOpenRecent,
   activeChatId = null,
   onSignOut,
+  onRenameChat,
+  onDeleteChat,
 }: SidebarProps) {
   const [recentsOpen, setRecentsOpen] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -70,7 +77,7 @@ export function Sidebar({
         aria-label={collapsed ? "New chat" : undefined}
       >
         <Icon name="plus" size={19} />
-        {collapsed ? null : <span>New chat</span>}
+        {collapsed ? null : <span>New</span>}
       </button>
 
       <div className="side__grow">
@@ -135,16 +142,14 @@ export function Sidebar({
                   </li>
                 ) : null}
                 {visibleRecents.map((chat) => (
-                  <li key={chat.id}>
-                    <button
-                      type="button"
-                      className="side__recent"
-                      aria-current={activeChatId === chat.id ? "page" : undefined}
-                      onClick={() => onOpenRecent?.(chat.id)}
-                    >
-                      <span>{chat.title}</span>
-                    </button>
-                  </li>
+                  <RecentRow
+                    key={chat.id}
+                    chat={chat}
+                    active={activeChatId === chat.id}
+                    onOpen={onOpenRecent}
+                    onRename={onRenameChat}
+                    onDelete={onDeleteChat}
+                  />
                 ))}
               </ul>
             ) : null}
@@ -168,8 +173,21 @@ export function Sidebar({
           user={user}
           collapsed={collapsed}
           onOpenSettings={onOpenSettings}
+          {...(onOpenUsage ? { onOpenUsage } : {})}
+          {...(onOpenBilling ? { onOpenPlans: onOpenBilling } : {})}
           {...(onSignOut ? { onSignOut } : {})}
         />
+        {collapsed ? null : (
+          <button
+            type="button"
+            className="side__foot-btn"
+            aria-label="Settings"
+            title="Settings"
+            onClick={onOpenSettings}
+          >
+            <Icon name="settings" size={17} />
+          </button>
+        )}
       </div>
     </nav>
   );

@@ -187,3 +187,161 @@
 .side-credits__label {
   color: var(--rai-text-muted);
 }
+
+/* Mode pill pixel tile, sized to the 26px pill like the home mockup's 18px badge. */
+.ctx-pick__btn .rai-tile--sm {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.ctx-pick__btn .rai-tile--sm .rai-px-ico {
+  width: 11px;
+  height: 11px;
+}
+.ctx-pick__menu .rai-tile--sm {
+  width: 22px;
+  height: 22px;
+}
+.ctx-pick__menu--wide {
+  min-width: 250px;
+  max-height: 300px;
+}
+.ctx-pick__menu .ctx-pick__opt {
+  justify-content: flex-start;
+}
+.ctx-pick__opt .rai-icon {
+  flex: none;
+  color: var(--rai-text-muted);
+}
+.ctx-pick__opt-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ctx-pick__opt-text small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--rai-text-muted);
+}
+.ctx-pick__sep {
+  flex: none;
+  height: 1px;
+  border: 0;
+  margin: 3px 4px;
+  background: var(--rai-hair);
+}
+.ctx-pick__empty {
+  padding: 6px 9px;
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
+.ctx-pick__search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  margin-bottom: 3px;
+  padding: 0 9px;
+  border-bottom: 1px solid var(--rai-hair);
+  color: var(--rai-text-muted);
+}
+.ctx-pick__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+.ctx-project {
+  gap: 4px;
+}
+.ctx-project__in {
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
+
+/* Attached file chip */
+.composer__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 8px;
+  background: var(--rai-bg-surface);
+  font-size: 12.5px;
+  color: var(--rai-text-primary);
+}
+.file-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-chip__size {
+  flex: none;
+  font-family: var(--rai-font-mono);
+  font-size: 11px;
+  color: var(--rai-text-muted);
+}
+.composer__file-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rai-danger);
+}
+
+/* Quiet backdrop switch for the pixel skyline band (top-right of New chat). */
+.home__backdrop {
+  position: absolute;
+  top: 12px;
+  right: 20px;
+  z-index: 2;
+}
+.bg-switch {
+  min-width: 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-pill);
+  background: color-mix(in srgb, var(--rai-bg-elevated) 82%, transparent);
+  backdrop-filter: blur(8px);
+}
+.bg-switch__opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--rai-radius-pill);
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+}
+.bg-switch__opt:focus-within {
+  outline: 2px solid var(--rai-accent-ring);
+}
+.bg-switch__opt.is-on {
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  box-shadow: var(--rai-shadow-soft);
+}
+.picker__option--group-end {
+  margin-bottom: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rai-hair);
+}

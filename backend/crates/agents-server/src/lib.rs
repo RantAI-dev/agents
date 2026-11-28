@@ -7,6 +7,8 @@ pub mod http;
 pub mod routes;
 pub mod routes_auth_admin;
 mod routes_kb_mcp;
+pub mod routes_me;
+pub mod routes_parity;
 pub mod routes_prisms_billing;
 pub mod routes_workspace;
 
@@ -174,13 +176,19 @@ pub fn escape_html(input: &str) -> String {
     out
 }
 
-async fn public_share_shell(Path(token): Path<String>) -> Response {
+async fn public_share_shell(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path(token): Path<String>,
+) -> Response {
     let valid = (1..=128).contains(&token.len())
         && token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
     if !valid {
         return ApiError::new(ErrorCode::NotFound).into_response(&http::request_id::current());
+    }
+    if state.db.is_some() {
+        return routes_parity::render_public_prism(&state, &token).await;
     }
     let safe_token = escape_html(&token);
     let html = format!(
@@ -207,6 +215,8 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .merge(routes_kb_mcp::router())
         .merge(routes_workspace::router())
         .merge(routes_prisms_billing::router())
+        .merge(routes_me::router())
+        .merge(routes_parity::router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
         .with_state(state)
         .split_for_parts();

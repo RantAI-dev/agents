@@ -14,6 +14,31 @@ export type LoginRequest = Schemas["LoginRequest"];
 export type LoginResponse = Schemas["LoginResponse"];
 export type SsoDiscoveryResponse = Schemas["SsoDiscoveryResponse"];
 export type CapabilitiesResponse = Schemas["CapabilitiesResponse"];
+export type MeProfileDto = Schemas["MeProfileDto"];
+export type UpdateMeRequest = Schemas["UpdateMeRequest"];
+export type UserSessionDto = Schemas["UserSessionDto"];
+export type UserSessionsResponse = Schemas["UserSessionsResponse"];
+export type UsageSummaryDto = Schemas["UsageSummaryDto"];
+export type ModelUsageRow = Schemas["ModelUsageRow"];
+export type DayUsageRow = Schemas["DayUsageRow"];
+export type UpdateChatRequest = Schemas["UpdateChatRequest"];
+export type KbDocumentDetailDto = Schemas["KbDocumentDetailDto"];
+export type DesignSystemDto = Schemas["DesignSystemDto"];
+export type DesignSystemsPage = Schemas["DesignSystemsPage"];
+export type CreateDesignSystemRequest = Schemas["CreateDesignSystemRequest"];
+export type AgentDraftPayload = Schemas["AgentDraftPayload"];
+export type DraftAgentRequest = Schemas["DraftAgentRequest"];
+export type DraftAgentResponse = Schemas["DraftAgentResponse"];
+export type AgentGrantDto = Schemas["AgentGrantDto"];
+export type AgentGrantsResponse = Schemas["AgentGrantsResponse"];
+export type UpsertAgentGrantRequest = Schemas["UpsertAgentGrantRequest"];
+export type InviteUserRequest = Schemas["InviteUserRequest"];
+export type InvitedUserDto = Schemas["InvitedUserDto"];
+export type AccessCheckRequest = Schemas["AccessCheckRequest"];
+export type AccessCheckResponse = Schemas["AccessCheckResponse"];
+export type IdentityProviderDto = Schemas["IdentityProviderDto"];
+export type IdentityProvidersPage = Schemas["IdentityProvidersPage"];
+export type CreateIdentityProviderRequest = Schemas["CreateIdentityProviderRequest"];
 export type ProjectPage = Schemas["ProjectPage"];
 export type ProjectDto = Schemas["ProjectDto"];
 export type CreateProjectRequest = Schemas["CreateProjectRequest"];
@@ -185,6 +210,12 @@ export function createRantaiApi(config: ApiClientConfig) {
     discoverSso: (email: string) =>
       unwrap(client.POST("/v1/auth/sso/discover", { body: { email } })),
     getCapabilities: () => unwrap(client.GET("/v1/me/capabilities")),
+    getMe: () => unwrap(client.GET("/v1/me")),
+    updateMe: (body: UpdateMeRequest) => unwrap(client.PATCH("/v1/me", { body })),
+    listMySessions: () => unwrap(client.GET("/v1/me/sessions")),
+    revokeMySession: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/me/sessions/{id}", { params: { path: { id } } })),
+    getUsageSummary: () => unwrap(client.GET("/v1/usage/summary")),
 
     // Workspace
     listProjects: (cursor?: string) =>
@@ -194,10 +225,18 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.PATCH("/v1/projects/{id}", { params: { path: { id } }, body })),
     deleteProject: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/projects/{id}", { params: { path: { id } } })),
-    listChats: (cursor?: string) =>
-      unwrap(client.GET("/v1/chats", { params: { query: pageQuery(cursor) } })),
+    listChats: (cursor?: string, projectId?: string) =>
+      unwrap(
+        client.GET("/v1/chats", {
+          params: { query: { ...pageQuery(cursor), ...(projectId ? { projectId } : {}) } },
+        }),
+      ),
     createChat: (body: CreateChatRequest) => unwrap(client.POST("/v1/chats", { body })),
     getChat: (id: string) => unwrap(client.GET("/v1/chats/{id}", { params: { path: { id } } })),
+    updateChat: (id: string, body: UpdateChatRequest) =>
+      unwrap(client.PATCH("/v1/chats/{id}", { params: { path: { id } }, body })),
+    deleteChat: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/chats/{id}", { params: { path: { id } } })),
     sendChatMessageStream: (
       chatId: string,
       body: PostMessageRequest,
@@ -247,6 +286,24 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.PATCH("/v1/agents/{id}", { params: { path: { id } }, body })),
     deleteAgent: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/agents/{id}", { params: { path: { id } } })),
+    draftAgent: (body: DraftAgentRequest) => unwrap(client.POST("/v1/agents/draft", { body })),
+    listAgentGrants: (id: string) =>
+      unwrap(client.GET("/v1/agents/{id}/grants", { params: { path: { id } } })),
+    upsertAgentGrant: (id: string, body: UpsertAgentGrantRequest) =>
+      unwrap(client.POST("/v1/agents/{id}/grants", { params: { path: { id } }, body })),
+    deleteAgentGrant: (id: string, principalId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/agents/{id}/grants/{principalId}", {
+          params: { path: { id, principalId } },
+        }),
+      ),
+
+    // Design Systems
+    listDesignSystems: () => unwrap(client.GET("/v1/design-systems")),
+    createDesignSystem: (body: CreateDesignSystemRequest) =>
+      unwrap(client.POST("/v1/design-systems", { body })),
+    deleteDesignSystem: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/design-systems/{id}", { params: { path: { id } } })),
 
     // Knowledge Base & RAG
     listKbs: (cursor?: string) =>
@@ -260,6 +317,8 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id }, query: pageQuery(cursor) },
         }),
       ),
+    getKbDocument: (id: string, docId: string) =>
+      unwrap(client.GET("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } })),
     createKbDocument: (id: string, body: CreateKbDocumentRequest) =>
       unwrap(client.POST("/v1/kb/{id}/documents", { params: { path: { id } }, body })),
     deleteKbDocument: (id: string, docId: string) =>
@@ -320,6 +379,8 @@ export function createRantaiApi(config: ApiClientConfig) {
 
     // Admin
     listAdminUsers: () => unwrap(client.GET("/v1/admin/users")),
+    inviteAdminUser: (body: InviteUserRequest) =>
+      unwrap(client.POST("/v1/admin/users/invite", { body })),
     offboardAdminUser: (userId: string) =>
       unwrap(client.POST("/v1/admin/users/{id}/offboard", { params: { path: { id: userId } } })),
     listAdminRoles: () => unwrap(client.GET("/v1/admin/roles")),
@@ -327,6 +388,13 @@ export function createRantaiApi(config: ApiClientConfig) {
     listAdminOrgUnits: () => unwrap(client.GET("/v1/admin/org-units")),
     createAdminOrgUnit: (body: CreateOrgUnitRequest) =>
       unwrap(client.POST("/v1/admin/org-units", { body })),
+    runAdminAccessCheck: (body: AccessCheckRequest) =>
+      unwrap(client.POST("/v1/admin/access-check", { body })),
+    listAdminSso: () => unwrap(client.GET("/v1/admin/sso")),
+    createAdminSso: (body: CreateIdentityProviderRequest) =>
+      unwrap(client.POST("/v1/admin/sso", { body })),
+    requestTenantErasure: (reason?: string) =>
+      unwrap(client.POST("/v1/admin/erasure", { body: reason ? { reason } : {} })),
     // The server honours `?limit=` but the published contract omits it, so this one is raw.
     listAdminAuditEvents: (limit?: number) =>
       rawJson<AuditPage>(

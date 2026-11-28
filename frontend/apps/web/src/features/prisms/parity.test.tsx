@@ -1,0 +1,153 @@
+import { describe, expect, test } from "bun:test";
+import type { DesignSystemDto, PrismDto } from "@rantai/api-client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
+import { DesignSystemsPanel } from "./DesignSystemsPanel";
+import { PrismsGallery } from "./PrismsGallery";
+import { SharePanel } from "./StudioPanels";
+import {
+  createDesignSystemFrom,
+  loadDesignSystems,
+  parseTokens,
+  removeDesignSystem,
+  tokenSwatches,
+} from "./designSystems";
+import { askAgentToEdit, editPrompt, extractSource } from "./quickEdit";
+
+const ID = "0193b5c2-0000-7000-8000-0000000000a1";
+const DS: DesignSystemDto = {
+  id: "0193b5c2-0000-7000-8000-0000000000d1",
+  name: "Acme brand",
+  tokensJson: { color: { brand: "#2f6bff", ink: "#0f172a" }, radius: { card: "12px" } },
+  designRulesMd: "- Sentence case",
+  createdAt: "2026-11-28T08:00:00.000Z",
+  updatedAt: "2026-11-28T08:00:00.000Z",
+};
+
+describe("design systems", () => {
+  test("lists, creates with parsed tokens, and deletes", async () => {
+    const { api, seen } = mockApi((req) => {
+      if (req.method === "GET") return json({ data: [DS] });
+      if (req.method === "POST") return json({ ...DS, id: "new", ...(req.body as object) }, 201);
+      return new Response(null, { status: 204 });
+    });
+    const list = await loadDesignSystems(api);
+    expect(list).toEqual([DS]);
+    const created = await createDesignSystemFrom(api, list, {
+      name: " Night ",
+      tokens: '{"color":{"brand":"#000"}}',
+      rules: "",
+    });
+    expect(created?.map((d) => d.id)).toEqual(["new", DS.id]);
+    expect(seen[1]?.body).toEqual({ name: "Night", tokensJson: { color: { brand: "#000" } } });
+    expect(await removeDesignSystem(api, created ?? [], DS.id)).toHaveLength(1);
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+      "GET /v1/design-systems",
+      "POST /v1/design-systems",
+      `DELETE /v1/design-systems/${DS.id}`,
+    ]);
+  });
+
+  test("bad tokens or a blank name never reach the server", async () => {
+    const { api, seen } = mockApi(() => json({}));
+    expect(parseTokens("[1,2]")).toBeNull();
+    expect(parseTokens("{oops")).toBeNull();
+    expect(
+      await createDesignSystemFrom(api, [], { name: "x", tokens: "[]", rules: "" }),
+    ).toBeNull();
+    expect(
+      await createDesignSystemFrom(api, [], { name: " ", tokens: "{}", rules: "" }),
+    ).toBeNull();
+    expect(seen).toHaveLength(0);
+  });
+
+  test("cards show swatches, rules and a delete action", () => {
+    expect(tokenSwatches(DS.tokensJson)).toEqual(["#2f6bff", "#0f172a"]);
+    const html = renderToStaticMarkup(
+      <DesignSystemsPanel api={mockApi(() => json({})).api} initialSystems={[DS]} />,
+    );
+    expect(html).toContain("Acme brand");
+    expect(html).toContain("background:#2f6bff");
+    expect(html).toContain("- Sentence case");
+    expect(html).toContain('aria-label="Delete Acme brand"');
+  });
+
+  test("the gallery has Prisms and Design systems tabs", () => {
+    const prism: PrismDto = {
+      id: ID,
+      title: "Q3 Pricing Page",
+      kind: "html",
+      latestVersion: 2,
+      createdAt: "2026-11-28T08:00:00.000Z",
+    };
+    const render = (section: "prisms" | "design-systems") =>
+      renderToStaticMarkup(
+        <PrismsGallery
+          prisms={{ kind: "ready", data: [prism] }}
+          onRetry={() => undefined}
+          onOpen={() => undefined}
+          onCreate={async () => undefined}
+          designSystems={<p>DS-SLOT</p>}
+          initialSection={section}
+        />,
+      );
+    const tabs = [...render("prisms").matchAll(/id="pz-section-([\w-]+)"/g)].map((m) => m[1]);
+    expect(tabs).toEqual(["prisms", "design-systems"]);
+    expect(render("prisms")).toContain("Q3 Pricing Page");
+    expect(render("prisms")).not.toContain("DS-SLOT");
+    expect(render("design-systems")).toContain("DS-SLOT");
+    expect(render("design-systems")).not.toContain("Q3 Pricing Page");
+  });
+});
+
+describe("ask agent to edit", () => {
+  test("pulls the source out of a fenced reply", () => {
+    expect(extractSource("Sure:\n```html\n<h1>Hi</h1>\n```\nDone")).toBe("<h1>Hi</h1>");
+    expect(extractSource("<h1>bare</h1>")).toBe("<h1>bare</h1>");
+    expect(extractSource("  ")).toBeNull();
+    expect(editPrompt("html", "<p>x</p>", " darker ")).toContain("Instruction: darker");
+  });
+
+  test("runs an incognito turn and saves the reply as a new version", async () => {
+    const { api, seen } = mockApi((req) => {
+      if (req.path === "/v1/chats") return json({ id: "chat-e", title: "t" }, 201);
+      if (req.path.endsWith("/messages"))
+        return sse([
+          'event: delta\ndata: {"kind":"message_delta","text":"(echo)"}\n\n',
+          'event: delta\ndata: {"kind":"message_delta","text":"```html\\n<h1>New</h1>\\n```"}\n\n',
+          'event: done\ndata: {"kind":"run_completed"}\n\n',
+        ]);
+      return json({ id: "v3", version: 3, bodyContent: "<h1>New</h1>" }, 201);
+    });
+    const out = await askAgentToEdit(api, { id: ID, title: "Q3" }, "html", "<h1>Old</h1>", "new");
+    expect(out.kind).toBe("saved");
+    expect(seen[0]?.body).toEqual({ title: "Edit: Q3", isIncognito: true });
+    expect(seen[2]?.path).toBe(`/v1/prisms/${ID}/versions`);
+    expect(seen[2]?.body).toMatchObject({ bodyContent: "<h1>New</h1>", entryFile: "index.html" });
+  });
+
+  test("a failed chat saves nothing", async () => {
+    const { api, seen } = mockApi(() => errorEnvelope(503, "unavailable", "down"));
+    const out = await askAgentToEdit(api, { id: ID, title: "Q3" }, "html", "<h1>Old</h1>", "x");
+    expect(out.kind).toBe("failed");
+    expect(seen.some((r) => r.path.endsWith("/versions"))).toBe(false);
+  });
+});
+
+describe("share popover", () => {
+  test("shows the public /s/ link with a Copy button", () => {
+    const html = renderToStaticMarkup(
+      <SharePanel
+        links={{
+          publicUrl: "https://p.example/s/tok",
+          previewUrl: "https://p.example/pv",
+          expiresAt: null,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(html).toContain('value="https://p.example/s/tok"');
+    expect(html).toContain('aria-label="Copy public link"');
+    expect(html).toContain(">Copy<");
+  });
+});

@@ -99,12 +99,41 @@
 .tl-form__actions--split {
   justify-content: space-between;
 }
-.tl-check {
+.tl-search {
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-muted);
+}
+.tl-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font: inherit;
   font-size: 13px;
+}
+.tl-search:focus-within {
+  border-color: var(--rai-accent);
+}
+.tl-confirm {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  line-height: 1.5;
   color: var(--rai-text-secondary);
+}
+.tl-policy {
+  flex: none;
+}
+.tl-policy .seg__btn {
+  font-size: 11.5px;
 }
 
 /* Cards */

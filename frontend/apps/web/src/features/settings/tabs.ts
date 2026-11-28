@@ -32,9 +32,6 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   { id: "privacy", label: "Privacy", icon: "shield" },
 ];
 
-/** API keys live on their own page (opens in a new tab), not inside the modal. */
-export const API_KEYS_URL = "/api-keys";
-
 export function isSettingsTab(value: unknown): value is SettingsTabId {
   return typeof value === "string" && (SETTINGS_TAB_IDS as readonly string[]).includes(value);
 }

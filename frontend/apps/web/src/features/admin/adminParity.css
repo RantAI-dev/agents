@@ -1,0 +1,74 @@
+/* Admin access gate, invite / SSO forms and the live access check.
+   Kept beside the feature because styles/admin.css is near the file-size limit. */
+
+.adm--gated .adm-top {
+  justify-content: flex-start;
+}
+.adm-gate {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  padding: 48px 16px;
+}
+p.adm-gate {
+  margin: 0;
+}
+
+.adm-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.adm-form__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.adm-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.adm-invite {
+  flex-wrap: wrap;
+}
+.adm-invite .field__input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.check-form--live {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.check-form--live > button {
+  justify-self: start;
+}
+.check-result > b .rai-badge {
+  margin-left: 4px;
+  font-family: var(--rai-font-mono);
+}
+.check-result > span {
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+.check-layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--rai-text-secondary);
+}
+.check-layers .check-steps__layer {
+  width: auto;
+  font-family: var(--rai-font-mono);
+}
+
+@media (max-width: 760px) {
+  .adm-form__grid,
+  .check-form--live {
+    grid-template-columns: 1fr;
+  }
+}

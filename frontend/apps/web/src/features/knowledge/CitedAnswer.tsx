@@ -1,7 +1,8 @@
 import type { ChatCitationDto } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import "../../styles/citations.css";
+import { MarkdownBody, copyText } from "../workspace/MarkdownBody";
 import { citedIndices, orderedSources, parseCitedText } from "./citations";
 
 interface CitePillProps {
@@ -10,6 +11,26 @@ interface CitePillProps {
   active: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenSource: (index: number) => void;
+}
+
+/** "Copy quote" with a short-lived "Copied" confirmation. */
+export function CopyQuoteButton({ text, label = "Copy quote" }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      icon={<Icon name={copied ? "check" : "copy"} size={13} />}
+      onClick={() => void copyText(text).then(setCopied)}
+    >
+      {copied ? "Copied" : label}
+    </Button>
+  );
 }
 
 /** Inline `[N]` superscript; hover/focus previews the passage, click pins it open. */
@@ -57,6 +78,7 @@ function CitePill({ citation, open, active, onOpenChange, onOpenSource }: CitePi
             >
               Open source
             </Button>
+            <CopyQuoteButton text={citation.snippet} />
           </span>
         </span>
       ) : null}
@@ -73,6 +95,32 @@ export interface CitedTextProps {
   defaultOpenCite?: number | null;
 }
 
+type PillState = [number | null, (update: (cur: number | null) => number | null) => void];
+
+/** One text run with `[N]` markers swapped for pills; all runs of an answer share one open pill. */
+function renderCitedRun(
+  text: string,
+  citations: readonly ChatCitationDto[],
+  [openCite, setOpenCite]: PillState,
+  activeSource: number | null,
+  onOpenSource: (index: number) => void,
+): ReactNode[] {
+  return parseCitedText(text, citations).map((seg, i) => {
+    if (seg.kind === "text") return <span key={`t${i.toString()}`}>{seg.text}</span>;
+    const index = seg.citation.index;
+    return (
+      <CitePill
+        key={`c${i.toString()}`}
+        citation={seg.citation}
+        open={openCite === index}
+        active={activeSource === index}
+        onOpenChange={(open) => setOpenCite((cur) => (open ? index : cur === index ? null : cur))}
+        onOpenSource={onOpenSource}
+      />
+    );
+  });
+}
+
 /** Answer text with live citation pills in place of `[N]` markers. */
 export function CitedText({
   text,
@@ -81,27 +129,28 @@ export function CitedText({
   onOpenSource,
   defaultOpenCite = null,
 }: CitedTextProps) {
-  const [openCite, setOpenCite] = useState<number | null>(defaultOpenCite);
-  const segments = parseCitedText(text, citations);
+  const pill = useState<number | null>(defaultOpenCite);
+  return <>{renderCitedRun(text, citations, pill, activeSource, onOpenSource)}</>;
+}
+
+export interface CitedMarkdownProps extends Omit<CitedTextProps, "text"> {
+  source: string;
+}
+
+/** Markdown answer (headings, lists, tables, code) whose prose runs carry citation pills. */
+export function CitedMarkdown({
+  source,
+  citations,
+  activeSource,
+  onOpenSource,
+  defaultOpenCite = null,
+}: CitedMarkdownProps) {
+  const pill = useState<number | null>(defaultOpenCite);
   return (
-    <>
-      {segments.map((seg, i) => {
-        if (seg.kind === "text") return <span key={`t${i.toString()}`}>{seg.text}</span>;
-        const index = seg.citation.index;
-        return (
-          <CitePill
-            key={`c${i.toString()}`}
-            citation={seg.citation}
-            open={openCite === index}
-            active={activeSource === index}
-            onOpenChange={(open) =>
-              setOpenCite((cur) => (open ? index : cur === index ? null : cur))
-            }
-            onOpenSource={onOpenSource}
-          />
-        );
-      })}
-    </>
+    <MarkdownBody
+      source={source}
+      renderText={(run) => renderCitedRun(run, citations, pill, activeSource, onOpenSource)}
+    />
   );
 }
 

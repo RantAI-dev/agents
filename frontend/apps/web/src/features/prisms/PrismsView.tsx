@@ -1,6 +1,8 @@
 import type { RantaiApi } from "@rantai/api-client";
 import { useState } from "react";
 import { useResource } from "../../lib/resource";
+import "./prismStudio.css";
+import { DesignSystemsPanel } from "./DesignSystemsPanel";
 import { PrismStudio } from "./PrismStudio";
 import { PrismsGallery } from "./PrismsGallery";
 import { createPrismFrom, loadPrisms } from "./prismModel";
@@ -28,6 +30,7 @@ export function PrismsView({ api, initialPrismId }: PrismsViewProps) {
       prisms={prisms}
       onRetry={reload}
       onOpen={(p) => setOpenId(p.id)}
+      designSystems={<DesignSystemsPanel api={api} />}
       onCreate={async (input) => {
         const created = await createPrismFrom(api, input);
         reload();

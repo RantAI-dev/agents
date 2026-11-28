@@ -5,6 +5,7 @@ import "./styles/settings.css";
 import "./styles/login.css";
 import "./styles/admin.css";
 import "./styles/thread.css";
+import "./styles/markdown.css";
 import "./styles/agents.css";
 import "./features/agents/agentEditor.css";
 import "./styles/prisms.css";

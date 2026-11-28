@@ -1,22 +1,23 @@
 import type { KbDto, McpServerDto } from "@rantai/api-client";
-import { Button, EmptyState, Icon, Segmented, Switch } from "@rantai/ui";
+import { Badge, Button, EmptyState, Icon, Segmented, Switch } from "@rantai/ui";
 import { useState } from "react";
+import { policyInfo } from "../tools/tools";
 import { MODEL_OPTIONS } from "../workspace/data";
 import {
   ANSWER_LENGTHS,
   type AgentDraft,
   PROMPT_VARIABLES,
-  RISK_TIERS,
   insertVariable,
   toggleId,
 } from "./agentDraft";
 
-export type EditorTab = "general" | "knowledge" | "tools" | "access" | "advanced";
+export type EditorTab = "general" | "knowledge" | "tools" | "pipeline" | "access" | "advanced";
 
 export const EDITOR_TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
   { id: "general", label: "General" },
   { id: "knowledge", label: "Knowledge" },
   { id: "tools", label: "Tools" },
+  { id: "pipeline", label: "Pipeline" },
   { id: "access", label: "Access" },
   { id: "advanced", label: "Advanced" },
 ];
@@ -229,71 +230,33 @@ export function ToolsPane({
               {server.isEnabled ? null : <span className="ag-muted"> · disabled</span>}
             </span>
             <ul className="ag-list" aria-label={`${server.name} tools`}>
-              {server.tools.map((tool) => (
-                <li key={tool.id} className="ag-list__row">
-                  <label className="ag-check">
-                    <input
-                      type="checkbox"
-                      checked={draft.toolIds.includes(tool.id)}
-                      onChange={() =>
-                        onChange({ ...draft, toolIds: toggleId(draft.toolIds, tool.id) })
-                      }
-                    />
-                    <span className="ag-list__text">
-                      <b className="ag-mono">{tool.toolName}</b>
-                      {tool.description ? <span>{tool.description}</span> : null}
-                    </span>
-                  </label>
-                </li>
-              ))}
+              {server.tools.map((tool) => {
+                const policy = policyInfo(tool.approvalPolicy);
+                return (
+                  <li key={tool.id} className="ag-list__row">
+                    <label className="ag-check">
+                      <input
+                        type="checkbox"
+                        checked={draft.toolIds.includes(tool.id)}
+                        onChange={() =>
+                          onChange({ ...draft, toolIds: toggleId(draft.toolIds, tool.id) })
+                        }
+                      />
+                      <span className="ag-list__text">
+                        <b className="ag-mono">{tool.toolName}</b>
+                        {tool.description ? <span>{tool.description}</span> : null}
+                      </span>
+                    </label>
+                    <Badge tone={policy.tone} data-policy={tool.approvalPolicy}>
+                      {policy.label}
+                    </Badge>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ),
       )}
-    </div>
-  );
-}
-
-export function AccessPane({
-  draft,
-  onChange,
-  onDelete,
-  deleting,
-}: PaneProps & { onDelete: () => void; deleting: boolean }) {
-  return (
-    <div className="ag-pane">
-      <div className="ag-field">
-        <span>Risk tier</span>
-        <Segmented
-          label="Risk tier"
-          options={RISK_TIERS.map((t) => ({ value: t, label: cap(t) }))}
-          value={draft.riskTier}
-          onChange={(v) => onChange({ ...draft, riskTier: v })}
-        />
-      </div>
-      <div className="ag-group">
-        <div className="ag-switch-row">
-          <span className="ag-switch-row__text">
-            <b>Owner</b>
-            <span>You</span>
-          </span>
-        </div>
-        <div className="ag-switch-row">
-          <span className="ag-switch-row__text">
-            <b>Who can use it</b>
-            <span>Everyone in your workspace once published</span>
-          </span>
-        </div>
-      </div>
-      <div className="ag-danger">
-        <span className="ag-switch-row__text">
-          <b>Delete agent</b>
-          <span>Removes every version. Chats that used it stay.</span>
-        </span>
-        <Button variant="danger" size="sm" disabled={deleting} onClick={onDelete}>
-          {deleting ? "Deleting…" : "Delete"}
-        </Button>
-      </div>
     </div>
   );
 }

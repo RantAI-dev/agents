@@ -87,6 +87,7 @@ const SERVER: McpServerDto = {
       id: "tool-1",
       toolName: "search_tickets",
       description: "Search tickets",
+      approvalPolicy: "ask",
       isDelegatedEnabled: true,
       pinnedParams: null,
       schemaSha256: "ab",
@@ -224,6 +225,7 @@ describe("create agent (chat-first)", () => {
     const template = STARTER_TEMPLATES[1] ?? null;
     const html = renderToStaticMarkup(
       <CreateAgentView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
         initialDraft={draftFromTemplate(template)}
         onBack={noop}
         onCreate={noopAsync}
@@ -234,7 +236,9 @@ describe("create agent (chat-first)", () => {
     expect(html).toContain("Draft preview");
     expect(html).toContain("Only from sources");
     expect(html).toContain("Fill in manually");
-    expect(html).toContain(">Create agent<");
+    expect(html).toContain(">Save draft<");
+    expect(html).toContain(">Publish agent<");
+    expect(html).toContain("rai-tile--agent");
   });
 });
 
@@ -252,10 +256,11 @@ describe("agent editor", () => {
       />,
     );
 
-  test("has the five tabs, version, status and publish label", () => {
+  test("has the six tabs, version, status and publish label", () => {
     const html = editor("general");
     const tabs = [...html.matchAll(/role="tab" id="ag-tab-(\w+)"/g)].map((m) => m[1]);
-    expect(tabs).toEqual(["general", "knowledge", "tools", "access", "advanced"]);
+    expect(tabs).toEqual(["general", "knowledge", "tools", "pipeline", "access", "advanced"]);
+    expect(html).toContain("rai-tile");
     expect(html).toContain(">v3<");
     expect(html).toContain("Published");
     expect(html).toContain("Publish v4");
@@ -342,7 +347,7 @@ describe("agent editor", () => {
     });
     const partials: string[] = [];
     const result = await runTestTurn(api, agent(), "hello", (r) => partials.push(r));
-    expect(result).toEqual({ reply: "Hi there", failed: false });
+    expect(result).toEqual({ reply: "Hi there", failed: false, chatId: "chat-1" });
     expect(partials).toEqual(["Hi ", "Hi there"]);
     expect(seen[0]?.body).toEqual({
       title: "Test: Contract reviewer",

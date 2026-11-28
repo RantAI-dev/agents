@@ -1,6 +1,9 @@
 //! Shared DTOs, tenant helpers, and SSE framing for the workspace vertical routes.
 
+use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use agents_kernel::{ApiError, ErrorCode, ProjectId, RunId, format_iso_utc};
@@ -13,7 +16,9 @@ use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
 use chrono::{DateTime, Utc};
+use futures_core::Stream;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -75,6 +80,14 @@ pub struct PageQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatListQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatSessionDto {
     pub id: Uuid,
     pub title: String,
@@ -105,6 +118,12 @@ pub struct CreateChatRequest {
     pub agent_id: Option<Uuid>,
     #[serde(default)]
     pub is_incognito: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateChatRequest {
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -195,6 +214,9 @@ pub struct PersonalizationDto {
     pub style_preferences: String,
     pub memory_enabled: bool,
     pub sensitive_topics_enabled: bool,
+    pub nickname: String,
+    pub work_type: String,
+    pub preferences_json: serde_json::Value,
     pub updated_at: Option<String>,
 }
 
@@ -209,6 +231,12 @@ pub struct PatchPersonalizationRequest {
     pub memory_enabled: Option<bool>,
     #[serde(default)]
     pub sensitive_topics_enabled: Option<bool>,
+    #[serde(default)]
+    pub nickname: Option<String>,
+    #[serde(default)]
+    pub work_type: Option<String>,
+    #[serde(default)]
+    pub preferences_json: Option<serde_json::Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -331,7 +359,41 @@ pub(crate) fn frame(envelope: &StreamEventEnvelope) -> String {
 
 pub(crate) fn sse_response(body: String, run_id: RunId) -> Response {
     let mut res = Response::new(Body::from(body));
-    let headers = res.headers_mut();
+    set_sse_headers(res.headers_mut(), run_id);
+    res
+}
+
+/// A zero-dependency adapter from `mpsc::Receiver` to the `Stream` trait expected by
+/// `Body::from_stream`, so each SSE frame reaches the wire as soon as it is produced.
+pub(crate) struct SseStream {
+    rx: mpsc::Receiver<Result<String, Infallible>>,
+}
+
+impl SseStream {
+    pub(crate) fn new(rx: mpsc::Receiver<Result<String, Infallible>>) -> Self {
+        Self { rx }
+    }
+}
+
+impl Stream for SseStream {
+    type Item = Result<String, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+/// Builds a live SSE response; headers (including `x-run-id`) are set before any body byte exists.
+pub(crate) fn sse_stream_response(
+    rx: mpsc::Receiver<Result<String, Infallible>>,
+    run_id: RunId,
+) -> Response {
+    let mut res = Response::new(Body::from_stream(SseStream::new(rx)));
+    set_sse_headers(res.headers_mut(), run_id);
+    res
+}
+
+fn set_sse_headers(headers: &mut axum::http::HeaderMap, run_id: RunId) {
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/event-stream"),
@@ -344,7 +406,6 @@ pub(crate) fn sse_response(body: String, run_id: RunId) -> Response {
     if let Ok(value) = HeaderValue::from_str(&run_id.to_string()) {
         headers.insert(HeaderName::from_static("x-run-id"), value);
     }
-    res
 }
 
 /// Replays every frame after the caller's exclusive cursor. Unknown/gap cursors are caller errors;

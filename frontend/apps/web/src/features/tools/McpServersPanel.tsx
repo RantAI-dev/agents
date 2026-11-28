@@ -1,19 +1,24 @@
 import type { McpServerDto, McpToolDto } from "@rantai/api-client";
-import { Badge, Button, Icon, Switch } from "@rantai/ui";
+import { Badge, Button, Icon, Modal, Segmented, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../lib/resource";
 import {
+  APPROVAL_POLICIES,
+  type ApprovalPolicy,
   CREDENTIAL_MODES,
   type CredentialMode,
   EMPTY_SERVER_DRAFT,
   type ServerDraft,
+  asApprovalPolicy,
   connectServer,
   credentialLabel,
   disconnectServer,
+  filterServers,
   serverRequest,
   setServerEnabled,
   setToolDelegated,
+  setToolPolicy,
   shortPin,
 } from "./tools";
 
@@ -115,10 +120,18 @@ export interface ServerCardProps {
   busy: boolean;
   onToggle: (enabled: boolean) => void;
   onToggleTool: (tool: McpToolDto, enabled: boolean) => void;
+  onPolicy: (tool: McpToolDto, policy: ApprovalPolicy) => void;
   onDelete: () => void;
 }
 
-export function ServerCard({ server, busy, onToggle, onToggleTool, onDelete }: ServerCardProps) {
+export function ServerCard({
+  server,
+  busy,
+  onToggle,
+  onToggleTool,
+  onPolicy,
+  onDelete,
+}: ServerCardProps) {
   return (
     <li className="tl-card">
       <div className="tl-card__head">
@@ -160,6 +173,15 @@ export function ServerCard({ server, busy, onToggle, onToggleTool, onDelete }: S
                   <Icon name="lock" size={11} />
                   {shortPin(t.schemaSha256)}
                 </span>
+                <Segmented
+                  className="tl-policy"
+                  label={`Approval policy for ${t.toolName}`}
+                  options={APPROVAL_POLICIES}
+                  value={asApprovalPolicy(t.approvalPolicy)}
+                  onChange={(policy) => {
+                    if (!busy) onPolicy(t, policy);
+                  }}
+                />
                 <span className="tl-pin__switch">
                   <span className="tl-pin__label">Delegated</span>
                   <Switch
@@ -182,21 +204,26 @@ export function ServerCard({ server, busy, onToggle, onToggleTool, onDelete }: S
 export function McpServersPanel({
   api,
   defaultConnecting = false,
+  initialQuery = "",
 }: {
   api: RantaiApi;
   defaultConnecting?: boolean;
+  initialQuery?: string;
 }) {
   const [resource] = useResource(() => api.listMcpServers(), api);
   const [servers, setServers] = useState<McpServerDto[] | null>(null);
   const [connecting, setConnecting] = useState(defaultConnecting);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState(initialQuery);
+  const [confirming, setConfirming] = useState<McpServerDto | null>(null);
 
   useEffect(() => {
     if (resource.kind === "ready") setServers(resource.data.data);
   }, [resource]);
 
   const list = servers ?? [];
+  const shown = filterServers(list, query);
   const run = async (change: () => Promise<McpServerDto[] | null>): Promise<boolean> => {
     setBusy(true);
     try {
@@ -238,6 +265,18 @@ export function McpServersPanel({
           }}
         />
       ) : null}
+      {list.length > 0 ? (
+        <label className="tl-search">
+          <Icon name="search" size={14} />
+          <input
+            type="search"
+            placeholder="Search servers and tools"
+            aria-label="Search servers and tools"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+      ) : null}
       {error ? (
         <p className="tl-error" role="alert">
           {error}
@@ -248,18 +287,53 @@ export function McpServersPanel({
       {resource.kind === "ready" && list.length === 0 ? (
         <p className="tl-note">No MCP servers connected yet.</p>
       ) : null}
+      {list.length > 0 && shown.length === 0 ? (
+        <p className="tl-note">No servers or tools match “{query.trim()}”.</p>
+      ) : null}
       <ul className="tl-cards">
-        {list.map((s) => (
+        {shown.map((s) => (
           <ServerCard
             key={s.id}
             server={s}
             busy={busy}
             onToggle={(on) => void run(() => setServerEnabled(api, list, s.id, on))}
             onToggleTool={(tool, on) => void run(() => setToolDelegated(api, list, s.id, tool, on))}
-            onDelete={() => void run(() => disconnectServer(api, list, s.id))}
+            onPolicy={(tool, policy) =>
+              void run(() => setToolPolicy(api, list, s.id, tool, policy))
+            }
+            onDelete={() => setConfirming(s)}
           />
         ))}
       </ul>
+      <Modal
+        open={confirming !== null}
+        onClose={() => setConfirming(null)}
+        title="Delete MCP server?"
+      >
+        <p className="tl-confirm">
+          <b>{confirming?.name}</b> and its pinned tools will be removed. Agents using these tools
+          lose them.
+        </p>
+        <div className="tl-form__actions">
+          <Button size="sm" onClick={() => setConfirming(null)}>
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={busy}
+            onClick={() => {
+              const target = confirming;
+              if (!target) return;
+              void run(() => disconnectServer(api, list, target.id)).then(() =>
+                setConfirming(null),
+              );
+            }}
+          >
+            {busy ? "Deleting…" : "Delete"}
+          </Button>
+        </div>
+      </Modal>
     </section>
   );
 }

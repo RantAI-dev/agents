@@ -1,5 +1,5 @@
 import type { AgentDto } from "@rantai/api-client";
-import { Badge, Button, EmptyState, Icon, Modal } from "@rantai/ui";
+import { Badge, Button, EmptyState, Eyebrow, Icon, Modal, PixelAgentTile } from "@rantai/ui";
 import { useState } from "react";
 import { type Resource, failureCopy } from "../../lib/resource";
 import {
@@ -9,6 +9,7 @@ import {
   agentMeta,
   filterAgents,
 } from "./agentDraft";
+import { agentGlyph } from "./aiDraft";
 
 const FILTERS: ReadonlyArray<{ id: AgentFilter; label: string }> = [
   { id: "all", label: "All" },
@@ -69,12 +70,15 @@ export function AgentsList({
         </Button>
       </header>
 
+      <Eyebrow count={STARTER_TEMPLATES.length}>Start from a template</Eyebrow>
       <div className="ag-templates" aria-label="Start from a template">
         {STARTER_TEMPLATES.map((t) => (
           <button key={t.id} type="button" className="ag-template" onClick={() => onCreate(t)}>
-            <span className="ag-template__icon">
-              <Icon name="sparkle" size={15} />
-            </span>
+            <PixelAgentTile
+              glyph={agentGlyph({ name: t.label, description: t.hint })}
+              size="sm"
+              variant="neutral"
+            />
             <span className="ag-template__text">
               <b>{t.label}</b>
               <span>{t.hint}</span>
@@ -203,9 +207,7 @@ function AgentCard({
         ) : null}
       </div>
       <div className="ag-card__body">
-        <span className="ag-avatar" aria-hidden="true">
-          <Icon name="bot" size={18} />
-        </span>
+        <PixelAgentTile glyph={agentGlyph(agent)} />
         <h2 className="ag-card__name">{agent.name}</h2>
         {agent.description ? <p className="ag-card__desc">{agent.description}</p> : null}
         <p className="ag-meta">

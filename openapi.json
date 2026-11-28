@@ -10,6 +10,53 @@
     "version": "2.0.0"
   },
   "paths": {
+    "/v1/admin/access-check": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "access_check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessCheckResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid required level"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/audit-events": {
       "get": {
         "tags": [
@@ -263,6 +310,85 @@
         ]
       }
     },
+    "/v1/admin/sso": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "list_sso",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityProvidersPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "create_sso",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIdentityProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityProviderDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid provider fields or non-HTTPS issuer"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/users": {
       "get": {
         "tags": [
@@ -285,6 +411,53 @@
           },
           "403": {
             "description": "Admin permission required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/users/invite": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "invite_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitedUserDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email, display name, or role"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
           }
         },
         "security": [
@@ -441,6 +614,50 @@
         ]
       }
     },
+    "/v1/agents/draft": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "draft_agent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Structured draft (LLM or local fallback)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftAgentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty or oversized prompt"
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/agents/{id}": {
       "get": {
         "tags": [
@@ -561,6 +778,157 @@
           },
           "404": {
             "description": "Agent not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/grants": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "list_grants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentGrantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "upsert_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertAgentGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentGrantDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid principal kind or access level"
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/grants/{principalId}": {
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "delete_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
           }
         },
         "security": [
@@ -857,6 +1225,16 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "description": "Only chats bound to this project",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -973,6 +1351,100 @@
             "bearerAuth": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "delete_chat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Chat soft-deleted"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Chat not found for this user"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "update_chat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Renamed chat session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Title must be 1-200 characters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Chat not found for this user"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/chats/{id}/messages": {
@@ -1005,7 +1477,7 @@
         },
         "responses": {
           "200": {
-            "description": "SSE delta frames followed by a done frame",
+            "description": "Live SSE delta frames followed by a done frame",
             "content": {
               "text/plain": {
                 "schema": {
@@ -1081,6 +1553,117 @@
           },
           "404": {
             "description": "Run not found for this chat and user"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/design-systems": {
+      "get": {
+        "tags": [
+          "design-systems"
+        ],
+        "operationId": "list_design_systems",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignSystemsPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "design-systems"
+        ],
+        "operationId": "create_design_system",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDesignSystemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignSystemDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or tokens"
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/design-systems/{id}": {
+      "delete": {
+        "tags": [
+          "design-systems"
+        ],
+        "operationId": "delete_design_system",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
           }
         },
         "security": [
@@ -1393,6 +1976,55 @@
       }
     },
     "/v1/kb/{id}/documents/{docId}": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_document",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbDocumentDetailDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "kb"
@@ -1748,6 +2380,85 @@
         ]
       }
     },
+    "/v1/me": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "get_me",
+        "responses": {
+          "200": {
+            "description": "Caller profile and effective role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeProfileDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Caller profile not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "patch_me",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated caller profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeProfileDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid display name"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Caller profile not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/me/capabilities": {
       "get": {
         "tags": [
@@ -1840,6 +2551,76 @@
           },
           "401": {
             "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/sessions": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "list_sessions",
+        "responses": {
+          "200": {
+            "description": "Caller's active sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSessionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "revoke_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session family revoked"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Session not found for this user"
           }
         },
         "security": [
@@ -2805,6 +3586,37 @@
         ]
       }
     },
+    "/v1/usage/summary": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "usage_summary",
+        "responses": {
+          "200": {
+            "description": "Real tenant usage over the last 30 days",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSummaryDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/webhooks/midtrans": {
       "post": {
         "tags": [
@@ -2850,6 +3662,63 @@
   },
   "components": {
     "schemas": {
+      "AccessCheckRequest": {
+        "type": "object",
+        "required": [
+          "userId",
+          "featureKey",
+          "permission",
+          "resourceKind",
+          "resourceId",
+          "requiredLevel"
+        ],
+        "properties": {
+          "featureKey": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string"
+          },
+          "requiredLevel": {
+            "type": "string"
+          },
+          "resourceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resourceKind": {
+            "type": "string"
+          },
+          "targetOrgUnitId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AccessCheckResponse": {
+        "type": "object",
+        "required": [
+          "decision",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "decision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "AdminUserRow": {
         "type": "object",
         "required": [
@@ -2879,6 +3748,49 @@
           },
           "userId": {
             "$ref": "#/components/schemas/UserId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentDraftPayload": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "systemPrompt",
+          "modelId",
+          "answerLength",
+          "citeSources",
+          "onlyFromSources",
+          "openingQuestions"
+        ],
+        "properties": {
+          "answerLength": {
+            "type": "string"
+          },
+          "citeSources": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "onlyFromSources": {
+            "type": "boolean"
+          },
+          "openingQuestions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "systemPrompt": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -2972,6 +3884,46 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentGrantDto": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "principalId",
+          "accessLevel",
+          "label"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "principalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentGrantsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentGrantDto"
+            }
           }
         },
         "additionalProperties": false
@@ -3710,6 +4662,56 @@
         },
         "additionalProperties": false
       },
+      "CreateDesignSystemRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "tokensJson"
+        ],
+        "properties": {
+          "designRulesMd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "tokensJson": {}
+        },
+        "additionalProperties": false
+      },
+      "CreateIdentityProviderRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "displayName",
+          "issuerUrl",
+          "clientId"
+        ],
+        "properties": {
+          "clientId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "issuerUrl": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "pendingDomain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateKbDocumentRequest": {
         "type": "object",
         "required": [
@@ -3804,6 +4806,13 @@
           "toolName"
         ],
         "properties": {
+          "approvalPolicy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to `ask`; validated against the `mcp_tools.approval_policy` CHECK constraint."
+          },
           "description": {
             "type": [
               "string",
@@ -4057,6 +5066,38 @@
           "USD"
         ]
       },
+      "DayUsageRow": {
+        "type": "object",
+        "required": [
+          "day",
+          "requests",
+          "inputTokens",
+          "outputTokens",
+          "costMicroUsd"
+        ],
+        "properties": {
+          "costMicroUsd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "day": {
+            "type": "string"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "DeckDocument": {
         "type": "object",
         "required": [
@@ -4135,6 +5176,94 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesignSystemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "tokensJson",
+          "designRulesMd",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "designRulesMd": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tokensJson": {},
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesignSystemsPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DesignSystemDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftAgentRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "currentDraft": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDraftPayload"
+              }
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DraftAgentResponse": {
+        "type": "object",
+        "required": [
+          "draft",
+          "summary",
+          "usedLlm"
+        ],
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/AgentDraftPayload"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "usedLlm": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -4239,6 +5368,189 @@
           },
           "selectedDriver": {
             "$ref": "#/components/schemas/SandboxDriver"
+          }
+        },
+        "additionalProperties": false
+      },
+      "IdentityProviderDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "displayName",
+          "issuerUrl",
+          "clientId",
+          "verifiedDomains",
+          "isEnabled",
+          "createdAt"
+        ],
+        "properties": {
+          "clientId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "dnsTxtToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "issuerUrl": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "pendingDomain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verifiedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "IdentityProvidersPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdentityProviderDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "InviteUserRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "displayName"
+        ],
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "roleSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvitedUserDto": {
+        "type": "object",
+        "required": [
+          "userId",
+          "email",
+          "displayName",
+          "roleSlug",
+          "status"
+        ],
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "roleSlug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbDocumentDetailDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "kbId",
+          "title",
+          "sourceType",
+          "filename",
+          "contentText",
+          "pageCount",
+          "pages",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "contentText": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kbId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pageCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Paragraph-aware split of `content_text` into `page_count` roughly equal pages."
+          },
+          "sourceType": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -4852,9 +6164,14 @@
           "description",
           "schemaSha256",
           "pinnedParams",
-          "isDelegatedEnabled"
+          "isDelegatedEnabled",
+          "approvalPolicy"
         ],
         "properties": {
+          "approvalPolicy": {
+            "type": "string",
+            "description": "Per-action approval policy: `automatic`, `ask` (default), or `disabled`."
+          },
           "description": {
             "type": "string"
           },
@@ -4870,6 +6187,56 @@
             "type": "string"
           },
           "toolName": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MeProfileDto": {
+        "type": "object",
+        "required": [
+          "userId",
+          "tenantId",
+          "tenantName",
+          "email",
+          "displayName",
+          "nickname",
+          "workType",
+          "roleSlug",
+          "isAdmin",
+          "planTier"
+        ],
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "isAdmin": {
+            "type": "boolean"
+          },
+          "nickname": {
+            "type": "string"
+          },
+          "planTier": {
+            "type": "string"
+          },
+          "roleSlug": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenantName": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workType": {
             "type": "string"
           }
         },
@@ -4994,6 +6361,38 @@
           "prime"
         ]
       },
+      "ModelUsageRow": {
+        "type": "object",
+        "required": [
+          "model",
+          "requests",
+          "inputTokens",
+          "outputTokens",
+          "costMicroUsd"
+        ],
+        "properties": {
+          "costMicroUsd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "model": {
+            "type": "string"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "Money": {
         "type": "object",
         "required": [
@@ -5062,6 +6461,13 @@
               "null"
             ]
           },
+          "nickname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preferencesJson": {},
           "sensitiveTopicsEnabled": {
             "type": [
               "boolean",
@@ -5069,6 +6475,12 @@
             ]
           },
           "stylePreferences": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workType": {
             "type": [
               "string",
               "null"
@@ -5083,7 +6495,10 @@
           "displayRole",
           "stylePreferences",
           "memoryEnabled",
-          "sensitiveTopicsEnabled"
+          "sensitiveTopicsEnabled",
+          "nickname",
+          "workType",
+          "preferencesJson"
         ],
         "properties": {
           "displayRole": {
@@ -5092,6 +6507,10 @@
           "memoryEnabled": {
             "type": "boolean"
           },
+          "nickname": {
+            "type": "string"
+          },
+          "preferencesJson": {},
           "sensitiveTopicsEnabled": {
             "type": "boolean"
           },
@@ -5103,6 +6522,9 @@
               "string",
               "null"
             ]
+          },
+          "workType": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -5850,6 +7272,18 @@
         },
         "additionalProperties": false
       },
+      "UpdateChatRequest": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateMcpServerRequest": {
         "type": "object",
         "properties": {
@@ -5880,16 +7314,48 @@
       "UpdateMcpToolInput": {
         "type": "object",
         "required": [
-          "toolId",
-          "isDelegatedEnabled"
+          "toolId"
         ],
         "properties": {
+          "approvalPolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "isDelegatedEnabled": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "toolId": {
             "type": "string",
             "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateMeRequest": {
+        "type": "object",
+        "properties": {
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nickname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workType": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -5918,10 +7384,130 @@
         },
         "additionalProperties": false
       },
+      "UpsertAgentGrantRequest": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "principalId",
+          "accessLevel"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "principalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UsageSummaryDto": {
+        "type": "object",
+        "required": [
+          "windowDays",
+          "totalRequests",
+          "totalInputTokens",
+          "totalOutputTokens",
+          "totalCostMicroUsd",
+          "byModel",
+          "byDay"
+        ],
+        "properties": {
+          "byDay": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DayUsageRow"
+            }
+          },
+          "byModel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelUsageRow"
+            }
+          },
+          "totalCostMicroUsd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalInputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalOutputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalRequests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "windowDays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "UserId": {
         "type": "string",
         "format": "uuid",
         "description": "Unique user identifier (UUID v7)."
+      },
+      "UserSessionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "clientKind",
+          "deviceLabel",
+          "transport",
+          "createdAt",
+          "updatedAt",
+          "isCurrent"
+        ],
+        "properties": {
+          "clientKind": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "deviceLabel": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "isCurrent": {
+            "type": "boolean"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserSessionsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserSessionDto"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "ValidateDeckRequest": {
         "type": "object",

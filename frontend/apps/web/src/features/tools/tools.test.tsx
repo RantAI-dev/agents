@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { McpApprovalDto, McpServerDto, PipelineDto, PipelineRunDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
-import { ApprovalRows } from "./ApprovalsPanel";
+import { ApprovalDrawer, ApprovalRows } from "./ApprovalsPanel";
 import { ServerCard } from "./McpServersPanel";
 import { PipelineCard } from "./PipelinesPanel";
 import { TOOLS_TABS, tabAfter } from "./ToolsView";
@@ -14,6 +14,7 @@ import {
   connectServer,
   disconnectServer,
   emptyPipelineDraft,
+  filterServers,
   mintAndVerify,
   pipelineSteps,
   removePipeline,
@@ -21,6 +22,7 @@ import {
   serverRequest,
   setServerEnabled,
   setToolDelegated,
+  setToolPolicy,
   startRun,
 } from "./tools";
 
@@ -30,6 +32,7 @@ const TOOL = {
   toolName: "search_issues",
   description: "Find Linear issues",
   schemaSha256: SHA,
+  approvalPolicy: "ask",
   isDelegatedEnabled: false,
   pinnedParams: {},
 };
@@ -101,6 +104,7 @@ describe("MCP servers", () => {
         busy={false}
         onToggle={noop}
         onToggleTool={noop}
+        onPolicy={noop}
         onDelete={noop}
       />,
     );
@@ -112,6 +116,31 @@ describe("MCP servers", () => {
     expect(html).toContain("9f2c4be1a7d3…");
     expect(html).toContain('aria-label="Delegated approval for search_issues"');
     expect(html).toContain('aria-label="Delete Linear"');
+    expect(html).toContain("Approval policy for search_issues");
+    expect(html).toMatch(/checked="" value="ask"/);
+    expect(html).not.toMatch(/checked="" value="automatic"/);
+    for (const label of ["Automatic", "Ask", "Disabled"]) expect(html).toContain(label);
+  });
+
+  test("a policy change PATCHes toolUpdates with approvalPolicy", async () => {
+    const auto = { ...SERVER, tools: [{ ...TOOL, approvalPolicy: "automatic" }] };
+    const { api, seen } = mockApi(() => json(auto));
+    expect(await setToolPolicy(api, [SERVER], SERVER.id, TOOL, "automatic")).toEqual([auto]);
+    expect(seen.map((s) => [s.method, s.path, s.body])).toEqual([
+      [
+        "PATCH",
+        `/v1/mcp/servers/${SERVER.id}`,
+        { toolUpdates: [{ toolId: TOOL.id, approvalPolicy: "automatic" }] },
+      ],
+    ]);
+  });
+
+  test("search matches server name, endpoint and tool names", () => {
+    const other = { ...SERVER, id: "s2", name: "GitHub", endpointUrl: "https://gh/mcp", tools: [] };
+    expect(filterServers([SERVER, other], "").length).toBe(2);
+    expect(filterServers([SERVER, other], "git").map((s) => s.name)).toEqual(["GitHub"]);
+    expect(filterServers([SERVER, other], "SEARCH_ISS").map((s) => s.name)).toEqual(["Linear"]);
+    expect(filterServers([SERVER, other], "nope")).toEqual([]);
   });
 });
 
@@ -148,6 +177,21 @@ describe("approvals", () => {
     expect(html).toContain("Expired");
     expect(html).toContain("v3");
     expect(html).toContain("in 2m");
+  });
+
+  test("the approval drawer has no tamper switch", () => {
+    const html = renderToStaticMarkup(
+      <ApprovalDrawer
+        api={mockApi(() => json({})).api}
+        servers={[SERVER]}
+        onDone={noop}
+        onClose={noop}
+      />,
+    );
+    expect(html).toContain("Approve a tool call");
+    expect(html).toContain("Linear · search_issues");
+    expect(html).not.toContain("should fail");
+    expect(html).not.toContain('type="checkbox"');
   });
 
   test("mint binds the tool pin and args, then verifies the same approval", async () => {

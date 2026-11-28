@@ -43,7 +43,8 @@ const SERVER_COLUMNS: &str = "id, name, endpoint_url, credential_mode, is_enable
 
 async fn tools_for(tx: &mut TenantTx<'_>, server: Uuid) -> Result<Vec<McpToolDto>, ApiError> {
     sqlx::query_as(
-        "SELECT id, tool_name, description, schema_sha256, pinned_params, is_delegated_enabled
+        "SELECT id, tool_name, description, schema_sha256, pinned_params, is_delegated_enabled,
+                approval_policy
          FROM mcp_tools WHERE server_id = $1 ORDER BY tool_name, id",
     )
     .bind(server)
@@ -61,6 +62,12 @@ async fn require_server(
 ) -> Result<(), ApiError> {
     let req = resource_request(user, "mcp", "mcp_server", id, action, level);
     authorize(tx, &req, ErrorCode::NotFound).await
+}
+
+/// `None` means "leave the database default (`ask`) in place"; a present value must satisfy the
+/// `mcp_tools.approval_policy` CHECK constraint so we return 400 instead of a raw DB error.
+fn valid_approval_policy(value: Option<&str>) -> bool {
+    value.is_none_or(|value| matches!(value, "automatic" | "ask" | "disabled"))
 }
 
 fn valid_endpoint(value: &str) -> bool {
@@ -164,6 +171,7 @@ async fn create_server(
                         .pinned_params
                         .as_ref()
                         .is_some_and(|params| !params.is_object())
+                    || !valid_approval_policy(tool.approval_policy.as_deref())
             })
         {
             return Err(invalid());
@@ -201,8 +209,9 @@ async fn create_server(
             let schema = tool.input_schema.unwrap_or_else(|| json!({}));
             sqlx::query(
                 "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description,
-                                        schema_sha256, pinned_params, is_delegated_enabled)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                                        schema_sha256, pinned_params, is_delegated_enabled,
+                                        approval_policy)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             )
             .bind(Uuid::now_v7())
             .bind(tenant)
@@ -212,6 +221,7 @@ async fn create_server(
             .bind(agents_mcp::compute_schema_hash(&schema))
             .bind(tool.pinned_params.unwrap_or_else(|| json!({})))
             .bind(tool.is_delegated_enabled.unwrap_or(false))
+            .bind(tool.approval_policy.as_deref().unwrap_or("ask"))
             .execute(tx.conn())
             .await
             .map_err(write_error)?;
@@ -245,6 +255,12 @@ async fn update_server(
             return Err(invalid());
         }
         let updates = body.tool_updates.unwrap_or_default();
+        if updates
+            .iter()
+            .any(|tool| !valid_approval_policy(tool.approval_policy.as_deref()))
+        {
+            return Err(invalid());
+        }
         let mut tx = tenant_tx(&state, &principal).await?;
         require_server(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
         if !updates.is_empty() {
@@ -270,12 +286,15 @@ async fn update_server(
         .ok_or_else(not_found)?;
         for tool in updates {
             let updated = sqlx::query(
-                "UPDATE mcp_tools SET is_delegated_enabled = $3, updated_at = now()
+                "UPDATE mcp_tools SET is_delegated_enabled = COALESCE($3, is_delegated_enabled),
+                                      approval_policy = COALESCE($4, approval_policy),
+                                      updated_at = now()
                  WHERE server_id = $1 AND id = $2",
             )
             .bind(id)
             .bind(tool.tool_id)
             .bind(tool.is_delegated_enabled)
+            .bind(tool.approval_policy.as_deref())
             .execute(tx.conn())
             .await
             .map_err(|_| internal())?;

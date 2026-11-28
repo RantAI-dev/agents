@@ -66,6 +66,8 @@ pub(super) struct ChatContext {
     pub model: Option<String>,
     pub system_prompt: String,
     pub citations: Vec<ChatCitationDto>,
+    /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most.
+    pub history: Vec<(String, String)>,
 }
 
 impl ChatContext {
@@ -78,13 +80,26 @@ impl ChatContext {
         let (project_id, is_incognito, bound_agent): (Option<Uuid>, bool, Option<Uuid>) =
             sqlx::query_as(
                 "SELECT project_id, is_incognito, agent_id FROM chat_sessions
-             WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
+             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
+               AND (expires_at IS NULL OR expires_at > now())",
             )
             .bind(id)
+            .bind(user.as_uuid())
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        // `#>> '{}'` unwraps the JSONB string column into plain text. Incognito sessions still
+        // carry their own local history; only KB, memory and usage are disabled for them.
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT role, content #>> '{}'::text[] FROM chat_messages
+             WHERE session_id = $1 ORDER BY seq DESC LIMIT 24",
+        )
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let history = rows.into_iter().rev().collect();
         let instructions = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
                 Ok(instructions) => instructions,
@@ -137,6 +152,7 @@ impl ChatContext {
             model,
             system_prompt,
             citations: if cite_sources { sources } else { Vec::new() },
+            history,
         })
     }
 }

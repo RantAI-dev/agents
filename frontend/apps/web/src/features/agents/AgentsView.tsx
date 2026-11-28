@@ -30,8 +30,8 @@ export function AgentsView({
   const openCreate = (template: StarterTemplate | null) =>
     setScreen({ kind: "create", draft: draftFromTemplate(template) });
 
-  const create = async (draft: AgentDraft) => {
-    const agent = await createAgentFromDraft(api, draft);
+  const create = async (draft: AgentDraft, publish: boolean) => {
+    const agent = await createAgentFromDraft(api, draft, publish);
     reload();
     setScreen({ kind: "edit", agent });
   };
@@ -48,7 +48,9 @@ export function AgentsView({
   };
 
   if (screen.kind === "create") {
-    return <CreateAgentView initialDraft={screen.draft} onBack={toList} onCreate={create} />;
+    return (
+      <CreateAgentView api={api} initialDraft={screen.draft} onBack={toList} onCreate={create} />
+    );
   }
   if (screen.kind === "edit") {
     return (

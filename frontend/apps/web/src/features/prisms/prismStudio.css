@@ -1,0 +1,248 @@
+/* Prism studio split layout (prism.html), the share popover and the Design systems tab.
+   Kept beside the feature because styles/prisms.css is near the file-size limit. */
+
+.pz-sections {
+  display: flex;
+  gap: 18px;
+  margin: 4px 0 18px;
+  border-bottom: 1px solid var(--rai-hair);
+}
+.pz-section {
+  padding: 8px 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--rai-text-secondary);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.pz-section[aria-selected="true"] {
+  border-bottom-color: var(--rai-accent);
+  color: var(--rai-text-primary);
+  font-weight: 550;
+}
+
+/* Split studio */
+.pz-split {
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) 1fr;
+  flex: 1;
+  min-height: 0;
+}
+.pz-left {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--rai-hair);
+}
+.pz-right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--rai-bg-surface);
+}
+.pz-right__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+}
+.pz-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--rai-text-muted);
+  margin-right: auto;
+}
+.pz-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 0 16px 16px;
+  overflow: auto;
+}
+
+/* Ask agent */
+.pz-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+.pz-ask__log {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: auto;
+}
+.pz-ask__hint {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+.pz-ask__entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pz-ask__said {
+  align-self: flex-end;
+  max-width: 90%;
+  padding: 7px 11px;
+  border-radius: 14px;
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent-subtle-text);
+  font-size: 13px;
+}
+.pz-ask__out {
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.pz-ask__out--failed {
+  color: var(--rai-danger);
+}
+.pz-ask__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pz-chip {
+  padding: 5px 11px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.pz-chip:hover {
+  background: var(--rai-hover);
+}
+.pz-ask__composer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-lg);
+  background: var(--rai-bg-elevated);
+}
+.pz-ask__composer textarea {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+/* Share popover */
+.pz-share-anchor {
+  position: relative;
+}
+.pz-share {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: min(420px, calc(100vw - 32px));
+  margin: 0;
+  box-shadow: var(--rai-shadow-float);
+  background: var(--rai-bg-elevated);
+}
+.pz-share .pz-link {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.pz-link__row {
+  display: flex;
+  gap: 6px;
+}
+
+/* Design systems */
+.pz-ds {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pz-ds__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pz-ds__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pz-ds__card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 16px;
+  background: var(--rai-bg-elevated);
+  box-shadow: var(--rai-shadow-soft);
+}
+.pz-ds__swatches {
+  display: flex;
+  gap: 4px;
+  min-height: 18px;
+}
+.pz-ds__swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--rai-hair);
+}
+.pz-ds__name {
+  font-size: 14px;
+}
+.pz-ds__rules {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-line;
+  font-size: 12.5px;
+  color: var(--rai-text-secondary);
+}
+.pz-ds__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: auto;
+}
+
+@media (max-width: 860px) {
+  .pz-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(360px, 1fr);
+  }
+  .pz-left {
+    border-right: 0;
+    border-bottom: 1px solid var(--rai-hair);
+    max-height: 50vh;
+  }
+}

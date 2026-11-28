@@ -468,3 +468,113 @@ a {
   white-space: nowrap;
   border: 0;
 }
+
+/* _taste.html primitives: eyebrow, pixel tile, panel, kbd, plan badge. */
+:root {
+  --rai-spec-top: inset 0 1px 0 transparent;
+  --rai-elev-card: 0 1px 2px color-mix(in srgb, var(--rai-text-primary) 4%, transparent), 0 8px 24px
+    -16px color-mix(in srgb, var(--rai-text-primary) 14%, transparent);
+}
+/* Dark surfaces get a faint top highlight so stacked layers read as lit from above. */
+:root:not([data-theme="light"]) {
+  --rai-spec-top: inset 0 1px 0 color-mix(in srgb, var(--rai-text-primary) 6%, transparent);
+  --rai-elev-card: 0 1px 2px color-mix(in srgb, #000 35%, transparent), 0 10px 28px -18px
+    color-mix(in srgb, #000 55%, transparent);
+}
+.rai-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--rai-text-muted);
+}
+.rai-eyebrow::before {
+  content: "";
+  flex: 0 0 7px;
+  height: 7px;
+  background: var(--rai-accent);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+.rai-eyebrow__count {
+  font-family: var(--rai-font-mono);
+  letter-spacing: 0;
+}
+.rai-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+.rai-tile--agent {
+  background-color: var(--rai-accent-subtle);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--rai-accent) 18%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 6px 6px;
+  color: var(--rai-accent-subtle-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rai-accent) 24%, transparent);
+}
+.rai-tile--neutral {
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-muted);
+  box-shadow: inset 0 0 0 1px var(--rai-hair);
+}
+.rai-tile .rai-px-ico {
+  width: 16px;
+  height: 16px;
+}
+.rai-tile--sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.rai-tile--sm .rai-px-ico {
+  width: 12px;
+  height: 12px;
+}
+.rai-tile--lg {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+.rai-tile--lg .rai-px-ico {
+  width: 22px;
+  height: 22px;
+}
+.rai-panel {
+  padding: 20px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--rai-bg-surface) 55%, var(--rai-bg-base));
+  box-shadow: var(--rai-elev-card), var(--rai-spec-top);
+}
+.rai-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--rai-bg-surface) 55%, var(--rai-bg-base));
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+}
+.rai-plan-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent-subtle-text);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}

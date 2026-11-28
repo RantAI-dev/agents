@@ -49,7 +49,7 @@ interface MintResult {
   verified: boolean;
 }
 
-function MintDrawer({
+export function ApprovalDrawer({
   api,
   servers,
   onDone,
@@ -63,7 +63,6 @@ function MintDrawer({
   const options = servers.flatMap((s) => s.tools.map((t) => ({ server: s, tool: t })));
   const [pick, setPick] = useState(0);
   const [args, setArgs] = useState('{"query": "Q3 invoices"}');
-  const [tamper, setTamper] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<MintResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,11 +73,10 @@ function MintDrawer({
     if (!chosen || !parsed.ok) return;
     setBusy(true);
     try {
-      const verifyArgs = tamper ? { tampered: true } : parsed.value;
       const out = await mintAndVerify(api, {
         ...chosen,
         args: parsed.value,
-        verifyArgs,
+        verifyArgs: parsed.value,
         ttlSeconds: 120,
       });
       setResult(out);
@@ -92,9 +90,9 @@ function MintDrawer({
   };
 
   return (
-    <aside className="tl-drawer" aria-label="Mint and verify approval">
+    <aside className="tl-drawer" aria-label="Approve a tool call">
       <header className="tl-drawer__head">
-        <span className="tl-drawer__title">Mint &amp; verify approval</span>
+        <span className="tl-drawer__title">Approve a tool call</span>
         <Button
           size="sm"
           variant="ghost"
@@ -138,13 +136,9 @@ function MintDrawer({
             />
           </label>
           {parsed.ok ? null : <p className="tl-error">Arguments must be valid JSON.</p>}
-          <label className="tl-check">
-            <input type="checkbox" checked={tamper} onChange={(e) => setTamper(e.target.checked)} />
-            Verify with different arguments (should fail)
-          </label>
           <div className="tl-form__actions">
             <Button type="submit" size="sm" variant="primary" disabled={busy || !parsed.ok}>
-              {busy ? "Verifying…" : "Mint & verify"}
+              {busy ? "Approving…" : "Approve"}
             </Button>
           </div>
         </form>
@@ -166,7 +160,7 @@ function MintDrawer({
   );
 }
 
-/** The caller's single-use approvals, plus a drawer that mints and verifies one live. */
+/** The caller's single-use approvals, plus a drawer that approves one tool call and checks it. */
 export function ApprovalsPanel({ api }: { api: RantaiApi }) {
   const [approvals, reload] = useResource(() => api.listMcpApprovals(), api);
   const [servers] = useResource(() => api.listMcpServers(), api);
@@ -188,7 +182,7 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
           icon={<Icon name="key" size={14} />}
           onClick={() => setDrawer(true)}
         >
-          Mint &amp; verify
+          New approval
         </Button>
       </div>
       {approvals.kind === "loading" ? <p className="tl-note">Loading approvals…</p> : null}
@@ -199,7 +193,7 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
         <ApprovalRows approvals={approvals.data.data} nowUnix={now} />
       ) : null}
       {drawer ? (
-        <MintDrawer
+        <ApprovalDrawer
           api={api}
           servers={servers.kind === "ready" ? servers.data.data : []}
           onDone={() => {

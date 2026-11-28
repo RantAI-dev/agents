@@ -1,3 +1,4 @@
+import type { MeProfileDto } from "@rantai/api-client";
 import type { IconName } from "@rantai/ui";
 
 export interface NavItem {
@@ -43,6 +44,19 @@ export const SAMPLE_USER: CurrentUser = {
   isAdmin: true,
 };
 
+/** Shown while `/v1/me` loads; never presented as a real account. */
+export const PENDING_USER: CurrentUser = { name: "", email: "", plan: "", isAdmin: false };
+
+function titleCase(word: string): string {
+  return word ? word.charAt(0).toUpperCase() + word.slice(1) : word;
+}
+
+/** Maps the caller's `/v1/me` profile onto the sidebar's account shape. */
+export function userFromMe(me: MeProfileDto): CurrentUser {
+  const name = me.displayName.trim() || me.nickname.trim() || me.email.split("@")[0] || me.email;
+  return { name, email: me.email, plan: titleCase(me.planTier.trim()), isAdmin: me.isAdmin };
+}
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -79,3 +93,12 @@ export const MODEL_OPTIONS: readonly ModelOption[] = [
   { id: "minimax-m3.1-flash", label: "MiniMax-M3.1 Flash", hint: "Fast multimodal · 512K output" },
   { id: "minimax-m3", label: "MiniMax-M3", hint: "Native multimodal · 1M output" },
 ];
+
+export function isDefaultMode(id: string): boolean {
+  return DEFAULT_CHAT_MODELS.some((m) => m.id === id);
+}
+
+/** Just Chat and Knowledge Chat lead every model list, whatever the caller passes. */
+export function withDefaultModes(options: readonly ModelOption[]): readonly ModelOption[] {
+  return [...DEFAULT_CHAT_MODELS, ...options.filter((o) => !isDefaultMode(o.id))];
+}

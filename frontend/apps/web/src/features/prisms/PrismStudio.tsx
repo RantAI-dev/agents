@@ -2,8 +2,11 @@ import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
 import { Badge, Button, Icon, Modal } from "@rantai/ui";
 import { useCallback, useEffect, useState } from "react";
 import { type Resource, failureCopy, settle } from "../../lib/resource";
+import "./prismStudio.css";
+import { AskPane } from "./AskPane";
 import { PrismPreview } from "./PrismPreview";
 import { SourcePane } from "./SourcePane";
+import { DeckResult, SharePanel } from "./StudioPanels";
 import {
   type DeckCheck,
   KIND_LABELS,
@@ -12,10 +15,9 @@ import {
   latestVersion,
   sharePrism,
   validatePrismDeck,
-  violationText,
 } from "./prismModel";
 
-type StudioTab = "preview" | "source";
+type StudioTab = "ask" | "source";
 
 export interface PrismStudioProps {
   api: RantaiApi;
@@ -33,7 +35,7 @@ export function PrismStudio({
   onBack,
   onDeleted,
   initialDetail,
-  initialTab = "preview",
+  initialTab = "ask",
 }: PrismStudioProps) {
   const [detail, setDetail] = useState<Resource<PrismDetailDto>>(
     initialDetail ? { kind: "ready", data: initialDetail } : { kind: "loading" },
@@ -83,9 +85,9 @@ export function PrismStudio({
   const run = <T,>(work: Promise<T>, done: (v: T) => void, failure: string) =>
     work.then(done).catch(() => setNotice(failure));
 
-  const onSaved = () => {
+  const onSaved = (version = nextVersion) => {
     setSelected(null);
-    setNotice(`Saved v${nextVersion}.`);
+    setNotice(`Saved v${version}.`);
     load();
   };
 
@@ -102,20 +104,6 @@ export function PrismStudio({
         />
         <span className="pz-topbar__title">{prism.title}</span>
         <Badge tone="neutral">{KIND_LABELS[kind]}</Badge>
-        <select
-          className="pz-version"
-          aria-label="Version"
-          value={current?.version ?? ""}
-          onChange={(e) => setSelected(Number(e.target.value))}
-        >
-          {[...versions]
-            .sort((a, b) => b.version - a.version)
-            .map((v) => (
-              <option key={v.id} value={v.version}>
-                v{v.version}
-              </option>
-            ))}
-        </select>
         <span className="pz-spacer" />
         {notice ? <output className="pz-notice">{notice}</output> : null}
         {kind === "deck" ? (
@@ -128,17 +116,27 @@ export function PrismStudio({
             Validate Deck
           </Button>
         ) : null}
-        <Button
-          size="sm"
-          icon={<Icon name="external" size={14} />}
-          disabled={!current}
-          onClick={() =>
-            current &&
-            run(sharePrism(api, prism.id, current.version), setShare, "Couldn't create a link.")
-          }
-        >
-          Share
-        </Button>
+        <span className="pz-share-anchor">
+          <Button
+            size="sm"
+            icon={<Icon name="external" size={14} />}
+            disabled={!current}
+            aria-expanded={share !== null}
+            onClick={() =>
+              share
+                ? setShare(null)
+                : current &&
+                  run(
+                    sharePrism(api, prism.id, current.version),
+                    setShare,
+                    "Couldn't create a link.",
+                  )
+            }
+          >
+            Share
+          </Button>
+          {share ? <SharePanel links={share} onClose={() => setShare(null)} /> : null}
+        </span>
         <Button
           variant="ghost"
           size="sm"
@@ -149,37 +147,70 @@ export function PrismStudio({
         />
       </header>
 
-      {share ? <SharePanel links={share} onClose={() => setShare(null)} /> : null}
       {deck ? <DeckResult check={deck} onClose={() => setDeck(null)} /> : null}
 
-      <div className="pz-tabs" role="tablist" aria-label="Studio">
-        {(["preview", "source"] as const).map((t) => (
-          <button
-            key={t}
-            type="button"
-            role="tab"
-            aria-selected={tab === t}
-            className="pz-tab"
-            onClick={() => setTab(t)}
-          >
-            {t === "preview" ? "Preview" : "Source & Patch"}
-          </button>
-        ))}
-      </div>
-      <div className="pz-work" role="tabpanel">
-        {tab === "preview" ? (
-          <PrismPreview kind={kind} title={prism.title} body={body} />
-        ) : (
-          <SourcePane
-            key={current?.id ?? "none"}
-            api={api}
-            prismId={prism.id}
-            kind={kind}
-            body={body}
-            nextVersion={nextVersion}
-            onSaved={onSaved}
-          />
-        )}
+      <div className="pz-split">
+        <div className="pz-left">
+          <div className="pz-tabs" role="tablist" aria-label="Studio">
+            {(["ask", "source"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                className="pz-tab"
+                onClick={() => setTab(t)}
+              >
+                {t === "ask" ? "Ask agent" : "Source & Patch"}
+              </button>
+            ))}
+          </div>
+          <div className="pz-work" role="tabpanel">
+            {tab === "ask" ? (
+              <AskPane
+                key={current?.id ?? "none"}
+                api={api}
+                prism={prism}
+                kind={kind}
+                body={body}
+                nextVersion={nextVersion}
+                onSaved={onSaved}
+              />
+            ) : (
+              <SourcePane
+                key={current?.id ?? "none"}
+                api={api}
+                prismId={prism.id}
+                kind={kind}
+                body={body}
+                nextVersion={nextVersion}
+                onSaved={() => onSaved()}
+              />
+            )}
+          </div>
+        </div>
+        <div className="pz-right" aria-label="Preview">
+          <div className="pz-right__bar">
+            <span className="pz-label">Preview</span>
+            <select
+              className="pz-version"
+              aria-label="Version"
+              value={current?.version ?? ""}
+              onChange={(e) => setSelected(Number(e.target.value))}
+            >
+              {[...versions]
+                .sort((a, b) => b.version - a.version)
+                .map((v) => (
+                  <option key={v.id} value={v.version}>
+                    v{v.version}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div className="pz-stage">
+            <PrismPreview kind={kind} title={prism.title} body={body} />
+          </div>
+        </div>
       </div>
 
       <Modal open={confirming} onClose={() => setConfirming(false)} title="Delete Prism?">
@@ -201,66 +232,5 @@ export function PrismStudio({
         </div>
       </Modal>
     </section>
-  );
-}
-
-function copy(text: string) {
-  void navigator.clipboard?.writeText(text).catch(() => undefined);
-}
-
-function SharePanel({ links, onClose }: { links: ShareLinks; onClose: () => void }) {
-  return (
-    <div className="pz-panel" aria-label="Share links">
-      {[
-        { label: "Public link", url: links.publicUrl },
-        { label: "Signed preview", url: links.previewUrl },
-      ].map((row) => (
-        <div key={row.label} className="pz-link">
-          <span className="pz-link__label">{row.label}</span>
-          <input readOnly value={row.url} aria-label={row.label} className="pz-link__url" />
-          <Button
-            size="sm"
-            iconOnly
-            aria-label={`Copy ${row.label.toLowerCase()}`}
-            icon={<Icon name="copy" size={14} />}
-            onClick={() => copy(row.url)}
-          />
-        </div>
-      ))}
-      {links.expiresAt ? (
-        <span className="pz-muted">Expires {new Date(links.expiresAt).toLocaleString()}</span>
-      ) : null}
-      <Button variant="ghost" size="sm" onClick={onClose}>
-        Done
-      </Button>
-    </div>
-  );
-}
-
-function DeckResult({ check, onClose }: { check: DeckCheck; onClose: () => void }) {
-  const lines: string[] =
-    check.kind === "invalid-json"
-      ? ["The source isn't a valid deck JSON document."]
-      : [
-          ...(check.result.deckError ?? []).map((e) => `${e.field}: ${e.message}`),
-          ...check.result.layoutViolations.map(violationText),
-        ];
-  const passed = check.kind === "checked" && check.result.valid && check.result.layoutOk;
-  return (
-    <output className="pz-panel" aria-label="Deck validation">
-      <Badge tone={passed ? "success" : "danger"} dot>
-        {passed ? "Deck passes" : "Deck has problems"}
-      </Badge>
-      {lines.length > 0 ? (
-        <ul className="pz-violations">
-          {lines.map((l) => (
-            <li key={l}>{l}</li>
-          ))}
-        </ul>
-      ) : null}
-      <Button variant="ghost" size="sm" onClick={onClose}>
-        Done
-      </Button>
-    </output>
   );
 }

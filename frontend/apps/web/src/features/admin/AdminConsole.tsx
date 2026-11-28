@@ -1,6 +1,7 @@
-import { Badge, Icon } from "@rantai/ui";
+import type { MeProfileDto } from "@rantai/api-client";
+import { Badge, Button, EmptyState, Icon } from "@rantai/ui";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   type Edition,
   type RantaiApi,
@@ -9,8 +10,10 @@ import {
   api as liveApi,
   useHealth,
 } from "../../lib/api";
-import { useResource } from "../../lib/resource";
+import { failureCopy, useResource } from "../../lib/resource";
 import { HealthIndicator } from "../workspace/HealthIndicator";
+import "./adminParity.css";
+import { type AdminGate, adminGate, orgInitials, seatsLabel } from "./gate";
 import { type AdminAccess, accessFrom } from "./live";
 import { type AdminSection, type AdminSectionId, adminSections } from "./sections";
 import { AuditSection } from "./sections/AuditSection";
@@ -26,22 +29,33 @@ function SectionBody({
   edition,
   api,
   access,
-}: { id: AdminSectionId; edition: Edition | null; api: RantaiApi; access: AdminAccess }) {
+  features,
+  tenantId,
+  orgName,
+}: {
+  id: AdminSectionId;
+  edition: Edition | null;
+  api: RantaiApi;
+  access: AdminAccess;
+  features: readonly string[];
+  tenantId: string;
+  orgName: string;
+}) {
   switch (id) {
     case "overview":
-      return <OverviewSection edition={edition} />;
+      return <OverviewSection edition={edition} api={api} access={access} />;
     case "people":
       return <PeopleSection api={api} access={access} />;
     case "roles":
-      return <RolesSection api={api} access={access} />;
+      return <RolesSection api={api} access={access} features={features} tenantId={tenantId} />;
     case "tools":
       return <ToolsSection />;
     case "sso":
-      return <SsoSection />;
+      return <SsoSection api={api} />;
     case "audit":
       return <AuditSection api={api} access={access} />;
     case "billing":
-      return <BillingSection edition={edition} />;
+      return <BillingSection edition={edition} api={api} orgName={orgName} />;
   }
 }
 
@@ -51,13 +65,90 @@ function groupSections(sections: AdminSection[]): Array<[AdminSection["group"], 
   return [...groups.entries()];
 }
 
+/** What the console shows instead of admin sections while access is unknown or refused. */
+export function AdminGateView({
+  gate,
+  message,
+  onRetry,
+}: {
+  gate: Exclude<AdminGate, "ok">;
+  message?: string;
+  onRetry?: () => void;
+}) {
+  if (gate === "loading") {
+    return (
+      <output className="adm-gate adm-live" aria-busy="true">
+        Checking your access…
+      </output>
+    );
+  }
+  if (gate === "denied") {
+    return (
+      <div className="adm-gate">
+        <EmptyState
+          icon="lock"
+          title="Admins only"
+          description="You need an admin role to open the admin console. Ask an organization admin for access."
+          action={
+            <Link to="/" className="rai-btn rai-btn--secondary rai-btn--sm">
+              Back to workspace
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="adm-gate">
+      <EmptyState
+        icon="alert"
+        title="Couldn't check your access"
+        description={message ?? "Try again in a moment."}
+        action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined}
+      />
+    </div>
+  );
+}
+
 export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
   const health = useHealth();
-  const [caps] = useResource(() => api.getCapabilities(), api);
-  const access = accessFrom(caps);
+  const [caps, reloadCaps] = useResource(() => api.getCapabilities(), api);
+  const [me] = useResource(() => api.getMe(), api);
+  const meData: MeProfileDto | null = me.kind === "ready" ? me.data : null;
+  const gate = adminGate(caps, meData);
+  const access = useMemo(() => accessFrom(caps), [caps]);
   const edition = editionOf(health);
   const sections = adminSections(edition);
   const [active, setActive] = useState<AdminSectionId>("overview");
+  const [people] = useResource(
+    (ok: boolean) => (ok ? api.listAdminUsers() : Promise.resolve(null)),
+    gate === "ok",
+  );
+  const count = people.kind === "ready" && people.data ? people.data.data.length : null;
+  const orgName = meData?.tenantName ?? "";
+  const features = caps.kind === "ready" ? Object.keys(caps.data.features).sort() : [];
+  const tenantId = caps.kind === "ready" ? String(caps.data.tenantId) : "";
+
+  if (gate !== "ok") {
+    return (
+      <div className="adm adm--gated">
+        <main className="adm-main">
+          <header className="adm-top">
+            <Link to="/" className="adm-back">
+              <Icon name="chevron-left" size={14} />
+              Back to workspace
+            </Link>
+            <span className="adm-top__eyebrow">Admin console</span>
+          </header>
+          <AdminGateView
+            gate={gate}
+            {...(caps.kind === "error" ? { message: failureCopy(caps.reason) } : {})}
+            onRetry={reloadCaps}
+          />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="adm">
@@ -68,12 +159,14 @@ export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
         </Link>
         <div className="adm-org">
           <span className="adm-org__ic" aria-hidden="true">
-            AC
+            {orgName ? orgInitials(orgName) : "—"}
           </span>
           <div className="adm-org__meta">
-            <span className="adm-org__name">Acme Corp</span>
+            <span className="adm-org__name">{orgName || "Your organization"}</span>
             <span className="adm-org__sub">
-              {edition === "onprem" ? "On-Premise" : "142 seats"}
+              {[edition === "onprem" ? "On-Premise" : null, seatsLabel(count)]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </div>
         </div>
@@ -110,7 +203,15 @@ export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
         </header>
         <div className="adm-scroll">
           <div className="adm-page">
-            <SectionBody id={active} edition={edition} api={api} access={access} />
+            <SectionBody
+              id={active}
+              edition={edition}
+              api={api}
+              access={access}
+              features={features}
+              tenantId={tenantId}
+              orgName={orgName}
+            />
           </div>
         </div>
       </main>

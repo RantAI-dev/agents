@@ -1,23 +1,18 @@
 import type { AgentDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useState } from "react";
+import { TestPanel } from "./TestPanel";
 import type { AgentDraft } from "./agentDraft";
-import { runTestTurn } from "./agentsApi";
-import { type DraftChange, applyBuildRequest } from "./buildRequest";
+import { type AiDraftResult, draftWithAi } from "./aiDraft";
+import type { DraftChange } from "./buildRequest";
 
 type SideTab = "build" | "test";
 
 interface BuildEntry {
   id: number;
   request: string;
-  changes: DraftChange[];
-}
-
-interface TestEntry {
-  id: number;
-  role: "user" | "agent";
-  text: string;
-  failed?: boolean;
+  /** Null while the assistant is still drafting. */
+  result: Pick<AiDraftResult, "changes" | "summary" | "source"> | null;
 }
 
 export interface EditorSidePanelProps {
@@ -55,7 +50,7 @@ export function EditorSidePanel({
         ))}
       </div>
       {tab === "build" ? (
-        <BuildPanel draft={draft} onDraftChange={onDraftChange} />
+        <BuildPanel api={api} draft={draft} onDraftChange={onDraftChange} />
       ) : (
         <TestPanel api={api} agent={agent} hasUnsaved={hasUnsaved} />
       )}
@@ -63,23 +58,50 @@ export function EditorSidePanel({
   );
 }
 
+export function ChangeList({ changes }: { changes: readonly DraftChange[] }) {
+  return (
+    <ul className="ag-diff" aria-label="What changed">
+      {changes.map((c) => (
+        <li key={`${c.label}-${c.to}`}>
+          <span className="ag-diff__label">{c.label}</span>
+          {c.from ? (
+            <>
+              <span className="ag-diff__from">{c.from}</span>
+              <span aria-hidden="true"> → </span>
+            </>
+          ) : null}
+          <span className="ag-diff__to">{c.to}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function BuildPanel({
+  api,
   draft,
   onDraftChange,
 }: {
+  api: RantaiApi;
   draft: AgentDraft;
   onDraftChange: (draft: AgentDraft) => void;
 }) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<BuildEntry[]>([]);
+  const [busy, setBusy] = useState(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const request = input.trim();
-    if (!request) return;
-    const { draft: next, changes } = applyBuildRequest(draft, request);
-    onDraftChange(next);
-    setLog((l) => [...l, { id: l.length, request, changes }]);
+    if (!request || busy) return;
+    const id = log.length;
+    setLog((l) => [...l, { id, request, result: null }]);
     setInput("");
+    setBusy(true);
+    void draftWithAi(api, draft, request).then((result) => {
+      onDraftChange(result.draft);
+      setLog((l) => l.map((entry) => (entry.id === id ? { ...entry, result } : entry)));
+      setBusy(false);
+    });
   };
   return (
     <div className="ag-side__body">
@@ -95,23 +117,19 @@ function BuildPanel({
         {log.map((entry) => (
           <li key={entry.id} className="ag-build">
             <span className="ag-msg ag-msg--user">{entry.request}</span>
-            {entry.changes.length === 0 ? (
-              <span className="ag-muted">Nothing changed.</span>
+            {entry.result === null ? (
+              <span className="ag-muted">Drafting…</span>
             ) : (
-              <ul className="ag-diff" aria-label="What changed">
-                {entry.changes.map((c) => (
-                  <li key={`${c.label}-${c.to}`}>
-                    <span className="ag-diff__label">{c.label}</span>
-                    {c.from ? (
-                      <>
-                        <span className="ag-diff__from">{c.from}</span>
-                        <span aria-hidden="true"> → </span>
-                      </>
-                    ) : null}
-                    <span className="ag-diff__to">{c.to}</span>
-                  </li>
-                ))}
-              </ul>
+              <>
+                {entry.result.summary ? (
+                  <span className="ag-muted">{entry.result.summary}</span>
+                ) : null}
+                {entry.result.changes.length === 0 ? (
+                  <span className="ag-muted">Nothing changed.</span>
+                ) : (
+                  <ChangeList changes={entry.result.changes} />
+                )}
+              </>
             )}
           </li>
         ))}
@@ -129,93 +147,6 @@ function BuildPanel({
           size="sm"
           iconOnly
           aria-label="Apply change"
-          disabled={!input.trim()}
-          icon={<Icon name="arrow-up" size={15} />}
-        />
-      </form>
-    </div>
-  );
-}
-
-function TestPanel({
-  api,
-  agent,
-  hasUnsaved,
-}: {
-  api: RantaiApi;
-  agent: AgentDto;
-  hasUnsaved: boolean;
-}) {
-  const [input, setInput] = useState("");
-  const [log, setLog] = useState<TestEntry[]>([]);
-  const [busy, setBusy] = useState(false);
-  const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || busy) return;
-    const base = log.length;
-    const replyId = base + 1;
-    setLog((l) => [
-      ...l,
-      { id: base, role: "user", text },
-      { id: replyId, role: "agent", text: "" },
-    ]);
-    setInput("");
-    setBusy(true);
-    const controller = new AbortController();
-    abort.current = controller;
-    const patch = (change: Partial<TestEntry>) =>
-      setLog((l) => l.map((m) => (m.id === replyId ? { ...m, ...change } : m)));
-    runTestTurn(api, agent, text, (reply) => patch({ text: reply }), controller.signal)
-      .then((r) => {
-        if (r.failed) patch({ failed: true, text: r.reply || "The test run failed." });
-      })
-      .catch(() => patch({ failed: true, text: "Couldn't reach the agent. Try again." }))
-      .finally(() => setBusy(false));
-  };
-
-  return (
-    <div className="ag-side__body">
-      {hasUnsaved ? (
-        <p className="ag-note">Tests run the saved version. Save draft to test your changes.</p>
-      ) : null}
-      <ol className="ag-chat" aria-label="Test conversation" aria-live="polite">
-        {log.length === 0 ? (
-          <li className="ag-msg">
-            <span>Send a message to try {agent.name}.</span>
-          </li>
-        ) : null}
-        {log.map((m) => (
-          <li
-            key={m.id}
-            className={
-              m.role === "user"
-                ? "ag-msg ag-msg--user"
-                : m.failed
-                  ? "ag-msg ag-msg--failed"
-                  : "ag-msg"
-            }
-          >
-            <span>{m.text || "…"}</span>
-          </li>
-        ))}
-      </ol>
-      <form className="ag-ask" onSubmit={submit}>
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={`Message ${agent.name}`}
-          aria-label="Test message"
-        />
-        <Button
-          type="submit"
-          variant="primary"
-          size="sm"
-          iconOnly
-          aria-label="Send test message"
           disabled={!input.trim() || busy}
           icon={<Icon name="arrow-up" size={15} />}
         />

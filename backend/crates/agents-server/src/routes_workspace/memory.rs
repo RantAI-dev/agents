@@ -10,6 +10,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -247,9 +249,21 @@ async fn delete_memory(
 // Personalization
 // ---------------------------------------------------------------------------
 
-fn personalization_dto(
-    row: Option<(String, String, bool, bool, DateTime<Utc>)>,
-) -> PersonalizationDto {
+type PersonalizationRow = (
+    String,
+    String,
+    bool,
+    bool,
+    DateTime<Utc>,
+    String,
+    String,
+    Jsonb<Value>,
+);
+
+const PERSONALIZATION_COLUMNS: &str = "display_role, style_preferences, memory_enabled, sensitive_topics_enabled, updated_at, \
+     nickname, work_type, preferences_json";
+
+fn personalization_dto(row: Option<PersonalizationRow>) -> PersonalizationDto {
     match row {
         Some(row) => PersonalizationDto {
             display_role: row.0,
@@ -257,6 +271,9 @@ fn personalization_dto(
             memory_enabled: row.2,
             sensitive_topics_enabled: row.3,
             updated_at: Some(format_iso_utc(row.4)),
+            nickname: row.5,
+            work_type: row.6,
+            preferences_json: row.7.0,
         },
         None => PersonalizationDto {
             display_role: String::new(),
@@ -264,6 +281,9 @@ fn personalization_dto(
             memory_enabled: true,
             sensitive_topics_enabled: false,
             updated_at: None,
+            nickname: String::new(),
+            work_type: String::new(),
+            preferences_json: Value::Object(serde_json::Map::new()),
         },
     }
 }
@@ -294,10 +314,9 @@ async fn get_personalization(
             .begin_tenant(principal.tenant_id, Some(principal.user_id))
             .await
             .map_err(|_| internal())?;
-        let row = sqlx::query_as::<_, (String, String, bool, bool, DateTime<Utc>)>(
-            "SELECT display_role, style_preferences, memory_enabled, sensitive_topics_enabled, updated_at \
-             FROM user_personalization WHERE user_id = $1",
-        )
+        let row = sqlx::query_as::<_, PersonalizationRow>(&format!(
+            "SELECT {PERSONALIZATION_COLUMNS} FROM user_personalization WHERE user_id = $1"
+        ))
         .bind(principal.user_id.as_uuid())
         .fetch_optional(tx.conn())
         .await
@@ -339,6 +358,11 @@ async fn patch_personalization(
                 .style_preferences
                 .as_deref()
                 .is_some_and(|value| value.len() > 2000)
+            || body.nickname.as_deref().is_some_and(|value| value.len() > 120)
+            || body.work_type.as_deref().is_some_and(|value| value.len() > 120)
+            || body.preferences_json.as_ref().is_some_and(|value| {
+                serde_json::to_string(value).is_ok_and(|encoded| encoded.len() > 4096)
+            })
         {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
@@ -351,13 +375,19 @@ async fn patch_personalization(
             .map_err(|_| internal())?;
         sqlx::query(
             "INSERT INTO user_personalization \
-               (tenant_id, user_id, display_role, style_preferences, memory_enabled, sensitive_topics_enabled) \
-             VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, ''), COALESCE($5, true), COALESCE($6, false)) \
+               (tenant_id, user_id, display_role, style_preferences, memory_enabled, \
+                sensitive_topics_enabled, nickname, work_type, preferences_json) \
+             VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, ''), COALESCE($5, true), \
+                     COALESCE($6, false), COALESCE($7, ''), COALESCE($8, ''), \
+                     COALESCE($9, '{}'::jsonb)) \
              ON CONFLICT (tenant_id, user_id) DO UPDATE SET \
                display_role = COALESCE($3, user_personalization.display_role), \
                style_preferences = COALESCE($4, user_personalization.style_preferences), \
                memory_enabled = COALESCE($5, user_personalization.memory_enabled), \
                sensitive_topics_enabled = COALESCE($6, user_personalization.sensitive_topics_enabled), \
+               nickname = COALESCE($7, user_personalization.nickname), \
+               work_type = COALESCE($8, user_personalization.work_type), \
+               preferences_json = COALESCE($9, user_personalization.preferences_json), \
                updated_at = now()",
         )
         .bind(principal.tenant_id.as_uuid())
@@ -366,13 +396,15 @@ async fn patch_personalization(
         .bind(body.style_preferences)
         .bind(body.memory_enabled)
         .bind(body.sensitive_topics_enabled)
+        .bind(body.nickname)
+        .bind(body.work_type)
+        .bind(body.preferences_json.map(Jsonb))
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let row = sqlx::query_as::<_, (String, String, bool, bool, DateTime<Utc>)>(
-            "SELECT display_role, style_preferences, memory_enabled, sensitive_topics_enabled, updated_at \
-             FROM user_personalization WHERE user_id = $1",
-        )
+        let row = sqlx::query_as::<_, PersonalizationRow>(&format!(
+            "SELECT {PERSONALIZATION_COLUMNS} FROM user_personalization WHERE user_id = $1"
+        ))
         .bind(principal.user_id.as_uuid())
         .fetch_one(tx.conn())
         .await

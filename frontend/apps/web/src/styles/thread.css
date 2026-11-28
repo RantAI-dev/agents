@@ -174,3 +174,161 @@
   background: var(--rai-hover);
   color: var(--rai-text-primary);
 }
+
+/* Sidebar foot: account pill with the settings gear beside it. */
+.side__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.side__foot > .side-credits {
+  flex-basis: 100%;
+}
+.side__foot > .user-menu {
+  flex: 1;
+  min-width: 0;
+}
+.side__foot-btn,
+.side__recent-tool {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+}
+.side__foot-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.side__foot-btn:hover,
+.side__recent-tool:hover {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+
+/* Recents rows: inline Rename / Delete on hover or keyboard focus. */
+.side__recent-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.side__recent-tools {
+  position: absolute;
+  right: 4px;
+  display: none;
+  gap: 2px;
+  padding-left: 12px;
+  background: linear-gradient(to right, transparent, var(--rai-hover) 10px);
+  border-radius: 0 9px 9px 0;
+}
+.side__recent-row:hover .side__recent-tools,
+.side__recent-row:focus-within .side__recent-tools {
+  display: inline-flex;
+}
+.side__recent-row:hover .side__recent,
+.side__recent-row:focus-within .side__recent {
+  padding-right: 64px;
+  background: var(--rai-hover);
+}
+.side__recent-tool {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.side__recent-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--rai-accent-ring);
+  border-radius: 9px;
+  outline: 0;
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 13.5px;
+}
+.side__recent-row.is-confirming {
+  gap: 4px;
+  height: 34px;
+  padding: 0 4px 0 11px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--rai-danger) 8%, transparent);
+}
+.side__recent-confirm {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--rai-text-secondary);
+}
+.side__recent-act {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 7px;
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.side__recent-act--danger {
+  border-color: color-mix(in srgb, var(--rai-danger) 40%, transparent);
+  color: var(--rai-danger);
+}
+
+/* Assistant turns: Markdown body, "Answered by" header and Copy / Retry footer. */
+.msg--assistant .msg__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.msg__by {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.msg__by b {
+  font-weight: 550;
+  color: var(--rai-text-primary);
+}
+.msg__by .rai-tile--sm {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+}
+.msg__by .rai-tile--sm .rai-px-ico {
+  width: 11px;
+  height: 11px;
+}
+.msg__actions {
+  display: flex;
+  gap: 2px;
+  margin-left: -6px;
+}
+.msg__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rai-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.msg__action:hover {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.thread--incognito .msg__by .rai-tile--agent {
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-secondary);
+}
