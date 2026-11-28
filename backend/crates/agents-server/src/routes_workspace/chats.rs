@@ -1,0 +1,488 @@
+//! Chat session, message, and durable SSE replay routes (Slice P2-B).
+
+use agents_kernel::{ApiError, ErrorCode, RunId, format_iso_utc};
+use agents_memory::guard::MemoryAccessContext;
+use agents_memory::guard::{guard_memory_read, guard_memory_write};
+use agents_memory::sanitize_markdown_images;
+use agents_runtime::stream::{ReplayError, StreamEventKind};
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, Uri};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use sqlx::types::Json as Jsonb;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use super::common::{
+    ApiResult, ChatDetailDto, ChatMessageDto, ChatPage, ChatSessionDto, CreateChatRequest,
+    INCOGNITO_TTL, PageQuery, PostMessageRequest, append_stream, chat_dto, frame, internal,
+    memory_scope, next_cursor, page_limit, replay_stream, sse_response,
+};
+use crate::AppState;
+use crate::http::request_id;
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_chats))
+        .routes(routes!(create_chat))
+        .routes(routes!(get_chat))
+        .routes(routes!(post_chat_message))
+        .routes(routes!(replay_chat_stream))
+}
+
+// ---------------------------------------------------------------------------
+// Chats & durable streams
+// ---------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/v1/chats",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("limit" = Option<i64>, Query, description = "Page size (1-100)"),
+        ("cursor" = Option<Uuid>, Query, description = "Last session id from the previous page")
+    ),
+    responses(
+        (status = 200, description = "Caller's non-deleted, non-incognito chat recents", body = ChatPage),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn list_chats(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let rows = sqlx::query_as::<
+            _,
+            (
+                Uuid,
+                String,
+                Option<Uuid>,
+                bool,
+                Option<DateTime<Utc>>,
+                DateTime<Utc>,
+                DateTime<Utc>,
+            ),
+        >(
+            "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
+             FROM chat_sessions \
+             WHERE user_id = $1 AND deleted_at IS NULL AND NOT is_incognito \
+               AND ($2::uuid IS NULL OR id < $2::uuid) \
+             ORDER BY id DESC LIMIT $3",
+        )
+        .bind(principal.user_id.as_uuid())
+        .bind(query.cursor)
+        .bind(page_limit(query.limit))
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let cursor = next_cursor(&rows, |row| row.0, page_limit(query.limit));
+        let data = rows.into_iter().map(chat_dto).collect();
+        let _ = tx.commit().await;
+        Ok(Json(ChatPage {
+            data,
+            next_cursor: cursor,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/chats",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = CreateChatRequest,
+    responses(
+        (status = 201, description = "Created chat session", body = ChatSessionDto),
+        (status = 400, description = "Invalid chat parameters"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Project not found")
+    )
+)]
+async fn create_chat(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<CreateChatRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        if let Some(project_id) = body.project_id {
+            let found = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM projects WHERE id = $1 AND deleted_at IS NULL",
+            )
+            .bind(project_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            if found.is_none() {
+                return Err(ApiError::new(ErrorCode::NotFound));
+            }
+        }
+        let is_incognito = body.is_incognito.unwrap_or(false);
+        let expires_at = is_incognito.then(|| Utc::now() + chrono::TimeDelta::hours(INCOGNITO_TTL));
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, is_incognito, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(id)
+        .bind(principal.tenant_id.as_uuid())
+        .bind(principal.user_id.as_uuid())
+        .bind(body.project_id)
+        .bind(body.title.unwrap_or_default())
+        .bind(is_incognito)
+        .bind(expires_at)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let row = sqlx::query_as::<_, (
+            Uuid,
+            String,
+            Option<Uuid>,
+            bool,
+            Option<DateTime<Utc>>,
+            DateTime<Utc>,
+            DateTime<Utc>,
+        )>(
+            "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
+             FROM chat_sessions WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let _ = tx.commit().await;
+        Ok((axum::http::StatusCode::CREATED, Json(chat_dto(row))).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/chats/{id}",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Chat session UUID v7")),
+    responses(
+        (status = 200, description = "Chat metadata with ordered messages", body = ChatDetailDto),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Chat not found for this user")
+    )
+)]
+async fn get_chat(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let session = sqlx::query_as::<
+            _,
+            (
+                Uuid,
+                String,
+                Option<Uuid>,
+                bool,
+                Option<DateTime<Utc>>,
+                DateTime<Utc>,
+                DateTime<Utc>,
+            ),
+        >(
+            "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
+             FROM chat_sessions WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        let rows = sqlx::query_as::<_, (Uuid, i64, String, Jsonb<String>, bool, DateTime<Utc>)>(
+            "SELECT id, seq, role, content, exclude_from_memory, created_at \
+             FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
+        )
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let messages = rows
+            .into_iter()
+            .map(|row| ChatMessageDto {
+                id: row.0,
+                seq: row.1,
+                role: row.2,
+                content: row.3.0,
+                exclude_from_memory: row.4,
+                created_at: format_iso_utc(row.5),
+            })
+            .collect();
+        let _ = tx.commit().await;
+        Ok(Json(ChatDetailDto {
+            session: chat_dto(session),
+            messages,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/chats/{id}/messages",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Chat session UUID v7")),
+    request_body = PostMessageRequest,
+    responses(
+        (status = 200, description = "SSE delta frames followed by a done frame", body = String),
+        (status = 400, description = "Empty message content"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Chat not found for this user")
+    )
+)]
+async fn post_chat_message(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<PostMessageRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        if body.content.trim().is_empty() {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let session = sqlx::query_as::<_, (Option<Uuid>, bool)>(
+            "SELECT project_id, is_incognito FROM chat_sessions \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        let (project_id, is_incognito) = session;
+        let scope = memory_scope(project_id);
+        let context = MemoryAccessContext::new(scope, is_incognito);
+        if !is_incognito {
+            guard_memory_read(&scope, &context).map_err(|_| internal())?;
+            guard_memory_write(&scope, &context).map_err(|_| internal())?;
+        }
+
+        // Reply is deterministic in this HTTP slice: the real model harness is wired in P2-C.
+        // Echoing the turn still exercises the mandatory image-exfiltration sanitizer.
+        let raw_reply = format!("Echo: {}", body.content);
+        let reply = sanitize_markdown_images(&raw_reply, &state.image_proxy_prefix);
+        let safe_user_text = sanitize_markdown_images(&body.content, &state.image_proxy_prefix);
+
+        let next_seq = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages WHERE session_id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let run_id = RunId::new();
+        sqlx::query(
+            "INSERT INTO chat_runs (id, tenant_id, session_id, user_id, status, last_seq) \
+             VALUES ($1, $2, $3, $4, 'running', $5)",
+        )
+        .bind(run_id.as_uuid())
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .bind(next_seq.saturating_add(1))
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+
+        for (seq, role, content) in [
+            (next_seq, "user", body.content.clone()),
+            (next_seq + 1, "assistant", reply.clone()),
+        ] {
+            sqlx::query(
+                "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content, exclude_from_memory) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(seq)
+            .bind(role)
+            .bind(Jsonb(content))
+            .bind(is_incognito)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+        }
+
+        // Incognito suppresses memory reads/writes and caller-safe usage telemetry entirely.
+        if !is_incognito {
+            let catalog_model = body.model.unwrap_or_else(|| "local-echo".to_owned());
+            sqlx::query(
+                "INSERT INTO usage_events (id, tenant_id, user_id, run_id, provider_family, \
+                 catalog_model, input_tokens, output_tokens, occurred_at) \
+                 VALUES ($1, $2, $3, $4, 'local', $5, 0, 0, now())",
+            )
+            .bind(Uuid::now_v7())
+            .bind(principal.tenant_id.as_uuid())
+            .bind(principal.user_id.as_uuid())
+            .bind(run_id.as_uuid())
+            .bind(catalog_model)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+        }
+        sqlx::query(
+            "UPDATE chat_runs SET status = 'completed', last_seq = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(run_id.as_uuid())
+        .bind(next_seq.saturating_add(1))
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let _ = tx.commit().await;
+
+        // The hidden RunStarted event is the resume sentinel for clients without Last-Event-ID.
+        append_stream(run_id, StreamEventKind::RunStarted);
+        let user_event = append_stream(
+            run_id,
+            StreamEventKind::MessageDelta {
+                text: safe_user_text,
+            },
+        );
+        let assistant_event = append_stream(run_id, StreamEventKind::MessageDelta { text: reply });
+        let done_event = append_stream(run_id, StreamEventKind::RunCompleted);
+        let body = [user_event, assistant_event, done_event]
+            .iter()
+            .map(frame)
+            .collect::<String>();
+        Ok(sse_response(body, run_id))
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/chats/{id}/runs/{runId}/stream",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Chat session UUID v7"),
+        ("runId" = Uuid, Path, description = "Chat run UUID v7")
+    ),
+    responses(
+        (status = 200, description = "SSE frames after Last-Event-ID", body = String),
+        (status = 400, description = "Malformed Last-Event-ID cursor"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Run not found for this chat and user")
+    )
+)]
+async fn replay_chat_stream(
+    State(state): State<AppState>,
+    Path((id, run_id)): Path<(Uuid, Uuid)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let found = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM chat_runs WHERE id = $1 AND session_id = $2 AND user_id = $3",
+        )
+        .bind(run_id)
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if found.is_none() {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let _ = tx.commit().await;
+
+        let typed_run = RunId::from_uuid(run_id);
+        let last_event_id = headers
+            .get("last-event-id")
+            .and_then(|value| value.to_str().ok());
+        let cursor = match last_event_id {
+            Some(raw) => {
+                let (run, _) = raw
+                    .rsplit_once(':')
+                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
+                if run != run_id.to_string() {
+                    return Err(ApiError::new(ErrorCode::InvalidRequest));
+                }
+                raw.to_owned()
+            }
+            None => format!("{run_id}:0"),
+        };
+        let events = replay_stream(&cursor).map_err(|err| match err {
+            ReplayError::MalformedCursor(_) | ReplayError::CursorNotFound(_) => {
+                ApiError::new(ErrorCode::InvalidRequest)
+            }
+            ReplayError::UnknownRun(_) => ApiError::new(ErrorCode::NotFound),
+        })?;
+        let body = events.iter().map(frame).collect();
+        Ok(sse_response(body, typed_run))
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}

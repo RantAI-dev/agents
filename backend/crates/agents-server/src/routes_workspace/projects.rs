@@ -1,0 +1,203 @@
+//! Project CRUD routes (Slice P2-B).
+
+use agents_db::rbac::{AccessLevel, PrincipalKind, RbacStore};
+use agents_kernel::{ApiError, ErrorCode};
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, Uri};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use super::common::{
+    ApiResult, CreateProjectRequest, PageQuery, ProjectDto, ProjectPage, internal, next_cursor,
+    page_limit, project_dto,
+};
+use crate::AppState;
+use crate::http::request_id;
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_projects))
+        .routes(routes!(create_project))
+        .routes(routes!(delete_project))
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/v1/projects",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("limit" = Option<i64>, Query, description = "Page size (1-100)"),
+        ("cursor" = Option<Uuid>, Query, description = "Last project id from the previous page")
+    ),
+    responses(
+        (status = 200, description = "Non-deleted projects in the caller's tenant", body = ProjectPage),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn list_projects(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
+            "SELECT id, name, description, created_at, updated_at FROM projects \
+             WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR id < $1::uuid) \
+             ORDER BY id DESC LIMIT $2",
+        )
+        .bind(query.cursor)
+        .bind(page_limit(query.limit))
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let cursor = next_cursor(&rows, |row| row.0, page_limit(query.limit));
+        let data = rows.into_iter().map(project_dto).collect();
+        let _ = tx.commit().await;
+        Ok(Json(ProjectPage {
+            data,
+            next_cursor: cursor,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/projects",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = CreateProjectRequest,
+    responses(
+        (status = 201, description = "Created project with an Admin resource grant for the creator", body = ProjectDto),
+        (status = 400, description = "Invalid project name"),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn create_project(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<CreateProjectRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let name = body.name.trim();
+        if name.is_empty() || name.len() > 200 {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO projects (id, tenant_id, owner_user_id, name, description, instructions) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(id)
+        .bind(principal.tenant_id.as_uuid())
+        .bind(principal.user_id.as_uuid())
+        .bind(name)
+        .bind(body.description.unwrap_or_default())
+        .bind(body.instructions.unwrap_or_default())
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        RbacStore::upsert_resource_grant(
+            &mut tx,
+            "project",
+            id,
+            PrincipalKind::User,
+            principal.user_id.as_uuid(),
+            AccessLevel::Admin,
+        )
+        .await
+        .map_err(|_| internal())?;
+        let row = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
+            "SELECT id, name, description, created_at, updated_at FROM projects WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let _ = tx.commit().await;
+        Ok((axum::http::StatusCode::CREATED, Json(project_dto(row))).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/projects/{id}",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Project UUID v7")),
+    responses(
+        (status = 204, description = "Project soft-deleted"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Project not found")
+    )
+)]
+async fn delete_project(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+        let affected = sqlx::query(
+            "UPDATE projects SET deleted_at = now(), updated_at = now() \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .rows_affected();
+        if affected == 0 {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        let _ = tx.commit().await;
+        Ok(axum::http::StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}

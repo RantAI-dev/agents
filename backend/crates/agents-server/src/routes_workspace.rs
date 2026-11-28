@@ -1,4 +1,13 @@
 //! Vertical routes for Projects, Chats, SSE Streaming, Memory, and Personalization (Slice P2-B).
+//!
+//! Every handler authenticates through the shared transport guard and runs all SQL inside a
+//! short `TenantTx` pinned to both the tenant and the user (0006 user-level `FORCE ROW LEVEL
+//! SECURITY`). No tenant query is made on the raw pool.
+
+mod chats;
+mod common;
+mod memory;
+mod projects;
 
 use utoipa_axum::router::OpenApiRouter;
 
@@ -6,4 +15,7 @@ use crate::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(projects::router())
+        .merge(chats::router())
+        .merge(memory::router())
 }
