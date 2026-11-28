@@ -102,7 +102,9 @@ impl ChatContext {
             },
             (None, None) => None,
         };
-        let model = match body.model.as_deref().map(str::trim) {
+        let requested_model = body.model.as_deref().map(str::trim);
+        let is_knowledge_chat = requested_model == Some("knowledge-chat");
+        let model = match requested_model {
             None | Some("" | "auto") => agent.as_ref().map(|agent| agent.model_id.clone()),
             Some(explicit) => Some(explicit.to_owned()),
         };
@@ -111,14 +113,24 @@ impl ChatContext {
             .as_deref()
             .or_else(|| agent.as_ref().map(|agent| agent.kb_ids.as_slice()))
             .unwrap_or_default();
-        let sources = if is_incognito || ids.is_empty() {
-            Vec::new()
-        } else {
+        // Knowledge Chat automatically searches all authorized KBs in the tenant when no subset
+        // is pinned; Incognito always disables retrieval unconditionally.
+        let should_search = !is_incognito && (is_knowledge_chat || !ids.is_empty());
+        let sources = if should_search {
             let query: String = body.content.trim().chars().take(1000).collect();
             search_documents(tx, user, &query, ids, 5).await?
+        } else {
+            Vec::new()
         };
-        let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
-        let system_prompt = system_prompt(agent.as_ref(), &instructions, &sources, cite_sources);
+        let cite_sources =
+            is_knowledge_chat || agent.as_ref().is_none_or(|agent| agent.cite_sources);
+        let system_prompt = system_prompt(
+            agent.as_ref(),
+            &instructions,
+            &sources,
+            cite_sources,
+            is_knowledge_chat,
+        );
         Ok(Self {
             project_id,
             is_incognito,
@@ -134,8 +146,15 @@ fn system_prompt(
     instructions: &str,
     sources: &[ChatCitationDto],
     cite_sources: bool,
+    is_knowledge_chat: bool,
 ) -> String {
     let mut parts = Vec::new();
+    if is_knowledge_chat && agent.is_none() {
+        parts.push(
+            "You are Knowledge Chat. Answer using the retrieved workspace knowledge base excerpts and cite sources using [1], [2]. If the excerpts do not contain the answer, say so clearly."
+                .to_owned(),
+        );
+    }
     if let Some(agent) = agent {
         if !agent.system_prompt.trim().is_empty() {
             parts.push(agent.system_prompt.clone());

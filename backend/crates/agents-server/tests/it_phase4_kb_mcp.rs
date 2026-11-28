@@ -334,6 +334,36 @@ async fn knowledge_search_and_chat_citations_are_granted_and_incognito_safe() ->
             assert_eq!(at(&persisted, "/0/docId")?, &json!(doc_id));
         }
     }
+    // Default chat modes: `knowledge-chat` automatically searches all accessible KBs without
+    // passing kbIds/agentId, while `just-chat` skips KB retrieval. Incognito still blocks both.
+    for (mode, incognito, expect_cites) in [
+        ("just-chat", false, false),
+        ("knowledge-chat", false, true),
+        ("knowledge-chat", true, false),
+    ] {
+        let mode_chat = f
+            .create(
+                "/v1/chats",
+                json!({"isIncognito": incognito}),
+                StatusCode::CREATED,
+            )
+            .await?;
+        let mode_chat_id = id(&mode_chat)?;
+        let mode_stream = f
+            .request(
+                Method::POST,
+                &format!("/v1/chats/{mode_chat_id}/messages"),
+                &f.owner,
+                Some(json!({"content": "reimbursement", "model": mode})),
+                StatusCode::OK,
+            )
+            .await?;
+        assert_eq!(
+            mode_stream.contains("event: citations"),
+            expect_cites,
+            "mode={mode} incognito={incognito} stream={mode_stream}"
+        );
+    }
     f.request(
         Method::DELETE,
         &doc_path,

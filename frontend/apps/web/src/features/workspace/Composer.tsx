@@ -54,6 +54,12 @@ export function Composer({
   const canSend = text.trim().length > 0 && !busy;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const isKnowledgeMode = !activeAgent && model === "knowledge-chat";
+  const modeLabel = activeAgent
+    ? activeAgent.name
+    : isKnowledgeMode
+      ? "Knowledge Chat"
+      : "Just Chat";
 
   const send = () => {
     if (!canSend) return;
@@ -84,60 +90,66 @@ export function Composer({
         >
           <div className="composer__ctx">
             <div className="ctx-pick">
-              {onSelectAgent && agents.length > 0 ? (
-                <>
+              <button
+                type="button"
+                className={cx(
+                  "ctx-pick__btn",
+                  (activeAgent || isKnowledgeMode) && "ctx-pick__btn--active",
+                )}
+                aria-expanded={openMenu === "agent"}
+                onClick={() => setOpenMenu((m) => (m === "agent" ? null : "agent"))}
+              >
+                <span className="composer__agent-tile" aria-hidden="true">
+                  <Icon name={isKnowledgeMode ? "doc" : "bot"} size={12} />
+                </span>
+                <span>{modeLabel}</span>
+                <Icon name="chevron-down" size={12} />
+              </button>
+              {openMenu === "agent" ? (
+                <div className="ctx-pick__menu" role="menu" aria-label="Select chat mode or agent">
                   <button
                     type="button"
-                    className={cx("ctx-pick__btn", activeAgent && "ctx-pick__btn--active")}
-                    aria-expanded={openMenu === "agent"}
-                    onClick={() => setOpenMenu((m) => (m === "agent" ? null : "agent"))}
+                    role="menuitemradio"
+                    className="ctx-pick__opt"
+                    aria-checked={!activeAgent && !isKnowledgeMode}
+                    onClick={() => {
+                      onSelectAgent?.(null);
+                      onModelChange("just-chat");
+                      setOpenMenu(null);
+                    }}
                   >
-                    <span className="composer__agent-tile" aria-hidden="true">
-                      <Icon name="bot" size={12} />
-                    </span>
-                    <span>{activeAgent ? activeAgent.name : "Auto"}</span>
-                    <Icon name="chevron-down" size={12} />
+                    <span>Just Chat</span>
                   </button>
-                  {openMenu === "agent" ? (
-                    <div className="ctx-pick__menu" role="menu" aria-label="Select agent">
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        className="ctx-pick__opt"
-                        aria-checked={selectedAgentId === null}
-                        onClick={() => {
-                          onSelectAgent(null);
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span>Auto</span>
-                      </button>
-                      {agents.map((a) => (
-                        <button
-                          key={a.id}
-                          type="button"
-                          role="menuitemradio"
-                          className="ctx-pick__opt"
-                          aria-checked={selectedAgentId === a.id}
-                          onClick={() => {
-                            onSelectAgent(a.id);
-                            setOpenMenu(null);
-                          }}
-                        >
-                          <span>{a.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <span className="composer__agent">
-                  <span className="composer__agent-tile" aria-hidden="true">
-                    <Icon name="bot" size={12} />
-                  </span>
-                  {activeAgent ? activeAgent.name : "Auto"}
-                </span>
-              )}
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    className="ctx-pick__opt"
+                    aria-checked={isKnowledgeMode}
+                    onClick={() => {
+                      onSelectAgent?.(null);
+                      onModelChange("knowledge-chat");
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>Knowledge Chat</span>
+                  </button>
+                  {agents.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      role="menuitemradio"
+                      className="ctx-pick__opt"
+                      aria-checked={selectedAgentId === a.id}
+                      onClick={() => {
+                        onSelectAgent?.(a.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{a.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             {copy.note ? (
@@ -147,6 +159,12 @@ export function Composer({
               </span>
             ) : (
               <>
+                {isKnowledgeMode && activeKbs.length === 0 ? (
+                  <span className="ctx-kb-chip">
+                    <Icon name="doc" size={11} />
+                    <span>All knowledge bases</span>
+                  </span>
+                ) : null}
                 {activeKbs.map((kb) => (
                   <span key={kb.id} className="ctx-kb-chip">
                     <Icon name="doc" size={11} />

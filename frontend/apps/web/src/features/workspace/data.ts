@@ -47,9 +47,27 @@ export interface ModelOption {
   id: string;
   label: string;
   hint: string;
+  /** Built-in default chat modes that are always available in every workspace. */
+  defaultMode?: boolean;
 }
 
+export const DEFAULT_CHAT_MODELS: readonly ModelOption[] = [
+  {
+    id: "just-chat",
+    label: "Just Chat",
+    hint: "Fast direct conversation · no KB lookup",
+    defaultMode: true,
+  },
+  {
+    id: "knowledge-chat",
+    label: "Knowledge Chat",
+    hint: "Grounded answers with citations from your Knowledge Bases",
+    defaultMode: true,
+  },
+];
+
 export const MODEL_OPTIONS: readonly ModelOption[] = [
+  ...DEFAULT_CHAT_MODELS,
   { id: "auto", label: "Auto", hint: "Picks the right model for each message" },
   { id: "nano", label: "RantAI Nano", hint: "Everyday fast · Hy4 Flash" },
   { id: "swift", label: "RantAI Swift", hint: "Balanced reasoning · DeepSeek-V4.1 Flash" },

@@ -21,12 +21,26 @@ fn is_loopback_base_url(base_url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
-/// Resolves semantic UI model aliases (`auto`, `nano`, `swift`/`fast`, `prime`) to concrete
-/// TokenHub model IDs while passing explicit catalog IDs straight through.
+/// Resolves semantic UI model aliases (`just-chat`, `knowledge-chat`, `auto`, `nano`,
+/// `swift`/`fast`, `prime`) to concrete TokenHub model IDs while passing explicit catalog IDs
+/// straight through.
 pub(super) fn resolve_model_id(state: &AppState, requested: Option<&str>) -> String {
     let raw = requested.map(str::trim).filter(|s| !s.is_empty());
     match raw {
         None | Some("auto") => state.llm_default_model.to_string(),
+        Some("just-chat") => std::env::var("RANTAI_LLM_JUST_CHAT_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| state.llm_default_model.to_string()),
+        Some("knowledge-chat") => std::env::var("RANTAI_LLM_KNOWLEDGE_CHAT_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("RANTAI_LLM_SWIFT_MODEL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "deepseek-v4.1-flash-1017".to_owned()),
         Some("nano") => std::env::var("RANTAI_LLM_NANO_MODEL")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -140,6 +154,11 @@ mod tests {
         };
         assert_eq!(resolve_model_id(&state, None), "hy4-flash");
         assert_eq!(resolve_model_id(&state, Some("auto")), "hy4-flash");
+        assert_eq!(resolve_model_id(&state, Some("just-chat")), "hy4-flash");
+        assert_eq!(
+            resolve_model_id(&state, Some("knowledge-chat")),
+            "deepseek-v4.1-flash-1017"
+        );
         assert_eq!(resolve_model_id(&state, Some("nano")), "hy4-flash");
         assert_eq!(
             resolve_model_id(&state, Some("swift")),
