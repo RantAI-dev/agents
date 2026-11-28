@@ -78,12 +78,16 @@ dependencies = [
 name = "agents-db"
 version = "0.1.0"
 dependencies = [
+ "agents-core",
  "agents-kernel",
  "chrono",
+ "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "utoipa",
  "uuid",
 ]
 

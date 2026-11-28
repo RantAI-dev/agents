@@ -3,6 +3,8 @@
 //! Runs against real Postgres 18 with `max_connections = 1` on `rantai_app` (`NOSUPERUSER NOBYPASSRLS`)
 //! so connection reuse across Tenant A and Tenant B is proven not to leak `app.tenant_id`.
 
+mod rbac_audit;
+
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use uuid::Uuid;
