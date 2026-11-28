@@ -105,7 +105,17 @@ version = "0.1.0"
 name = "agents-kb"
 version = "0.1.0"
 dependencies = [
+ "agents-egress",
  "agents-kernel",
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
 ]
 
 [[package]]
