@@ -2,6 +2,10 @@
 //!
 //! All outbound provider HTTP calls route through `agents-egress` with 4-part deadlines.
 
+pub mod circuit_breaker;
+pub mod client;
+pub mod deadlines;
+pub mod json_repair;
 pub mod sse;
 
 use serde::{Deserialize, Serialize};

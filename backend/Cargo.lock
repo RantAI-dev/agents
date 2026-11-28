@@ -124,8 +124,15 @@ dependencies = [
 name = "agents-llm"
 version = "0.1.0"
 dependencies = [
+ "agents-egress",
+ "axum",
+ "reqwest",
  "serde",
+ "serde_json",
  "thiserror",
+ "tokio",
+ "tracing",
+ "url",
  "utoipa",
 ]
 
