@@ -4,7 +4,7 @@
 //! tenant even when a caller supplies another tenant's identifier. Authentication delegates to
 //! `crate::routes::authenticate`, which enforces strict Cookie/Bearer precedence and Origin CSRF.
 
-use agents_auth::csrf::COOKIE_NAME;
+use agents_auth::csrf::{COOKIE_NAME, DEV_COOKIE_NAME};
 use agents_auth::password::verify_password;
 use agents_auth::sessions::{Principal, SessionService};
 use agents_core::authz::AuthzDecision;
@@ -222,12 +222,21 @@ async fn append_audit(
         .map_err(|_| ApiError::new(ErrorCode::Internal))
 }
 
-fn cookie_headers(token: Option<&str>) -> Result<HeaderMap, ApiError> {
-    let value = match token {
-        Some(token) => format!(
-            "{COOKIE_NAME}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age={COOKIE_MAX_AGE}"
-        ),
-        None => format!("{COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"),
+fn cookie_headers(token: Option<&str>, dev_insecure_cookie: bool) -> Result<HeaderMap, ApiError> {
+    let value = if dev_insecure_cookie {
+        match token {
+            Some(token) => format!(
+                "{DEV_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={COOKIE_MAX_AGE}"
+            ),
+            None => format!("{DEV_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"),
+        }
+    } else {
+        match token {
+            Some(token) => format!(
+                "{COOKIE_NAME}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age={COOKIE_MAX_AGE}"
+            ),
+            None => format!("{COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"),
+        }
     };
     let mut headers = HeaderMap::new();
     let header_value =
@@ -300,7 +309,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) ->
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
-    let headers = match cookie_headers(Some(&cookie)) {
+    let headers = match cookie_headers(Some(&cookie), state.dev_insecure_cookie) {
         Ok(headers) => headers,
         Err(error) => return error.into_response(&req_id),
     };
@@ -384,7 +393,7 @@ async fn logout(
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
-    let headers = match cookie_headers(None) {
+    let headers = match cookie_headers(None, state.dev_insecure_cookie) {
         Ok(headers) => headers,
         Err(error) => return error.into_response(&req_id),
     };

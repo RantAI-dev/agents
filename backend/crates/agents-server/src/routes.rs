@@ -5,7 +5,9 @@
 //! allowed `Origin`; query-string tokens are always rejected) and runs tenant queries strictly
 //! inside `&mut TenantTx`.
 
-use agents_auth::csrf::{self, bearer_token, cookie_token, resolve_transport};
+use agents_auth::csrf::{
+    self, bearer_token, cookie_token_with_dev_fallback, resolve_transport_with_dev_cookie,
+};
 use agents_auth::sessions::{Principal, SessionService, TokenPair};
 use agents_auth::{AuthError, AuthTransport};
 use agents_billing::plans::{ModelFamily, PLAN_LADDER, PlanTier, TOPUP_PRICE_PER_CREDIT_IDR};
@@ -95,7 +97,12 @@ pub(crate) async fn authenticate(
     if csrf::reject_query_tokens(uri.query()).is_err() {
         return Err(ApiError::new(ErrorCode::Unauthenticated));
     }
-    let transport = match resolve_transport(headers, method, &state.csrf_policy) {
+    let transport = match resolve_transport_with_dev_cookie(
+        headers,
+        method,
+        &state.csrf_policy,
+        state.dev_insecure_cookie,
+    ) {
         Ok(Some(t)) => t,
         Ok(None) => return Err(ApiError::new(ErrorCode::Unauthenticated)),
         Err(AuthError::InvalidOrigin) => return Err(ApiError::new(ErrorCode::PermissionDenied)),
@@ -111,8 +118,8 @@ pub(crate) async fn authenticate(
             SessionService::authenticate_bearer(pool, token).await
         }
         AuthTransport::Cookie => {
-            let token =
-                cookie_token(headers).ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated))?;
+            let token = cookie_token_with_dev_fallback(headers, state.dev_insecure_cookie)
+                .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated))?;
             SessionService::authenticate_cookie(pool, token).await
         }
     };

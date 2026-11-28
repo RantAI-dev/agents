@@ -8,6 +8,8 @@ use axum::http::{HeaderMap, Method, header};
 use crate::{AuthError, AuthTransport};
 
 pub const COOKIE_NAME: &str = "__Host-rantai_session";
+/// Fallback cookie name ONLY when `RANTAI_DEV_INSECURE_COOKIE=true` on plain-HTTP LAN dev servers.
+pub const DEV_COOKIE_NAME: &str = "rantai_session";
 
 /// Exact-match allowlist of browser origins permitted to use cookie-authenticated mutations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,13 +45,30 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     }
 }
 
-/// Extracts the session cookie from a `Cookie` header.
+/// Extracts the session cookie from a `Cookie` header (`__Host-rantai_session` strictly).
 #[must_use]
 pub fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+    cookie_token_with_dev_fallback(headers, false)
+}
+
+/// Extracts the session cookie, optionally accepting [`DEV_COOKIE_NAME`] ONLY in explicit plain-HTTP dev mode.
+#[must_use]
+pub fn cookie_token_with_dev_fallback(headers: &HeaderMap, allow_dev: bool) -> Option<&str> {
     let value = headers.get(header::COOKIE)?.to_str().ok()?;
-    value.split(';').find_map(|pair| {
+    let primary = value.split(';').find_map(|pair| {
         let (name, token) = pair.trim().split_once('=')?;
         if name == COOKIE_NAME && !token.is_empty() {
+            Some(token)
+        } else {
+            None
+        }
+    });
+    if primary.is_some() || !allow_dev {
+        return primary;
+    }
+    value.split(';').find_map(|pair| {
+        let (name, token) = pair.trim().split_once('=')?;
+        if name == DEV_COOKIE_NAME && !token.is_empty() {
             Some(token)
         } else {
             None
@@ -74,10 +93,23 @@ pub fn resolve_transport(
     method: &Method,
     policy: &CsrfPolicy,
 ) -> Result<Option<AuthTransport>, AuthError> {
+    resolve_transport_with_dev_cookie(headers, method, policy, false)
+}
+
+/// Resolves the effective transport, optionally allowing [`DEV_COOKIE_NAME`] in explicit plain-HTTP dev mode.
+///
+/// # Errors
+/// Returns [`AuthError::InvalidOrigin`] when a cookie-authenticated mutation lacks an allowed Origin.
+pub fn resolve_transport_with_dev_cookie(
+    headers: &HeaderMap,
+    method: &Method,
+    policy: &CsrfPolicy,
+    allow_dev_cookie: bool,
+) -> Result<Option<AuthTransport>, AuthError> {
     if bearer_token(headers).is_some() {
         return Ok(Some(AuthTransport::Bearer));
     }
-    if cookie_token(headers).is_none() {
+    if cookie_token_with_dev_fallback(headers, allow_dev_cookie).is_none() {
         return Ok(None);
     }
     if is_mutating(method) {

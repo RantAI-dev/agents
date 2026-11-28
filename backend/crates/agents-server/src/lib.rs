@@ -67,6 +67,8 @@ pub struct AppState {
     pub llm_deadlines: agents_llm::deadlines::StreamDeadlines,
     /// Optional Redis URL (`REDIS_URL`, e.g. `redis://127.0.0.1:56379`) for cross-pod SSE stream replay.
     pub redis_url: Option<Arc<str>>,
+    /// Explicit plain-HTTP LAN dev opt-in (`RANTAI_DEV_INSECURE_COOKIE=true`). Always `false` in production.
+    pub dev_insecure_cookie: bool,
 }
 
 impl Default for AppState {
@@ -85,6 +87,7 @@ impl Default for AppState {
             llm_default_model: Arc::from("local-echo"),
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
+            dev_insecure_cookie: false,
         }
     }
 }

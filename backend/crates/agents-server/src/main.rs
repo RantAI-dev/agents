@@ -83,10 +83,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(std::sync::Arc::<str>::from);
+    let mut allowed_origins = vec![
+        "http://localhost:5173".to_owned(),
+        "https://app.rantai.ai".to_owned(),
+    ];
+    if let Ok(extra) = std::env::var("RANTAI_ALLOWED_ORIGINS") {
+        for origin in extra.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            allowed_origins.push(origin.to_owned());
+        }
+    }
+    let dev_insecure_cookie = std::env::var("RANTAI_DEV_INSECURE_COOKIE")
+        .ok()
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
 
     let (router, _) = build_router_and_openapi(AppState {
         edition,
         db,
+        csrf_policy: agents_auth::csrf::CsrfPolicy::new(allowed_origins),
         preview_signing_secret: Some(std::sync::Arc::from(secret.into_bytes())),
         midtrans_server_key,
         image_proxy_prefix,
@@ -94,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         llm_api_key,
         llm_default_model,
         redis_url,
+        dev_insecure_cookie,
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;
