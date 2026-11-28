@@ -1,0 +1,253 @@
+//! Detachable run streams with durable `{run_id}:{seq}` cursors.
+//!
+//! `InMemoryStreamLog` models Redis `XADD run:{id} MAXLEN` plus a short mobile
+//! disconnect grace window: trimmed events stay replayable inside the grace
+//! period, after which a late reconnect gets an explicit `StreamGap`.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use agents_kernel::RunId;
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Default mobile disconnect grace (inside the 60–120s blueprint window).
+pub const DEFAULT_DISCONNECT_GRACE_SECS: u64 = 90;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamEventKind {
+    RunStarted,
+    MessageDelta { text: String },
+    ToolCallStarted { call_id: String, name: String },
+    ToolResult { call_id: String },
+    Heartbeat,
+    RunCompleted,
+    RunFailed { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamEventEnvelope {
+    /// Stable `Last-Event-ID`: `"{run_id}:{seq}"`.
+    pub cursor: String,
+    pub seq: u64,
+    pub kind: StreamEventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamGap {
+    pub requested: String,
+    pub oldest_retained: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayResult {
+    Events(Vec<StreamEventEnvelope>),
+    Gap(StreamGap),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ReplayError {
+    #[error("malformed stream cursor: {0}")]
+    MalformedCursor(String),
+    #[error("unknown run for cursor: {0}")]
+    UnknownRun(String),
+    #[error("cursor was never issued: {0}")]
+    CursorNotFound(String),
+}
+
+/// Parses the sequence number out of a `{run_id}:{seq}` cursor.
+#[must_use]
+pub fn cursor_seq(cursor: &str) -> Option<u64> {
+    cursor
+        .rsplit_once(':')
+        .and_then(|(_, seq)| seq.parse::<u64>().ok())
+}
+
+#[derive(Debug, Default, Clone)]
+struct StreamState {
+    next_seq: u64,
+    active: VecDeque<(StreamEventEnvelope, DateTime<Utc>)>,
+    /// Events past `MAXLEN`, kept only until the disconnect grace expires.
+    overflow: VecDeque<(StreamEventEnvelope, DateTime<Utc>)>,
+}
+
+pub struct InMemoryStreamLog {
+    max_len: usize,
+    grace: Duration,
+    clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    streams: std::collections::HashMap<String, StreamState>,
+}
+
+impl InMemoryStreamLog {
+    #[must_use]
+    pub fn new(max_len: usize, grace: Duration) -> Self {
+        Self::with_clock(max_len, grace, Utc::now)
+    }
+
+    /// Injectable clock keeps grace-window replay deterministic in tests.
+    pub fn with_clock<F>(max_len: usize, grace: Duration, clock: F) -> Self
+    where
+        F: Fn() -> DateTime<Utc> + Send + Sync + 'static,
+    {
+        Self {
+            max_len: max_len.max(1),
+            grace,
+            clock: Box::new(clock),
+            streams: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Appends one event and returns its durable envelope.
+    pub fn append(&mut self, run_id: RunId, kind: StreamEventKind) -> StreamEventEnvelope {
+        let now = (self.clock)();
+        let key = run_id.to_string();
+        let state = self.streams.entry(key.clone()).or_default();
+        let seq = state.next_seq;
+        state.next_seq = state.next_seq.saturating_add(1);
+        let envelope = StreamEventEnvelope {
+            cursor: format!("{key}:{seq}"),
+            seq,
+            kind,
+        };
+        state.active.push_back((envelope.clone(), now));
+
+        while state.active.len() > self.max_len {
+            if let Some(item) = state.active.pop_front() {
+                state.overflow.push_back(item);
+            }
+        }
+        let grace_delta = TimeDelta::from_std(self.grace).unwrap_or_default();
+        while let Some((_, appended_at)) = state.overflow.front() {
+            if now.signed_duration_since(*appended_at) > grace_delta {
+                state.overflow.pop_front();
+            } else {
+                break;
+            }
+        }
+        envelope
+    }
+
+    /// Replays every event after `last_event_id`, or reports a trim gap.
+    ///
+    /// # Errors
+    /// Returns `ReplayError` for malformed, unknown or never-issued cursors.
+    pub fn replay_after(&self, last_event_id: &str) -> Result<ReplayResult, ReplayError> {
+        let Some((run, raw_seq)) = last_event_id.rsplit_once(':') else {
+            return Err(ReplayError::MalformedCursor(last_event_id.to_owned()));
+        };
+        let Some(seq) = raw_seq.parse::<u64>().ok() else {
+            return Err(ReplayError::MalformedCursor(last_event_id.to_owned()));
+        };
+        let state = self
+            .streams
+            .get(run)
+            .ok_or_else(|| ReplayError::UnknownRun(run.to_owned()))?;
+
+        if let Some(position) = state.active.iter().position(|(event, _)| event.seq == seq) {
+            let events = state
+                .active
+                .iter()
+                .skip(position.saturating_add(1))
+                .map(|(event, _)| event.clone())
+                .collect();
+            return Ok(ReplayResult::Events(events));
+        }
+
+        if let Some(position) = state
+            .overflow
+            .iter()
+            .position(|(event, _)| event.seq == seq)
+        {
+            let now = (self.clock)();
+            let grace_delta = TimeDelta::from_std(self.grace).unwrap_or_default();
+            let mut events: Vec<StreamEventEnvelope> = state
+                .overflow
+                .iter()
+                .skip(position.saturating_add(1))
+                .filter(|(_, appended_at)| now.signed_duration_since(*appended_at) <= grace_delta)
+                .map(|(event, _)| event.clone())
+                .collect();
+            events.extend(state.active.iter().map(|(event, _)| event.clone()));
+            return Ok(ReplayResult::Events(events));
+        }
+
+        let oldest = state
+            .overflow
+            .front()
+            .or_else(|| state.active.front())
+            .map(|(event, _)| event.cursor.clone());
+        let gap = oldest.filter(|cursor| cursor_seq(cursor).is_some_and(|oldest| seq < oldest));
+
+        match gap {
+            Some(oldest_retained) => Ok(ReplayResult::Gap(StreamGap {
+                requested: last_event_id.to_owned(),
+                oldest_retained,
+            })),
+            None => Err(ReplayError::CursorNotFound(last_event_id.to_owned())),
+        }
+    }
+
+    /// Number of events still available for replay from the active window.
+    #[must_use]
+    pub fn active_len(&self) -> usize {
+        self.streams.values().map(|state| state.active.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    fn fixed_clock() -> (Arc<AtomicI64>, impl Fn() -> DateTime<Utc>) {
+        let tick = Arc::new(AtomicI64::new(0));
+        let clock_tick = Arc::clone(&tick);
+        let clock = move || {
+            DateTime::<Utc>::UNIX_EPOCH
+                .checked_add_signed(TimeDelta::seconds(clock_tick.load(Ordering::SeqCst)))
+                .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+        };
+        (tick, clock)
+    }
+
+    #[test]
+    fn cursor_has_run_id_and_sequence() {
+        let (_, clock) = fixed_clock();
+        let mut log = InMemoryStreamLog::with_clock(4, Duration::from_secs(60), clock);
+        let run = RunId::new();
+        let first = log.append(run, StreamEventKind::RunStarted);
+        let second = log.append(run, StreamEventKind::Heartbeat);
+        assert!(first.cursor.starts_with(&run.to_string()));
+        assert_eq!(cursor_seq(&first.cursor), Some(0));
+        assert_eq!(cursor_seq(&second.cursor), Some(1));
+    }
+
+    #[test]
+    fn trimmed_cursor_becomes_gap_after_grace() {
+        let (tick, clock) = fixed_clock();
+        let mut log = InMemoryStreamLog::with_clock(2, Duration::from_secs(60), clock);
+        let run = RunId::new();
+        let first = log.append(run, StreamEventKind::RunStarted);
+        for _ in 0..4 {
+            log.append(run, StreamEventKind::Heartbeat);
+        }
+        assert!(
+            matches!(
+                log.replay_after(&first.cursor),
+                Ok(ReplayResult::Events(ref events)) if events.len() == 4
+            ),
+            "expected four replayed events inside the grace window"
+        );
+
+        tick.store(200, Ordering::SeqCst);
+        log.append(run, StreamEventKind::RunCompleted);
+        assert!(
+            matches!(log.replay_after(&first.cursor), Ok(ReplayResult::Gap(_))),
+            "expected a stream gap once the grace window expired"
+        );
+    }
+}

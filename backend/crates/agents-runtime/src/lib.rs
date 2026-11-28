@@ -2,10 +2,15 @@
 //!
 //! Cloud binds `agents-billing` to `BillingPort`; On-Premise binds `NoopBilling`.
 
+pub mod compact;
+pub mod harness;
+pub mod routing;
+pub mod stream;
+
 use agents_kernel::{RunId, TenantId};
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BillingError {
     #[error("insufficient credits")]
     InsufficientCredits,

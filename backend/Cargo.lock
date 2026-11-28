@@ -112,6 +112,14 @@ dependencies = [
 [[package]]
 name = "agents-eval"
 version = "0.1.0"
+dependencies = [
+ "agents-kernel",
+ "agents-runtime",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "agents-kb"
@@ -211,8 +219,13 @@ dependencies = [
 name = "agents-runtime"
 version = "0.1.0"
 dependencies = [
+ "agents-core",
  "agents-kernel",
+ "chrono",
+ "serde",
+ "serde_json",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
