@@ -4,6 +4,7 @@
 //! so connection reuse across Tenant A and Tenant B is proven not to leak `app.tenant_id`.
 
 mod rbac_audit;
+mod schema_invariants;
 
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
