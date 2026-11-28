@@ -270,6 +270,7 @@ dependencies = [
  "agents-db",
  "agents-egress",
  "agents-kernel",
+ "agents-llm",
  "agents-mcp",
  "agents-memory",
  "agents-prism",

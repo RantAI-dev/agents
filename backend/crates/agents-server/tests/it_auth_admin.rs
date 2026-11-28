@@ -198,29 +198,46 @@ async fn fixture() -> TestResult<Option<Fx>> {
         )
         .await?;
 
-        // One verified OIDC provider and one disabled SAML provider for discovery fallbacks.
+        // One verified OIDC provider and one disabled SAML provider confirmed via DNS TXT proof (M5).
         sqlx::query(
             "INSERT INTO identity_providers \
-               (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
-             VALUES ($1, $2, 'oidc', 'Corp IDP', $3, $4, $5, true)",
+               (id, tenant_id, kind, display_name, issuer_url, client_id, pending_domain, dns_txt_token, is_enabled) \
+             VALUES ($1, $2, 'oidc', 'Corp IDP', $3, $4, $5, 'txt-proof-corp-1234', true)",
         )
         .bind(provider_id)
         .bind(tenant_a.as_uuid())
         .bind(&issuer_url)
         .bind(&client_id)
-        .bind(vec![domain.clone()])
+        .bind(&domain)
         .execute(tx.conn())
         .await?;
+        let confirmed: String =
+            sqlx::query_scalar("SELECT confirm_verified_idp_domain($1, $2, 'txt-proof-corp-1234')")
+                .bind(provider_id)
+                .bind(&domain)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(confirmed, "confirmed");
+
+        let disabled_idp = Uuid::now_v7();
+        let disabled_domain = format!("disabled-{admin_a}.example");
         sqlx::query(
             "INSERT INTO identity_providers \
-               (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
-             VALUES ($1, $2, 'saml', 'Disabled IDP', 'https://disabled.example', 'disabled-client', $3, false)",
+               (id, tenant_id, kind, display_name, issuer_url, client_id, pending_domain, dns_txt_token, is_enabled) \
+             VALUES ($1, $2, 'saml', 'Disabled IDP', 'https://disabled.example', 'disabled-client', $3, 'txt-proof-dis-1234', false)",
         )
-        .bind(Uuid::now_v7())
+        .bind(disabled_idp)
         .bind(tenant_a.as_uuid())
-        .bind(vec![format!("disabled-{admin_a}.example")])
+        .bind(&disabled_domain)
         .execute(tx.conn())
         .await?;
+        let confirmed_disabled: String =
+            sqlx::query_scalar("SELECT confirm_verified_idp_domain($1, $2, 'txt-proof-dis-1234')")
+                .bind(disabled_idp)
+                .bind(&disabled_domain)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(confirmed_disabled, "confirmed");
         tx.commit().await?;
     }
 

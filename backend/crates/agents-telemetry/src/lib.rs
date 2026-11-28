@@ -119,9 +119,18 @@ impl<P: SpanProcessor> SpanProcessor for SanitizingSpanProcessor<P> {
         });
         span.attributes
             .retain(|kv| is_allowed_attribute(kv.key.as_str(), is_incognito));
+        // L1 hardening: scrub free-text error status descriptions, span event names, and link attrs.
+        if let opentelemetry::trace::Status::Error { .. } = span.status {
+            span.status = opentelemetry::trace::Status::error("redacted");
+        }
         for event in &mut span.events.events {
+            event.name = std::borrow::Cow::Borrowed("event");
             event
                 .attributes
+                .retain(|kv| is_allowed_attribute(kv.key.as_str(), is_incognito));
+        }
+        for link in &mut span.links.links {
+            link.attributes
                 .retain(|kv| is_allowed_attribute(kv.key.as_str(), is_incognito));
         }
         self.inner.on_end(span);

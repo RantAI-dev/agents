@@ -52,6 +52,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| AppState::default().image_proxy_prefix);
+    let llm_base_url = std::env::var("RANTAI_LLM_BASE_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::sync::Arc::<str>::from);
+    let llm_api_key = std::env::var("RANTAI_LLM_API_KEY")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::sync::Arc::<str>::from);
+    let llm_default_model = std::env::var("RANTAI_LLM_DEFAULT_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::sync::Arc::<str>::from)
+        .unwrap_or_else(|| AppState::default().llm_default_model);
+    let redis_url = std::env::var("REDIS_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::sync::Arc::<str>::from);
 
     let (router, _) = build_router_and_openapi(AppState {
         edition,
@@ -59,6 +76,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         preview_signing_secret: Some(std::sync::Arc::from(secret.into_bytes())),
         midtrans_server_key,
         image_proxy_prefix,
+        llm_base_url,
+        llm_api_key,
+        llm_default_model,
+        redis_url,
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;

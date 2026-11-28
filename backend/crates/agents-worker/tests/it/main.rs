@@ -321,12 +321,51 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     let live_run =
         seed_chat_run(&pool, tenant_a, user_a, Utc::now() + Duration::minutes(5)).await?;
 
+    // Seed one expired and one live Incognito session to prove M4 maintenance sweeping.
+    let expired_incog = Uuid::now_v7();
+    let live_incog = Uuid::now_v7();
+    {
+        let mut tx = pool.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query(
+            "INSERT INTO chat_sessions (id, tenant_id, user_id, title, is_incognito, expires_at) \
+             VALUES ($1, $2, $3, 'Expired Incog', true, $4), ($5, $2, $3, 'Live Incog', true, $6)",
+        )
+        .bind(expired_incog)
+        .bind(tenant_a.as_uuid())
+        .bind(user_a.as_uuid())
+        .bind(Utc::now() - Duration::minutes(5))
+        .bind(live_incog)
+        .bind(Utc::now() + Duration::hours(12))
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
     let report = reap_expired_leases(&maint).await?;
     assert!(report.jobs_failed >= 1, "no expired job was reaped");
     assert!(
         report.chat_runs_failed >= 1,
         "no expired chat run was reaped"
     );
+    assert!(
+        report.incognito_sessions_purged >= 1,
+        "expired incognito session must be purged by maintenance sweeper"
+    );
+    {
+        let mut tx = pool.begin_tenant(tenant_a, Some(user_a)).await?;
+        let expired_left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_sessions WHERE id = $1")
+                .bind(expired_incog)
+                .fetch_one(tx.conn())
+                .await?;
+        let live_left: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_sessions WHERE id = $1")
+            .bind(live_incog)
+            .fetch_one(tx.conn())
+            .await?;
+        assert_eq!(expired_left, 0, "expired incognito row must be deleted");
+        assert_eq!(live_left, 1, "live incognito row must remain untouched");
+        tx.commit().await?;
+    }
     assert_eq!(job_status(&pool, expired_job).await?, "failed");
     assert_eq!(job_status(&pool, live_job).await?, "running");
     assert_eq!(job_status(&pool, queued_job).await?, "queued");

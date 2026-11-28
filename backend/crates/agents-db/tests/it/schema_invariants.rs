@@ -225,21 +225,62 @@ async fn m2_m6_schema_invariants_incognito_immutability_and_rls()
     assert_eq!(found_signin.user_id, user_a);
     assert_eq!(found_signin.default_tenant_id, tenant_a);
 
-    // 7. Phase 2 M2 proof: global verified_domains routes SSO discovery & blocks cross-tenant hijack.
+    // 7. Phase 2 M2 + Phase 3 M5 proof: rantai_app cannot write verified_domains directly;
+    //    only confirm_verified_idp_domain with matching DNS TXT token activates SSO routing,
+    //    and a second tenant gets clean 'domain_taken' (L3).
     let domain = format!("corp-{tenant_a}.example.test");
     let idp_a = Uuid::now_v7();
+    let txt_token = "rantai-verify=token-a-12345678";
+    {
+        let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
+        // Direct INSERT into verified_domains by rantai_app MUST fail (M5).
+        let direct_insert = sqlx::query(
+            "INSERT INTO identity_providers \
+             (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
+             VALUES ($1, $2, 'oidc', 'Bypass', 'https://bypass.example.test', 'cid', $3, true)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_a.as_uuid())
+        .bind(vec![domain.clone()])
+        .execute(tx.conn())
+        .await;
+        assert!(
+            direct_insert.is_err(),
+            "rantai_app must NOT directly INSERT identity_providers.verified_domains"
+        );
+        tx.rollback().await?;
+    }
     {
         let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
         sqlx::query(
             "INSERT INTO identity_providers \
-             (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
-             VALUES ($1, $2, 'oidc', 'Okta A', 'https://okta-a.example.test', 'cid-a', $3, true)",
+             (id, tenant_id, kind, display_name, issuer_url, client_id, pending_domain, dns_txt_token, is_enabled) \
+             VALUES ($1, $2, 'oidc', 'Okta A', 'https://okta-a.example.test', 'cid-a', $3, $4, true)",
         )
         .bind(idp_a)
         .bind(tenant_a.as_uuid())
-        .bind(vec![domain.clone()])
+        .bind(&domain)
+        .bind(txt_token)
         .execute(tx.conn())
         .await?;
+
+        let bad_confirm: String =
+            sqlx::query_scalar("SELECT confirm_verified_idp_domain($1, $2, $3)")
+                .bind(idp_a)
+                .bind(&domain)
+                .bind("wrong-token-12345678")
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(bad_confirm, "invalid_token");
+
+        let ok_confirm: String =
+            sqlx::query_scalar("SELECT confirm_verified_idp_domain($1, $2, $3)")
+                .bind(idp_a)
+                .bind(&domain)
+                .bind(txt_token)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(ok_confirm, "confirmed");
         tx.commit().await?;
     }
     let route = app
@@ -250,18 +291,25 @@ async fn m2_m6_schema_invariants_incognito_immutability_and_rls()
     assert_eq!(route.provider_id, idp_a);
     {
         let mut tx = app.begin_tenant(tenant_b, Some(user_b)).await?;
-        let hijack = sqlx::query(
+        let idp_b = Uuid::now_v7();
+        sqlx::query(
             "INSERT INTO identity_providers \
-             (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
-             VALUES ($1, $2, 'oidc', 'Evil B', 'https://evil-b.example.test', 'cid-b', $3, true)",
+             (id, tenant_id, kind, display_name, issuer_url, client_id, pending_domain, dns_txt_token, is_enabled) \
+             VALUES ($1, $2, 'oidc', 'Evil B', 'https://evil-b.example.test', 'cid-b', $3, 'token-b-12345678', true)",
         )
-        .bind(Uuid::now_v7())
+        .bind(idp_b)
         .bind(tenant_b.as_uuid())
-        .bind(vec![domain.clone()])
+        .bind(&domain)
         .execute(tx.conn())
-        .await;
-        assert!(
-            hijack.is_err(),
+        .await?;
+        let hijack: String = sqlx::query_scalar("SELECT confirm_verified_idp_domain($1, $2, $3)")
+            .bind(idp_b)
+            .bind(&domain)
+            .bind("token-b-12345678")
+            .fetch_one(tx.conn())
+            .await?;
+        assert_eq!(
+            hijack, "domain_taken",
             "Tenant B must NOT claim a domain already verified by Tenant A"
         );
         tx.rollback().await?;

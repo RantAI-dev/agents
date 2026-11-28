@@ -57,6 +57,16 @@ pub struct AppState {
     pub midtrans_server_key: Option<Arc<str>>,
     /// Allowed image proxy URL prefix for markdown image sanitization.
     pub image_proxy_prefix: String,
+    /// Optional OpenAI-compatible LLM base URL (`RANTAI_LLM_BASE_URL`); `None` uses deterministic local echo.
+    pub llm_base_url: Option<Arc<str>>,
+    /// Optional LLM bearer API key (`RANTAI_LLM_API_KEY`).
+    pub llm_api_key: Option<Arc<str>>,
+    /// Default model identifier (`RANTAI_LLM_DEFAULT_MODEL`).
+    pub llm_default_model: Arc<str>,
+    /// 4-part streaming deadlines for live LLM calls.
+    pub llm_deadlines: agents_llm::deadlines::StreamDeadlines,
+    /// Optional Redis URL (`REDIS_URL`, e.g. `redis://127.0.0.1:56379`) for cross-pod SSE stream replay.
+    pub redis_url: Option<Arc<str>>,
 }
 
 impl Default for AppState {
@@ -70,6 +80,11 @@ impl Default for AppState {
             preview_signing_secret: None,
             midtrans_server_key: None,
             image_proxy_prefix: "https://img-proxy.rantaiusercontent.com/".to_owned(),
+            llm_base_url: None,
+            llm_api_key: None,
+            llm_default_model: Arc::from("local-echo"),
+            llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
+            redis_url: None,
         }
     }
 }

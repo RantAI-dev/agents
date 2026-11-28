@@ -14,12 +14,14 @@ use crate::WorkerError;
 pub struct LeaseReapReport {
     pub jobs_failed: u64,
     pub chat_runs_failed: u64,
+    pub incognito_sessions_purged: u64,
 }
 
-/// Fails every `running` row whose lease has expired, in `jobs` and in `chat_runs`.
+/// Fails every `running` row whose lease has expired (in `jobs` and `chat_runs`) and purges
+/// expired Incognito `chat_sessions` (cascading their messages/runs).
 ///
-/// `chat_runs` enforces RLS, so it is swept one tenant at a time inside a properly authorized
-/// tenant transaction. `jobs` is global and has no RLS.
+/// `chat_runs` and `chat_sessions` enforce RLS, so they are swept one tenant at a time inside
+/// `rantai_maintenance` tenant transactions using the maintenance sweep policies.
 ///
 /// # Errors
 /// Returns a database error on failure.
@@ -38,6 +40,7 @@ pub async fn reap_expired_leases(pool: &DbPool) -> Result<LeaseReapReport, Worke
         .await?;
 
     let mut chat_runs_failed = 0_u64;
+    let mut incognito_sessions_purged = 0_u64;
     for tenant_uuid in tenants {
         let mut tx = pool
             .begin_tenant(TenantId::from_uuid(tenant_uuid), None)
@@ -50,11 +53,22 @@ pub async fn reap_expired_leases(pool: &DbPool) -> Result<LeaseReapReport, Worke
         .await?
         .rows_affected();
         chat_runs_failed += affected;
+
+        let purged = sqlx::query(
+            "DELETE FROM chat_sessions \
+             WHERE is_incognito = true AND expires_at IS NOT NULL AND expires_at < now()",
+        )
+        .execute(tx.conn())
+        .await?
+        .rows_affected();
+        incognito_sessions_purged += purged;
+
         tx.commit().await?;
     }
 
     Ok(LeaseReapReport {
         jobs_failed,
         chat_runs_failed,
+        incognito_sessions_purged,
     })
 }
