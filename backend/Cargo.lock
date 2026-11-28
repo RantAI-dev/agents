@@ -144,7 +144,13 @@ dependencies = [
 name = "agents-mcp"
 version = "0.1.0"
 dependencies = [
+ "agents-kernel",
+ "hex",
  "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
 ]
 
 [[package]]
