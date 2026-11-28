@@ -154,7 +154,14 @@ dependencies = [
 name = "agents-prism"
 version = "0.1.0"
 dependencies = [
+ "agents-kernel",
+ "base64 0.22.1",
+ "hmac",
+ "rand 0.8.8",
  "serde",
+ "sha2",
+ "subtle",
+ "thiserror",
  "utoipa",
 ]
 
