@@ -61,7 +61,38 @@ describe("theme switch", () => {
     expect(css).toContain(`--rai-bg-base: ${tokens.color.dark.bgBase};`);
     expect(css).toContain(`--rai-accent: ${tokens.color.light.accent};`);
     expect(css).toContain(':root[data-theme="light"]');
-    expect(css).toContain("--rai-font-serif:");
+    expect(css).toContain("--rai-font-display:");
     expect(css).toContain(`--rai-radius-pill: ${tokens.radius.pill};`);
+  });
+});
+
+function luminance(hex: string): number {
+  const channels = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+  const [r = 0, g = 0, b = 0] = channels.map((c) =>
+    c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
+  );
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
+}
+
+describe.each(["dark", "light"] as const)("%s theme contrast (WCAG AA)", (mode) => {
+  const c = tokens.color[mode];
+  const pairs: [string, string, string, number][] = [
+    ["text on base", c.textPrimary, c.bgBase, 12],
+    ["secondary text on surface", c.textSecondary, c.bgSurface, 7],
+    ["muted text on base", c.textMuted, c.bgBase, 4.5],
+    ["muted text on surface", c.textMuted, c.bgSurface, 4.5],
+    ["muted text on sidebar", c.textMuted, c.sidebar, 4.5],
+    ["text on accent", c.onAccent, c.accent, 4.5],
+    ["text on accent hover", c.onAccent, c.accentHover, 4.5],
+    ["accent as text on base", c.accent, c.bgBase, 4.5],
+    ["danger as text on base", c.danger, c.bgBase, 4.5],
+  ];
+  test.each(pairs)("%s: %s on %s, at least %d:1", (_name, fg, bg, min) => {
+    expect(contrast(fg, bg)).toBeGreaterThanOrEqual(min);
   });
 });

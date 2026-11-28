@@ -2,6 +2,7 @@ import { Icon, cx } from "@rantai/ui";
 import { useState } from "react";
 import { ModelPicker } from "./ModelPicker";
 import { incognitoCopy } from "./incognito";
+import { AgentBand } from "./scene/AgentBand";
 
 export interface ComposerProps {
   incognito: boolean;
@@ -42,6 +43,7 @@ export function Composer({
 
   return (
     <div className={cx("home", incognito && "home--incognito", docked && "home--docked")}>
+      {docked || incognito ? null : <AgentBand className="home__band" />}
       {incognito && !docked ? (
         <span className="incog-banner">
           <Icon name="ghost" size={14} />

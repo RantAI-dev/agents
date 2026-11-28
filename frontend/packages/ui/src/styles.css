@@ -1,3 +1,16 @@
+@font-face {
+  font-family: "Geist";
+  src: url("../fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /*
  * RantAI design system base. Colour, font and radius values come only from the
  * `--rai-*` variables that ThemeProvider generates from tokens.json; everything
@@ -8,9 +21,7 @@
   --rai-hair-strong: color-mix(in srgb, var(--rai-text-primary) 13%, transparent);
   --rai-accent-subtle: color-mix(in srgb, var(--rai-accent) 14%, transparent);
   --rai-accent-ring: color-mix(in srgb, var(--rai-accent) 45%, transparent);
-  --rai-sidebar: color-mix(in srgb, var(--rai-bg-base) 55%, var(--rai-bg-elevated));
   --rai-hover: color-mix(in srgb, var(--rai-text-primary) 6%, transparent);
-  --rai-on-accent: #ffffff;
   --rai-shadow-float: 0 16px 40px -12px color-mix(in srgb, #000 45%, transparent);
   --rai-shadow-soft: 0 1px 2px color-mix(in srgb, #000 10%, transparent);
   --rai-ease: cubic-bezier(0.2, 0, 0, 1);
@@ -55,8 +66,8 @@ a {
   display: block;
 }
 
-.rai-serif {
-  font-family: var(--rai-font-serif);
+.rai-display {
+  font-family: var(--rai-font-display);
 }
 
 .rai-mono {
@@ -286,9 +297,9 @@ a {
 }
 .rai-modal__title {
   margin: 0;
-  font-family: var(--rai-font-serif);
+  font-family: var(--rai-font-display);
   font-size: 21px;
-  font-weight: 400;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 .rai-modal__close {

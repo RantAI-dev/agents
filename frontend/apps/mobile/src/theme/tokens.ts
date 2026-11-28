@@ -33,6 +33,6 @@ export function primaryFontFamily(stack: string): string {
 
 export const fonts = Object.freeze({
   sans: primaryFontFamily(tokens.typography.sans),
-  serif: primaryFontFamily(tokens.typography.serif),
+  display: primaryFontFamily(tokens.typography.display),
   mono: primaryFontFamily(tokens.typography.mono),
 });

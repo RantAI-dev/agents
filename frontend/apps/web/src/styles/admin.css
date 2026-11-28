@@ -177,9 +177,9 @@
 }
 .pg-head__title {
   margin: 0;
-  font-family: var(--rai-font-serif);
+  font-family: var(--rai-font-display);
   font-size: 30px;
-  font-weight: 400;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 .pg-head__sub {

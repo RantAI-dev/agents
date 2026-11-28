@@ -38,9 +38,9 @@ describe("mobile boundaries", () => {
 describe("theme tokens", () => {
   test("maps web tokens to React Native values", () => {
     expect(colors.dark.accent).toMatch(/^#[0-9A-F]{6}$/i);
-    expect(radius.md).toBe(10);
-    expect(fonts.sans).toBe("Inter");
-    expect(fonts.mono).toBe("JetBrains Mono");
+    expect(radius.md).toBe(8);
+    expect(fonts.sans).toBe("Geist");
+    expect(fonts.mono).toBe("Geist Mono");
   });
 });
 

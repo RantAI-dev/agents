@@ -377,11 +377,39 @@
   gap: 22px;
   padding: 48px 32px 96px;
 }
+.home:not(.home--docked) {
+  position: relative;
+  isolation: isolate;
+}
+/* Pixel mascot-over-skyline band behind the greeting; fades into the page at the bottom. */
+.agent-band {
+  position: absolute;
+  inset: 0 0 auto;
+  height: clamp(240px, 38vh, 340px);
+  z-index: -1;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, #000 62%, transparent);
+}
+.agent-band__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 500ms var(--rai-ease);
+}
+.agent-band__canvas.is-shown {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-band__canvas {
+    transition: none;
+  }
+}
 .home__greeting {
   margin: 0;
-  font-family: var(--rai-font-serif);
+  font-family: var(--rai-font-display);
   font-size: 40px;
-  font-weight: 400;
+  font-weight: 600;
   line-height: 1.15;
   letter-spacing: -0.02em;
   text-align: center;

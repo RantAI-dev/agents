@@ -129,9 +129,9 @@
 }
 .projects__title {
   margin: 0 0 18px;
-  font-family: var(--rai-font-serif);
+  font-family: var(--rai-font-display);
   font-size: 28px;
-  font-weight: 400;
+  font-weight: 600;
 }
 .projects__grid {
   display: grid;
