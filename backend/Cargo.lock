@@ -51,6 +51,14 @@ version = "0.1.0"
 dependencies = [
  "agents-kernel",
  "agents-runtime",
+ "chrono",
+ "hex",
+ "serde",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "utoipa",
+ "uuid",
 ]
 
 [[package]]

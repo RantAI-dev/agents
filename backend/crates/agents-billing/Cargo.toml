@@ -12,3 +12,11 @@ workspace = true
 [dependencies]
 agents-kernel.workspace = true
 agents-runtime.workspace = true
+chrono.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+hex = "0.4"
+sha2 = "0.10"
+subtle = "2"
