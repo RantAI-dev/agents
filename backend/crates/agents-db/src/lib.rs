@@ -8,7 +8,8 @@
     reason = "agents-db is the sole crate allowed to own sqlx::PgPool"
 )]
 
-use agents_kernel::{TenantId, UserId};
+use agents_kernel::{SessionId, TenantId, UserId};
+use chrono::{DateTime, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Postgres, Transaction};
 use thiserror::Error;
@@ -21,6 +22,15 @@ pub enum DbError {
     Sqlx(#[from] sqlx::Error),
     #[error("migration error")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedIdpRoute {
+    pub tenant_id: TenantId,
+    pub provider_id: Uuid,
+    pub kind: String,
+    pub issuer_url: String,
+    pub client_id: String,
 }
 
 /// Application pool connected as `rantai_app` (`NOSUPERUSER NOBYPASSRLS`).
@@ -106,6 +116,106 @@ impl DbPool {
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(|(t, u)| (TenantId::from_uuid(t), UserId::from_uuid(u))))
+    }
+
+    /// Registers a hashed session token in the pre-tenant lookup table via `SECURITY DEFINER`.
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on database error.
+    #[instrument(skip_all, fields(tenant_id = %tenant_id, session_id = %session_id))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the exact SECURITY DEFINER SQL function signature"
+    )]
+    pub async fn register_session_token(
+        &self,
+        token_hash: &[u8],
+        tenant_id: TenantId,
+        user_id: UserId,
+        session_id: SessionId,
+        transport: &str,
+        token_kind: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        sqlx::query("SELECT register_session_token($1, $2, $3, $4, $5, $6, $7)")
+            .bind(token_hash)
+            .bind(tenant_id.as_uuid())
+            .bind(user_id.as_uuid())
+            .bind(session_id.as_uuid())
+            .bind(transport)
+            .bind(token_kind)
+            .bind(expires_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Strict transport + token-kind pre-tenant lookup rejecting token-type confusion.
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on database error.
+    #[instrument(skip_all)]
+    pub async fn lookup_session_token(
+        &self,
+        token_hash: &[u8],
+        expected_transport: &str,
+        expected_kind: &str,
+    ) -> Result<Option<(TenantId, UserId, SessionId)>, DbError> {
+        let row: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+            "SELECT tenant_id, user_id, session_id FROM lookup_session_token($1, $2, $3)",
+        )
+        .bind(token_hash)
+        .bind(expected_transport)
+        .bind(expected_kind)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(t, u, s)| {
+            (
+                TenantId::from_uuid(t),
+                UserId::from_uuid(u),
+                SessionId::from_uuid(s),
+            )
+        }))
+    }
+
+    /// Removes all pre-tenant lookup entries for a revoked session family.
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on database error.
+    #[instrument(skip_all, fields(session_id = %session_id))]
+    pub async fn revoke_session_lookups(&self, session_id: SessionId) -> Result<(), DbError> {
+        sqlx::query("SELECT revoke_session_lookups($1)")
+            .bind(session_id.as_uuid())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Pre-tenant verified IdP domain lookup (only DNS-TXT-verified enabled providers match).
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on database error.
+    #[instrument(skip_all)]
+    pub async fn lookup_verified_idp_by_domain(
+        &self,
+        domain: &str,
+    ) -> Result<Option<VerifiedIdpRoute>, DbError> {
+        let row: Option<(Uuid, Uuid, String, String, String)> = sqlx::query_as(
+            "SELECT tenant_id, provider_id, kind, issuer_url, client_id \
+             FROM lookup_verified_idp_by_domain($1)",
+        )
+        .bind(domain)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(
+            |(tenant_id, provider_id, kind, issuer_url, client_id)| VerifiedIdpRoute {
+                tenant_id: TenantId::from_uuid(tenant_id),
+                provider_id,
+                kind,
+                issuer_url,
+                client_id,
+            },
+        ))
     }
 
     /// Executes an unscoped statement ONLY for internal test/migrator setup inside `agents-db`.

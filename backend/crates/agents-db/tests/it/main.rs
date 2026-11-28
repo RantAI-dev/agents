@@ -163,5 +163,83 @@ async fn single_connection_two_tenant_rls_isolation_and_with_check()
     let resolved = app.lookup_session_tenant(&token_hash).await?;
     assert_eq!(resolved, Some((tenant_a, user_a)));
 
+    // 8. M1 migration proof: append-only audit_events rejects UPDATE/DELETE & enforces FORCE RLS.
+    let audit_id = Uuid::now_v7();
+    {
+        let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query(
+            "INSERT INTO audit_events (id, tenant_id, actor_user_id, action, resource_kind, outcome, request_id) \
+             VALUES ($1, $2, $3, 'auth.signin', 'session', 'allowed', 'req_m1_audit')",
+        )
+        .bind(audit_id)
+        .bind(tenant_a.as_uuid())
+        .bind(user_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    {
+        let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
+        let mutate = sqlx::query("UPDATE audit_events SET outcome = 'denied' WHERE id = $1")
+            .bind(audit_id)
+            .execute(tx.conn())
+            .await;
+        assert!(
+            mutate.is_err(),
+            "audit_events must be append-only (UPDATE rejected)"
+        );
+        tx.rollback().await?;
+    }
+    {
+        let mut tx = app.begin_tenant(tenant_b, Some(user_b)).await?;
+        let cross_tenant_audit: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE id = $1")
+                .bind(audit_id)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(
+            cross_tenant_audit, 0,
+            "Tenant B must not read Tenant A audit events"
+        );
+        tx.rollback().await?;
+    }
+
+    // 9. M1 token-type confusion proof: refresh token hash cannot resolve as access token.
+    let session_id = agents_kernel::SessionId::new();
+    let refresh_hash = format!("rsr-{session_id}").into_bytes();
+    app.register_session_token(
+        &refresh_hash,
+        tenant_a,
+        user_a,
+        session_id,
+        "bearer",
+        "refresh",
+        chrono::Utc::now() + chrono::Duration::hours(1),
+    )
+    .await?;
+    assert_eq!(
+        app.lookup_session_token(&refresh_hash, "bearer", "access")
+            .await?,
+        None,
+        "refresh token must NEVER resolve on access token path"
+    );
+    assert_eq!(
+        app.lookup_session_token(&refresh_hash, "cookie", "refresh")
+            .await?,
+        None,
+        "bearer token must NEVER resolve on cookie transport"
+    );
+    assert_eq!(
+        app.lookup_session_token(&refresh_hash, "bearer", "refresh")
+            .await?,
+        Some((tenant_a, user_a, session_id))
+    );
+    app.revoke_session_lookups(session_id).await?;
+    assert_eq!(
+        app.lookup_session_token(&refresh_hash, "bearer", "refresh")
+            .await?,
+        None
+    );
+
     Ok(())
 }

@@ -10,7 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# Internal foundation crates (add vertical crates here as other crates depend on them)
+# Internal foundation crates
 agents-kernel = { path = "crates/agents-kernel" }
 agents-egress = { path = "crates/agents-egress" }
 agents-auth = { path = "crates/agents-auth" }
