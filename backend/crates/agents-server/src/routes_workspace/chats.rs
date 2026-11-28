@@ -1,15 +1,18 @@
 //! Chat session, message, and durable SSE replay routes (Slice P2-B).
 
+use agents_egress::EgressPolicy;
 use agents_kernel::{ApiError, ErrorCode, RunId, format_iso_utc};
+use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
 use agents_memory::guard::MemoryAccessContext;
 use agents_memory::guard::{guard_memory_read, guard_memory_write};
 use agents_memory::sanitize_markdown_images;
-use agents_runtime::stream::{ReplayError, StreamEventKind};
+use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -17,9 +20,10 @@ use uuid::Uuid;
 
 use super::common::{
     ApiResult, ChatDetailDto, ChatMessageDto, ChatPage, ChatSessionDto, CreateChatRequest,
-    INCOGNITO_TTL, PageQuery, PostMessageRequest, append_stream, chat_dto, frame, internal,
-    memory_scope, next_cursor, page_limit, replay_stream, sse_response,
+    INCOGNITO_TTL, PageQuery, PostMessageRequest, append_stream, chat_dto, envelope_for, frame,
+    internal, memory_scope, next_cursor, page_limit, sse_response,
 };
+use super::stream_store::{ReplayFrame, StoreError, publish_frames, replay_after};
 use crate::AppState;
 use crate::http::request_id;
 
@@ -30,6 +34,68 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_chat))
         .routes(routes!(post_chat_message))
         .routes(routes!(replay_chat_stream))
+}
+
+// ---------------------------------------------------------------------------
+// Reply generation
+// ---------------------------------------------------------------------------
+
+/// Only literal loopback destinations are operator-explicit test/dev stubs. Every other base URL
+/// goes through the DNS-pinning private-address refusal in `agents-egress`.
+fn is_loopback_base_url(base_url: &str) -> bool {
+    let authority = base_url
+        .strip_prefix("http://")
+        .or_else(|| base_url.strip_prefix("https://"))
+        .unwrap_or(base_url);
+    let authority = authority.split('/').next().unwrap_or(authority);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+/// Streams an OpenAI-compatible reply, aggregating text deltas and provider token usage. With no
+/// base URL configured the deterministic echo path is preserved for local contract tests.
+async fn generate_reply(
+    state: &AppState,
+    content: &str,
+    model: Option<&str>,
+) -> Result<(String, u64, u64, &'static str), ApiError> {
+    let Some(base_url) = state.llm_base_url.as_deref() else {
+        return Ok((format!("Echo: {content}"), 0, 0, "local"));
+    };
+    let model = model.unwrap_or(state.llm_default_model.as_ref());
+    let mut builder = LlmClient::builder().deadlines(state.llm_deadlines);
+    if is_loopback_base_url(base_url) {
+        // Explicit loopback stub for local dev / integration tests only; public destinations stay pinned.
+        builder = builder.allow_loopback_for_tests();
+    } else {
+        builder = builder.egress_policy(EgressPolicy::default());
+    }
+    let client = builder.build();
+    let mut request = LlmRequest::new(
+        "openai-compatible",
+        model,
+        base_url,
+        state.llm_api_key.as_deref().unwrap_or(""),
+    );
+    request.messages = vec![json!({"role": "user", "content": content})];
+    let mut stream = client.stream(request, Cancel::never());
+    let mut text = String::new();
+    let mut input_tokens = 0;
+    let mut output_tokens = 0;
+    while let Some(delta) = stream.next_delta().await {
+        match delta {
+            Ok(LlmDelta::Done) => break,
+            Ok(LlmDelta::Text(part)) => text.push_str(&part),
+            Ok(LlmDelta::Usage(usage)) => {
+                input_tokens = usage.input_tokens;
+                output_tokens = usage.output_tokens;
+            }
+            Ok(LlmDelta::ToolCallDelta(_)) => {}
+            Err(_) => return Err(internal()),
+        }
+    }
+    Ok((text, input_tokens, output_tokens, "openai-compatible"))
 }
 
 // ---------------------------------------------------------------------------
@@ -327,9 +393,8 @@ async fn post_chat_message(
             guard_memory_write(&scope, &context).map_err(|_| internal())?;
         }
 
-        // Reply is deterministic in this HTTP slice: the real model harness is wired in P2-C.
-        // Echoing the turn still exercises the mandatory image-exfiltration sanitizer.
-        let raw_reply = format!("Echo: {}", body.content);
+        let (raw_reply, input_tokens, output_tokens, provider_family) =
+            generate_reply(&state, &body.content, body.model.as_deref()).await?;
         let reply = sanitize_markdown_images(&raw_reply, &state.image_proxy_prefix);
         let safe_user_text = sanitize_markdown_images(&body.content, &state.image_proxy_prefix);
 
@@ -376,17 +441,23 @@ async fn post_chat_message(
 
         // Incognito suppresses memory reads/writes and caller-safe usage telemetry entirely.
         if !is_incognito {
-            let catalog_model = body.model.unwrap_or_else(|| "local-echo".to_owned());
+            let catalog_model = body
+                .model
+                .clone()
+                .unwrap_or_else(|| state.llm_default_model.to_string());
             sqlx::query(
                 "INSERT INTO usage_events (id, tenant_id, user_id, run_id, provider_family, \
                  catalog_model, input_tokens, output_tokens, occurred_at) \
-                 VALUES ($1, $2, $3, $4, 'local', $5, 0, 0, now())",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())",
             )
             .bind(Uuid::now_v7())
             .bind(principal.tenant_id.as_uuid())
             .bind(principal.user_id.as_uuid())
             .bind(run_id.as_uuid())
+            .bind(provider_family)
             .bind(catalog_model)
+            .bind(i64::try_from(input_tokens).unwrap_or(0))
+            .bind(i64::try_from(output_tokens).unwrap_or(0))
             .execute(tx.conn())
             .await
             .map_err(|_| internal())?;
@@ -402,19 +473,37 @@ async fn post_chat_message(
         let _ = tx.commit().await;
 
         // The hidden RunStarted event is the resume sentinel for clients without Last-Event-ID.
-        append_stream(run_id, StreamEventKind::RunStarted);
-        let user_event = append_stream(
-            run_id,
+        // On the Redis path no in-memory history is written, so a fresh pod's replay depends only
+        // on the shared stream store.
+        let kinds = [
+            StreamEventKind::RunStarted,
             StreamEventKind::MessageDelta {
                 text: safe_user_text,
             },
-        );
-        let assistant_event = append_stream(run_id, StreamEventKind::MessageDelta { text: reply });
-        let done_event = append_stream(run_id, StreamEventKind::RunCompleted);
-        let body = [user_event, assistant_event, done_event]
-            .iter()
-            .map(frame)
-            .collect::<String>();
+            StreamEventKind::MessageDelta { text: reply },
+            StreamEventKind::RunCompleted,
+        ];
+        let envelopes: Vec<StreamEventEnvelope> = match state.redis_url.as_deref() {
+            Some(url) => {
+                let built: Vec<StreamEventEnvelope> = kinds
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, kind)| {
+                        envelope_for(run_id, u64::try_from(index).unwrap_or(0), kind)
+                    })
+                    .collect();
+                let frames: Vec<ReplayFrame> = built.iter().map(ReplayFrame::from_envelope).collect();
+                publish_frames(Some(url), run_id, &frames)
+                    .await
+                    .map_err(|_| internal())?;
+                built
+            }
+            None => kinds
+                .into_iter()
+                .map(|kind| append_stream(run_id, kind))
+                .collect(),
+        };
+        let body = envelopes.iter().map(frame).collect::<String>();
         Ok(sse_response(body, run_id))
     }
     .await;
@@ -484,13 +573,17 @@ async fn replay_chat_stream(
             }
             None => format!("{run_id}:0"),
         };
-        let events = replay_stream(&cursor).map_err(|err| match err {
-            ReplayError::MalformedCursor(_) | ReplayError::CursorNotFound(_) => {
-                ApiError::new(ErrorCode::InvalidRequest)
-            }
-            ReplayError::UnknownRun(_) => ApiError::new(ErrorCode::NotFound),
-        })?;
-        let body = events.iter().map(frame).collect();
+        let outcome = replay_after(state.redis_url.as_deref(), typed_run, Some(&cursor))
+            .await
+            .map_err(|err| match err {
+                StoreError::InvalidCursor => ApiError::new(ErrorCode::InvalidRequest),
+                StoreError::NotFound => ApiError::new(ErrorCode::NotFound),
+                StoreError::InvalidUrl
+                | StoreError::Transport
+                | StoreError::Protocol
+                | StoreError::Redis => internal(),
+            })?;
+        let body = outcome.events.iter().map(frame).collect();
         Ok(sse_response(body, typed_run))
     }
     .await;

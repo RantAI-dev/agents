@@ -256,6 +256,16 @@ pub(crate) fn append_stream(run_id: RunId, kind: StreamEventKind) -> StreamEvent
     log.append(run_id, kind)
 }
 
+/// Builds the same durable envelope without touching the process-local log. Used by the Redis
+/// path so a fresh pod's replay provably depends only on the shared stream store.
+pub(crate) fn envelope_for(run_id: RunId, seq: u64, kind: StreamEventKind) -> StreamEventEnvelope {
+    StreamEventEnvelope {
+        cursor: format!("{run_id}:{seq}"),
+        seq,
+        kind,
+    }
+}
+
 pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
     match kind {
         StreamEventKind::MessageDelta { .. } => "delta",
