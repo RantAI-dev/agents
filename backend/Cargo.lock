@@ -170,7 +170,10 @@ dependencies = [
 name = "agents-sandbox"
 version = "0.1.0"
 dependencies = [
+ "agents-kernel",
  "serde",
+ "serde_json",
+ "thiserror",
  "utoipa",
 ]
 
