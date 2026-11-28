@@ -5,8 +5,13 @@
 import { createApiClient } from "@rantai/api-client";
 import { type FetchFn, type OriginSessionStore, withBearerRefresh } from "./session/tokenStore";
 
+export * from "./api/accountSession";
+export * from "./api/mobileApi";
+export * from "./api/refreshTransport";
+export * from "./api/runStream";
 export * from "./auth/pkce";
 export * from "./billing/iapCompliance";
+export * from "./config/appConfig";
 export * from "./prism/webviewGuard";
 export * from "./push/pushRegistry";
 export * from "./session/origin";

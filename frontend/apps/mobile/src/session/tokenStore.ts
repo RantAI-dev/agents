@@ -152,6 +152,16 @@ export class OriginSessionStore {
     return run;
   }
 
+  /**
+   * Drops the RAM access token and any in-flight refresh but keeps the stored refresh token, so
+   * switching away from this server and back resumes without a fresh sign-in.
+   */
+  suspend(): void {
+    this.epoch += 1;
+    this.access = null;
+    this.inflight = null;
+  }
+
   /** Wipes RAM and SecureStore for this origin only. */
   async signOut(): Promise<void> {
     this.epoch += 1;
@@ -199,7 +209,13 @@ export class SessionRegistry {
   }
 }
 
-export type FetchFn = (input: Request) => Promise<Response>;
+/**
+ * Native fetch. `init` repeats `credentials: "omit"` because some runtimes (Bun) ignore the mode
+ * on a constructed Request.
+ */
+export type FetchFn = (input: Request, init?: RequestInit) => Promise<Response>;
+
+const OMIT_CREDENTIALS: RequestInit = Object.freeze({ credentials: "omit" });
 
 /**
  * Wraps a transport so a 401 triggers one coalesced refresh and a single retry with the new
@@ -209,12 +225,12 @@ export type FetchFn = (input: Request) => Promise<Response>;
 export function withBearerRefresh(store: OriginSessionStore, fetchFn: FetchFn): FetchFn {
   return async (request) => {
     if (new URL(request.url).origin !== store.origin) {
-      return fetchFn(await rebuild(request, null));
+      return fetchFn(await rebuild(request, null), OMIT_CREDENTIALS);
     }
     // bun's lib types `clone()` as undici's Request; the runtime object is the global Request.
     const retryCopy = request.clone() as Request;
     const token = await store.getAccessToken();
-    const first = await fetchFn(await rebuild(request, token));
+    const first = await fetchFn(await rebuild(request, token), OMIT_CREDENTIALS);
     if (first.status !== 401 || token === null) return first;
     let next: string;
     try {
@@ -223,7 +239,7 @@ export function withBearerRefresh(store: OriginSessionStore, fetchFn: FetchFn): 
       if (err instanceof SessionExpiredError) return first;
       throw err;
     }
-    return fetchFn(await rebuild(retryCopy, next));
+    return fetchFn(await rebuild(retryCopy, next), OMIT_CREDENTIALS);
   };
 }
 
