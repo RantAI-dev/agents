@@ -48,7 +48,18 @@ rust_full() {
 }
 rust_fast() { (cd backend && cargo fmt --check); }
 
-PARTS=(ts rust)
+installer_paths='^installer/'
+installer_full() {
+  (
+    cd installer \
+      && cargo fmt --check \
+      && cargo clippy --workspace --all-targets -- -D warnings \
+      && if command -v cargo-nextest >/dev/null 2>&1; then cargo nextest run --workspace; else cargo test --workspace; fi
+  )
+}
+installer_fast() { (cd installer && cargo fmt --check); }
+
+PARTS=(ts rust installer)
 
 # A changed file here can affect every part, so --changed runs all of them.
 ALL_PATHS='^scripts/|^\.github/|^\.agents/|^\.githooks/|^\.env\.example$|(^|/)Dockerfile|^docker-compose|^infra/|^tests/contract/'

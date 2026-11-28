@@ -1,0 +1,24 @@
+# Example OTel Collector config routing RantAI Agents v2 `gen_ai.*` spans to Langfuse OTLP
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    send_batch_size: 512
+    timeout: 2s
+
+exporters:
+  otlphttp/langfuse:
+    endpoint: ${LANGFUSE_OTLP_ENDPOINT:-https://cloud.langfuse.com/api/public/otel}
+    headers:
+      Authorization: Basic ${LANGFUSE_AUTH_B64}
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/langfuse]
