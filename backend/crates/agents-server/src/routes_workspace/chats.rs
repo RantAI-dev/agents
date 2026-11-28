@@ -53,20 +53,29 @@ fn is_loopback_base_url(base_url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
-/// Resolves semantic UI model aliases (`auto`, `fast`, `prime`) to concrete provider model IDs
-/// while passing explicit catalog IDs (e.g. `hy4-flash`, `deepseek-v4-pro`) straight through.
+/// Resolves semantic UI model aliases (`auto`, `nano`, `swift`/`fast`, `prime`) to concrete
+/// TokenHub model IDs while passing explicit catalog IDs straight through.
 fn resolve_model_id(state: &AppState, requested: Option<&str>) -> String {
     let raw = requested.map(str::trim).filter(|s| !s.is_empty());
     match raw {
         None | Some("auto") => state.llm_default_model.to_string(),
-        Some("fast") => std::env::var("RANTAI_LLM_FAST_MODEL")
+        Some("nano") => std::env::var("RANTAI_LLM_NANO_MODEL")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "hy4-flash".to_owned()),
+        Some("swift" | "fast") => std::env::var("RANTAI_LLM_SWIFT_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("RANTAI_LLM_FAST_MODEL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "deepseek-v4.1-flash-1017".to_owned()),
         Some("prime") => std::env::var("RANTAI_LLM_PRIME_MODEL")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "deepseek-v4-pro".to_owned()),
+            .unwrap_or_else(|| "hy4".to_owned()),
         Some(explicit) => explicit.to_owned(),
     }
 }
@@ -668,9 +677,21 @@ mod tests {
         };
         assert_eq!(resolve_model_id(&state, None), "hy4-flash");
         assert_eq!(resolve_model_id(&state, Some("auto")), "hy4-flash");
+        assert_eq!(resolve_model_id(&state, Some("nano")), "hy4-flash");
         assert_eq!(
-            resolve_model_id(&state, Some("kimi-k3.1-pro")),
-            "kimi-k3.1-pro"
+            resolve_model_id(&state, Some("swift")),
+            "deepseek-v4.1-flash-1017"
         );
+        assert_eq!(resolve_model_id(&state, Some("prime")), "hy4");
+        for explicit in [
+            "mimo-v2.6-pro",
+            "kimi-k3.1-pro",
+            "glm-5.3",
+            "glm-5.3-flash",
+            "minimax-m3.1-flash",
+            "minimax-m3",
+        ] {
+            assert_eq!(resolve_model_id(&state, Some(explicit)), explicit);
+        }
     }
 }

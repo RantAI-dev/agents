@@ -51,15 +51,13 @@ export interface ModelOption {
 
 export const MODEL_OPTIONS: readonly ModelOption[] = [
   { id: "auto", label: "Auto", hint: "Picks the right model for each message" },
-  { id: "fast", label: "RantAI Fast", hint: "Quick everyday answers (Hy4 Flash)" },
-  { id: "prime", label: "RantAI Prime", hint: "Deeper reasoning (DeepSeek-V4 Pro)" },
-  { id: "hy4-flash", label: "Hy4 Flash", hint: "Tencent TokenHub · fast multimodal" },
-  { id: "glm-5.3-flash", label: "GLM-5.3 Flash", hint: "Tencent TokenHub · reasoning flash" },
-  { id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash", hint: "Tencent TokenHub · lightweight" },
-  {
-    id: "deepseek-v4-pro",
-    label: "DeepSeek-V4 Pro",
-    hint: "Tencent TokenHub · frontier reasoning",
-  },
-  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", hint: "Tencent TokenHub · long-context pro" },
+  { id: "nano", label: "RantAI Nano", hint: "Everyday fast · Hy4 Flash" },
+  { id: "swift", label: "RantAI Swift", hint: "Balanced reasoning · DeepSeek-V4.1 Flash" },
+  { id: "prime", label: "RantAI Prime", hint: "Flagship multimodal · Hy4" },
+  { id: "mimo-v2.6-pro", label: "MiMo-V2.6 Pro", hint: "Omni-modal flagship · 1M context" },
+  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", hint: "Frontier reasoning & coding · 1M context" },
+  { id: "glm-5.3", label: "GLM-5.3", hint: "Deep reasoning & agent workflows" },
+  { id: "glm-5.3-flash", label: "GLM-5.3 Flash", hint: "Fast multimodal reasoning" },
+  { id: "minimax-m3.1-flash", label: "MiniMax-M3.1 Flash", hint: "Fast multimodal · 512K output" },
+  { id: "minimax-m3", label: "MiniMax-M3", hint: "Native multimodal · 1M output" },
 ];

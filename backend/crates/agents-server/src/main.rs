@@ -52,19 +52,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| AppState::default().image_proxy_prefix);
-    let llm_base_url = std::env::var("RANTAI_LLM_BASE_URL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::sync::Arc::<str>::from);
     let llm_api_key = std::env::var("RANTAI_LLM_API_KEY")
         .ok()
         .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("TENCENT_KEY").ok().filter(|s| !s.is_empty()))
+        .map(std::sync::Arc::<str>::from);
+    let llm_base_url = std::env::var("RANTAI_LLM_BASE_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            // Auto-wire Tencent Cloud TokenHub International when TENCENT_KEY is supplied.
+            std::env::var("TENCENT_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|_| "https://tokenhub-intl.tencentcloudmaas.com/v1".to_owned())
+        })
         .map(std::sync::Arc::<str>::from);
     let llm_default_model = std::env::var("RANTAI_LLM_DEFAULT_MODEL")
         .ok()
         .filter(|s| !s.is_empty())
         .map(std::sync::Arc::<str>::from)
-        .unwrap_or_else(|| AppState::default().llm_default_model);
+        .unwrap_or_else(|| {
+            if llm_base_url.is_some() {
+                std::sync::Arc::from("hy4-flash")
+            } else {
+                AppState::default().llm_default_model
+            }
+        });
     let redis_url = std::env::var("REDIS_URL")
         .ok()
         .filter(|s| !s.is_empty())
