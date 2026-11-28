@@ -13,6 +13,14 @@
         "typescript": "5.8.2",
       },
     },
+    "apps/mobile": {
+      "name": "@rantai/mobile",
+      "dependencies": {
+        "@rantai/api-client": "workspace:*",
+        "@rantai/contracts": "workspace:*",
+        "@rantai/ui": "workspace:*",
+      },
+    },
     "apps/web": {
       "name": "@rantai/web",
       "dependencies": {
@@ -167,6 +175,8 @@
     "@rantai/api-client": ["@rantai/api-client@workspace:packages/api-client"],
 
     "@rantai/contracts": ["@rantai/contracts@workspace:packages/contracts"],
+
+    "@rantai/mobile": ["@rantai/mobile@workspace:apps/mobile"],
 
     "@rantai/ui": ["@rantai/ui@workspace:packages/ui"],
 
