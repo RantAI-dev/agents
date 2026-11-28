@@ -8,6 +8,7 @@ mod chats;
 mod common;
 mod memory;
 mod projects;
+mod stream_store;
 
 use utoipa_axum::router::OpenApiRouter;
 
