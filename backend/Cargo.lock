@@ -206,9 +206,11 @@ version = "0.1.0"
 dependencies = [
  "agents-kernel",
  "base64 0.22.1",
+ "hex",
  "hmac",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha2",
  "subtle",
  "thiserror",
