@@ -1,0 +1,213 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RantAI Agents v2 API",
+    "description": "Multi-tenant AI workspace API (Cloud & On-Premise).",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "2.0.0"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Service liveness and host capabilities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "requestId"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            }
+          },
+          "message": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ApiErrorBody"
+          }
+        }
+      },
+      "AuthTransport": {
+        "type": "string",
+        "enum": [
+          "cookie",
+          "bearer"
+        ]
+      },
+      "Currency": {
+        "type": "string",
+        "enum": [
+          "IDR",
+          "USD"
+        ]
+      },
+      "Edition": {
+        "type": "string",
+        "enum": [
+          "cloud",
+          "onprem"
+        ]
+      },
+      "FieldError": {
+        "type": "object",
+        "required": [
+          "field",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable lower_snake_case validation code."
+          },
+          "field": {
+            "type": "string",
+            "description": "A JSON Pointer into the body (`/modelConfig/temperature`), or a query/path parameter name."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "edition",
+          "version",
+          "checkedAt",
+          "sandbox"
+        ],
+        "properties": {
+          "checkedAt": {
+            "type": "string"
+          },
+          "edition": {
+            "$ref": "#/components/schemas/Edition"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/HostSandboxCapabilities"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostSandboxCapabilities": {
+        "type": "object",
+        "required": [
+          "hasKvm",
+          "hasRunsc",
+          "selectedDriver"
+        ],
+        "properties": {
+          "hasKvm": {
+            "type": "boolean"
+          },
+          "hasRunsc": {
+            "type": "boolean"
+          },
+          "selectedDriver": {
+            "$ref": "#/components/schemas/SandboxDriver"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Money": {
+        "type": "object",
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "properties": {
+          "amount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrismKind": {
+        "type": "string",
+        "enum": [
+          "html",
+          "react",
+          "markdown",
+          "mermaid",
+          "svg",
+          "deck",
+          "code"
+        ]
+      },
+      "SandboxDriver": {
+        "type": "string",
+        "enum": [
+          "cube_sandbox_kvm",
+          "gvisor_runsc",
+          "unavailable"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "rsa_access_token"
+      },
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-rantai_session"
+      }
+    }
+  }
+}

@@ -1,0 +1,567 @@
+<title>Prism — Q3 Pricing Page</title>
+<!--#include _taste.html-->
+<style>
+.shell { display: flex; height: 100vh; min-height: 720px; background: var(--background); }
+
+/* Collapsed icon rail when Prism is open — gives the canvas room to breathe */
+.rail {
+  width: 56px;
+  flex: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 0;
+  gap: 4px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--sidebar-border);
+}
+.rail-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--sidebar-foreground) 78%, var(--muted-foreground));
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  text-decoration: none;
+}
+.rail-btn:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.rail-btn.is-on { background: var(--sidebar-accent); color: var(--primary); }
+.rail-btn.is-new { background: var(--sidebar-accent); border: 1px solid var(--hair); color: var(--foreground); margin: 4px 0; }
+.rail-btn .rai-ico { width: 19px; height: 19px; }
+.rail-foot { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.rail-av {
+  width: 28px;
+  height: 28px;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Main split: calm 2-column layout (Chat + Spacious Prism Canvas) */
+.work { flex: 1; min-width: 0; display: flex; overflow: hidden; }
+
+/* Left Chat column */
+.chat {
+  width: 380px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--hair);
+  background: var(--background);
+}
+.chat-top {
+  height: 48px;
+  flex: none;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.chat-top .muted { color: var(--muted-foreground); }
+.chat-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.msg-u {
+  align-self: flex-end;
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-size: 13.5px;
+  line-height: 20px;
+}
+.msg-a { display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; line-height: 21px; }
+.prism-chip {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  cursor: pointer;
+}
+.prism-chip:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+.prism-ic {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+}
+.prism-ic svg { width: 15px; height: 15px; }
+.prism-chip-m { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.prism-chip-t { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.prism-chip-s { font-size: 11.5px; color: var(--muted-foreground); }
+
+.chat-foot { padding: 12px 16px 16px; }
+.chat-foot .rai-composer { border-radius: 16px; padding: 10px 12px; }
+.chat-foot .rai-composer-text { font-size: 13.5px; line-height: 20px; min-height: 22px; }
+
+/* Right Spacious Prism Canvas */
+.canvas {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.canvas-top {
+  height: 48px;
+  flex: none;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--background);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.canvas-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.canvas-title svg { width: 14px; height: 14px; color: var(--primary); }
+.ver-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.ver-btn .rai-ico { width: 11px; height: 11px; }
+
+.avs { display: inline-flex; align-items: center; }
+.avs span {
+  width: 24px;
+  height: 24px;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  border: 2px solid var(--background);
+  margin-left: -6px;
+  background: var(--panel);
+  color: var(--foreground);
+}
+.avs span:first-child { margin-left: 0; background: var(--primary-subtle); color: var(--primary-subtle-foreground); }
+.avs span:nth-child(2) { background: var(--warning-subtle); color: var(--warning-subtle-foreground); }
+
+/* Airy preview stage */
+.stage {
+  flex: 1;
+  overflow: auto;
+  padding: 28px 36px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.sheet {
+  width: 100%;
+  max-width: 820px;
+  border-radius: 16px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  box-shadow: var(--elev-float);
+  padding: 40px 36px 42px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  position: relative;
+}
+.pv-hero { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.pv-h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 700; letter-spacing: -0.03em; color: var(--foreground); }
+.pv-sub { margin: 0; font-size: 14px; color: var(--muted-foreground); }
+
+.pv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.pv-card {
+  position: relative;
+  padding: 20px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pv-card.is-pop {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+  background: color-mix(in srgb, var(--primary-subtle) 35%, var(--card));
+}
+.pv-card.is-ring {
+  box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.pv-tier { font-size: 12.5px; font-weight: 600; color: var(--muted-foreground); }
+.pv-price { font-size: 24px; font-weight: 700; letter-spacing: -0.03em; color: var(--foreground); }
+.pv-price span { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.pv-list { margin: 4px 0 10px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted-foreground); }
+.pv-added {
+  display: none;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.pv-added.on { display: block; }
+
+/* Single calm pin + floating comment popover (no 4th column!) */
+.pin {
+  position: absolute;
+  top: -11px;
+  right: -11px;
+  width: 24px;
+  height: 24px;
+  border-radius: 99px 99px 99px 4px;
+  border: 2px solid var(--card);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+.pin.is-done { background: var(--success); }
+
+.c-pop {
+  position: absolute;
+  right: 22px;
+  bottom: -92px;
+  width: 296px;
+  z-index: 15;
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: var(--popover);
+  border: 1px solid var(--hair-strong);
+  box-shadow: var(--elev-float);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.c-pop.is-hidden { display: none; }
+.c-pop-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
+.c-pop-head b { font-weight: 600; color: var(--foreground); }
+.c-pop-head span { font-size: 11px; color: var(--muted-foreground); margin-left: auto; }
+.c-pop-body { font-size: 12.5px; line-height: 18px; color: var(--foreground); }
+.c-pop-foot { display: flex; align-items: center; gap: 6px; }
+
+/* Minimal Share Modal */
+.modal-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+}
+.modal-bg.open { display: flex; }
+.modal {
+  width: 440px;
+  max-width: 92vw;
+  border-radius: 16px;
+  background: var(--background);
+  border: 1px solid var(--hair-strong);
+  box-shadow: var(--elev-float);
+  overflow: hidden;
+}
+.m-head {
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.m-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.m-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+.inv { display: flex; gap: 8px; }
+.inv .rai-input { flex: 1; }
+.rows { display: flex; flex-direction: column; gap: 2px; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 6px;
+  border-radius: 9px;
+}
+.row:hover { background: var(--panel-subtle); }
+.row-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+.row-ic .rai-ico { width: 13px; height: 13px; color: var(--muted-foreground); }
+.row-m { flex: 1; min-width: 0; }
+.row-n { display: block; font-size: 13px; font-weight: 500; }
+.row-s { display: block; font-size: 11.5px; color: var(--muted-foreground); }
+.perm {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.perm[data-p="collaborate"] { background: var(--primary-subtle); border-color: transparent; color: var(--primary-subtle-foreground); }
+.m-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+</style>
+
+<div class="shell">
+  <!-- Collapsed Workspace Rail (Claude proportions & order) -->
+  <nav class="rail" aria-label="Workspace">
+    <button class="rail-btn" title="Expand sidebar"><i data-i="sidebar"></i></button>
+    <a class="rail-btn is-new" href="home.html" title="New chat"><i data-i="plus"></i></a>
+    <button class="rail-btn" title="Search"><i data-i="search"></i></button>
+    <button class="rail-btn" title="Projects"><i data-i="projects"></i></button>
+    <a class="rail-btn" href="agents.html" title="Agents"><i data-i="bot"></i></a>
+    <a class="rail-btn is-on" href="prisms.html" title="Prisms"><i data-i="prism"></i></a>
+    <a class="rail-btn" href="tools.html" title="Tools"><i data-i="plug"></i></a>
+    <button class="rail-btn" title="Knowledge"><i data-i="doc"></i></button>
+    <div class="rail-foot">
+      <a class="rail-btn" href="settings.html" title="Settings"><i data-i="settings"></i></a>
+      <span class="rail-av">S</span>
+    </div>
+  </nav>
+
+  <div class="work">
+    <!-- Left Chat -->
+    <section class="chat">
+      <div class="chat-top">
+        <span class="muted">Q3 launch</span>
+        <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+        <b>Landing page draft</b>
+      </div>
+
+      <div class="chat-scroll">
+        <div class="msg-u">Build a Q3 pricing page for Free, Team Pro, and Enterprise.</div>
+
+        <div class="msg-a">
+          <p style="margin:0">Done — opened in Prism.</p>
+          <div class="prism-chip">
+            <span class="prism-ic"><svg viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".28" d="M5 2h1v7H5zM4 4h3v4H4z"/><path d="M5 1h1v1H5zM4 2h1v2H4zM6 2h1v2H6zM3 4h1v2H3zM7 4h1v2H7zM2 6h1v2H2zM8 6h1v2H8zM1 8h9v1H1z"/></svg></span>
+            <div class="prism-chip-m">
+              <span class="prism-chip-t">Q3 Pricing Page</span>
+              <span class="prism-chip-s" id="chip-ver">Page · v3</span>
+            </div>
+            <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat-foot">
+        <div class="rai-composer">
+          <div class="rai-composer-text is-empty" contenteditable="true" role="textbox">Ask agent to edit…</div>
+          <div class="rai-composer-bar">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Attach"><i data-i="paperclip" class="rai-ico-sm"></i></button>
+            <span style="flex:1"></span>
+            <button class="rai-send" disabled aria-label="Send"><i data-i="arrow-up" class="rai-ico-sm"></i></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Spacious Prism Canvas -->
+    <section class="canvas">
+      <div class="canvas-top">
+        <span class="canvas-title">
+          <svg viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".28" d="M5 2h1v7H5zM4 4h3v4H4z"/><path d="M5 1h1v1H5zM4 2h1v2H4zM6 2h1v2H6zM3 4h1v2H3zM7 4h1v2H7zM2 6h1v2H2zM8 6h1v2H8zM1 8h9v1H1z"/></svg>
+          Q3 Pricing Page
+        </span>
+        <button class="ver-btn" id="ver-btn"><span id="ver-lbl">v3</span><i data-i="chevron-down"></i></button>
+        <button class="ver-btn" title="Design system"><span style="width:7px;height:7px;border-radius:99px;background:var(--primary);display:inline-block"></span>Acme Brand<i data-i="chevron-down"></i></button>
+        <span style="flex:1"></span>
+        <div class="avs" title="3 people have access"><span>SF</span><span>MP</span><span>DP</span></div>
+        <button class="rai-btn rai-btn-outline rai-btn-sm" id="toggle-comment"><i data-i="comment" class="rai-ico-sm"></i><span id="c-count">1</span></button>
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" title="Full studio"><i data-i="expand" class="rai-ico-sm"></i></button>
+        <button class="rai-btn rai-btn-primary rai-btn-sm" id="open-share"><i data-i="share" class="rai-ico-sm"></i>Share</button>
+      </div>
+
+      <div class="stage">
+        <div class="sheet">
+          <div class="pv-hero">
+            <h1 class="pv-h1">Simple pricing for every team.</h1>
+            <p class="pv-sub">Start in the cloud, or deploy on-premise with SSO and RBAC.</p>
+          </div>
+
+          <div class="pv-grid">
+            <div class="pv-card">
+              <span class="pv-tier">Free</span>
+              <span class="pv-price">Rp 0 <span>/ mo</span></span>
+              <ul class="pv-list">
+                <li>5,000 monthly credits</li>
+                <li>Personal MCP tools</li>
+                <li>Up to 3 agents</li>
+              </ul>
+              <button class="rai-btn rai-btn-outline rai-btn-sm" style="margin-top:auto">Get started</button>
+            </div>
+
+            <div class="pv-card is-pop">
+              <span class="pv-tier" style="color:var(--primary)">Team Pro</span>
+              <span class="pv-price">Rp 299k <span>/ seat</span></span>
+              <ul class="pv-list">
+                <li>50,000 credits / seat</li>
+                <li>Shared Tool Profiles</li>
+                <li>Cited Knowledge &amp; Prisms</li>
+              </ul>
+              <button class="rai-btn rai-btn-primary rai-btn-sm" style="margin-top:auto">Start trial</button>
+            </div>
+
+            <div class="pv-card is-ring" id="ent-card">
+              <button class="pin" id="pin-1" title="Comment from Maya">1</button>
+              <span class="pv-tier">Enterprise</span>
+              <span class="pv-price">Custom</span>
+              <ul class="pv-list">
+                <li>Cloud or On-Premise</li>
+                <li>5-layer RBAC &amp; Audit</li>
+                <li>AI cost forecast</li>
+              </ul>
+              <div class="pv-added" id="ent-added">Includes SSO &amp; air-gapped MCP</div>
+              <button class="rai-btn rai-btn-outline rai-btn-sm" style="margin-top:auto">Contact sales</button>
+            </div>
+          </div>
+
+          <!-- Clean floating comment popover anchored to Pin 1 -->
+          <div class="c-pop" id="c-pop">
+            <div class="c-pop-head">
+              <b>Maya</b>
+              <span>2m ago</span>
+            </div>
+            <div class="c-pop-body">Add that On-Premise includes SSO &amp; air-gapped MCP.</div>
+            <div class="c-pop-foot" id="c-pop-foot">
+              <button type="button" class="rai-btn rai-btn-primary rai-btn-sm" id="send-agent"><i data-i="wand" class="rai-ico-sm"></i>Send to agent</button>
+              <button type="button" class="rai-btn rai-btn-ghost rai-btn-sm" id="close-pop">Reply</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Minimal Share Modal -->
+<div class="modal-bg" id="share-modal" role="dialog" aria-modal="true" aria-labelledby="share-h">
+  <div class="modal">
+    <div class="m-head">
+      <h2 id="share-h">Share Prism</h2>
+      <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" id="close-share" aria-label="Close"><i data-i="x" class="rai-ico-sm"></i></button>
+    </div>
+    <div class="m-body">
+      <div class="inv">
+        <input class="rai-input" placeholder="Add people, teams, or departments…">
+        <button class="rai-btn rai-btn-primary">Invite</button>
+      </div>
+      <div class="rows" id="perm-rows">
+        <div class="row">
+          <span class="row-ic" style="background:var(--primary-subtle);color:var(--primary-subtle-foreground)">SF</span>
+          <div class="row-m"><span class="row-n">Shiro</span><span class="row-s">Owner</span></div>
+        </div>
+        <div class="row">
+          <span class="row-ic"><i data-i="users"></i></span>
+          <div class="row-m"><span class="row-n">Product &amp; Design</span><span class="row-s">Team · 14</span></div>
+          <button type="button" class="perm" data-p="collaborate">Edit with AI<i data-i="chevron-down" class="rai-ico-sm"></i></button>
+        </div>
+        <div class="row">
+          <span class="row-ic"><i data-i="building"></i></span>
+          <div class="row-m"><span class="row-n">Legal</span><span class="row-s">Department · 28</span></div>
+          <button type="button" class="perm" data-p="comment">Can comment<i data-i="chevron-down" class="rai-ico-sm"></i></button>
+        </div>
+        <div class="row">
+          <span class="row-ic"><i data-i="globe"></i></span>
+          <div class="row-m"><span class="row-n">Everyone in Acme</span><span class="row-s">Organization</span></div>
+          <button type="button" class="perm" data-p="view">Can view<i data-i="chevron-down" class="rai-ico-sm"></i></button>
+        </div>
+      </div>
+    </div>
+    <div class="m-foot">
+      <button type="button" class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="link" class="rai-ico-sm"></i>Copy link</button>
+      <button type="button" class="rai-btn rai-btn-primary rai-btn-sm" id="done-share">Done</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const pop = document.getElementById("c-pop");
+const togglePop = () => pop.classList.toggle("is-hidden");
+document.getElementById("pin-1").addEventListener("click", togglePop);
+document.getElementById("toggle-comment").addEventListener("click", togglePop);
+
+document.getElementById("send-agent").addEventListener("click", () => {
+  document.getElementById("ent-added").classList.add("on");
+  document.getElementById("ent-card").classList.remove("is-ring");
+  document.getElementById("pin-1").classList.add("is-done");
+  document.getElementById("ver-lbl").textContent = "v4";
+  document.getElementById("chip-ver").textContent = "Page · v4";
+  document.getElementById("c-count").textContent = "0";
+  document.getElementById("c-pop-foot").innerHTML = `<span class="rai-badge rai-badge-success"><i data-i="check"></i>Applied · v4</span>`;
+  window.RantAI.hydrate(document.getElementById("c-pop-foot"));
+});
+
+const sm = document.getElementById("share-modal");
+const closeS = () => sm.classList.remove("open");
+document.getElementById("open-share").addEventListener("click", () => sm.classList.add("open"));
+document.getElementById("close-share").addEventListener("click", closeS);
+document.getElementById("done-share").addEventListener("click", closeS);
+sm.addEventListener("click", (e) => { if (e.target === sm) closeS(); });
+
+document.getElementById("perm-rows").addEventListener("click", (e) => {
+  const b = e.target.closest(".perm");
+  if (!b) return;
+  const order = ["view", "comment", "collaborate"];
+  const labels = { view: "Can view", comment: "Can comment", collaborate: "Edit with AI" };
+  const next = order[(order.indexOf(b.dataset.p) + 1) % order.length];
+  b.dataset.p = next;
+  b.innerHTML = `${labels[next]}${window.RantAI.icon("chevron-down", "rai-ico-sm")}`;
+});
+</script>

@@ -1,0 +1,606 @@
+<title>Agents</title>
+<style>
+.page {
+  padding: 34px 36px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 1140px;
+  width: 100%;
+  margin: 0 auto;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.head-title { display: flex; align-items: center; gap: 10px; }
+.head-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair-strong);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 248px;
+}
+.search .rai-ico {
+  position: absolute;
+  left: 11px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.search .rai-input {
+  padding-left: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  border-color: var(--hair-strong);
+  font-size: 13px;
+}
+
+/* High-craft Agent Cards */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: visible;
+  cursor: pointer;
+  border-radius: 16px;
+}
+.card:has(.card-menu.is-open) {
+  z-index: 20;
+}
+.card:hover {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  box-shadow: var(--elev-card-hover), var(--spec-top);
+  transform: translateY(-2px);
+}
+
+/* Pixel-dot micro banner at top of each agent card */
+.card-banner {
+  position: relative;
+  height: 44px;
+  padding: 0 12px 0 16px;
+  border-radius: 15px 15px 0 0;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  background-color: var(--panel-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 26%, transparent) 1px, transparent 1px);
+  background-size: 7px 7px;
+}
+.card-banner.is-warn {
+  background-color: color-mix(in srgb, var(--warning-subtle) 55%, var(--card));
+  background-image: radial-gradient(color-mix(in srgb, var(--warning) 30%, transparent) 1px, transparent 1px);
+}
+.card-banner.is-err {
+  background-color: color-mix(in srgb, var(--destructive-subtle) 55%, var(--card));
+  background-image: radial-gradient(color-mix(in srgb, var(--destructive) 32%, transparent) 1px, transparent 1px);
+}
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.live-pill .dot-ok {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--success);
+}
+
+.card-body {
+  padding: 0 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+/* Sculpted avatar overlapping the pixel banner seam */
+.av-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-top: -22px;
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+}
+.av-wrap, .spark-meta { pointer-events: auto; }
+.av-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.av-tile {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background-color: var(--primary-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 20%, transparent) 1px, transparent 1px);
+  background-size: 6px 6px;
+  color: var(--primary-subtle-foreground);
+  box-shadow: 0 0 0 3px var(--card), inset 0 0 0 1px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+.av-tile.is-warn {
+  background-color: var(--warning-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--warning) 24%, transparent) 1px, transparent 1px);
+  color: var(--warning-subtle-foreground);
+  box-shadow: 0 0 0 3px var(--card), inset 0 0 0 1px color-mix(in srgb, var(--warning) 30%, transparent);
+}
+.av-tile.is-err {
+  background-color: var(--destructive-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--destructive) 24%, transparent) 1px, transparent 1px);
+  color: var(--destructive-subtle-foreground);
+  box-shadow: 0 0 0 3px var(--card), inset 0 0 0 1px color-mix(in srgb, var(--destructive) 30%, transparent);
+}
+.av-tile .px-ico {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+/* Mini 5-bar pixel activity meter */
+.spark {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  padding-bottom: 1px;
+}
+.spark i {
+  display: block;
+  width: 3px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--primary) 55%, var(--muted));
+}
+.spark-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.title-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+.card .t {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  color: var(--foreground);
+}
+.scope-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.scope-line .rai-ico { width: 12px; height: 12px; }
+.card .d {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+/* Tactile icon capability pills */
+.cap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.cap-chip .rai-ico { width: 12px; height: 12px; color: var(--muted-foreground); }
+
+.card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px 10px 18px;
+  border-top: 1px solid var(--hair);
+  border-radius: 0 0 15px 15px;
+  background: var(--panel-subtle);
+}
+.card-foot .src {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+}
+.card-foot .edit-btn {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.card-foot .edit-btn:hover { color: var(--foreground); }
+.card-foot .chat-btn {
+  height: 27px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.card:hover .chat-btn {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+.card:hover .chat-btn .rai-ico { color: var(--primary-foreground); }
+
+/* Interactive card dropdown menu */
+.card-menu-wrap { position: relative; z-index: 10; }
+.card-menu {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: 30px;
+  z-index: 30;
+  width: 184px;
+}
+.card-menu.is-open { display: block; }
+.menu-danger { color: var(--destructive) !important; }
+.menu-danger:hover { background: var(--destructive-subtle) !important; }
+
+/* Templates panel with pixel-grid accent */
+.tpl-panel {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  background-color: var(--panel);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 14%, transparent) 1px, transparent 1px);
+  background-size: 10px 10px;
+}
+.tpl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.tpl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.tpl-card {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 14px;
+  cursor: pointer;
+  border-radius: 12px;
+}
+.tpl-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  box-shadow: var(--elev-card-hover), var(--spec-top);
+  transform: translateY(-1px);
+}
+.tpl-card .m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tpl-card .name { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--foreground); }
+.tpl-card .hint { font-size: 11.5px; line-height: 15px; color: var(--muted-foreground); }
+.tpl-card .arr { color: var(--muted-foreground); opacity: 0.6; transition: transform 140ms, opacity 140ms; }
+.tpl-card:hover .arr { opacity: 1; color: var(--primary); transform: translateX(2px); }
+</style>
+<div class="shell" data-screen="agents">
+<!--#include _sidebar.html-->
+<main class="main">
+  <div class="page">
+    <div class="head">
+      <div class="head-title">
+        <h1 class="title">Agents</h1>
+        <span class="head-badge">8 active</span>
+      </div>
+      <button class="rai-btn rai-btn-primary"><i data-i="plus" class="rai-ico-sm"></i>Create agent</button>
+    </div>
+
+    <div class="bar">
+      <div class="rai-tabs" role="tablist">
+        <button class="rai-tab" role="tab" aria-selected="true" data-filter="all">All <span class="tab-count">8</span></button>
+        <button class="rai-tab" role="tab" data-filter="mine">Mine <span class="tab-count">3</span></button>
+        <button class="rai-tab" role="tab" data-filter="shared">Shared with me <span class="tab-count">4</span></button>
+        <button class="rai-tab" role="tab" data-filter="org">Organization <span class="tab-count">1</span></button>
+      </div>
+      <span style="flex:1"></span>
+      <label class="search"><i data-i="search"></i><input class="rai-input" id="agent-search" placeholder="Search agents"></label>
+      <button class="rai-btn rai-btn-outline" style="height:32px">Recently used<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button>
+    </div>
+
+    <div class="grid" id="agent-grid">
+      <article class="card soft" data-scope="shared">
+        <div class="card-banner">
+          <span class="live-pill"><span class="dot-ok"></span>Published</span>
+        </div>
+        <div class="card-body">
+          <div class="av-row">
+            <span class="av-wrap"><span class="av-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></span></span>
+            <span class="spark-meta"><span class="spark"><i style="height:5px"></i><i style="height:9px"></i><i style="height:12px"></i><i style="height:8px"></i><i style="height:14px"></i></span>42 runs</span>
+          </div>
+          <div class="title-row">
+            <span class="t">Contract reviewer</span>
+            <span class="scope-line"><i data-i="building"></i>Legal</span>
+          </div>
+          <span class="d">Flags unusual clauses against company standards.</span>
+          <div class="cap-chips">
+            <span class="cap-chip"><i data-i="doc"></i>2 sources</span>
+            <span class="cap-chip"><i data-i="wrench"></i>3 tools</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span class="src">RantAI Pro</span>
+          <button class="rai-btn rai-btn-outline chat-btn"><i data-i="message" class="rai-ico-sm"></i>Chat</button>
+        </div>
+      </article>
+
+      <article class="card soft" data-scope="mine">
+        <div class="card-banner">
+          <span class="live-pill"><span class="dot-ok"></span>Published</span>
+          <div class="card-menu-wrap">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-menu-btn aria-label="More"><i data-i="more" class="rai-ico-sm"></i></button>
+            <div class="rai-pop card-menu" role="menu">
+              <div class="rai-item" role="menuitem"><i data-i="edit" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Open editor</span></div>
+              <div class="rai-item" role="menuitem"><i data-i="copy" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Duplicate</span></div>
+              <div class="rai-item" role="menuitem"><i data-i="share" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Share access</span></div>
+              <div class="rai-sep" style="width:auto;height:1px;margin:4px 0;background:var(--hair)"></div>
+              <div class="rai-item menu-danger" role="menuitem"><i data-i="x" class="rai-ico-sm"></i><span class="rai-item-title">Delete</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="av-row">
+            <span class="av-wrap"><span class="av-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".22" d="M2 2h7v1H2z"/><path opacity=".45" d="M3 5h2v4H3z"/><path opacity=".6" d="M6 8h2v1H6z"/><path d="M1 1h9v1H1zM1 10h9v1H1zM1 2h1v8H1zM9 2h1v8H9zM2 3h7v1H2zM2 2h1v1H2zM4 2h1v1H4zM6 5h2v2H6z"/></svg></span></span>
+            <span class="spark-meta"><span class="spark"><i style="height:4px"></i><i style="height:10px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:11px"></i></span>19 runs</span>
+          </div>
+          <div class="title-row">
+            <span class="t">Web designer</span>
+            <span class="scope-line"><i data-i="lock"></i>Private</span>
+          </div>
+          <span class="d">Turns briefs into responsive landing pages.</span>
+          <div class="cap-chips">
+            <span class="cap-chip"><i data-i="page"></i>Pages</span>
+            <span class="cap-chip"><i data-i="globe"></i>Web search</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span class="src">RantAI Fast</span>
+          <button class="rai-btn rai-btn-ghost edit-btn">Edit</button>
+          <button class="rai-btn rai-btn-outline chat-btn"><i data-i="message" class="rai-ico-sm"></i>Chat</button>
+        </div>
+      </article>
+
+      <article class="card soft" data-scope="shared">
+        <div class="card-banner">
+          <span class="live-pill"><span class="dot-ok"></span>Published</span>
+        </div>
+        <div class="card-body">
+          <div class="av-row">
+            <span class="av-wrap"><span class="av-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".2" d="M3 2h5v7H3zM2 3h7v5H2z"/><path opacity=".5" d="M3 3h1v5H3zM7 3h1v5H7z"/><path d="M3 1h5v1H3zM3 9h5v1H3zM2 2h1v1H2zM8 2h1v1H8zM2 8h1v1H2zM8 8h1v1H8zM1 3h1v5H1zM9 3h1v5H9zM2 5h7v1H2zM5 2h1v7H5z"/></svg></span></span>
+            <span class="spark-meta"><span class="spark"><i style="height:8px"></i><i style="height:11px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:12px"></i></span>64 runs</span>
+          </div>
+          <div class="title-row">
+            <span class="t">Research assistant</span>
+            <span class="scope-line"><i data-i="building"></i>Biro Perencanaan</span>
+          </div>
+          <span class="d">Synthesizes cited policy &amp; web research briefs.</span>
+          <div class="cap-chips">
+            <span class="cap-chip"><i data-i="globe"></i>Web research</span>
+            <span class="cap-chip"><i data-i="doc"></i>Renstra 2026</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span class="src">RantAI Reason</span>
+          <button class="rai-btn rai-btn-outline chat-btn"><i data-i="message" class="rai-ico-sm"></i>Chat</button>
+        </div>
+      </article>
+
+      <article class="card soft" data-scope="shared">
+        <div class="card-banner is-warn">
+          <span class="rai-badge rai-badge-warning"><span class="status-dot"></span>Draft</span>
+          <div class="card-menu-wrap">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-menu-btn aria-label="More"><i data-i="more" class="rai-ico-sm"></i></button>
+            <div class="rai-pop card-menu" role="menu">
+              <div class="rai-item" role="menuitem"><i data-i="edit" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Open editor</span></div>
+              <div class="rai-item" role="menuitem"><i data-i="copy" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Duplicate</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="av-row">
+            <span class="av-wrap"><span class="av-tile is-warn"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".2" d="M2 2h7v5H2z"/><path d="M1 1h9v1H1zM1 7h9v1H1zM1 2h1v5H1zM9 2h1v5H9zM3 5h1v1H3zM5 4h1v2H5zM7 3h1v3H7zM5 8h1v1H5zM4 9h1v1H4zM6 9h1v1H6zM3 10h1v1H3zM7 10h1v1H7z"/></svg></span></span>
+            <span class="spark-meta">v4 editing</span>
+          </div>
+          <div class="title-row">
+            <span class="t">Slide maker</span>
+            <span class="scope-line"><i data-i="users"></i>Design team</span>
+          </div>
+          <span class="d">Builds executive decks from docs and notes.</span>
+          <div class="cap-chips">
+            <span class="cap-chip"><i data-i="deck"></i>Decks</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span class="src">v4 · draft</span>
+          <button class="rai-btn rai-btn-ghost edit-btn">Edit</button>
+          <button class="rai-btn rai-btn-outline chat-btn"><i data-i="message" class="rai-ico-sm"></i>Chat</button>
+        </div>
+      </article>
+
+      <article class="card soft" data-scope="org">
+        <div class="card-banner">
+          <span class="live-pill"><span class="dot-ok"></span>Published</span>
+        </div>
+        <div class="card-body">
+          <div class="av-row">
+            <span class="av-wrap"><span class="av-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".22" d="M2 3h6v5H2z"/><path d="M8 1h1v1H8zM2 2h6v1H2zM2 8h6v1H2zM1 3h1v5H1zM8 3h1v5H8zM3 4h1v2H3zM6 4h1v2H6zM9 4h1v3H9zM8 7h1v1H8zM6 9h3v1H6z"/></svg></span></span>
+            <span class="spark-meta"><span class="spark"><i style="height:10px"></i><i style="height:12px"></i><i style="height:14px"></i><i style="height:10px"></i><i style="height:13px"></i></span>118 runs</span>
+          </div>
+          <div class="title-row">
+            <span class="t">HR policy helper</span>
+            <span class="scope-line"><i data-i="globe"></i>Everyone</span>
+          </div>
+          <span class="d">Answers leave, travel, and benefits questions.</span>
+          <div class="cap-chips">
+            <span class="cap-chip"><i data-i="doc"></i>HR handbook</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span class="src">RantAI Fast</span>
+          <button class="rai-btn rai-btn-outline chat-btn"><i data-i="message" class="rai-ico-sm"></i>Chat</button>
+        </div>
+      </article>
+
+      <article class="card soft" data-scope="mine">
+        <div class="card-banner is-err">
+          <span class="rai-badge rai-badge-destructive"><span class="status-dot"></span>Disconnected</span>
+          <div class="card-menu-wrap">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-menu-btn aria-label="More"><i data-i="more" class="rai-ico-sm"></i></button>
+            <div class="rai-pop card-menu" role="menu">
+              <div class="rai-item" role="menuitem"><i data-i="refresh" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Reconnect tool</span></div>
+              <div class="rai-item" role="menuitem"><i data-i="edit" class="rai-ico-sm rai-muted"></i><span class="rai-item-title">Open editor</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="av-row">
+            <span class="av-wrap"><span class="av-tile is-err"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".28" d="M2 3h1v1H2zM8 3h1v1H8z"/><path opacity=".6" d="M4 3h3v1H4zM5 4h1v3H5z"/><path d="M1 2h3v1H1zM1 4h3v1H1zM1 3h1v1H1zM3 3h1v1H3zM7 2h3v1H7zM7 4h3v1H7zM7 3h1v1H7zM9 3h1v1H9zM4 7h3v3H4z"/></svg></span></span>
+            <span class="spark-meta">Paused</span>
+          </div>
+          <div class="title-row">
+            <span class="t">Invoice intake</span>
+            <span class="scope-line"><i data-i="lock"></i>Private</span>
+          </div>
+          <span class="d">Validates vendor invoices and files approvals.</span>
+          <div class="cap-chips">
+            <span class="cap-chip"><i data-i="workflow"></i>4 steps · Mon 08:00</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span class="src">RantAI Fast</span>
+          <button class="rai-btn rai-btn-ghost edit-btn">Edit</button>
+          <button class="rai-btn rai-btn-outline chat-btn"><i data-i="message" class="rai-ico-sm"></i>Chat</button>
+        </div>
+      </article>
+    </div>
+
+    <section class="panel tpl-panel">
+      <div class="tpl-head">
+        <span class="eyebrow">Start from a template</span>
+        <span class="rai-cap">Opens in chat builder</span>
+      </div>
+      <div class="tpl">
+        <div class="tpl-card soft">
+          <span class="tile"><i data-i="doc" class="rai-ico-sm"></i></span>
+          <span class="m"><span class="name">Q&amp;A over docs</span><span class="hint">Cited answers</span></span>
+          <i data-i="chevron-right" class="rai-ico-sm arr"></i>
+        </div>
+        <div class="tpl-card soft">
+          <span class="tile"><i data-i="globe" class="rai-ico-sm"></i></span>
+          <span class="m"><span class="name">Researcher</span><span class="hint">Web synthesis</span></span>
+          <i data-i="chevron-right" class="rai-ico-sm arr"></i>
+        </div>
+        <div class="tpl-card soft">
+          <span class="tile"><i data-i="edit" class="rai-ico-sm"></i></span>
+          <span class="m"><span class="name">Writer</span><span class="hint">Draft &amp; polish</span></span>
+          <i data-i="chevron-right" class="rai-ico-sm arr"></i>
+        </div>
+        <div class="tpl-card soft">
+          <span class="tile"><i data-i="plus" class="rai-ico-sm"></i></span>
+          <span class="m"><span class="name">Blank</span><span class="hint">Start empty</span></span>
+          <i data-i="chevron-right" class="rai-ico-sm arr"></i>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+</div>
+<script>
+const cards = Array.from(document.querySelectorAll("#agent-grid .card"));
+let scope = "all";
+const apply = () => {
+  const q = document.getElementById("agent-search").value.trim().toLowerCase();
+  cards.forEach((c) => {
+    const okScope = scope === "all" || c.dataset.scope === scope;
+    const okQ = !q || c.textContent.toLowerCase().includes(q);
+    c.style.display = okScope && okQ ? "" : "none";
+  });
+};
+document.querySelectorAll("[data-filter]").forEach((t) => {
+  t.addEventListener("click", () => {
+    document.querySelectorAll("[data-filter]").forEach((x) => x.setAttribute("aria-selected", x === t ? "true" : "false"));
+    scope = t.dataset.filter;
+    apply();
+  });
+});
+document.getElementById("agent-search").addEventListener("input", apply);
+
+// Interactive card context menus
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-menu-btn]");
+  if (btn) {
+    e.stopPropagation();
+    const menu = btn.parentElement.querySelector(".card-menu");
+    const wasOpen = menu.classList.contains("is-open");
+    document.querySelectorAll(".card-menu").forEach((m) => m.classList.remove("is-open"));
+    if (!wasOpen) menu.classList.add("is-open");
+    return;
+  }
+  document.querySelectorAll(".card-menu").forEach((m) => m.classList.remove("is-open"));
+});
+</script>

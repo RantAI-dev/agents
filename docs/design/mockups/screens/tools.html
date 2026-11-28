@@ -1,0 +1,909 @@
+<title>Tools</title>
+<style>
+.page {
+  padding: 32px 36px 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 1160px;
+  width: 100%;
+  margin: 0 auto;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.head-title { display: flex; align-items: center; gap: 10px; }
+.head-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair-strong);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.head-actions { display: flex; align-items: center; gap: 8px; }
+
+/* Admin-only org policy bar */
+.admin-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--primary-subtle) 45%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--hair));
+}
+.shell[data-role="admin"] .admin-bar { display: flex; }
+.admin-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.admin-ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  flex: none;
+}
+.admin-ic .rai-ico { width: 15px; height: 15px; }
+.admin-bar-text { display: flex; flex-direction: column; gap: 1px; }
+.admin-bar-text b { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.admin-bar-text span { font-size: 12px; color: var(--muted-foreground); }
+.admin-bar-right { display: flex; align-items: center; gap: 12px; flex: none; }
+.shell:not([data-role="admin"]) .admin-only,
+.shell:not([data-role="admin"]) .admin-only-block { display: none !important; }
+.shell[data-role="admin"] .member-only { display: none !important; }
+
+/* Quick-connect popular apps row */
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.app-tile-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  cursor: pointer;
+}
+.app-tile-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  box-shadow: var(--elev-card-hover), var(--spec-top);
+}
+.app-tile-card .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.app-tile-card .name { font-size: 13.5px; font-weight: 600; color: var(--foreground); }
+.app-tile-card .sub { font-size: 11.5px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Toolbar */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 260px;
+}
+.search .rai-ico {
+  position: absolute;
+  left: 11px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.search .rai-input {
+  padding-left: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  border-color: var(--hair-strong);
+  font-size: 13px;
+}
+
+/* Data tables */
+.sec { display: flex; flex-direction: column; gap: 10px; }
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sec-meta { font-size: 12px; color: var(--muted-foreground); }
+.tbl-card { border-radius: 16px; overflow: hidden; padding: 0; }
+.tbl-wrap { width: 100%; overflow-x: auto; }
+table.rai-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.rai-tbl thead th {
+  text-align: left;
+  padding: 10px 16px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  background: var(--panel-subtle);
+  border-bottom: 1px solid var(--hair);
+  white-space: nowrap;
+}
+table.rai-tbl tbody td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--hair);
+  vertical-align: middle;
+  color: var(--foreground);
+}
+table.rai-tbl tbody tr:last-child td { border-bottom: 0; }
+table.rai-tbl tbody tr { transition: background-color 120ms var(--ease-standard); }
+table.rai-tbl tbody tr:hover { background: var(--panel-subtle); }
+table.rai-tbl tbody tr.is-selected {
+  background: color-mix(in srgb, var(--primary-subtle) 45%, var(--card));
+}
+
+.srv-cell { display: flex; align-items: center; gap: 11px; min-width: 240px; }
+.srv-tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background-color: var(--primary-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 20%, transparent) 1px, transparent 1px);
+  background-size: 6px 6px;
+  color: var(--primary-subtle-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 24%, transparent);
+}
+.srv-tile.is-warn {
+  background-color: var(--warning-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--warning) 24%, transparent) 1px, transparent 1px);
+  color: var(--warning-subtle-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 28%, transparent);
+}
+.srv-tile.is-muted {
+  background: var(--panel);
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1px var(--hair-strong);
+}
+.srv-tile .px-ico { width: 18px; height: 18px; display: block; }
+.srv-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.srv-name { font-weight: 600; font-size: 13.5px; color: var(--foreground); letter-spacing: -0.01em; }
+.srv-desc { font-size: 12px; color: var(--muted-foreground); }
+.srv-tech {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+
+.soft-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.soft-pill .rai-ico { width: 11px; height: 11px; }
+
+.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--success);
+  flex: none;
+}
+
+.scope-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.scope-tag .rai-ico { width: 12px; height: 12px; }
+
+.row-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+
+.tool-id { display: flex; flex-direction: column; gap: 2px; min-width: 240px; }
+.tool-label { font-size: 13.5px; font-weight: 600; color: var(--foreground); letter-spacing: -0.01em; }
+.tool-desc { font-size: 12px; color: var(--muted-foreground); }
+
+.policy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms, background-color 120ms, color 120ms;
+}
+.policy-btn:hover { border-color: var(--input-border-hover); }
+.policy-btn[data-policy="ask"] {
+  background: var(--primary-subtle);
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+  color: var(--primary-subtle-foreground);
+}
+.policy-btn[data-policy="disabled"] {
+  background: var(--panel);
+  border-color: var(--hair);
+  color: var(--muted-foreground);
+}
+.policy-btn .rai-ico { width: 12px; height: 12px; }
+
+.managed-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.managed-lock .rai-ico { width: 12px; height: 12px; }
+
+/* Switch */
+.sw {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--hair-strong);
+  background: var(--muted);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 140ms, border-color 140ms;
+}
+.sw::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-full);
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+  transition: transform 140ms var(--ease-standard);
+}
+.sw[aria-checked="true"] { background: var(--primary); border-color: var(--primary); }
+.sw[aria-checked="true"]::after { transform: translateX(14px); background: var(--primary-foreground); }
+
+/* Clean 2-field Connect Custom MCP drawer with collapsible Advanced */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+}
+.modal-backdrop.is-open { display: flex; }
+.drawer {
+  width: 460px;
+  max-width: 92vw;
+  height: 100%;
+  background: var(--background);
+  border-left: 1px solid var(--hair-strong);
+  box-shadow: var(--elev-float);
+  display: flex;
+  flex-direction: column;
+}
+.drawer-head {
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.drawer-head h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.drawer-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted-foreground); }
+.drawer-body {
+  flex: 1;
+  overflow: auto;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.field-hint { font-size: 11.5px; color: var(--muted-foreground); margin-top: 4px; }
+
+.seg-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.seg-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  text-align: left;
+  cursor: pointer;
+}
+.seg-opt[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+  background: color-mix(in srgb, var(--primary-subtle) 55%, var(--card));
+}
+.seg-opt b { font-size: 12.5px; font-weight: 600; color: var(--foreground); }
+.seg-opt span { font-size: 11.5px; color: var(--muted-foreground); }
+
+.discover-box {
+  border-radius: 12px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.discover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.disc-list { display: flex; flex-direction: column; gap: 6px; }
+.disc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--hair);
+  font-size: 12.5px;
+}
+
+/* Collapsible Advanced accordion */
+.adv-box {
+  border-radius: 12px;
+  border: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  overflow: hidden;
+}
+.adv-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 13px;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.adv-toggle:hover { color: var(--foreground); }
+.adv-body {
+  display: none;
+  padding: 0 13px 13px;
+  border-top: 1px solid var(--hair);
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+}
+.adv-box.is-open .adv-body { display: flex; }
+
+.drawer-foot {
+  padding: 14px 22px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+</style>
+<div class="shell" data-screen="tools" data-role="member" id="tools-shell">
+<!--#include _sidebar.html-->
+<main class="main">
+  <div class="page">
+    <div class="head">
+      <div class="head-title">
+        <h1 class="title">Tools</h1>
+        <span class="head-badge">5 connected</span>
+      </div>
+      <div class="head-actions">
+        <button class="rai-btn rai-btn-primary" id="open-connect"><i data-i="plus" class="rai-ico-sm"></i>Connect app or MCP</button>
+      </div>
+    </div>
+
+    <!-- Admin-only workspace governance banner -->
+    <div class="admin-bar">
+      <div class="admin-bar-left">
+        <span class="admin-ic"><i data-i="shield"></i></span>
+        <div class="admin-bar-text">
+          <b>Workspace tool policy</b>
+          <span>Allow members to connect their own personal apps and custom MCP servers</span>
+        </div>
+      </div>
+      <div class="admin-bar-right">
+        <span class="scope-tag">Org-wide write actions: Ask first</span>
+        <button class="sw" role="switch" aria-checked="true" id="allow-member-mcp" aria-label="Allow member custom MCP"></button>
+      </div>
+    </div>
+
+    <!-- 1-Click Popular Apps (friendly for everyday users) -->
+    <section class="sec">
+      <div class="sec-head">
+        <span class="eyebrow">Quick connect</span>
+        <span class="sec-meta">Sign in with one click, or connect any custom MCP server by URL</span>
+      </div>
+      <div class="quick-grid">
+        <div class="app-tile-card soft">
+          <span class="srv-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".2" d="M3 2h5v7H3zM2 3h7v5H2z"/><path opacity=".5" d="M3 3h1v5H3zM7 3h1v5H7z"/><path d="M3 1h5v1H3zM3 9h5v1H3zM2 2h1v1H2zM8 2h1v1H8zM2 8h1v1H2zM8 8h1v1H8zM1 3h1v5H1zM9 3h1v5H9zM2 5h7v1H2zM5 2h1v7H5z"/></svg></span>
+          <div class="meta"><span class="name">Google Drive</span><span class="sub">Docs, folders &amp; PDFs</span></div>
+          <span class="soft-pill"><span class="live-dot"></span>Added</span>
+        </div>
+        <div class="app-tile-card soft" id="quick-notion">
+          <span class="srv-tile is-muted"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 2h7v1H2z"/><path opacity=".45" d="M3 5h2v4H3z"/><path opacity=".6" d="M6 8h2v1H6z"/><path d="M1 1h9v1H1zM1 10h9v1H1zM1 2h1v8H1zM9 2h1v8H9zM2 3h7v1H2zM2 2h1v1H2zM4 2h1v1H4zM6 5h2v2H6z"/></svg></span>
+          <div class="meta"><span class="name">Notion</span><span class="sub">Wiki pages &amp; databases</span></div>
+          <button class="rai-btn rai-btn-outline rai-btn-sm">Connect</button>
+        </div>
+        <div class="app-tile-card soft">
+          <span class="srv-tile is-muted"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 3h6v5H2z"/><path d="M8 1h1v1H8zM2 2h6v1H2zM2 8h6v1H2zM1 3h1v5H1zM8 3h1v5H8zM3 4h1v2H3zM6 4h1v2H6zM9 4h1v3H9zM8 7h1v1H8zM6 9h3v1H6z"/></svg></span>
+          <div class="meta"><span class="name">Slack</span><span class="sub">Search channels &amp; post</span></div>
+          <button class="rai-btn rai-btn-outline rai-btn-sm">Connect</button>
+        </div>
+        <div class="app-tile-card soft" id="quick-custom">
+          <span class="srv-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".28" d="M2 3h1v1H2zM8 3h1v1H8z"/><path opacity=".6" d="M4 3h3v1H4zM5 4h1v3H5z"/><path d="M1 2h3v1H1zM1 4h3v1H1zM1 3h1v1H1zM3 3h1v1H3zM7 2h3v1H7zM7 4h3v1H7zM7 3h1v1H7zM9 3h1v1H9zM4 7h3v3H4z"/></svg></span>
+          <div class="meta"><span class="name">Custom MCP</span><span class="sub">Connect any server URL</span></div>
+          <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+        </div>
+      </div>
+    </section>
+
+    <!-- Filter bar -->
+    <div class="bar">
+      <div class="rai-tabs" role="tablist">
+        <button class="rai-tab" role="tab" aria-selected="true" data-kind="all">All <span class="tab-count">5</span></button>
+        <button class="rai-tab" role="tab" data-kind="org">Company &amp; shared <span class="tab-count">3</span></button>
+        <button class="rai-tab" role="tab" data-kind="personal">My connections <span class="tab-count">2</span></button>
+      </div>
+      <span style="flex:1"></span>
+      <label class="search"><i data-i="search"></i><input class="rai-input" id="tool-search" placeholder="Search apps or tool profiles…"></label>
+    </div>
+
+    <!-- Table 1: Connected Apps & MCP Servers -->
+    <section class="sec">
+      <div class="sec-head">
+        <span class="eyebrow">Connected apps &amp; MCP servers</span>
+        <span class="sec-meta">Click a row to filter its actions below</span>
+      </div>
+      <div class="soft tbl-card">
+        <div class="tbl-wrap">
+          <table class="rai-tbl" id="apps-table">
+            <thead>
+              <tr>
+                <th>App / Connection</th>
+                <th>Actions</th>
+                <th>Status</th>
+                <th>Available to</th>
+                <th style="text-align:right">Manage</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-server="linear" data-owner="org" style="cursor:pointer">
+                <td>
+                  <div class="srv-cell">
+                    <span class="srv-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".28" d="M2 3h1v1H2zM8 3h1v1H8z"/><path opacity=".6" d="M4 3h3v1H4zM5 4h1v3H5z"/><path d="M1 2h3v1H1zM1 4h3v1H1zM1 3h1v1H1zM3 3h1v1H3zM7 2h3v1H7zM7 4h3v1H7zM7 3h1v1H7zM9 3h1v1H9zM4 7h3v3H4z"/></svg></span>
+                    <div class="srv-info">
+                      <span class="srv-name">Linear</span>
+                      <span class="srv-desc">Project issues, cycles, and vendor trackers</span>
+                      <span class="srv-tech admin-only-block">mcp.linear.app/mcp · Streamable HTTP · OAuth 2.1</span>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="soft-pill">2 actions</span></td>
+                <td><span class="status-cell"><span class="live-dot"></span>Connected</span></td>
+                <td><span class="scope-tag"><i data-i="building"></i>Everyone</span></td>
+                <td>
+                  <div class="row-acts">
+                    <span class="managed-lock member-only"><i data-i="lock"></i>Company</span>
+                    <button class="rai-btn rai-btn-ghost rai-btn-sm admin-only"><i data-i="sliders" class="rai-ico-sm"></i>Configure</button>
+                  </div>
+                </td>
+              </tr>
+
+              <tr data-server="gdrive" data-owner="personal" style="cursor:pointer">
+                <td>
+                  <div class="srv-cell">
+                    <span class="srv-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".2" d="M3 2h5v7H3zM2 3h7v5H2z"/><path opacity=".5" d="M3 3h1v5H3zM7 3h1v5H7z"/><path d="M3 1h5v1H3zM3 9h5v1H3zM2 2h1v1H2zM8 2h1v1H8zM2 8h1v1H2zM8 8h1v1H8zM1 3h1v5H1zM9 3h1v5H9zM2 5h7v1H2zM5 2h1v7H5z"/></svg></span>
+                    <div class="srv-info">
+                      <span class="srv-name">Google Drive</span>
+                      <span class="srv-desc">Connected as shiro@company.com</span>
+                      <span class="srv-tech admin-only-block">mcp.rantai.cloud/gdrive · OAuth 2.1</span>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="soft-pill">1 action</span></td>
+                <td><span class="status-cell"><span class="live-dot"></span>Connected</span></td>
+                <td><span class="scope-tag"><i data-i="lock"></i>Only me</span></td>
+                <td>
+                  <div class="row-acts">
+                    <button class="rai-btn rai-btn-ghost rai-btn-sm">Manage</button>
+                  </div>
+                </td>
+              </tr>
+
+              <tr data-server="docusign" data-owner="org" style="cursor:pointer">
+                <td>
+                  <div class="srv-cell">
+                    <span class="srv-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></span>
+                    <div class="srv-info">
+                      <span class="srv-name">DocuSign Legal</span>
+                      <span class="srv-desc">Send contracts and NDAs for counterparty signature</span>
+                      <span class="srv-tech admin-only-block">mcp.legal.internal/sign · Bearer + Header</span>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="soft-pill">1 action</span></td>
+                <td><span class="status-cell"><span class="live-dot"></span>Connected</span></td>
+                <td><span class="scope-tag"><i data-i="users"></i>Legal</span></td>
+                <td>
+                  <div class="row-acts">
+                    <span class="managed-lock member-only"><i data-i="lock"></i>Company</span>
+                    <button class="rai-btn rai-btn-ghost rai-btn-sm admin-only"><i data-i="sliders" class="rai-ico-sm"></i>Configure</button>
+                  </div>
+                </td>
+              </tr>
+
+              <tr data-server="erp" data-owner="personal" style="cursor:pointer">
+                <td>
+                  <div class="srv-cell">
+                    <span class="srv-tile"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 2h7v1H2z"/><path opacity=".45" d="M3 5h2v4H3z"/><path opacity=".6" d="M6 8h2v1H6z"/><path d="M1 1h9v1H1zM1 10h9v1H1zM1 2h1v8H1zM9 2h1v8H9zM2 3h7v1H2zM2 2h1v1H2zM4 2h1v1H4zM6 5h2v2H6z"/></svg></span>
+                    <div class="srv-info">
+                      <span class="srv-name">Legal SOP Drive <span class="soft-pill" style="height:18px;font-size:10.5px;margin-left:4px">Shared by Maya</span></span>
+                      <span class="srv-desc">Read-only access to folder SOP-2026 (pinned limit)</span>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="soft-pill">1 action · SKILL.md</span></td>
+                <td><span class="status-cell"><span class="live-dot"></span>Connected</span></td>
+                <td><span class="scope-tag"><i data-i="users"></i>Everyone</span></td>
+                <td>
+                  <div class="row-acts">
+                    <button class="rai-btn rai-btn-ghost rai-btn-sm">View profile</button>
+                  </div>
+                </td>
+              </tr>
+
+              <tr data-server="stripe" data-owner="org" style="cursor:pointer">
+                <td>
+                  <div class="srv-cell">
+                    <span class="srv-tile is-warn"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".2" d="M2 2h7v5H2z"/><path d="M1 1h9v1H1zM1 7h9v1H1zM1 2h1v5H1zM9 2h1v5H9zM3 5h1v1H3zM5 4h1v2H5zM7 3h1v3H7zM5 8h1v1H5zM4 9h1v1H4zM6 9h1v1H6zM3 10h1v1H3zM7 10h1v1H7z"/></svg></span>
+                    <div class="srv-info">
+                      <span class="srv-name">Stripe Billing</span>
+                      <span class="srv-desc">Check customer invoices and process refunds</span>
+                      <span class="srv-tech admin-only-block">mcp.stripe.com · OAuth 2.1 token expired</span>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="soft-pill">1 action</span></td>
+                <td><span class="rai-badge rai-badge-warning"><span class="status-dot"></span>Reconnect needed</span></td>
+                <td><span class="scope-tag"><i data-i="users"></i>Finance</span></td>
+                <td>
+                  <div class="row-acts">
+                    <button class="rai-btn rai-btn-outline rai-btn-sm">Reconnect</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Table 2: Action Permissions (human-first!) -->
+    <section class="sec">
+      <div class="sec-head">
+        <span class="eyebrow">Action permissions</span>
+        <span class="sec-meta" id="tool-filter-note">Control whether agents run actions automatically or ask you first</span>
+      </div>
+      <div class="soft tbl-card">
+        <div class="tbl-wrap">
+          <table class="rai-tbl" id="actions-table">
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>App</th>
+                <th>When an agent runs this</th>
+                <th>Used by</th>
+                <th style="text-align:right">Active</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-server="linear" data-owner="org">
+                <td>
+                  <div class="tool-id">
+                    <span class="tool-label">Search tickets</span>
+                    <span class="tool-desc">Look up project issues and vendor notes</span>
+                    <span class="srv-tech admin-only-block">linear.search_issues · read</span>
+                  </div>
+                </td>
+                <td><span class="soft-pill">Linear</span></td>
+                <td><button class="policy-btn" data-policy="free"><i data-i="zap"></i>Automatic</button></td>
+                <td><span class="scope-tag">3 agents</span></td>
+                <td style="text-align:right">
+                  <span class="managed-lock member-only"><i data-i="check"></i>On</span>
+                  <button class="sw admin-only" role="switch" aria-checked="true" aria-label="Toggle action"></button>
+                </td>
+              </tr>
+
+              <tr data-server="linear" data-owner="org">
+                <td>
+                  <div class="tool-id">
+                    <span class="tool-label">Create a ticket</span>
+                    <span class="tool-desc">File a new task or review request in Linear</span>
+                    <span class="srv-tech admin-only-block">linear.create_issue · write</span>
+                  </div>
+                </td>
+                <td><span class="soft-pill">Linear</span></td>
+                <td><button class="policy-btn" data-policy="ask"><i data-i="shield"></i>Ask before running</button></td>
+                <td><span class="scope-tag">2 agents</span></td>
+                <td style="text-align:right">
+                  <span class="managed-lock member-only"><i data-i="check"></i>On</span>
+                  <button class="sw admin-only" role="switch" aria-checked="true" aria-label="Toggle action"></button>
+                </td>
+              </tr>
+
+              <tr data-server="gdrive" data-owner="personal">
+                <td>
+                  <div class="tool-id">
+                    <span class="tool-label">Read Drive files</span>
+                    <span class="tool-desc">Read documents and folders you have access to</span>
+                    <span class="srv-tech admin-only-block">gdrive.read_document · read</span>
+                  </div>
+                </td>
+                <td><span class="soft-pill">Google Drive</span></td>
+                <td><button class="policy-btn" data-policy="free"><i data-i="zap"></i>Automatic</button></td>
+                <td><span class="scope-tag">4 agents</span></td>
+                <td style="text-align:right">
+                  <button class="sw" role="switch" aria-checked="true" aria-label="Toggle action"></button>
+                </td>
+              </tr>
+
+              <tr data-server="docusign" data-owner="org">
+                <td>
+                  <div class="tool-id">
+                    <span class="tool-label">Send for signature</span>
+                    <span class="tool-desc">Email a contract to an external signer via DocuSign</span>
+                    <span class="srv-tech admin-only-block">docusign.send_envelope · external write</span>
+                  </div>
+                </td>
+                <td><span class="soft-pill">DocuSign Legal</span></td>
+                <td><button class="policy-btn" data-policy="ask"><i data-i="shield"></i>Ask before running</button></td>
+                <td><span class="scope-tag">1 agent</span></td>
+                <td style="text-align:right">
+                  <span class="managed-lock member-only"><i data-i="lock"></i>Admin rule</span>
+                  <button class="sw admin-only" role="switch" aria-checked="true" aria-label="Toggle action"></button>
+                </td>
+              </tr>
+
+              <tr data-server="erp" data-owner="personal">
+                <td>
+                  <div class="tool-id">
+                    <span class="tool-label">Validate vendor invoice</span>
+                    <span class="tool-desc">Check purchase order and approved vendor bank account</span>
+                    <span class="srv-tech admin-only-block">erp.validate_vendor_invoice · read</span>
+                  </div>
+                </td>
+                <td><span class="soft-pill">Finance ERP</span></td>
+                <td><button class="policy-btn" data-policy="free"><i data-i="zap"></i>Automatic</button></td>
+                <td><span class="scope-tag">1 agent</span></td>
+                <td style="text-align:right">
+                  <button class="sw" role="switch" aria-checked="true" aria-label="Toggle action"></button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- Simple 2-field Connect MCP Drawer with collapsible Advanced settings -->
+<div class="modal-backdrop" id="connect-modal" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+  <div class="drawer">
+    <div class="drawer-head">
+      <div>
+        <h2 id="connect-title">Connect custom MCP server</h2>
+        <p>Paste a server URL to give your agents new capabilities.</p>
+      </div>
+      <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" id="close-connect" aria-label="Close"><i data-i="x" class="rai-ico-sm"></i></button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="rai-field">
+        <label class="rai-label">Name</label>
+        <input class="rai-input" value="Notion Workspace" placeholder="e.g. Notion, Internal ERP, CRM">
+      </div>
+
+      <div class="rai-field">
+        <label class="rai-label">Server URL</label>
+        <input class="rai-input" value="https://mcp.notion.com/mcp" placeholder="https://mcp.example.com/mcp">
+        <span class="field-hint">Sign-in and connection protocol are detected automatically.</span>
+      </div>
+
+      <div class="rai-field">
+        <label class="rai-label">Safety rule for changes</label>
+        <div class="seg-opts" data-seg="policy">
+          <button type="button" class="seg-opt" aria-pressed="true"><b>Ask before running</b><span>Recommended for edits &amp; sends</span></button>
+          <button type="button" class="seg-opt" aria-pressed="false"><b>Automatic</b><span>Run without prompting</span></button>
+        </div>
+      </div>
+
+      <div class="discover-box">
+        <div class="discover-head">
+          <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500"><span class="live-dot"></span>Ready · 3 actions found</span>
+          <button type="button" class="rai-btn rai-btn-ghost rai-btn-sm"><i data-i="refresh" class="rai-ico-sm"></i>Refresh</button>
+        </div>
+        <div class="disc-list">
+          <div class="disc-row"><span>Search pages</span><span class="soft-pill">Read</span></div>
+          <div class="disc-row"><span>Read database</span><span class="soft-pill">Read</span></div>
+          <div class="disc-row"><span>Create a page</span><span class="soft-pill" style="background:var(--primary-subtle);color:var(--primary-subtle-foreground);border-color:transparent">Asks first</span></div>
+        </div>
+      </div>
+
+      <!-- Technical MCP details tucked cleanly away for developers / admins -->
+      <div class="adv-box" id="adv-box">
+        <button type="button" class="adv-toggle" id="adv-toggle">
+          <span>Advanced settings (Protocol, API key, headers)</span>
+          <i data-i="chevron-down" class="rai-ico-sm"></i>
+        </button>
+        <div class="adv-body">
+          <div class="rai-field">
+            <label class="rai-label">Authentication</label>
+            <div class="seg-opts" data-seg="auth">
+              <button type="button" class="seg-opt" aria-pressed="true"><b>OAuth 2.1 (Auto)</b><span>Standard sign-in</span></button>
+              <button type="button" class="seg-opt" aria-pressed="false"><b>API key / Header</b><span>Custom secret</span></button>
+            </div>
+          </div>
+          <div class="rai-field">
+            <label class="rai-label">Transport</label>
+            <div class="seg-opts" data-seg="transport">
+              <button type="button" class="seg-opt" aria-pressed="true"><b>Streamable HTTP</b><span>Default</span></button>
+              <button type="button" class="seg-opt" aria-pressed="false"><b>Legacy SSE</b><span>Older servers</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-foot">
+      <span class="scope-tag member-only"><i data-i="lock"></i>Private to you</span>
+      <span class="scope-tag admin-only"><i data-i="building"></i>Available to Everyone</span>
+      <span style="flex:1"></span>
+      <button type="button" class="rai-btn rai-btn-outline" id="cancel-connect">Cancel</button>
+      <button type="button" class="rai-btn rai-btn-primary" id="save-connect">Connect</button>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+const shell = document.getElementById("tools-shell");
+document.querySelectorAll("[data-role-btn]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-role-btn]").forEach((x) => x.setAttribute("aria-selected", x === btn ? "true" : "false"));
+    shell.dataset.role = btn.dataset.roleBtn;
+  });
+});
+
+const modal = document.getElementById("connect-modal");
+const openModal = () => modal.classList.add("is-open");
+const closeModal = () => modal.classList.remove("is-open");
+document.getElementById("open-connect").addEventListener("click", openModal);
+document.getElementById("quick-custom").addEventListener("click", openModal);
+document.getElementById("quick-notion").addEventListener("click", openModal);
+document.getElementById("close-connect").addEventListener("click", closeModal);
+document.getElementById("cancel-connect").addEventListener("click", closeModal);
+document.getElementById("save-connect").addEventListener("click", closeModal);
+modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
+
+document.getElementById("adv-toggle").addEventListener("click", () => {
+  document.getElementById("adv-box").classList.toggle("is-open");
+});
+
+document.querySelectorAll("[data-seg]").forEach((grp) => {
+  grp.addEventListener("click", (e) => {
+    const btn = e.target.closest(".seg-opt");
+    if (!btn) return;
+    grp.querySelectorAll(".seg-opt").forEach((x) => x.setAttribute("aria-pressed", x === btn ? "true" : "false"));
+  });
+});
+
+// Toggle switches & policy cycling
+document.addEventListener("click", (e) => {
+  const sw = e.target.closest(".sw");
+  if (sw) {
+    sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+    return;
+  }
+  const pol = e.target.closest(".policy-btn");
+  if (pol) {
+    const next = pol.dataset.policy === "free" ? "ask" : pol.dataset.policy === "ask" ? "disabled" : "free";
+    pol.dataset.policy = next;
+    pol.innerHTML =
+      next === "free"
+        ? `${window.RantAI.icon("zap")}Automatic`
+        : next === "ask"
+          ? `${window.RantAI.icon("shield")}Ask before running`
+          : `${window.RantAI.icon("x")}Disabled`;
+  }
+});
+
+// Filters
+let activeKind = "all";
+let activeServer = null;
+const appRows = Array.from(document.querySelectorAll("#apps-table tbody tr"));
+const actRows = Array.from(document.querySelectorAll("#actions-table tbody tr"));
+const note = document.getElementById("tool-filter-note");
+
+const apply = () => {
+  const q = document.getElementById("tool-search").value.trim().toLowerCase();
+  appRows.forEach((r) => {
+    const okKind = activeKind === "all" || r.dataset.owner === activeKind;
+    const okQ = !q || r.textContent.toLowerCase().includes(q);
+    r.classList.toggle("is-selected", r.dataset.server === activeServer);
+    r.style.display = okKind && okQ ? "" : "none";
+  });
+  actRows.forEach((r) => {
+    const okKind = activeKind === "all" || r.dataset.owner === activeKind;
+    const okSrv = !activeServer || r.dataset.server === activeServer;
+    const okQ = !q || r.textContent.toLowerCase().includes(q);
+    r.style.display = okKind && okSrv && okQ ? "" : "none";
+  });
+  note.textContent = activeServer
+    ? `Showing actions for ${activeServer} · click row again to show all`
+    : "Control whether agents run actions automatically or ask you first";
+};
+document.querySelectorAll("[data-kind]").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll("[data-kind]").forEach((x) => x.setAttribute("aria-selected", x === tab ? "true" : "false"));
+    activeKind = tab.dataset.kind;
+    activeServer = null;
+    apply();
+  });
+});
+document.getElementById("tool-search").addEventListener("input", apply);
+appRows.forEach((r) => {
+  r.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    activeServer = activeServer === r.dataset.server ? null : r.dataset.server;
+    apply();
+  });
+});
+</script>

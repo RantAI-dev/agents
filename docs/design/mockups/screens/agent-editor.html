@@ -1,0 +1,746 @@
+<title>Agent editor</title>
+<style>
+.topbar .crumb { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.topbar .crumb a { color: var(--muted-foreground); cursor: pointer; }
+.topbar .crumb a:hover { color: var(--foreground); }
+.split { flex: 1; display: flex; min-height: 0; }
+
+/* Left config column */
+.cfg { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--background); }
+.cfg-bar {
+  height: 44px;
+  flex: none;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  padding: 0 32px;
+}
+.cfg-bar-in { width: 100%; max-width: 660px; margin: 0 auto; }
+.cfg-scroll { flex: 1; overflow: auto; }
+.cfg-in {
+  width: 100%;
+  max-width: 660px;
+  margin: 0 auto;
+  padding: 26px 32px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.ident { display: flex; gap: 16px; align-items: flex-start; }
+.av-edit {
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  margin-top: 22px;
+}
+.av-edit .av-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 10%, transparent);
+}
+.av-edit .av-badge .rai-ico { width: 11px; height: 11px; }
+.av-edit:hover .av-badge { color: var(--foreground); border-color: var(--input-border-hover); }
+.ident .f { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+
+.sec { display: flex; flex-direction: column; gap: 10px; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sec h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--foreground); }
+
+/* Unified Prompt Editor */
+.prompt-box {
+  border: 1px solid var(--input-border);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+  transition: border-color 140ms var(--ease-standard), box-shadow 160ms var(--ease-standard);
+}
+.prompt-box:hover { border-color: var(--input-border-hover); }
+.prompt-box:focus-within { border-color: var(--primary); box-shadow: var(--focus-halo); }
+.prompt-box textarea {
+  display: block;
+  width: 100%;
+  min-height: 156px;
+  padding: 13px 15px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13.5px;
+  line-height: 22px;
+  resize: vertical;
+  outline: none;
+}
+.prompt-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--panel-subtle);
+  border-top: 1px solid var(--hair);
+}
+.var-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--foreground);
+  cursor: pointer;
+  transition: border-color 120ms, background-color 120ms, color 120ms;
+}
+.var-chip:hover {
+  border-color: color-mix(in oklch, var(--primary) 45%, var(--border));
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+}
+
+/* Model select */
+.model-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.model-cost {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+/* Grouped list / toggle card */
+.list {
+  border: 1px solid var(--hair-strong);
+  border-radius: 14px;
+  background: var(--card);
+  overflow: hidden;
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 3%, transparent), var(--spec-top);
+}
+.li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  transition: background-color 120ms var(--ease-standard);
+}
+.li + .li { border-top: 1px solid var(--hair); }
+.li:hover { background: var(--panel-subtle); }
+.li .m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.li .t { font-size: 13.5px; line-height: 19px; font-weight: 500; color: var(--foreground); }
+.li-add {
+  width: 100%;
+  border: 0;
+  background: var(--panel-subtle);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.li-add:hover { color: var(--foreground); background: var(--accent); }
+.li-rm { opacity: 0.45; }
+.li:hover .li-rm { opacity: 1; }
+
+.opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+}
+.opt-row + .opt-row { border-top: 1px solid var(--hair); }
+.opt-row .m { display: flex; flex-direction: column; gap: 2px; }
+.opt-row .t { font-size: 13.5px; line-height: 19px; font-weight: 500; }
+
+.search-field { position: relative; display: flex; align-items: center; }
+.search-field .rai-ico { position: absolute; left: 12px; width: 14px; height: 14px; color: var(--muted-foreground); pointer-events: none; }
+.search-field .rai-input { padding-left: 34px; }
+
+.approval-ask {
+  background: var(--primary-subtle) !important;
+  color: var(--primary-subtle-foreground) !important;
+  border-color: color-mix(in oklch, var(--primary) 26%, transparent) !important;
+}
+
+.pane { display: none; }
+.pane.on { display: flex; }
+
+/* Right Build / Test panel — sub-header aligns pixel-for-pixel with left tabline */
+.test {
+  width: 420px;
+  flex: none;
+  border-left: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.test-head {
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--panel);
+}
+.test-head .rai-tabs {
+  background: color-mix(in oklch, var(--muted) 90%, var(--background));
+}
+.test-body {
+  flex: 1;
+  overflow: auto;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.test-body .rai-msg-user {
+  font-size: 13.5px;
+  line-height: 20px;
+  padding: 10px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 4%, transparent), var(--spec-top);
+  max-width: 88%;
+}
+.test-body .rai-msg-ai {
+  font-size: 13.5px;
+  line-height: 21px;
+  gap: 10px;
+}
+.change-card {
+  border: 1px solid var(--hair-strong);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 3%, transparent), var(--spec-top);
+  overflow: hidden;
+}
+.change-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+}
+.change-diff {
+  display: none;
+  padding: 8px 12px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+.change-diff.is-open { display: block; }
+.change-diff .add { color: var(--success); display: block; }
+.quick-opts { display: flex; gap: 6px; flex-wrap: wrap; }
+.quick-opts .rai-chip {
+  background: var(--card);
+  border-color: var(--hair-strong);
+  box-shadow: 0 1px 1px color-mix(in oklch, var(--foreground) 3%, transparent);
+}
+.quick-opts .rai-chip:hover { background: var(--accent); border-color: var(--input-border-hover); }
+.test-foot {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--hair);
+}
+.test-foot .rai-composer {
+  border-radius: 16px;
+  padding: 10px 12px;
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 4%, transparent), var(--spec-top);
+}
+.test-foot .rai-composer-text { font-size: 13.5px; line-height: 20px; min-height: 22px; }
+.cite {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: 1px;
+  cursor: pointer;
+}
+.mini-src { display: flex; gap: 6px; flex-wrap: wrap; }
+.side { display: none; }
+.side.on { display: flex; }
+
+/* Agent-Native Pipeline vertical step timeline */
+.pipe-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.pipe-node {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 13px;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  box-shadow: var(--elev-card), var(--spec-top);
+}
+.pipe-node.is-gate {
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--hair-strong));
+  background: color-mix(in srgb, var(--warning-subtle) 35%, var(--card));
+}
+.pipe-conn {
+  width: 2px;
+  height: 18px;
+  margin-left: 29px;
+  background: var(--hair-strong);
+}
+.pipe-ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  color: var(--muted-foreground);
+}
+.pipe-ic.is-primary {
+  background: var(--primary-subtle);
+  border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+  color: var(--primary-subtle-foreground);
+}
+.pipe-ic.is-warn {
+  background: var(--warning-subtle);
+  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+  color: var(--warning-subtle-foreground);
+}
+.pipe-ic .rai-ico { width: 14px; height: 14px; }
+.pipe-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pipe-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pipe-kind {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+}
+.pipe-title { font-size: 13.5px; font-weight: 600; color: var(--foreground); }
+.pipe-desc { font-size: 12.5px; line-height: 18px; color: var(--muted-foreground); }
+.pipe-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.pipe-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.pipe-add-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+</style>
+<div class="shell" data-screen="agents">
+<!--#include _sidebar.html-->
+<main class="main" style="overflow:hidden">
+  <div class="topbar">
+    <span class="crumb"><a>Agents</a><i data-i="chevron-right" class="rai-ico-sm rai-muted"></i><b style="font-weight:500">Contract reviewer</b></span>
+    <span class="rai-badge rai-badge-warning"><span class="status-dot"></span>Draft</span>
+    <span style="flex:1"></span>
+    <button class="rai-btn rai-btn-ghost rai-btn-sm" style="color:var(--muted-foreground)"><i data-i="history" class="rai-ico-sm"></i>v3 published</button>
+    <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="share" class="rai-ico-sm"></i>Share</button>
+    <button class="rai-btn rai-btn-primary rai-btn-sm">Publish v4</button>
+  </div>
+
+  <div class="split">
+    <div class="cfg">
+      <div class="cfg-bar">
+        <div class="cfg-bar-in">
+          <div class="rai-tabline" role="tablist">
+            <button class="rai-tab" role="tab" aria-selected="true" data-tab="general">General</button>
+            <button class="rai-tab" role="tab" data-tab="pipeline">Pipeline <span class="tab-count">5</span></button>
+            <button class="rai-tab" role="tab" data-tab="knowledge">Knowledge <span class="tab-count">3</span></button>
+            <button class="rai-tab" role="tab" data-tab="tools">Tools <span class="tab-count">3</span></button>
+            <button class="rai-tab" role="tab" data-tab="access">Access</button>
+            <button class="rai-tab" role="tab" data-tab="advanced">Advanced</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cfg-scroll">
+        <!-- General -->
+        <div class="cfg-in pane on" data-pane="general">
+          <div class="ident">
+            <div class="av-edit" title="Change avatar">
+              <span class="tile xl is-agent"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></span>
+              <span class="av-badge"><i data-i="edit" style="width:10px;height:10px"></i></span>
+            </div>
+            <div class="f">
+              <div class="rai-field"><label class="rai-label">Name</label><input class="rai-input" value="Contract reviewer"></div>
+              <div class="rai-field"><label class="rai-label">Description</label><input class="rai-input" value="Checks contracts against our standard clauses and flags unusual terms."></div>
+            </div>
+          </div>
+
+          <div class="sec">
+            <h2>Instructions</h2>
+            <div class="prompt-box">
+              <textarea id="inst-box">You review contracts for the legal team of {{org_name}}.
+
+Compare every clause with the Clause library. For each difference, quote the clause, say what our standard says, and rate the risk (low, medium, high).
+Answer in Bahasa Indonesia unless the user writes in English. Never give a final legal opinion; recommend review by counsel for anything rated high.</textarea>
+              <div class="prompt-bar">
+                <span class="rai-cap" style="margin-right:2px">Insert</span>
+                <button class="var-chip" data-var="{{user_name}}">{{user_name}}</button>
+                <button class="var-chip" data-var="{{org_name}}">{{org_name}}</button>
+                <button class="var-chip" data-var="{{today}}">{{today}}</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sec">
+            <h2>Model</h2>
+            <button class="rai-input model-select">
+              <span>RantAI Pro</span>
+              <span class="model-cost">5 credits</span>
+              <i data-i="chevrons" class="rai-ico-sm rai-muted"></i>
+            </button>
+          </div>
+
+          <div class="sec">
+            <h2>Opening questions</h2>
+            <div class="list">
+              <div class="li"><i data-i="message" class="rai-ico-sm rai-muted"></i><span class="m" style="font-size:13.5px">Review this NDA against our standard clauses</span><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm li-rm" aria-label="Remove"><i data-i="x" class="rai-ico-sm"></i></button></div>
+              <div class="li"><i data-i="message" class="rai-ico-sm rai-muted"></i><span class="m" style="font-size:13.5px">Which clauses in the vendor agreement are unusual?</span><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm li-rm" aria-label="Remove"><i data-i="x" class="rai-ico-sm"></i></button></div>
+              <button class="li li-add"><i data-i="plus" class="rai-ico-sm"></i><span>Add a question</span></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Knowledge -->
+        <div class="cfg-in pane" data-pane="knowledge">
+          <div class="sec">
+            <div class="sec-head">
+              <h2>Knowledge</h2>
+              <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="plus" class="rai-ico-sm"></i>Add knowledge</button>
+            </div>
+            <div class="list">
+              <div class="li">
+                <span class="tile"><i data-i="doc" class="rai-ico-sm"></i></span>
+                <span class="m"><span class="t">Clause library</span><span class="rai-cap">38 docs</span></span>
+                <span class="rai-badge">Ready</span>
+                <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="More"><i data-i="more" class="rai-ico-sm"></i></button>
+              </div>
+              <div class="li">
+                <span class="tile"><i data-i="doc" class="rai-ico-sm"></i></span>
+                <span class="m">
+                  <span class="t">Templates 2026</span>
+                  <span class="rai-cap">12 docs</span>
+                  <div class="rai-meter" style="margin-top:6px;max-width:200px;height:4px"><i style="width:64%"></i></div>
+                </span>
+                <span class="rai-badge rai-badge-primary"><span class="rai-spin" style="width:10px;height:10px;border-width:1.5px"></span>Indexing 64%</span>
+                <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="More"><i data-i="more" class="rai-ico-sm"></i></button>
+              </div>
+              <div class="li">
+                <span class="tile"><i data-i="doc" class="rai-ico-sm"></i></span>
+                <span class="m"><span class="t">Vendor agreements</span><span class="rai-cap">9 docs · 1 scanned page unreadable</span></span>
+                <span class="rai-badge rai-badge-destructive"><span class="status-dot"></span>1 failed</span>
+                <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="refresh" class="rai-ico-sm"></i>Retry with OCR</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sec">
+            <h2>Behavior</h2>
+            <div class="list">
+              <div class="opt-row"><span class="m"><span class="t">Cite sources</span></span><button class="rai-switch" role="switch" aria-checked="true"></button></div>
+              <div class="opt-row"><span class="m"><span class="t">Answer only from these sources</span><span class="rai-help">Otherwise says it doesn't know.</span></span><button class="rai-switch" role="switch" aria-checked="true"></button></div>
+              <div class="opt-row"><span class="m"><span class="t">Allow files in chat</span></span><button class="rai-switch" role="switch" aria-checked="false"></button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tools -->
+        <div class="cfg-in pane" data-pane="tools">
+          <div class="sec">
+            <div class="sec-head">
+              <h2>Tools</h2>
+              <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="plus" class="rai-ico-sm"></i>Add tool</button>
+            </div>
+            <div class="list">
+              <div class="li">
+                <span class="tile"><i data-i="globe" class="rai-ico-sm"></i></span>
+                <span class="m"><span class="t">Web search</span><span class="rai-cap">Built-in</span></span>
+                <button class="rai-chip rai-chip-outline" data-approval>Runs freely<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button>
+              </div>
+              <div class="li">
+                <span class="tile"><i data-i="folder" class="rai-ico-sm"></i></span>
+                <span class="m"><span class="t">Google Drive</span><span class="rai-cap">Connector · Alifia R.</span></span>
+                <button class="rai-chip rai-chip-outline" data-approval>Runs freely<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button>
+              </div>
+              <div class="li">
+                <span class="tile"><i data-i="workflow" class="rai-ico-sm"></i></span>
+                <span class="m"><span class="t">Send for signature</span><span class="rai-cap">Workflow</span></span>
+                <button class="rai-chip rai-chip-outline approval-ask" data-approval>Asks first<i data-i="chevron-down" class="rai-ico-sm"></i></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Access -->
+        <div class="cfg-in pane" data-pane="access">
+          <div class="sec">
+            <h2>Who can use it</h2>
+            <div class="search-field">
+              <i data-i="search"></i>
+              <input class="rai-input" placeholder="Add people, teams or departments">
+            </div>
+            <div class="list">
+              <div class="li"><span class="rai-av">SF</span><span class="m"><span class="t">Shiro (you)</span><span class="rai-cap">Owner</span></span></div>
+              <div class="li"><span class="rai-av"><i data-i="building" class="rai-ico-sm"></i></span><span class="m"><span class="t">Legal</span><span class="rai-cap">Department · 14 people</span></span><button class="rai-chip rai-chip-outline">Can use<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button></div>
+              <div class="li"><span class="rai-av"><i data-i="users" class="rai-ico-sm"></i></span><span class="m"><span class="t">Legal ops</span><span class="rai-cap">Team · 3 people</span></span><button class="rai-chip rai-chip-outline">Can edit<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button></div>
+            </div>
+            <div class="list">
+              <div class="opt-row">
+                <span class="m"><span class="t">Everyone in Badan Contoh</span></span>
+                <button class="rai-switch" role="switch" aria-checked="false"></button>
+              </div>
+            </div>
+            <a class="rai-tlink rai-cap" style="color:var(--link);align-self:flex-start">Check someone's access</a>
+          </div>
+          <div class="sec">
+            <h2>API</h2>
+            <div class="list">
+              <div class="li">
+                <span class="tile"><i data-i="key" class="rai-ico-sm"></i></span>
+                <span class="m"><span class="t">API and WebSocket keys</span><span class="rai-cap">2 keys</span></span>
+                <button class="rai-btn rai-btn-outline rai-btn-sm">Manage keys</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Agent-Native Pipeline (4-block linear & handoff steps inside Agent) -->
+        <div class="cfg-in pane" data-pane="pipeline">
+          <div class="sec">
+            <div class="sec-head">
+              <h2>Agent pipeline</h2>
+              <span class="rai-badge rai-badge-primary"><span class="status-dot"></span>Active · 5 steps</span>
+            </div>
+            <p class="rai-cap" style="margin:0">Optional structured steps for repeatable runs. Each step uses this agent, hands off to another agent, or pauses for human approval.</p>
+          </div>
+
+          <div class="pipe-flow">
+            <div class="pipe-node">
+              <span class="pipe-ic is-primary"><i data-i="zap"></i></span>
+              <div class="pipe-body">
+                <div class="pipe-head"><span class="pipe-kind">1 · Trigger</span><span class="pipe-title">Chat upload or weekly schedule</span></div>
+                <span class="pipe-desc">Starts when a PDF contract is dropped in chat, or every Monday 08:00 WIB on Drive folder <code class="rai-mono">Incoming-NDAs</code>.</span>
+                <div class="pipe-pills"><span class="pipe-pill">Chat command</span><span class="pipe-pill">Mon 08:00 WIB</span></div>
+              </div>
+            </div>
+            <div class="pipe-conn"></div>
+
+            <div class="pipe-node">
+              <span class="pipe-ic is-primary"><i data-i="bot"></i></span>
+              <div class="pipe-body">
+                <div class="pipe-head"><span class="pipe-kind">2 · Agent step</span><span class="pipe-title">Contract reviewer (this agent)</span></div>
+                <span class="pipe-desc">Compare clauses against Clause library, verify buyer type via Linear MCP, and classify risk (Low / Medium / High).</span>
+                <div class="pipe-pills"><span class="pipe-pill">Clause library</span><span class="pipe-pill">Linear · Read-Only profile</span></div>
+              </div>
+            </div>
+            <div class="pipe-conn"></div>
+
+            <div class="pipe-node">
+              <span class="pipe-ic"><i data-i="workflow"></i></span>
+              <div class="pipe-body">
+                <div class="pipe-head"><span class="pipe-kind">3 · Branch</span><span class="pipe-title">If Risk is High or value &gt; Rp 100M</span></div>
+                <span class="pipe-desc">Plain-language routing — routes high-risk contracts to Legal sign-off; low-risk skips straight to DocuSign draft.</span>
+                <div class="pipe-pills"><span class="pipe-pill">True → Step 4 (Approval)</span><span class="pipe-pill">False → Skip to Step 5</span></div>
+              </div>
+            </div>
+            <div class="pipe-conn"></div>
+
+            <div class="pipe-node is-gate">
+              <span class="pipe-ic is-warn"><i data-i="shield"></i></span>
+              <div class="pipe-body">
+                <div class="pipe-head"><span class="pipe-kind">4 · Approval gate</span><span class="pipe-title">Head of Legal sign-off</span></div>
+                <span class="pipe-desc">Pauses the run and notifies Legal Lead with cited redlines. Recorded in the immutable Audit Log.</span>
+                <div class="pipe-pills"><span class="pipe-pill">Reviewer: Legal Lead</span><span class="pipe-pill">Timeout: 48h</span></div>
+              </div>
+            </div>
+            <div class="pipe-conn"></div>
+
+            <div class="pipe-node">
+              <span class="pipe-ic is-primary"><i data-i="users"></i></span>
+              <div class="pipe-body">
+                <div class="pipe-head"><span class="pipe-kind">5 · Agent handoff</span><span class="pipe-title">Dispatch via DocuSign &amp; save to Project memory</span></div>
+                <span class="pipe-desc">Hands off approved contract to Ops Agent to send the DocuSign envelope and log terms in Q3 launch memory.</span>
+                <div class="pipe-pills"><span class="pipe-pill">Handoff: Ops Agent</span><span class="pipe-pill">DocuSign profile</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pipe-add-bar">
+            <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="plus" class="rai-ico-sm"></i>Agent step</button>
+            <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="plus" class="rai-ico-sm"></i>Approval gate</button>
+            <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="plus" class="rai-ico-sm"></i>Branch</button>
+          </div>
+        </div>
+
+        <!-- Advanced -->
+        <div class="cfg-in pane" data-pane="advanced">
+          <div class="sec">
+            <h2>Memory</h2>
+            <div class="list">
+              <div class="opt-row"><span class="m"><span class="t">Remember users</span></span><button class="rai-switch" role="switch" aria-checked="true"></button></div>
+              <div class="opt-row"><span class="m"><span class="t">Write to project memory</span></span><button class="rai-switch" role="switch" aria-checked="true"></button></div>
+            </div>
+          </div>
+          <div class="sec">
+            <h2>Answers</h2>
+            <div class="list">
+              <div class="opt-row">
+                <span class="m"><span class="t">Length</span></span>
+                <div class="rai-tabs" data-seg><button class="rai-tab">Short</button><button class="rai-tab" aria-selected="true">Balanced</button><button class="rai-tab">Thorough</button></div>
+              </div>
+              <div class="opt-row" style="flex-direction:column;align-items:stretch;gap:8px">
+                <label class="t">Refuse topics</label>
+                <input class="rai-input" value="Litigation strategy, personal legal advice">
+              </div>
+            </div>
+          </div>
+          <div class="sec">
+            <h2>Model settings</h2>
+            <div class="list">
+              <div class="opt-row">
+                <span class="m"><span class="t">Creativity</span></span>
+                <div class="rai-tabs" data-seg><button class="rai-tab" aria-selected="true">Precise</button><button class="rai-tab">Balanced</button><button class="rai-tab">Creative</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="test" aria-label="Builder">
+      <div class="test-head">
+        <div class="rai-tabs" role="tablist">
+          <button class="rai-tab" role="tab" aria-selected="true" data-side="build"><i data-i="wand" class="rai-ico-sm"></i>Build</button>
+          <button class="rai-tab" role="tab" data-side="test"><i data-i="play" class="rai-ico-sm"></i>Test</button>
+        </div>
+        <span style="flex:1"></span>
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Reset" style="color:var(--muted-foreground)"><i data-i="refresh" class="rai-ico-sm"></i></button>
+      </div>
+
+      <div class="test-body side on" data-sidepane="build">
+        <div class="rai-msg-user">Also flag auto-renewal clauses. Answer in English if asked in English.</div>
+        <div class="rai-msg-ai">
+          <p>Done.</p>
+          <div class="change-card">
+            <div class="change-row">
+              <i data-i="edit" class="rai-ico-sm rai-muted"></i>
+              <span style="font-weight:500">Instructions</span>
+              <span class="rai-badge rai-badge-success" style="height:19px;font-family:var(--font-mono);font-size:11px">+2 lines</span>
+              <button class="rai-tlink rai-cap" id="diff-toggle" style="margin-left:auto">View</button>
+            </div>
+            <div class="change-diff" id="diff-body">
+              <span class="add">+ Flag any auto-renewal clause as medium risk.</span>
+              <span class="add">+ Answer in English when the user writes in English.</span>
+            </div>
+          </div>
+          <p>Want it to ask before sending anything for signature?</p>
+          <div class="quick-opts">
+            <button class="rai-chip rai-chip-outline">Yes, ask first</button>
+            <button class="rai-chip rai-chip-outline">No</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="test-body side" data-sidepane="test">
+        <div class="rai-msg-user">Is the 90-day term in clause 7 standard?</div>
+        <div class="rai-msg-ai">
+          <p>No. Ours is <b>30 days</b><span class="cite">1</span>; 90 days needs Finance approval<span class="cite">2</span>.</p>
+          <div class="mini-src">
+            <span class="rai-badge rai-badge-outline"><b>1</b> Standard clauses p. 3</span>
+            <span class="rai-badge rai-badge-outline"><b>2</b> Finance policy p. 11</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="test-foot">
+        <div class="rai-composer">
+          <div class="rai-composer-text is-empty" contenteditable="true" role="textbox" aria-label="Builder input">Describe a change…</div>
+          <div class="rai-composer-bar">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Attach"><i data-i="paperclip" class="rai-ico-sm"></i></button>
+            <button class="rai-send" disabled aria-label="Send"><i data-i="arrow-up" class="rai-ico-sm"></i></button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</main>
+</div>
+<script>
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-side]");
+  if (b) {
+    document.querySelectorAll("[data-side]").forEach((x) => x.setAttribute("aria-selected", x === b ? "true" : "false"));
+    document.querySelectorAll("[data-sidepane]").forEach((p) => p.classList.toggle("on", p.dataset.sidepane === b.dataset.side));
+    document.querySelector(".test-foot .rai-composer-text").textContent = b.dataset.side === "build" ? "Describe a change…" : "Test a message…";
+    return;
+  }
+  const t = e.target.closest("[data-tab]");
+  if (t) {
+    document.querySelectorAll("[data-tab]").forEach((x) => x.setAttribute("aria-selected", x === t ? "true" : "false"));
+    document.querySelectorAll("[data-pane]").forEach((p) => p.classList.toggle("on", p.dataset.pane === t.dataset.tab));
+    return;
+  }
+  const sw = e.target.closest(".rai-switch");
+  if (sw) {
+    sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+    return;
+  }
+  const seg = e.target.closest("[data-seg] .rai-tab");
+  if (seg) {
+    seg.parentElement.querySelectorAll(".rai-tab").forEach((x) => x.setAttribute("aria-selected", x === seg ? "true" : "false"));
+    return;
+  }
+  const vc = e.target.closest("[data-var]");
+  if (vc) {
+    const ta = document.getElementById("inst-box");
+    ta.value += " " + vc.dataset.var;
+    ta.focus();
+    return;
+  }
+  if (e.target.id === "diff-toggle") {
+    const body = document.getElementById("diff-body");
+    const open = body.classList.toggle("is-open");
+    e.target.textContent = open ? "Hide" : "View";
+  }
+});
+</script>

@@ -1,0 +1,742 @@
+<title>Admin console</title>
+<!--#include _taste.html-->
+<style>
+.shell { display: flex; height: 100vh; min-height: 760px; background: var(--background); }
+.adm-side {
+  width: 248px;
+  flex: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px 14px;
+  gap: 2px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--sidebar-border);
+}
+.back-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  margin-bottom: 10px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 5%, transparent), var(--spec-top);
+}
+.back-btn:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+.back-btn .rai-ico { width: 14px; height: 14px; color: var(--muted-foreground); transform: rotate(180deg); }
+
+.adm-org {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--hair);
+  margin-bottom: 8px;
+}
+.adm-org-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-weight: 700;
+  font-size: 12px;
+  flex: none;
+}
+.adm-org-meta { display: flex; flex-direction: column; min-width: 0; }
+.adm-org-name { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.adm-org-sub { font-size: 11px; color: var(--muted-foreground); }
+
+.adm-head { padding: 12px 9px 4px; font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: color-mix(in srgb, var(--muted-foreground) 80%, transparent); }
+.adm-nav {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 33px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--sidebar-foreground) 84%, var(--muted-foreground));
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+.adm-nav:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.adm-nav[aria-selected="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 6%, transparent), inset 0 0 0 1px var(--hair-strong);
+}
+.adm-nav[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--primary);
+}
+.adm-nav .rai-ico { width: 15px; height: 15px; color: var(--muted-foreground); }
+.adm-nav[aria-selected="true"] .rai-ico { color: var(--primary); }
+.adm-count {
+  margin-left: auto;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+
+.adm-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.env-badge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--hair);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.live-dot { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--success); display: inline-block; flex: none; }
+
+/* Main area */
+.adm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.adm-top {
+  height: 52px;
+  flex: none;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--background);
+}
+.adm-scroll { flex: 1; overflow: auto; }
+.adm-page {
+  max-width: 1140px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 26px 28px 52px;
+  display: none;
+  flex-direction: column;
+  gap: 20px;
+}
+.adm-page.on { display: flex; }
+
+.pg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.pg-head p { margin: 4px 0 0; font-size: 13px; color: var(--muted-foreground); }
+
+/* KPI Strip */
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.kpi {
+  position: relative;
+  overflow: hidden;
+  padding: 15px 16px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kpi::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 24px;
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 16%, transparent) 1px, transparent 1px);
+  background-size: 7px 7px;
+  pointer-events: none;
+  opacity: 0.75;
+}
+.kpi.is-accent::before {
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 32%, transparent) 1px, transparent 1px);
+}
+.kpi-k { position: relative; font-size: 11.5px; font-weight: 500; color: var(--muted-foreground); display: flex; align-items: center; justify-content: space-between; }
+.kpi-v { position: relative; font-size: 24px; line-height: 28px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; color: var(--foreground); }
+.kpi-sub { position: relative; font-family: var(--font-mono); font-size: 11px; color: var(--muted-foreground); }
+.kpi-bar { position: relative; height: 5px; border-radius: var(--radius-full); background: var(--muted); overflow: hidden; margin-top: 2px; }
+.kpi-bar > i { display: block; height: 100%; border-radius: var(--radius-full); background: var(--primary); }
+
+/* Forecast Chart Card */
+.chart-card { padding: 18px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 14px; }
+.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.chart-legend { display: flex; align-items: center; gap: 14px; font-size: 11.5px; color: var(--muted-foreground); }
+.leg { display: inline-flex; align-items: center; gap: 6px; }
+.leg i { width: 10px; height: 10px; border-radius: 2.5px; display: inline-block; }
+.chart-box { width: 100%; height: 168px; position: relative; }
+.chart-box svg { width: 100%; height: 100%; display: block; }
+
+/* Tables */
+.tbl-card { border-radius: 16px; overflow: hidden; padding: 0; }
+.tbl-wrap { width: 100%; overflow-x: auto; }
+table.rai-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.rai-tbl thead th {
+  text-align: left;
+  padding: 10px 16px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  background: var(--panel-subtle);
+  border-bottom: 1px solid var(--hair);
+  white-space: nowrap;
+}
+table.rai-tbl tbody td {
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--hair);
+  vertical-align: middle;
+}
+table.rai-tbl tbody tr:last-child td { border-bottom: 0; }
+table.rai-tbl tbody tr:hover { background: var(--panel-subtle); }
+.num { font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.share-bar { display: inline-flex; align-items: center; gap: 8px; min-width: 110px; }
+.share-track { width: 64px; height: 5px; border-radius: 99px; background: var(--muted); overflow: hidden; }
+.share-track i { display: block; height: 100%; background: var(--primary); }
+
+.mono-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.mono-pill.is-blue {
+  background: var(--primary-subtle);
+  border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+  color: var(--primary-subtle-foreground);
+}
+.mono-pill.is-warn {
+  background: var(--warning-subtle);
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+  color: var(--warning-subtle-foreground);
+}
+
+/* Governance switch cards */
+.gov-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.gov-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.gov-card b { display: block; font-size: 13px; font-weight: 600; color: var(--foreground); }
+.gov-card span { display: block; font-size: 12px; color: var(--muted-foreground); margin-top: 2px; line-height: 17px; }
+.sw {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  flex: none;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--hair-strong);
+  background: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+.sw::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-full);
+  background: var(--card);
+  transition: transform 140ms var(--ease-standard);
+}
+.sw[aria-checked="true"] { background: var(--primary); border-color: var(--primary); }
+.sw[aria-checked="true"]::after { transform: translateX(14px); background: var(--primary-foreground); }
+
+/* Check access simulator */
+.sim-card { padding: 18px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 14px; }
+.sim-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+.sim-result {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--success-subtle) 50%, var(--panel-subtle));
+  border: 1px solid color-mix(in srgb, var(--success) 32%, var(--hair));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sim-path { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+
+/* Cloud vs On-Prem visibility */
+.shell[data-env="onprem"] .cloud-only { display: none !important; }
+.shell[data-env="cloud"] .onprem-only { display: none !important; }
+</style>
+
+<div class="shell" data-env="cloud" id="adm-shell">
+  <aside class="adm-side" aria-label="Admin navigation">
+    <a class="back-btn"><i data-i="chevron-right" style="transform:rotate(180deg)"></i>Back to workspace</a>
+
+    <div class="adm-org">
+      <span class="adm-org-ic">AC</span>
+      <div class="adm-org-meta">
+        <span class="adm-org-name">Acme Corp</span>
+        <span class="adm-org-sub cloud-only">Enterprise Cloud · 142 seats</span>
+        <span class="adm-org-sub onprem-only">On-Premise · Air-gapped</span>
+      </div>
+    </div>
+
+    <div class="adm-head">Analytics &amp; Spend</div>
+    <button class="adm-nav" aria-selected="true" data-page="usage"><i data-i="zap"></i>Usage &amp; Forecast</button>
+    <button class="adm-nav" aria-selected="false" data-page="audit"><i data-i="history"></i>Audit Log<span class="adm-count">DB lock</span></button>
+
+    <div class="adm-head">Access &amp; Identity</div>
+    <button class="adm-nav" aria-selected="false" data-page="people"><i data-i="users"></i>People &amp; Teams<span class="adm-count">142</span></button>
+    <button class="adm-nav" aria-selected="false" data-page="roles"><i data-i="shield"></i>Roles &amp; Access<span class="adm-count">6</span></button>
+    <button class="adm-nav" aria-selected="false" data-page="sso"><i data-i="key"></i>SSO &amp; Security</button>
+
+    <div class="adm-head">Capabilities</div>
+    <button class="adm-nav" aria-selected="false" data-page="mcp"><i data-i="plug"></i>Tools &amp; MCP<span class="adm-count">7</span></button>
+    <button class="adm-nav cloud-only" aria-selected="false" data-page="usage"><i data-i="doc"></i>Billing &amp; Plan</button>
+    <button class="adm-nav onprem-only" aria-selected="false" data-page="usage"><i data-i="sliders"></i>Models &amp; Pricing Rates</button>
+
+    <div class="adm-foot">
+      <div class="env-badge">
+        <span style="display:inline-flex;align-items:center;gap:6px"><span class="live-dot"></span>Postgres RLS + Ledger</span>
+        <span class="rai-mono" style="font-size:10.5px">v2.6</span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="adm-main">
+    <div class="adm-top">
+      <span class="eyebrow">Admin console</span>
+      <div style="display:flex;align-items:center;gap:10px">
+        <div class="rai-tabs" role="tablist" aria-label="Deployment mode preview">
+          <button class="rai-tab" role="tab" aria-selected="true" data-env-btn="cloud">Cloud Enterprise</button>
+          <button class="rai-tab" role="tab" aria-selected="false" data-env-btn="onprem">On-Premise</button>
+        </div>
+        <button class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="download" class="rai-ico-sm"></i>Export CSV</button>
+      </div>
+    </div>
+
+    <div class="adm-scroll">
+      <!-- PAGE 1: USAGE & COST FORECAST -->
+      <div class="adm-page on" id="page-usage">
+        <div class="pg-head">
+          <div>
+            <h1 class="title">Usage &amp; AI Cost Forecast</h1>
+            <p class="cloud-only">Real-time token ledger, provider cost vs plan revenue, and 30-day AI bill projection.</p>
+            <p class="onprem-only">Internal department chargeback, GPU/API token burn rate, and monthly budget forecast.</p>
+          </div>
+          <div class="rai-tabs" role="tablist">
+            <button class="rai-tab" aria-selected="true">Nov 2026 (MTD)</button>
+            <button class="rai-tab" aria-selected="false">Last 30d</button>
+            <button class="rai-tab" aria-selected="false">Quarter</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi soft">
+            <span class="kpi-k">Month-to-date AI cost<i data-i="zap" class="rai-ico-sm rai-muted"></i></span>
+            <span class="kpi-v">$1,428.60</span>
+            <span class="kpi-sub">Provider basis · 19 days elapsed</span>
+          </div>
+          <div class="kpi soft is-accent">
+            <span class="kpi-k">Projected month-end bill<i data-i="alert" class="rai-ico-sm" style="color:var(--primary)"></i></span>
+            <span class="kpi-v">$2,190</span>
+            <span class="kpi-sub">7d burn $76/day · 73% of $3,000 cap</span>
+            <span class="kpi-bar"><i style="width:73%"></i></span>
+          </div>
+          <div class="kpi soft">
+            <span class="kpi-k">Tokens consumed<i data-i="doc" class="rai-ico-sm rai-muted"></i></span>
+            <span class="kpi-v">184.6M</span>
+            <span class="kpi-sub">141M in · 43.6M out · 28% cached</span>
+          </div>
+          <div class="kpi soft">
+            <span class="kpi-k cloud-only">Cloud gross margin<i data-i="shield" class="rai-ico-sm rai-muted"></i></span>
+            <span class="kpi-k onprem-only">MCP &amp; active users<i data-i="plug" class="rai-ico-sm rai-muted"></i></span>
+            <span class="kpi-v cloud-only">68.4%</span>
+            <span class="kpi-v onprem-only">142 users</span>
+            <span class="kpi-sub cloud-only">Billed $4,520 · 94% native MCP</span>
+            <span class="kpi-sub onprem-only">18,420 MCP calls · 100% local</span>
+          </div>
+        </div>
+
+        <!-- Daily Spend + Projected Month-End Chart -->
+        <div class="chart-card soft">
+          <div class="chart-head">
+            <div>
+              <span class="eyebrow">Daily burn &amp; forecast (Nov 1 – Nov 30)</span>
+            </div>
+            <div class="chart-legend">
+              <span class="leg"><i style="background:var(--primary)"></i>Actual daily cost</span>
+              <span class="leg"><i style="background:color-mix(in srgb, var(--primary) 35%, var(--muted));border:1px dashed var(--primary)"></i>7d EMA forecast</span>
+              <span class="leg"><i style="background:var(--warning);height:2px"></i>Daily budget ($100)</span>
+            </div>
+          </div>
+          <div class="chart-box">
+            <svg viewBox="0 0 900 150" preserveAspectRatio="none" aria-label="Daily AI cost and forecast chart">
+              <line x1="0" y1="30" x2="900" y2="30" stroke="var(--warning)" stroke-width="1" stroke-dasharray="4 4" opacity="0.7" />
+              <line x1="0" y1="75" x2="900" y2="75" stroke="var(--hair)" stroke-width="1" />
+              <line x1="0" y1="120" x2="900" y2="120" stroke="var(--hair)" stroke-width="1" />
+              <!-- Actual days 1..19 -->
+              <rect x="8" y="88" width="18" height="47" rx="3" fill="var(--primary)" opacity="0.88" />
+              <rect x="36" y="79" width="18" height="56" rx="3" fill="var(--primary)" opacity="0.88" />
+              <rect x="64" y="84" width="18" height="51" rx="3" fill="var(--primary)" opacity="0.88" />
+              <rect x="92" y="66" width="18" height="69" rx="3" fill="var(--primary)" opacity="0.88" />
+              <rect x="120" y="72" width="18" height="63" rx="3" fill="var(--primary)" opacity="0.88" />
+              <rect x="148" y="102" width="18" height="33" rx="3" fill="var(--primary)" opacity="0.55" />
+              <rect x="176" y="106" width="18" height="29" rx="3" fill="var(--primary)" opacity="0.55" />
+              <rect x="204" y="64" width="18" height="71" rx="3" fill="var(--primary)" opacity="0.92" />
+              <rect x="232" y="58" width="18" height="77" rx="3" fill="var(--primary)" opacity="0.92" />
+              <rect x="260" y="62" width="18" height="73" rx="3" fill="var(--primary)" opacity="0.92" />
+              <rect x="288" y="51" width="18" height="84" rx="3" fill="var(--primary)" />
+              <rect x="316" y="59" width="18" height="76" rx="3" fill="var(--primary)" opacity="0.92" />
+              <rect x="344" y="96" width="18" height="39" rx="3" fill="var(--primary)" opacity="0.55" />
+              <rect x="372" y="99" width="18" height="36" rx="3" fill="var(--primary)" opacity="0.55" />
+              <rect x="400" y="54" width="18" height="81" rx="3" fill="var(--primary)" />
+              <rect x="428" y="48" width="18" height="87" rx="3" fill="var(--primary)" />
+              <rect x="456" y="52" width="18" height="83" rx="3" fill="var(--primary)" />
+              <rect x="484" y="45" width="18" height="90" rx="3" fill="var(--primary)" />
+              <rect x="512" y="49" width="18" height="86" rx="3" fill="var(--primary)" />
+              <!-- Forecast divider -->
+              <line x1="544" y1="8" x2="544" y2="140" stroke="var(--hair-strong)" stroke-width="1" stroke-dasharray="3 3" />
+              <!-- Projected days 20..30 -->
+              <rect x="556" y="53" width="18" height="82" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="584" y="88" width="18" height="47" rx="3" fill="var(--primary)" opacity="0.22" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="612" y="92" width="18" height="43" rx="3" fill="var(--primary)" opacity="0.22" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="640" y="51" width="18" height="84" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="668" y="48" width="18" height="87" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="696" y="50" width="18" height="85" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="724" y="47" width="18" height="88" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="752" y="52" width="18" height="83" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="780" y="89" width="18" height="46" rx="3" fill="var(--primary)" opacity="0.22" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="808" y="91" width="18" height="44" rx="3" fill="var(--primary)" opacity="0.22" stroke="var(--primary)" stroke-dasharray="2 2" />
+              <rect x="836" y="49" width="18" height="86" rx="3" fill="var(--primary)" opacity="0.28" stroke="var(--primary)" stroke-dasharray="2 2" />
+            </svg>
+          </div>
+        </div>
+
+        <!-- Attribution Breakdown Table -->
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div class="rai-tabs" role="tablist">
+            <button class="rai-tab" aria-selected="true" data-dim="dept">By Department</button>
+            <button class="rai-tab" aria-selected="false" data-dim="agent">By Agent</button>
+            <button class="rai-tab" aria-selected="false" data-dim="model">By Model</button>
+          </div>
+          <span class="rai-cap">Backed by partitioned <code class="rai-mono">usage_events</code> + <code class="rai-mono">usage_daily_rollups</code></span>
+        </div>
+
+        <div class="soft tbl-card">
+          <div class="tbl-wrap">
+            <table class="rai-tbl">
+              <thead>
+                <tr>
+                  <th>Department / Unit</th>
+                  <th>Active users</th>
+                  <th>Tokens (In / Out)</th>
+                  <th>MCP calls</th>
+                  <th>Provider cost</th>
+                  <th class="cloud-only">Billed / Credits</th>
+                  <th class="onprem-only">Chargeback</th>
+                  <th>Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><b>Legal &amp; Compliance</b> <span class="rai-cap">· IdP synced</span></td>
+                  <td class="num">28</td>
+                  <td class="num">62.4M / 18.1M</td>
+                  <td class="num">6,420 <span class="rai-cap">(native)</span></td>
+                  <td class="num">$568.40</td>
+                  <td class="num cloud-only">1,740,000 cr</td>
+                  <td class="num onprem-only">$625.20</td>
+                  <td><span class="share-bar"><span class="share-track"><i style="width:40%"></i></span><span class="num">40%</span></span></td>
+                </tr>
+                <tr>
+                  <td><b>Product &amp; Engineering</b> <span class="rai-cap">· IdP synced</span></td>
+                  <td class="num">54</td>
+                  <td class="num">48.2M / 15.8M</td>
+                  <td class="num">7,810 <span class="rai-cap">(native)</span></td>
+                  <td class="num">$492.10</td>
+                  <td class="num cloud-only">1,510,000 cr</td>
+                  <td class="num onprem-only">$541.30</td>
+                  <td><span class="share-bar"><span class="share-track"><i style="width:34%"></i></span><span class="num">34%</span></span></td>
+                </tr>
+                <tr>
+                  <td><b>Finance &amp; Ops</b> <span class="rai-cap">· Manual</span></td>
+                  <td class="num">31</td>
+                  <td class="num">21.1M / 6.4M</td>
+                  <td class="num">3,090 <span class="rai-cap cloud-only">(6% composio)</span><span class="rai-cap onprem-only">(native)</span></td>
+                  <td class="num">$248.90</td>
+                  <td class="num cloud-only">820,000 cr</td>
+                  <td class="num onprem-only">$273.80</td>
+                  <td><span class="share-bar"><span class="share-track"><i style="width:18%"></i></span><span class="num">18%</span></span></td>
+                </tr>
+                <tr>
+                  <td><b>People &amp; HR</b> <span class="rai-cap">· IdP synced</span></td>
+                  <td class="num">29</td>
+                  <td class="num">9.3M / 3.3M</td>
+                  <td class="num">1,100 <span class="rai-cap">(native)</span></td>
+                  <td class="num">$119.20</td>
+                  <td class="num cloud-only">450,000 cr</td>
+                  <td class="num onprem-only">$131.10</td>
+                  <td><span class="share-bar"><span class="share-track"><i style="width:8%"></i></span><span class="num">8%</span></span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 2: TOOLS & MCP GOVERNANCE -->
+      <div class="adm-page" id="page-mcp">
+        <div class="pg-head">
+          <div>
+            <h1 class="title">Tools, MCP Servers &amp; Tool Profiles</h1>
+            <p>Register servers once, curate safe Tool Profiles with operational SKILL.md docs, and enforce org guardrails.</p>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="rai-btn rai-btn-outline"><i data-i="doc" class="rai-ico-sm"></i>Import OpenAPI</button>
+            <button class="rai-btn rai-btn-primary"><i data-i="plus" class="rai-ico-sm"></i>Register MCP server</button>
+          </div>
+        </div>
+
+        <div class="gov-grid">
+          <div class="gov-card soft">
+            <div><b>Personal custom MCP</b><span>Allow members to connect private MCP URLs for Only Me use</span></div>
+            <button class="sw" role="switch" aria-checked="true"></button>
+          </div>
+          <div class="gov-card soft">
+            <div><b>Delegated OAuth (shared_individual)</b><span>Allow creators to share their OAuth connection with pinned limits</span></div>
+            <button class="sw" role="switch" aria-checked="true"></button>
+          </div>
+          <div class="gov-card soft">
+            <div><b>Hard approval floor on writes</b><span>Lock external write/send actions to Ask first org-wide</span></div>
+            <button class="sw" role="switch" aria-checked="true"></button>
+          </div>
+        </div>
+
+        <span class="eyebrow">Curated Tool Profiles (shared via RBAC)</span>
+        <div class="soft tbl-card">
+          <div class="tbl-wrap">
+            <table class="rai-tbl">
+              <thead>
+                <tr>
+                  <th>Tool Profile</th>
+                  <th>MCP Server</th>
+                  <th>Auth Mode</th>
+                  <th>Allowed Tools &amp; Pinned Limits</th>
+                  <th>Attached SKILL.md</th>
+                  <th>Granted To</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><b>Linear · Legal Read-Only</b></td>
+                  <td><span class="mono-pill">Linear · Native MCP</span></td>
+                  <td><span class="mono-pill">individual</span></td>
+                  <td class="num">2 tools · read only</td>
+                  <td><span class="mono-pill is-blue">legal-linear-sop.md</span></td>
+                  <td>Legal Dept</td>
+                </tr>
+                <tr>
+                  <td><b>DocuSign · Contract Dispatch</b></td>
+                  <td><span class="mono-pill">DocuSign · Native MCP</span></td>
+                  <td><span class="mono-pill">shared (org key)</span></td>
+                  <td class="num">1 tool · <b>locked ask_first</b></td>
+                  <td><span class="mono-pill is-blue">docusign-rules.md</span></td>
+                  <td>Legal Dept</td>
+                </tr>
+                <tr>
+                  <td><b>Drive · Legal SOP Folder</b></td>
+                  <td><span class="mono-pill">Google Drive · Composio</span></td>
+                  <td><span class="mono-pill is-warn">shared_individual (Maya)</span></td>
+                  <td class="num">1 tool · <code class="rai-mono">folder_id=SOP-26</code></td>
+                  <td><span class="mono-pill is-blue">sop-citation.md</span></td>
+                  <td>Everyone</td>
+                </tr>
+                <tr>
+                  <td><b>ERP · Vendor Invoice Check</b></td>
+                  <td><span class="mono-pill">Finance ERP · Native MCP</span></td>
+                  <td><span class="mono-pill">shared (org key)</span></td>
+                  <td class="num">3 tools · read + validate</td>
+                  <td><span class="mono-pill is-blue">erp-invoice-qa.md</span></td>
+                  <td>Finance Team</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 3: ROLES & ACCESS + CHECK ACCESS -->
+      <div class="adm-page" id="page-roles">
+        <div class="pg-head">
+          <div>
+            <h1 class="title">Roles &amp; 5-Layer Access Control</h1>
+            <p>Deployment → Organization → Custom Roles → Unit/User Assignments → Resource Grants.</p>
+          </div>
+          <button class="rai-btn rai-btn-primary"><i data-i="plus" class="rai-ico-sm"></i>New custom role</button>
+        </div>
+
+        <div class="soft tbl-card">
+          <div class="tbl-wrap">
+            <table class="rai-tbl">
+              <thead>
+                <tr>
+                  <th>Role</th>
+                  <th>Assigned</th>
+                  <th>Key Permissions</th>
+                  <th>Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><b>Owner / Admin</b></td><td class="num">4 users</td><td><span class="mono-pill is-blue">org.*</span> <span class="mono-pill is-blue">tools.*</span> <span class="mono-pill is-blue">analytics.cost.read</span> <span class="mono-pill is-blue">audit.read</span></td><td>Built-in</td></tr>
+                <tr><td><b>Tool Creator</b></td><td class="num">7 users</td><td><span class="mono-pill">tools.mcp.register</span> <span class="mono-pill">tools.profile.create</span> <span class="mono-pill">skills.manage</span></td><td>Custom</td></tr>
+                <tr><td><b>Agent Builder</b></td><td class="num">19 users</td><td><span class="mono-pill">agents.create</span> <span class="mono-pill">agents.manage</span> <span class="mono-pill">workflows.create</span></td><td>Custom</td></tr>
+                <tr><td><b>Member</b></td><td class="num">112 users</td><td><span class="mono-pill">chat.use</span> <span class="mono-pill">agents.use (granted)</span> <span class="mono-pill">projects.create</span></td><td>IdP default</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="sim-card soft">
+          <span class="eyebrow">Check access simulator</span>
+          <div class="sim-row">
+            <div class="rai-field"><label class="rai-label">User</label><input class="rai-input" value="Dina Pratama (Legal Dept · Contract Team)"></div>
+            <div class="rai-field"><label class="rai-label">Action &amp; Resource</label><input class="rai-input" value="Use Tool Profile: DocuSign · Contract Dispatch"></div>
+            <button class="rai-btn rai-btn-primary" style="height:36px">Evaluate</button>
+          </div>
+          <div class="sim-result">
+            <b style="font-size:13px;color:var(--success)">ALLOWED — approval gate enforced (Ask first)</b>
+            <span class="rai-cap">Evaluated via <code class="rai-mono">agents-core::authz::authorize</code> (5 layers):</span>
+            <div class="sim-path">
+              <span class="mono-pill">1. Deployment: ON</span>
+              <span class="mono-pill">2. Org: ON</span>
+              <span class="mono-pill">3. Role: Member (IdP)</span>
+              <span class="mono-pill">4. Unit: Legal Dept (inherited)</span>
+              <span class="mono-pill is-blue">5. Grant: ToolProfileGrant(Legal)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 4: APPEND-ONLY AUDIT LOG -->
+      <div class="adm-page" id="page-audit">
+        <div class="pg-head">
+          <div>
+            <h1 class="title">Immutable Audit Log</h1>
+            <p>Database-enforced append-only log (PostgreSQL BEFORE UPDATE/DELETE/TRUNCATE triggers).</p>
+          </div>
+          <span class="rai-badge rai-badge-primary"><i data-i="shield" class="rai-ico-sm"></i>Append-only verified</span>
+        </div>
+
+        <div class="soft tbl-card">
+          <div class="tbl-wrap">
+            <table class="rai-tbl">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Actor</th>
+                  <th>Cred Owner</th>
+                  <th>Action</th>
+                  <th>Target &amp; Policy</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="num">16:04:12 UTC</td>
+                  <td>Budi Santoso (HR)</td>
+                  <td><span class="mono-pill is-warn">Maya (delegated)</span></td>
+                  <td><code class="rai-mono">mcp.tool.exec</code></td>
+                  <td>Drive SOP · <code class="rai-mono">folder_id=SOP-26</code></td>
+                  <td><span class="live-dot"></span> Allowed</td>
+                </tr>
+                <tr>
+                  <td class="num">15:58:03 UTC</td>
+                  <td>Dina Pratama (Legal)</td>
+                  <td><span class="mono-pill">Org key</span></td>
+                  <td><code class="rai-mono">mcp.approval.grant</code></td>
+                  <td>DocuSign · Acme-NDA-v2.pdf</td>
+                  <td><span class="live-dot"></span> Approved</td>
+                </tr>
+                <tr>
+                  <td class="num">15:41:29 UTC</td>
+                  <td>Shiro (Admin)</td>
+                  <td>—</td>
+                  <td><code class="rai-mono">rbac.grant.create</code></td>
+                  <td>ToolProfile → Legal Dept</td>
+                  <td><span class="live-dot"></span> Recorded</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 5 & 6: PEOPLE & SSO (compact preview) -->
+      <div class="adm-page" id="page-people">
+        <div class="pg-head"><div><h1 class="title">People &amp; Teams</h1><p>Nested Departments and Teams (`OrgUnit`) synced from Keycloak / Entra ID / Google or managed manually.</p></div><button class="rai-btn rai-btn-primary"><i data-i="plus" class="rai-ico-sm"></i>Invite member</button></div>
+        <div class="soft tbl-card"><div class="tbl-wrap"><table class="rai-tbl"><thead><tr><th>Unit / Team</th><th>Parent</th><th>Members</th><th>Sync source</th></tr></thead><tbody><tr><td><b>Legal &amp; Compliance</b></td><td>Organization</td><td class="num">28</td><td><span class="mono-pill is-blue">Entra ID Group</span></td></tr><tr><td><b>Contract Review Team</b></td><td>Legal &amp; Compliance</td><td class="num">11</td><td><span class="mono-pill is-blue">Entra ID Group</span></td></tr><tr><td><b>Finance &amp; Ops</b></td><td>Organization</td><td class="num">31</td><td><span class="mono-pill">Manual</span></td></tr></tbody></table></div></div>
+      </div>
+      <div class="adm-page" id="page-sso">
+        <div class="pg-head"><div><h1 class="title">SSO &amp; Identity Providers</h1><p>OIDC (Keycloak, Microsoft Entra ID, Google) and SAML 2.0 with JIT provisioning and group mapping.</p></div><button class="rai-btn rai-btn-primary"><i data-i="plus" class="rai-ico-sm"></i>Add provider</button></div>
+        <div class="soft tbl-card"><div class="tbl-wrap"><table class="rai-tbl"><thead><tr><th>Provider</th><th>Protocol</th><th>Domains</th><th>Group sync</th><th>Status</th></tr></thead><tbody><tr><td><b>Microsoft Entra ID</b></td><td><span class="mono-pill">OIDC + PKCE</span></td><td class="num">acme.co</td><td>Enabled (14 units)</td><td><span class="live-dot"></span> Active</td></tr></tbody></table></div></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+document.querySelectorAll("[data-page]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-page]").forEach((x) => x.setAttribute("aria-selected", x === btn ? "true" : "false"));
+    document.querySelectorAll(".adm-page").forEach((p) => p.classList.toggle("on", p.id === "page-" + btn.dataset.page));
+  });
+});
+const admShell = document.getElementById("adm-shell");
+document.querySelectorAll("[data-env-btn]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-env-btn]").forEach((x) => x.setAttribute("aria-selected", x === btn ? "true" : "false"));
+    admShell.dataset.env = btn.dataset.envBtn;
+  });
+});
+document.addEventListener("click", (e) => {
+  const sw = e.target.closest(".sw");
+  if (sw) sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+});
+</script>

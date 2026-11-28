@@ -1,0 +1,25 @@
+# Rust
+/backend/target/
+**/target/
+**/*.rs.bk
+
+# Frontend / Node / Bun
+node_modules/
+frontend/apps/web/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Env & local secrets
+.env
+.env.local
+.env.*.local
+
+# OS & editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.log
+
+# Generated mockup outputs
+docs/design/mockups/dist/

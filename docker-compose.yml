@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    container_name: rantai-agents-v2-pg18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: rantai_dev_password
+      POSTGRES_DB: rantai_agents
+    ports:
+      - "${PG_PORT:-55433}:5432"
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements,auto_explain
+      - -c
+      - log_min_duration_statement=500
+      - -c
+      - auto_explain.log_min_duration=500ms
+      - -c
+      - auto_explain.log_parameter_max_length=0
+      - -c
+      - max_connections=200
+    volumes:
+      - ./infra/postgres/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rantai_agents"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: rantai-agents-v2-redis
+    ports:
+      - "${REDIS_PORT:-56379}:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

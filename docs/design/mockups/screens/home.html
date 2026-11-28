@@ -1,0 +1,568 @@
+<title>New chat</title>
+<style>
+.home-main {
+  position: relative;
+  overflow: hidden;
+  background: var(--background);
+}
+.scene-band {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 420px;
+  pointer-events: none;
+  z-index: 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
+  transition: opacity 240ms var(--ease-standard);
+}
+.scene-band.is-off { opacity: 0; }
+.scene-band canvas { display: block; width: 100%; height: 100%; }
+.home-topbar {
+  position: relative;
+  z-index: 2;
+  background: transparent;
+}
+.bg-switch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--hair-strong);
+}
+.bg-switch button {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 140ms, color 140ms;
+}
+.bg-switch button[aria-checked="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+/* Top-right Incognito Mode toggle — calm ghost pill */
+.incog-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--hair-strong);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms, border-color 140ms, color 140ms;
+}
+.incog-btn:hover { color: var(--foreground); background: var(--card); }
+.incog-btn .rai-ico { width: 15px; height: 15px; }
+.incog-btn[aria-pressed="true"] {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+}
+.incog-btn[aria-pressed="true"] .rai-ico { color: var(--background); }
+
+.incog-banner {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair-strong);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.incog-banner .rai-ico { width: 14px; height: 14px; color: var(--foreground); }
+.home-main.is-incognito .incog-banner { display: inline-flex; }
+.home-main.is-incognito .sugg { display: none; }
+.home-main.is-incognito .hero-composer {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--foreground) 34%, var(--border));
+}
+.ctx-project-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.home-main.is-incognito .ctx-project-group { display: none; }
+.home-main.is-incognito .ctx-incog-note { display: inline-flex; }
+.ctx-incog-note {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.ctx-incog-note .rai-ico { width: 13px; height: 13px; color: var(--foreground); }
+.home {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 136px 32px 64px;
+}
+.sugg {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.sugg .rai-chip {
+  height: 34px;
+  padding: 0 14px;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border-color: var(--hair-strong);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent), var(--spec-top);
+}
+.sugg .rai-chip:hover {
+  border-color: var(--input-border-hover);
+  background: var(--accent);
+  transform: translateY(-1px);
+}
+.sugg .rai-chip .rai-ico { color: var(--muted-foreground); }
+.wrap {
+  position: relative;
+  width: 100%;
+  max-width: 720px;
+}
+.hero-composer {
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  backdrop-filter: blur(10px);
+}
+.composer-ctx {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--panel-subtle);
+  border-bottom: 1px solid var(--hair);
+  border-radius: 19px 19px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px 0 5px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-standard), border-color 140ms var(--ease-standard);
+}
+.ctx-pill:hover { background: var(--accent); }
+.ctx-pill.is-project {
+  padding: 0 9px;
+  background: var(--card);
+  border-color: var(--hair-strong);
+  box-shadow: 0 1px 1px color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.ctx-pill.is-project:hover, .ctx-pill.is-project[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+}
+.ctx-pill.is-project[aria-expanded="true"] .rai-ico { color: var(--primary-subtle-foreground); }
+.ctx-meta {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.composer-body {
+  padding: 14px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hero-composer .rai-composer-text {
+  min-height: 40px;
+  font-size: 15px;
+  line-height: 24px;
+}
+.hero-composer .rai-composer-bar { gap: 4px; }
+.hero-composer .rai-composer-bar .rai-chip {
+  height: 28px;
+  padding: 0 10px;
+  color: var(--muted-foreground);
+}
+.hero-composer .rai-composer-bar .rai-chip:hover { color: var(--foreground); }
+.model-pill {
+  color: var(--foreground) !important;
+  background: var(--panel-subtle);
+  border: 1px solid var(--hair) !important;
+}
+.hints {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.hints .h-grp { display: inline-flex; align-items: center; gap: 5px; }
+.hints .sep { opacity: 0.45; }
+.pp {
+  position: absolute;
+  left: 102px;
+  top: 42px;
+  z-index: 20;
+  width: 288px;
+  display: none;
+}
+.pp.is-open { display: block; }
+</style>
+<div class="shell" data-screen="home">
+<!--#include _sidebar.html-->
+<main class="main home-main">
+  <div class="scene-band" id="scene-band" aria-hidden="true">
+    <canvas id="agent-canvas"></canvas>
+  </div>
+  <div class="topbar quiet home-topbar">
+    <span id="top-label" style="font-size:13px;font-weight:500;color:var(--muted-foreground)">New chat</span>
+    <div class="bg-switch" role="radiogroup" aria-label="Background">
+      <button type="button" role="radio" aria-checked="true" data-bg="dither">Dither</button>
+      <button type="button" role="radio" aria-checked="false" data-bg="ascii">ASCII</button>
+      <button type="button" role="radio" aria-checked="false" data-bg="off">Off</button>
+    </div>
+    <button type="button" class="incog-btn" id="incog-toggle" aria-pressed="false" title="Incognito chat — not saved to history or memory">
+      <i data-i="ghost"></i>
+      <span>Incognito</span>
+    </button>
+  </div>
+  <div class="home">
+    <span class="incog-banner"><i data-i="ghost"></i>Incognito · Not saved to history or memory</span>
+    <h1 class="display" id="home-title">What would you like to create?</h1>
+    <div class="sugg">
+      <button class="rai-chip rai-chip-outline"><i data-i="zap" class="rai-ico-sm"></i>Start a task</button>
+      <button class="rai-chip rai-chip-outline"><i data-i="doc" class="rai-ico-sm"></i>Summarize content</button>
+      <button class="rai-chip rai-chip-outline"><i data-i="sparkle" class="rai-ico-sm"></i>Brainstorm ideas</button>
+    </div>
+    <div class="wrap">
+      <div class="rai-composer hero-composer is-focus">
+        <div class="composer-ctx">
+          <button class="ctx-pill" aria-label="Agent">
+            <span class="tile sm is-agent" style="width:18px;height:18px;border-radius:5px"><svg class="px-ico" style="width:11px;height:11px" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".35" d="M4 4h3v3H4z"/><path opacity=".65" d="M8 2h1v1H8zM2 8h1v1H2z"/><path d="M5 1h1v9H5zM1 5h9v1H1zM4 5h3v1H4zM5 4h1v3H5z"/></svg></span>
+            <span>Auto</span>
+            <i data-i="chevron-down" class="rai-ico-sm rai-muted"></i>
+          </button>
+          <span class="ctx-project-group">
+            <span class="rai-muted" style="font-size:12px">in</span>
+            <button class="ctx-pill is-project" id="proj-btn" aria-expanded="false" aria-haspopup="listbox">
+              <i data-i="folder" class="rai-ico-sm"></i>
+              <span id="proj-label">Q3 launch</span>
+              <i data-i="chevron-down" class="rai-ico-sm"></i>
+            </button>
+          </span>
+          <span class="ctx-incog-note"><i data-i="ghost"></i>Private session · Outside projects</span>
+          <span class="ctx-meta" id="proj-meta">Project memory · 4 files</span>
+        </div>
+        <div class="composer-body">
+          <div class="rai-composer-text is-empty" contenteditable="true" role="textbox" aria-label="Message">Ask, create, or start a task…</div>
+          <div class="rai-composer-bar">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Attach"><i data-i="plus" class="rai-ico-sm"></i></button>
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Web search"><i data-i="globe" class="rai-ico-sm"></i></button>
+            <button class="rai-chip"><i data-i="wrench" class="rai-ico-sm"></i>Tools</button>
+            <span style="flex:1"></span>
+            <button class="rai-chip model-pill">RantAI Fast<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button>
+            <button class="rai-send" disabled aria-label="Send" style="margin-left:4px"><i data-i="arrow-up" class="rai-ico-sm"></i></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="rai-pop pp" id="proj-pop" role="listbox" aria-label="Project">
+        <div class="rai-pop-search"><i data-i="search" class="rai-ico-sm"></i>Find a project</div>
+        <div class="rai-item" data-proj="No project" data-meta=""><i data-i="message" class="rai-ico-sm rai-muted"></i><span class="rai-item-main"><span class="rai-item-title">No project</span></span></div>
+        <div class="rai-item" aria-selected="true" data-proj="Q3 launch" data-meta="Shared memory · 4 files"><i data-i="folder" class="rai-ico-sm"></i><span class="rai-item-main"><span class="rai-item-title">Q3 launch</span><span class="rai-item-sub">Shares memory and files</span></span><i data-i="check" class="rai-ico-sm"></i></div>
+        <div class="rai-item" data-proj="Thesis research" data-meta="Shared memory · 7 files"><i data-i="folder" class="rai-ico-sm rai-muted"></i><span class="rai-item-main"><span class="rai-item-title">Thesis research</span></span></div>
+        <div class="rai-sep" style="width:auto;height:1px;margin:4px 0;background:var(--hair)"></div>
+        <div class="rai-item"><i data-i="plus" class="rai-ico-sm rai-muted"></i><span class="rai-item-main"><span class="rai-item-title">New project</span></span></div>
+      </div>
+
+      <div class="hints">
+        <span class="h-grp"><span class="rai-kbd">Enter</span>send</span>
+        <span class="sep">·</span>
+        <span class="h-grp"><span class="rai-kbd">Shift+Enter</span>new line</span>
+        <span class="sep">·</span>
+        <span class="h-grp"><span class="rai-kbd">⌘K</span>commands</span>
+      </div>
+    </div>
+  </div>
+</main>
+</div>
+<script>
+const btn = document.getElementById("proj-btn");
+const pop = document.getElementById("proj-pop");
+const label = document.getElementById("proj-label");
+const meta = document.getElementById("proj-meta");
+btn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const open = pop.classList.toggle("is-open");
+  btn.setAttribute("aria-expanded", String(open));
+});
+pop.addEventListener("click", (e) => {
+  const item = e.target.closest("[data-proj]");
+  if (!item) return;
+  pop.querySelectorAll("[data-proj]").forEach((x) => x.removeAttribute("aria-selected"));
+  item.setAttribute("aria-selected", "true");
+  label.textContent = item.dataset.proj;
+  meta.textContent = item.dataset.meta;
+  pop.classList.remove("is-open");
+  btn.setAttribute("aria-expanded", "false");
+});
+document.addEventListener("click", () => {
+  pop.classList.remove("is-open");
+  btn.setAttribute("aria-expanded", "false");
+});
+
+// Top-right Incognito Mode toggle
+const homeMain = document.querySelector(".home-main");
+const incogBtn = document.getElementById("incog-toggle");
+const homeTitle = document.getElementById("home-title");
+const topLabel = document.getElementById("top-label");
+const setIncog = (on) => {
+  homeMain.classList.toggle("is-incognito", on);
+  incogBtn.setAttribute("aria-pressed", String(on));
+  homeTitle.textContent = on ? "You're incognito." : "What would you like to create?";
+  topLabel.textContent = on ? "Incognito chat" : "New chat";
+  meta.textContent = on ? "Memory paused" : (pop.querySelector('[aria-selected="true"]')?.dataset.meta || "Project memory · 4 files");
+  if (on) { pop.classList.remove("is-open"); btn.setAttribute("aria-expanded", "false"); }
+};
+incogBtn.addEventListener("click", () => setIncog(incogBtn.getAttribute("aria-pressed") !== "true"));
+if (new URLSearchParams(location.search).get("incognito") === "1") setIncog(true);
+
+// Pixelated 4x4 Bayer dither & ASCII Office Skyline + RantAI Agents Mascot (mirrors AgentScene)
+(() => {
+  const canvas = document.getElementById("agent-canvas");
+  const band = document.getElementById("scene-band");
+  const ctx = canvas.getContext("2d");
+  const BAYER = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v => (v + 0.5) / 16);
+  const RAMP = " .,:-=+*#%@";
+  const DAY = ["#5d7ea8","#050A30","#334866","#050A30","#3a6ea5","#94b0d1","#e08a1e","#d9913b","#1e88e5"].map(h => [1,3,5].map(k => parseInt(h.slice(k,k+2),16)));
+  const NIGHT = ["#2e456e","#8fcaff","#2a3f66","#f4efe3","#f4efe3","#9fb4d6","#f2b04a","#f2c16b","#5cb6f9"].map(h => [1,3,5].map(k => parseInt(h.slice(k,k+2),16)));
+  const BASE_D = [255,255,255], BASE_N = [9,12,18];
+  const mix = (a,b,k) => a.map((x,n) => Math.round(x + (b[n]-x)*k));
+  const hex = (c) => "#" + c.map(x => x.toString(16).padStart(2,"0")).join("");
+  const hash = (i,j) => { const s = Math.sin(i*127.1 + j*311.7)*43758.5453; return s - Math.floor(s); };
+  const sdBox = (px,py,bx,by,r) => { const qx=Math.abs(px)-bx+r, qy=Math.abs(py)-by+r; return Math.hypot(Math.max(qx,0),Math.max(qy,0)) + Math.min(Math.max(qx,qy),0) - r; };
+
+  const BACK = [
+    { u0:0.0, u1:0.075, top:0.44, glass:1 },
+    { u0:0.065, u1:0.145, top:0.34, sb:0.6, spire:1 },
+    { u0:0.135, u1:0.215, top:0.48, glass:1 },
+    { u0:0.205, u1:0.29, top:0.38, sb:0.7 },
+    { u0:0.28, u1:0.37, top:0.52 },
+    { u0:0.36, u1:0.445, top:0.46, glass:1 },
+    { u0:0.555, u1:0.64, top:0.45, glass:1 },
+    { u0:0.63, u1:0.715, top:0.36, sb:0.65, spire:1 },
+    { u0:0.705, u1:0.79, top:0.49 },
+    { u0:0.78, u1:0.87, top:0.33, sb:0.58, spire:1, glass:1 },
+    { u0:0.86, u1:0.94, top:0.42 },
+    { u0:0.93, u1:1.0, top:0.47, glass:1 },
+  ];
+  const FRONT = [
+    { u0:0.015, u1:0.105, top:0.56, glass:1 },
+    { u0:0.115, u1:0.195, top:0.49, sb:0.66 },
+    { u0:0.21, u1:0.315, top:0.59, glass:1 },
+    { u0:0.33, u1:0.415, top:0.63 },
+    { u0:0.425, u1:0.575, top:0.71, glass:1 },
+    { u0:0.585, u1:0.675, top:0.60 },
+    { u0:0.69, u1:0.785, top:0.54, sb:0.68, glass:1 },
+    { u0:0.80, u1:0.895, top:0.47, spire:1 },
+    { u0:0.905, u1:0.99, top:0.55, glass:1 },
+  ];
+
+  const evalSkyline = (u, v, night) => {
+    for (let layer = 0; layer < 2; layer++) {
+      const list = layer === 0 ? FRONT : BACK;
+      const isFront = layer === 0;
+      for (let idx = 0; idx < list.length; idx++) {
+        const b = list[idx], bw = b.u1 - b.u0, mid = (b.u0 + b.u1) * 0.5;
+        if (b.spire) {
+          const st = b.top - 0.065;
+          if (Math.abs(u - mid) < 0.0022 && v >= st && v < b.top) {
+            return v < st + 0.011 ? [0.95, 8] : [isFront ? 0.58 : 0.36, 2];
+          }
+        }
+        if (u < b.u0 || u > b.u1 || v < b.top) continue;
+        if (b.sb && v < b.top + 0.055 && Math.abs(u - mid) > bw * b.sb * 0.5) continue;
+        const fx = (u - b.u0) / bw, fy = v - b.top;
+        const litSide = night ? fx : 1 - fx;
+        const edge = (fx < 0.045 || fx > 0.955 ? 0.14 : 0) + (fy < 0.008 ? 0.18 : 0);
+        const df = Math.max(0.18, 1 - Math.max(0, v - 0.72) * 1.9);
+        const cols = isFront ? Math.max(4, Math.round(bw * 95)) : Math.max(3, Math.round(bw * 70));
+        const rStep = isFront ? 0.022 : 0.026;
+        const cF = fx * cols, rF = fy / rStep, ci = Math.floor(cF), ri = Math.floor(rF);
+        const cx = cF - ci, cy = rF - ri;
+        if (fx > 0.09 && fx < 0.91 && fy > 0.015 && cx > 0.2 && cx < 0.8 && cy > 0.24 && cy < 0.74) {
+          const seed = hash(ci * 13 + idx * 37 + layer * 101, ri * 29 + idx * 7);
+          const occ = seed > (isFront ? 0.44 : 0.56);
+          if (night) {
+            if (occ) {
+              const wk = hash(ci * 7 + idx, ri * 11);
+              const br = (isFront ? 0.84 : 0.52) * df;
+              if (b.glass && wk > 0.62) return [br, 8];
+              if (wk > 0.32) return [br * 0.96, 7];
+              return [br * 0.9, 3];
+            }
+            return [(isFront ? 0.14 : 0.1) * df, 2];
+          } else {
+            if (b.glass) return [((ri + ci) % 5 === 0 ? 0.75 : 0.48) * df, 8];
+            return [(occ ? 0.22 : 0.42) * df, 2];
+          }
+        }
+        const tone = (isFront ? 0.26 + 0.18 * litSide + edge : 0.17 + 0.12 * litSide + edge * 0.7) * df;
+        if (b.glass && !night) return [Math.min(0.95, (0.34 + 0.22 * litSide) * df), 8];
+        return [Math.min(0.95, tone), 2];
+      }
+    }
+    return null;
+  };
+
+  let mode = "dither";
+  const draw = () => {
+    if (mode === "off") { band.classList.add("is-off"); return; }
+    band.classList.remove("is-off");
+    const night = document.documentElement.classList.contains("dark");
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    const dither = mode === "dither";
+    const cw = dither ? 3 : 6, ch = dither ? 3 : 10;
+    const cols = Math.ceil(w / cw), rows = Math.ceil(h / ch);
+    const base = night ? BASE_N : BASE_D;
+    const dim = dither ? (night ? 0.69 : 0.65) : (night ? 0.64 : 0.59);
+    const inks = (night ? NIGHT : DAY).map(c => mix(c, base, dim));
+    const aspect = w / h, hz = 0.62, s = 0.24, mcY = 0.28;
+    const sx0 = (0.16 - 0.5) * aspect, mx0 = (0.84 - 0.5) * aspect;
+    const sunY = night ? hz + 0.16 : 0.17, moonY = night ? 0.17 : hz + 0.16;
+
+    const evalCell = (i, j) => {
+      const u = (i + 0.5) / cols, v = (j + 0.5) / rows;
+      const x = (u - 0.5) * aspect, y = v;
+      const lx = (x / s) * 100 + 65, ly = ((y - mcY) / s) * 100 + 50;
+      const earDist = Math.hypot(lx - 115, ly - 50);
+      let L = 0, region = -1;
+      if (lx >= -4 && lx <= 136 && ly >= -4 && ly <= 106) {
+        if (earDist <= 15.2) { L = 0.85; region = 8; }
+        else if (Math.hypot(lx - 34.5, ly - 49.5) <= 12.5 || Math.hypot(lx - 73.5, ly - 49.5) <= 12.5) { L = 0.99; region = 3; }
+        else {
+          const dOut = sdBox(lx - 61.5, ly - 50, 61.5, 50, 37.8);
+          const dIn = sdBox(lx - 61.5, ly - 50, 46.4, 34.8, 22.7);
+          const dBar = sdBox(lx - 115.5, ly - 50, 7.5, 50, 7.5);
+          const gap = ly > 82 && lx > 42 && lx < 66;
+          if (dOut <= 0 && dIn >= 0 && ly >= 47 && lx >= 62 && !gap) { L = 0.84; region = 8; }
+          else if ((dOut <= 0 && dIn >= 0 && !gap) || dBar <= 0) {
+            const nx = (lx - 61.5) / 62, ny = (ly - 50) / 50;
+            const nz = Math.sqrt(Math.max(0.05, 1 - Math.min(0.95, nx*nx + ny*ny)));
+            const lx0 = night ? 0.62 : -0.62;
+            L = Math.min(1, 0.24 + 0.55 * Math.max(0, (nx*lx0 - ny*0.5 + nz*0.62)));
+            region = 1;
+          } else if (dIn < 0) { L = night ? 0.1 : 0.96; region = 0; }
+        }
+      }
+      if (region === -1 && Math.abs(earDist - 42) < 4) { L = 0.72; region = 8; }
+      if (region === -1) {
+        const tw = evalSkyline(u, v, night);
+        if (tw) { L = tw[0]; region = tw[1]; }
+      }
+      if (region === -1) {
+        region = 0;
+        L = 0.08 + 0.36 * Math.pow(Math.min(1, y / (hz + 0.15)), 1.7) + (night ? 0.22 : 0.16) * Math.exp(-(((y - (hz - 0.05)) / 0.18) ** 2));
+        const sd = Math.hypot(x - sx0, y - sunY), md = Math.hypot(x - mx0, y - moonY);
+        if (sd < 0.064 && y < hz) { L = 0.92; region = 6; }
+        else if (md < 0.058 && y < hz) { L = 0.92; region = 4; }
+        else if (night && y < hz * 0.82 && hash(i, j) > 0.991) { L = 0.58; region = 5; }
+      }
+      let ink = night
+        ? (region === 5 ? 0.58 : L)
+        : (region === 0 ? (1 - L) * 0.28 : region === 1 ? 0.56 + (1 - L) * 0.44 : region === 2 ? 0.26 + L * 0.54 : region === 3 ? 0.99 : region === 5 ? 0.14 : region === 6 ? 0.62 + 0.38 * L : region === 7 ? 0.52 + 0.4 * L : region === 8 ? Math.min(1, 0.42 + 0.56 * L) : 0);
+      if (v > 0.78) ink *= Math.max(0, 1 - (v - 0.78) / 0.22);
+      return [Math.max(0, Math.min(1, ink)), region];
+    };
+
+    if (dither) {
+      const small = document.createElement("canvas");
+      small.width = cols; small.height = rows;
+      const sctx = small.getContext("2d");
+      const img = sctx.createImageData(cols, rows);
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          const [ink, region] = evalCell(i, j);
+          const o = (j * cols + i) * 4;
+          const c = ink > BAYER[(j % 4) * 4 + (i % 4)] ? inks[region] : base;
+          img.data[o] = c[0]; img.data[o+1] = c[1]; img.data[o+2] = c[2]; img.data[o+3] = 255;
+        }
+      }
+      sctx.putImageData(img, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(small, 0, 0, cols * cw * dpr, rows * ch * dpr);
+    } else {
+      ctx.setTransform(1,0,0,1,0,0);
+      ctx.fillStyle = hex(base);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+      ctx.font = "9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          const [raw, region] = evalCell(i, j);
+          const ink = region === 1 ? 0.2 + 0.8 * raw : raw;
+          const lv = Math.min(RAMP.length - 1, Math.floor(ink * RAMP.length));
+          if (lv > 0) { ctx.fillStyle = hex(inks[region]); ctx.fillText(RAMP[lv], i * cw + cw / 2, j * ch + ch / 2); }
+        }
+      }
+    }
+  };
+
+  document.querySelectorAll("[data-bg]").forEach((b) => {
+    b.addEventListener("click", () => {
+      mode = b.dataset.bg;
+      document.querySelectorAll("[data-bg]").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+      draw();
+    });
+  });
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("resize", draw);
+  window.addEventListener("load", draw);
+  draw();
+})();
+</script>

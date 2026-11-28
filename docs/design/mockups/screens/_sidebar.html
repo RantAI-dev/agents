@@ -1,0 +1,462 @@
+<!--#include _taste.html-->
+<style>
+.shell { display: flex; height: 100vh; min-height: 720px; background: var(--background); }
+
+/* Claude-proportioned calm sidebar rendered strictly in RantAI tokens */
+.shell > .rai-side {
+  width: 262px;
+  height: 100%;
+  flex: none;
+  padding: 12px 10px 12px;
+  gap: 0;
+  border-right: 1px solid var(--sidebar-border);
+  background: var(--sidebar);
+  position: relative;
+}
+
+/* Header: collapse toggle on left + crisp RantAI brand mark & wordmark */
+.side-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 12px;
+}
+.side-collapse {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 140ms, color 140ms;
+}
+.side-collapse:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.side-collapse .rai-ico { width: 19px; height: 19px; }
+
+.side-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--foreground);
+  min-width: 0;
+  flex: 1;
+}
+.ws-mark {
+  width: 22px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.ws-mark svg { width: 22px; height: 17px; display: block; }
+.side-brand-name {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+/* Primary + New button — clean soft flat pill/bar like Claude */
+.new-chat-btn {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 40px;
+  padding: 0 12px;
+  margin: 0 2px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--hair);
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 140ms, border-color 140ms;
+}
+.new-chat-btn:hover {
+  background: color-mix(in srgb, var(--primary-subtle) 55%, var(--sidebar-accent));
+  border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+}
+.new-chat-btn[aria-current="page"] {
+  background: color-mix(in srgb, var(--primary-subtle) 45%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+}
+.new-chat-btn .rai-ico { width: 19px; height: 19px; color: var(--foreground); stroke-width: 1.9; }
+
+/* Primary nav + Recents scrollable body */
+.side-grow {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding-right: 2px;
+}
+.nav-primary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rai-nav-item {
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 450;
+  gap: 12px;
+  color: color-mix(in srgb, var(--sidebar-foreground) 92%, var(--muted-foreground));
+  position: relative;
+  text-decoration: none;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  transition: background-color 140ms, color 140ms;
+}
+.rai-nav-item .rai-ico {
+  width: 19px;
+  height: 19px;
+  color: color-mix(in srgb, var(--sidebar-foreground) 78%, var(--muted-foreground));
+  flex: none;
+}
+.rai-nav-item:hover {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-foreground);
+}
+.rai-nav-item:hover .rai-ico { color: var(--sidebar-foreground); }
+.rai-nav-item[aria-current="page"] {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+  font-weight: 550;
+}
+.rai-nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--primary);
+}
+.rai-nav-item[aria-current="page"] .rai-ico { color: var(--primary); }
+
+/* Recents — clean flat icon-less titles with filter button like Claude */
+.recents-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 10px 6px 11px;
+}
+.recents-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.recents-toggle:hover { color: var(--foreground); }
+.recents-toggle .rai-ico { width: 13px; height: 13px; transition: transform 140ms; }
+.recents-head.is-collapsed .recents-toggle .rai-ico { transform: rotate(-90deg); }
+
+.recents-filter {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.recents-filter:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.recents-filter .rai-ico { width: 16px; height: 16px; }
+
+.recents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.recents-list.is-hidden { display: none; }
+.recent-row {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--sidebar-foreground) 90%, var(--muted-foreground));
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms;
+}
+.recent-row span {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recent-row:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.recent-row[aria-current="page"] {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* Clean Claude-style Footer User Pill + Floating Popover */
+.side-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+.user-trigger {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px 0 6px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  color: var(--foreground);
+  text-align: left;
+  transition: background-color 140ms;
+}
+.user-trigger:hover, .user-trigger[aria-expanded="true"] { background: var(--sidebar-accent); }
+.user-av {
+  width: 28px;
+  height: 28px;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  flex: none;
+}
+.user-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  font-size: 14px;
+}
+.user-line b { font-weight: 550; color: var(--foreground); }
+.user-line span { font-size: 13px; color: var(--muted-foreground); }
+.user-trigger .chev { margin-left: auto; width: 15px; height: 15px; color: var(--muted-foreground); flex: none; }
+
+.foot-icon-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  text-decoration: none;
+  flex: none;
+}
+.foot-icon-btn:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.foot-icon-btn .rai-ico { width: 18px; height: 18px; }
+
+/* Floating User Menu Popover — exact Claude rhythm in RantAI surfaces */
+.user-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 52px;
+  z-index: 45;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--popover);
+  border: 1px solid var(--hair-strong);
+  box-shadow: var(--elev-float), var(--spec-top);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.user-pop.is-open { display: flex; }
+.user-pop-email {
+  padding: 8px 10px 6px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.user-pop-item {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 13.5px;
+  font-weight: 450;
+  color: var(--popover-foreground);
+  text-decoration: none;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 120ms;
+}
+.user-pop-item:hover { background: var(--accent); }
+.user-pop-item .rai-ico { width: 17px; height: 17px; color: var(--muted-foreground); flex: none; }
+.user-pop-item:hover .rai-ico { color: var(--foreground); }
+.user-pop-item .tail { margin-left: auto; width: 14px; height: 14px; color: var(--muted-foreground); }
+.user-pop-sep { height: 1px; background: var(--hair); margin: 4px 6px; }
+
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
+.topbar {
+  height: 48px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--background);
+}
+.topbar.quiet { border-bottom-color: transparent; }
+</style>
+
+<nav class="rai-side" aria-label="Workspace">
+  <div class="side-top">
+    <button class="side-collapse" aria-label="Collapse sidebar" title="Collapse sidebar"><i data-i="sidebar"></i></button>
+    <a class="side-brand" href="home.html">
+      <span class="ws-mark" aria-hidden="true">
+        <svg viewBox="0 0 130 100" fill="none">
+          <path d="M108 92.5V7.5C108 3.36 111.36 0 115.5 0C119.64 0 123 3.36 123 7.5V92.5C123 96.64 119.64 100 115.5 100C111.36 100 108 96.64 108 92.5Z" fill="var(--logo-ink)"/>
+          <circle cx="34.5" cy="49.5" r="12.5" fill="var(--logo-ink)"/>
+          <circle cx="73.5" cy="49.5" r="12.5" fill="var(--logo-ink)"/>
+          <path d="M107.88 37.88C107.88 25.33 97.72 15.15 85.19 15.15H37.81C25.28 15.15 15.12 25.33 15.12 37.88V62.12C15.12 74.67 25.28 84.85 37.81 84.85H39.42C43.61 84.85 47 88.24 47 92.42C47 96.61 43.61 100 39.42 100H37.81C16.93 100 0 83.04 0 62.12V37.88C0 16.96 16.93 0 37.81 0H85.19C106.07 0 123 16.96 123 37.88V62.12C123 65.16 122.64 68.12 121.97 70.95C121.34 73.58 118.87 75.25 116.17 75.25C110.94 75.25 107.48 68.88 107.83 63.66C107.86 63.15 107.88 62.64 107.88 62.12V37.88Z" fill="var(--logo-ink)"/>
+          <path d="M107.89 61.86V47.63C107.89 43.41 111.27 40 115.45 40C119.62 40 123 43.41 123 47.63V61.86C123 82.93 106.09 100 85.23 100H68.55C64.38 100 61 96.59 61 92.37C61 88.16 64.38 84.75 68.55 84.75H85.23C97.74 84.75 107.89 74.5 107.89 61.86Z" fill="var(--brand-sky)"/>
+          <circle cx="115" cy="50" r="15" fill="var(--brand-sky)"/>
+        </svg>
+      </span>
+      <span class="side-brand-name">RantAI</span>
+    </a>
+  </div>
+
+  <a class="new-chat-btn" data-nav="home" href="home.html">
+    <i data-i="plus"></i>
+    <span>New</span>
+  </a>
+
+  <div class="side-grow">
+    <div class="nav-primary">
+      <a class="rai-nav-item" data-nav="search"><i data-i="search"></i><span>Search</span></a>
+      <a class="rai-nav-item" data-nav="projects"><i data-i="projects"></i><span>Projects</span></a>
+      <a class="rai-nav-item" data-nav="agents" href="agents.html"><i data-i="bot"></i><span>Agents</span></a>
+      <a class="rai-nav-item" data-nav="prisms" href="prisms.html"><i data-i="prism"></i><span>Prisms</span></a>
+      <a class="rai-nav-item" data-nav="tools" href="tools.html"><i data-i="plug"></i><span>Tools</span></a>
+      <a class="rai-nav-item" data-nav="knowledge"><i data-i="doc"></i><span>Knowledge</span></a>
+    </div>
+
+    <div class="recents-head" id="recents-head">
+      <button type="button" class="recents-toggle" id="recents-toggle" aria-expanded="true">
+        <span>Recents</span>
+        <i data-i="chevron-down"></i>
+      </button>
+      <button type="button" class="recents-filter" aria-label="Filter recent chats" title="Filter recents">
+        <i data-i="filter"></i>
+      </button>
+    </div>
+
+    <div class="recents-list" id="recents-list">
+      <a class="recent-row" data-nav="citations" href="citations.html"><span class="rai-trunc">Payment terms in vendor draft</span></a>
+      <a class="recent-row" data-nav="prism" href="prism.html"><span class="rai-trunc">Q3 pricing page Prism</span></a>
+      <a class="recent-row"><span class="rai-trunc">Board review deck outline</span></a>
+      <a class="recent-row"><span class="rai-trunc">CubeSandbox XFS deployment notes</span></a>
+      <a class="recent-row"><span class="rai-trunc">Acme NDA redline summary</span></a>
+    </div>
+  </div>
+
+  <div class="side-foot">
+    <div class="user-pop" id="user-pop" role="menu" aria-label="Account menu">
+      <div class="user-pop-email">shiro@acme.co</div>
+      <a class="user-pop-item" role="menuitem" href="settings.html" data-nav="settings"><i data-i="settings"></i><span>Settings</span></a>
+      <a class="user-pop-item" role="menuitem" href="settings.html?tab=usage"><i data-i="gauge"></i><span>Usage</span></a>
+      <a class="user-pop-item" role="menuitem" href="admin.html" data-nav="admin"><i data-i="shield"></i><span>Admin console</span></a>
+      <button type="button" class="user-pop-item" role="menuitem"><i data-i="globe"></i><span>Language</span></button>
+      <button type="button" class="user-pop-item" role="menuitem"><i data-i="help"></i><span>Get help</span></button>
+      <div class="user-pop-sep"></div>
+      <a class="user-pop-item" role="menuitem" href="settings.html?tab=billing"><i data-i="plans"></i><span>View all plans</span></a>
+      <button type="button" class="user-pop-item" role="menuitem"><i data-i="key"></i><span>API keys</span><i data-i="external" class="tail"></i></button>
+      <div class="user-pop-sep"></div>
+      <button type="button" class="user-pop-item" role="menuitem"><i data-i="logout"></i><span>Log out</span></button>
+    </div>
+
+    <button type="button" class="user-trigger" id="user-trigger" aria-expanded="false" aria-haspopup="menu">
+      <span class="user-av">S</span>
+      <span class="user-line rai-trunc"><b>Shiro</b><span>· Pro</span></span>
+      <i data-i="chevron-down" class="chev"></i>
+    </button>
+    <a class="foot-icon-btn" href="settings.html" title="Settings" aria-label="Settings"><i data-i="settings"></i></a>
+  </div>
+</nav>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const s = document.querySelector("[data-screen]")?.dataset.screen;
+  const a = document.querySelector(`[data-nav="${s}"]`);
+  if (a) a.setAttribute("aria-current", "page");
+
+  const rToggle = document.getElementById("recents-toggle");
+  const rHead = document.getElementById("recents-head");
+  const rList = document.getElementById("recents-list");
+  if (rToggle && rList) {
+    rToggle.addEventListener("click", () => {
+      const hidden = rList.classList.toggle("is-hidden");
+      rHead.classList.toggle("is-collapsed", hidden);
+      rToggle.setAttribute("aria-expanded", String(!hidden));
+    });
+  }
+
+  const uTrig = document.getElementById("user-trigger");
+  const uPop = document.getElementById("user-pop");
+  if (uTrig && uPop) {
+    uTrig.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = uPop.classList.toggle("is-open");
+      uTrig.setAttribute("aria-expanded", String(open));
+    });
+    uPop.addEventListener("click", (e) => e.stopPropagation());
+    document.addEventListener("click", () => {
+      uPop.classList.remove("is-open");
+      uTrig.setAttribute("aria-expanded", "false");
+    });
+    if (new URLSearchParams(location.search).get("menu") === "1") {
+      uPop.classList.add("is-open");
+      uTrig.setAttribute("aria-expanded", "true");
+    }
+  }
+});
+</script>

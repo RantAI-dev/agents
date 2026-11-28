@@ -1,0 +1,37 @@
+# cargo-deny configuration — bans legacy v1 crypto/auth debt and verifies crate hygiene.
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  { crate = "bcrypt", reason = "Legacy v1 password hash; use Argon2id in agents-auth." },
+  { crate = "aes", wrappers = ["aes-gcm"], reason = "Raw AES block cipher forbidden outside aes-gcm (legacy NextAuth JWE)." },
+  { crate = "cbc", reason = "Legacy NextAuth v5 JWE CBC mode; use aes-gcm via agents-crypto." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

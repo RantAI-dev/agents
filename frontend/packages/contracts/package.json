@@ -1,0 +1,13 @@
+{
+  "name": "@rantai/contracts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./error-codes": "./src/error-codes.ts",
+    "./openapi": "./src/openapi.gen.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

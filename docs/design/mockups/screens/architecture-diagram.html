@@ -1,0 +1,300 @@
+<title>RantAI Agents v2 — System Architecture Diagram</title>
+<!--#include _taste.html-->
+<style>
+body {
+  background: #090C11;
+  color: #FAFBFB;
+  margin: 0;
+  padding: 28px 32px;
+  font-family: var(--font-sans);
+}
+.board {
+  width: 1536px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+.head-l { display: flex; align-items: center; gap: 14px; }
+.logo-box {
+  width: 40px; height: 40px; border-radius: 10px;
+  background: #121721; border: 1px solid rgba(68,166,250,0.35);
+  display: grid; place-items: center;
+}
+.logo-box svg { width: 26px; height: 20px; }
+.head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.025em; }
+.head p { margin: 3px 0 0; font-size: 13px; color: #9CA7AD; }
+.pills { display: flex; gap: 8px; }
+.pill {
+  height: 26px; padding: 0 11px; border-radius: 99px;
+  font-size: 11.5px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: #121721; border: 1px solid rgba(255,255,255,0.12); color: #D7E0E6;
+}
+.pill.sky { background: rgba(68,166,250,0.14); border-color: rgba(68,166,250,0.35); color: #7CC2FC; }
+.pill.ok { background: rgba(22,122,85,0.18); border-color: rgba(45,180,128,0.35); color: #6EE7B7; }
+
+/* Main 3-tier grid */
+.tier {
+  border-radius: 14px;
+  border: 1px solid rgba(255,255,255,0.1);
+  background: #0E131B;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tier.is-core {
+  border-color: rgba(68,166,250,0.35);
+  background: linear-gradient(180deg, rgba(68,166,250,0.06) 0%, #0E131B 38%);
+}
+.tier-h {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase;
+  color: #7CC2FC;
+}
+.tier-h span.sub { font-weight: 500; text-transform: none; letter-spacing: 0; color: #8B969E; font-size: 12px; }
+
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+.grid-6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+
+.box {
+  border-radius: 10px;
+  border: 1px solid rgba(255,255,255,0.09);
+  background: #131924;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.box.hi { border-color: rgba(68,166,250,0.42); background: rgba(68,166,250,0.08); }
+.box.warn { border-color: rgba(245,158,11,0.36); background: rgba(245,158,11,0.06); }
+.box.sec { border-color: rgba(52,211,153,0.32); background: rgba(16,185,129,0.06); }
+.box.opt { border-style: dashed; border-color: rgba(255,255,255,0.18); background: #10151F; }
+
+.box-t {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 13px; font-weight: 600; color: #FAFBFB;
+}
+.tag {
+  font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+  padding: 2px 6px; border-radius: 5px;
+  white-space: nowrap; flex: none;
+  background: rgba(255,255,255,0.07); color: #B4C0C7;
+}
+.tag.sky { background: rgba(68,166,250,0.2); color: #8AC8FD; }
+.tag.ok { background: rgba(16,185,129,0.2); color: #6EE7B7; }
+.tag.warn { background: rgba(245,158,11,0.2); color: #FCD34D; }
+
+.box p { margin: 0; font-size: 11.5px; line-height: 16.5px; color: #9CA7AD; }
+.mono { font-family: var(--font-mono); font-size: 10.5px; color: #7CC2FC; }
+
+.arrow-row {
+  display: flex; align-items: center; justify-content: space-around;
+  padding: 0 40px; height: 18px; color: #526273; font-size: 11px; font-family: var(--font-mono);
+}
+.arrow-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 10px; border-radius: 99px;
+  background: #111620; border: 1px solid rgba(255,255,255,0.08); color: #8FA0B0;
+}
+
+.rust-split { display: grid; grid-template-columns: 300px 1fr 300px; gap: 12px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+
+.foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-top: 4px; font-size: 11.5px; color: #7E8B94;
+}
+.foot b { color: #D7E0E6; font-weight: 600; }
+</style>
+
+<div class="board">
+  <!-- Header -->
+  <div class="head">
+    <div class="head-l">
+      <div class="logo-box">
+        <svg viewBox="0 0 130 100" fill="none">
+          <path d="M108 92.5V7.5C108 3.36 111.36 0 115.5 0C119.64 0 123 3.36 123 7.5V92.5C123 96.64 119.64 100 115.5 100C111.36 100 108 96.64 108 92.5Z" fill="#FAFBFB"/>
+          <circle cx="34.5" cy="49.5" r="12.5" fill="#FAFBFB"/>
+          <circle cx="73.5" cy="49.5" r="12.5" fill="#FAFBFB"/>
+          <path d="M107.88 37.88C107.88 25.33 97.72 15.15 85.19 15.15H37.81C25.28 15.15 15.12 25.33 15.12 37.88V62.12C15.12 74.67 25.28 84.85 37.81 84.85H39.42C43.61 84.85 47 88.24 47 92.42C47 96.61 43.61 100 39.42 100H37.81C16.93 100 0 83.04 0 62.12V37.88C0 16.96 16.93 0 37.81 0H85.19C106.07 0 123 16.96 123 37.88V62.12C123 65.16 122.64 68.12 121.97 70.95C121.34 73.58 118.87 75.25 116.17 75.25C110.94 75.25 107.48 68.88 107.83 63.66C107.86 63.15 107.88 62.64 107.88 62.12V37.88Z" fill="#FAFBFB"/>
+          <path d="M107.89 61.86V47.63C107.89 43.41 111.27 40 115.45 40C119.62 40 123 43.41 123 47.63V61.86C123 82.93 106.09 100 85.23 100H68.55C64.38 100 61 96.59 61 92.37C61 88.16 64.38 84.75 68.55 84.75H85.23C97.74 84.75 107.89 74.5 107.89 61.86Z" fill="#44A6FA"/>
+          <circle cx="115" cy="50" r="15" fill="#44A6FA"/>
+        </svg>
+      </div>
+      <div>
+        <h1>RantAI Agents v2 — Audited System Architecture</h1>
+        <p>100% Rust Backend · Fresh TypeScript SPA &amp; Expo Mobile · One Core for Cloud SaaS &amp; Air-Gapped On-Premise</p>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill sky">Audited: Lead × Opus 5.5 High × Codex Astra</span>
+      <span class="pill ok">RantAI Guidelines Compliant</span>
+      <span class="pill">v2.1 Final Contract</span>
+    </div>
+  </div>
+
+  <!-- LAYER 1: CLIENTS & CONTENT ISOLATION -->
+  <section class="tier">
+    <div class="tier-h">
+      <span>1. Clients &amp; Isolated User-Content Origin</span>
+      <span class="sub">Shared packages/contracts (utoipa → openapi-typescript) · DOM-free packages/api-client · tokens.json</span>
+    </div>
+    <div class="grid-4">
+      <div class="box hi">
+        <div class="box-t"><span>Web Workspace SPA</span><span class="tag sky">Vite + React 19</span></div>
+        <p>Static dist/ served by Rust/CDN (0 prod Node/Bun). Claude-style sidebar (6 menus + Recents), Incognito toggle, 8-tab Settings, Prism studio, /admin.</p>
+        <span class="mono">Auth: __Host- cookie + Origin CSRF</span>
+      </div>
+      <div class="box">
+        <div class="box-t"><span>Mobile App (M6)</span><span class="tag">Expo RN + TS</span></div>
+        <p>Universal Links (Cloud) / PKCE scheme (On-Prem), SecureStore refresh family, expo/fetch SSE resume, bridge-free Prism WebView, opaque push.</p>
+        <span class="mono">Auth: Bearer rsa_ (15m) + rotating rsr_</span>
+      </div>
+      <div class="box">
+        <div class="box-t"><span>External Agent APIs</span><span class="tag">OpenAI / WS</span></div>
+        <p>POST /v1/chat/completions (strict OpenAI wire shape) + server-to-server WS /v1/agents/{id}/ws with scoped AgentApiKey &amp; IP allowlist.</p>
+        <span class="mono">Auth: Authorization: Bearer rantai_sk_</span>
+      </div>
+      <div class="box sec">
+        <div class="box-t"><span>Separate Content Origin</span><span class="tag ok">Zero Cookies</span></div>
+        <p>Cloud: rantaiusercontent.com · On-Prem: uc.company.corp (no wildcards). CSP sandbox allow-scripts (no allow-same-origin), MessageChannel + nonce.</p>
+        <span class="mono">Private preview: ≤5m HMAC signed URL</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow-row">
+    <span class="arrow-chip">↓ HTTPS /v1/* · X-Request-Id · Idempotency-Key · SSE {runId}:{seq} (60–120s grace)</span>
+    <span class="arrow-chip">↕ MessageChannel + Nonce (Parent Gesture Required)</span>
+  </div>
+
+  <!-- LAYER 2: RUST BACKEND -->
+  <section class="tier is-core">
+    <div class="tier-h">
+      <span>2. Rust Backend — 13 Decoupled Vertical Crates + Composition Roots (Edition 2024)</span>
+      <span class="sub">Zero central rebuild hubs · Each domain crate owns sqlx query! store + axum OpenApiRouter · clippy bans PgPool outside agents-db</span>
+    </div>
+
+    <div class="rust-split">
+      <!-- Left column: Security, Auth, Kernel -->
+      <div class="stack">
+        <div class="box sec">
+          <div class="box-t"><span>agents-kernel + agents-core</span><span class="tag ok">Pure / 0 I/O</span></div>
+          <p>Branded UUID v7 IDs, ErrorCode, Money (IDR whole), TenantTx handle, 5-layer authz (org_unit_closure), weighted token math, JCS hashes.</p>
+        </div>
+        <div class="box sec">
+          <div class="box-t"><span>agents-auth</span><span class="tag ok">Dual Transport</span></div>
+          <p>Argon2id (semaphore), Cookie + Bearer rotating session families (30s grace), OIDC PKCE (DNS TXT verified), SAML 2.0, Passkeys, SCIM authz_epoch.</p>
+        </div>
+        <div class="box sec">
+          <div class="box-t"><span>agents-egress + agents-crypto</span><span class="tag ok">SSRF + AEAD</span></div>
+          <p>DNS-pinning client (no_proxy, redirect guard, blocks RFC1918/IPv6-mapped/metadata). Envelope AES-256-GCM + AAD + KMS/Vault/File KEK.</p>
+        </div>
+      </div>
+
+      <!-- Center column: AI Harness + Vertical Domains -->
+      <div class="stack">
+        <div class="box hi">
+          <div class="box-t"><span>agents-runtime — Production AI Harness</span><span class="tag sky">Detached Runs</span></div>
+          <p>Tool loop (read-only parallel, side-effects serial, per-tool timeout + cancel propagation), bounded tool-JSON repair, doom-spiral guard, sorted prefix prompt caching, safe compaction, Auto-agent routing cascade, Redis Stream SSE writer, BillingPort (reserve → dispatch → settle).</p>
+        </div>
+        <div class="grid-3">
+          <div class="box">
+            <div class="box-t"><span>agents-memory</span><span class="tag">3-Level</span></div>
+            <p>User General vs Siloed Project vs immutable Incognito. User-only extractor (anti-poisoning), Postgres FTS+pgvector search.</p>
+          </div>
+          <div class="box">
+            <div class="box-t"><span>agents-prism</span><span class="tag">7 Kinds</span></div>
+            <p>Page, Deck (structured→pptxgenjs), Doc, Sheet, Visual, Motion, Code. data-rid patching, element comments, Design Systems.</p>
+          </div>
+          <div class="box">
+            <div class="box-t"><span>agents-mcp</span><span class="tag">3 Auth Modes</span></div>
+            <p>Native MCP + Tool Profiles + Skills. shared_individual pins schema_sha256 + pinned_params; Postgres FOR UPDATE refresh.</p>
+          </div>
+          <div class="box">
+            <div class="box-t"><span>agents-pipeline</span><span class="tag">In-Agent</span></div>
+            <p>Trigger, Agent Step, Branch, Approval Gate (bound to schema + JCS args). Re-runs authz::authorize before every step.</p>
+          </div>
+          <div class="box">
+            <div class="box-t"><span>agents-kb</span><span class="tag">rantai-kb</span></div>
+            <p>Thin KnowledgePort client to dedicated rantai-kb service (heavy RAG, OCR, chunking &amp; citations), gated by knowledge_grants.</p>
+          </div>
+          <div class="box">
+            <div class="box-t"><span>agents-llm + sandbox</span><span class="tag">Adapters</span></div>
+            <p>Dual-rail Cloud (MiniMax + OpenRouter) / On-Prem BYOK; 4-part HTTP deadlines; E2B-compat CubeSandbox / gVisor client.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right column: Billing, Roots, Telemetry -->
+      <div class="stack">
+        <div class="box warn">
+          <div class="box-t"><span>agents-billing</span><span class="tag warn">Runtime Select</span></div>
+          <p>Cloud: multi-bucket credit_grants (included→pooled→topup), per-attempt lease holds, Midtrans webhook + status API, Redis Lua weekly limiter. On-Prem: NoopBilling + usage ledger.</p>
+        </div>
+        <div class="box">
+          <div class="box-t"><span>agents-server + worker</span><span class="tag">Roots</span></div>
+          <p>Merges OpenApiRouters, serves SPA &amp; /s/{token} OG shell. Worker: fair SKIP LOCKED jobs, rollups, 3mo partitions, erasure state machine.</p>
+        </div>
+        <div class="box opt">
+          <div class="box-t"><span>agents-telemetry + eval</span><span class="tag">OTel gen_ai.*</span></div>
+          <p>Nonblocking OTLP http-proto (drop-on-full), allowlist, skip_all, Incognito suppress, bounded metric cardinality. Standalone PR/nightly agents-eval CLI.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow-row">
+    <span class="arrow-chip">↓ TenantTx set_config (NOBYPASSRLS)</span>
+    <span class="arrow-chip">↓ XADD Stream / Lua</span>
+    <span class="arrow-chip">↓ CubeCoW / gVisor</span>
+    <span class="arrow-chip">↓ agents-egress (DNS-pinned)</span>
+    <span class="arrow-chip">↓ Best-effort OTLP</span>
+  </div>
+
+  <!-- LAYER 3: DATA, EXECUTION & INFRA -->
+  <section class="tier">
+    <div class="tier-h">
+      <span>3. Storage, Sandbox Execution, Upstreams &amp; Optional Observability</span>
+      <span class="sub">Zero hard vendor lock-in · Identical core on Cloud SaaS and Air-Gapped On-Premise (separate installer/ Ratatui TUI)</span>
+    </div>
+    <div class="grid-5">
+      <div class="box sec">
+        <div class="box-t"><span>PostgreSQL 18 + pgvector</span><span class="tag ok">ACID + RLS</span></div>
+        <p>FORCE RLS + composite tenant FKs, SECURITY DEFINER lookups, partitioned usage_events &amp; audit_events (0 PII), pgvector 0.8 (halfvec) for chat search &amp; Auto-probe only.</p>
+      </div>
+      <div class="box">
+        <div class="box-t"><span>Redis (Mandatory)</span><span class="tag">Streams</span></div>
+        <p>Durable SSE replay streams (run:{id}), Lua weekly house-token limiter, authz_epoch cache, rate limiting.</p>
+      </div>
+      <div class="box">
+        <div class="box-t"><span>S3 / MinIO + Sandbox</span><span class="tag">Isolated</span></div>
+        <p>Immutable Prism version manifests, files, Parquet archives. CubeSandbox (RustVMM+KVM, XFS reflink, VMGenID) or gVisor fallback + Chromium/LibreOffice.</p>
+      </div>
+      <div class="box">
+        <div class="box-t"><span>LLM &amp; MCP Upstreams</span><span class="tag">Dual Rail</span></div>
+        <p>Cloud: RantAI Included (MiniMax Token Plan) + Frontier (OpenRouter) + Midtrans. On-Prem: BYOK / vLLM / Ollama + Native internal MCP.</p>
+      </div>
+      <div class="box opt">
+        <div class="box-t"><span>OTLP Backends</span><span class="tag">Optional</span></div>
+        <p>Plug-and-play via OTEL_EXPORTER_OTLP_ENDPOINT → OpenLIT, Langfuse, Grafana Tempo, or Datadog (content-free, Incognito suppressed).</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span><b>Cloud Tiers:</b> Free (Nano) · Lite Rp 79k (Swift + full solo, 1.5k Frontier) · Pro Rp 199k (Prime + full solo, 4k Frontier) · Team Rp 299k/seat (+Collab/RBAC) · Max Rp 899k · PAYG Rp 30/cr</span>
+    <span><b>On-Premise:</b> BYOK · BILLING_ENABLED=false · Signed air-gapped bundle · installer/ TUI preflight</span>
+  </div>
+</div>

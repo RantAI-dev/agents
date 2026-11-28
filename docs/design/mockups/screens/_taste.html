@@ -1,0 +1,363 @@
+<style>
+/* Visual refinement layer — strictly built on RantAI design-system tokens (tokens.json).
+   Borrows shapes and restraint from rantai.dev + Linear/Vercel; zero off-system colours. */
+:root {
+  --hair: color-mix(in oklch, var(--border) 72%, transparent);
+  --hair-strong: color-mix(in oklch, var(--border) 95%, var(--foreground) 5%);
+  --panel: color-mix(in oklch, var(--muted) 62%, var(--background));
+  --panel-subtle: color-mix(in oklch, var(--muted) 42%, var(--background));
+  --input-border: color-mix(in oklch, var(--input) 48%, var(--border));
+  --input-border-hover: color-mix(in oklch, var(--input) 78%, var(--border));
+  --elev-card: 0 1px 2px color-mix(in oklch, var(--foreground) 4%, transparent),
+               0 8px 24px -16px color-mix(in oklch, var(--foreground) 14%, transparent);
+  --elev-card-hover: 0 1px 2px color-mix(in oklch, var(--foreground) 5%, transparent),
+                     0 14px 32px -18px color-mix(in oklch, var(--foreground) 20%, transparent);
+  --elev-float: 0 2px 4px color-mix(in oklch, var(--foreground) 5%, transparent),
+                0 18px 44px -16px color-mix(in oklch, var(--foreground) 22%, transparent);
+  --elev-composer: 0 1px 2px color-mix(in oklch, var(--foreground) 4%, transparent),
+                   0 12px 32px -14px color-mix(in oklch, var(--foreground) 14%, transparent);
+  --spec-top: inset 0 1px 0 transparent;
+  --focus-halo: 0 0 0 3px color-mix(in oklch, var(--primary) 16%, transparent);
+}
+
+.dark {
+  --hair: color-mix(in srgb, var(--border) 82%, transparent);
+  --hair-strong: color-mix(in srgb, var(--foreground) 12%, var(--border));
+  --panel: color-mix(in srgb, var(--muted) 45%, var(--background));
+  --panel-subtle: color-mix(in srgb, var(--muted) 28%, var(--background));
+  --input-border: color-mix(in srgb, var(--border) 92%, var(--foreground) 8%);
+  --input-border-hover: color-mix(in srgb, var(--input) 80%, var(--border));
+  --elev-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px -18px rgba(0, 0, 0, 0.55);
+  --elev-card-hover: 0 2px 6px rgba(0, 0, 0, 0.45), 0 16px 36px -18px rgba(0, 0, 0, 0.7);
+  --elev-float: 0 4px 12px rgba(0, 0, 0, 0.45), 0 24px 56px -16px rgba(0, 0, 0, 0.75);
+  --elev-composer: 0 2px 6px rgba(0, 0, 0, 0.4), 0 16px 36px -16px rgba(0, 0, 0, 0.65);
+  --spec-top: inset 0 1px 0 color-mix(in oklch, var(--foreground) 6%, transparent);
+  --focus-halo: 0 0 0 3px color-mix(in oklch, var(--primary) 16%, transparent);
+}
+
+/* Smooth interactive transitions */
+.rai-btn, .rai-chip, .rai-tab, .rai-input, .rai-nav-item, .rai-item, .soft, .rai-composer {
+  transition: background-color 140ms var(--ease-standard),
+              border-color 140ms var(--ease-standard),
+              color 140ms var(--ease-standard),
+              box-shadow 160ms var(--ease-standard),
+              transform 140ms var(--ease-standard);
+}
+
+/* Pill buttons & chips */
+.rai-btn {
+  border-radius: var(--radius-full);
+  padding: 0 var(--space-3\.5, 14px);
+  font-size: 13px;
+  letter-spacing: -0.005em;
+}
+.rai-btn-primary {
+  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--primary-foreground) 14%, transparent),
+              0 1px 2px color-mix(in oklch, var(--primary) 25%, transparent);
+}
+.rai-btn-outline {
+  border-color: var(--hair-strong);
+  background: var(--card);
+  box-shadow: 0 1px 1px color-mix(in oklch, var(--foreground) 3%, transparent);
+}
+.rai-btn-outline:hover {
+  border-color: var(--input-border-hover);
+  background: var(--accent);
+}
+.rai-btn-sm {
+  border-radius: var(--radius-full);
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+.rai-btn-icon { width: 32px; padding: 0; }
+.rai-btn-icon.rai-btn-sm { width: 28px; padding: 0; }
+
+.rai-chip {
+  border-radius: var(--radius-full);
+  font-size: 12.5px;
+  padding: 0 10px;
+}
+.rai-chip-outline {
+  border-color: var(--hair-strong);
+  background: var(--card);
+}
+.rai-chip-outline:hover {
+  border-color: var(--input-border-hover);
+  background: var(--accent);
+}
+.rai-chip[aria-pressed="true"] {
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  border-color: color-mix(in oklch, var(--primary) 28%, transparent);
+}
+
+/* Inputs: refined accessible borders, never harsh wireframe boxes */
+.rai-input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input-border);
+  background: var(--card);
+  box-shadow: 0 1px 1px color-mix(in oklch, var(--foreground) 2%, transparent);
+  font-size: 13.5px;
+}
+.rai-input:hover:not(:disabled) {
+  border-color: var(--input-border-hover);
+}
+.rai-input:focus, .rai-input:focus-visible {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--focus-halo);
+}
+textarea.rai-input {
+  padding: 12px 14px;
+  line-height: 1.55;
+}
+.rai-input-pill {
+  border-radius: var(--radius-full);
+  height: 32px;
+  font-size: 13px;
+}
+
+/* Segmented controls (pill track) */
+.rai-tabs {
+  border-radius: var(--radius-full);
+  padding: 3px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  gap: 2px;
+}
+.rai-tabs .rai-tab {
+  border-radius: var(--radius-full);
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rai-tabs .rai-tab:hover:not([aria-selected="true"]) {
+  color: var(--foreground);
+}
+.rai-tabs .rai-tab[aria-selected="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 8%, transparent), var(--spec-top);
+}
+.tab-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+/* Underline tabs */
+.rai-tabline {
+  display: flex;
+  gap: 22px;
+  border-bottom: 0;
+}
+.rai-tabline .rai-tab {
+  height: 44px;
+  padding: 0 2px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rai-tabline .rai-tab:hover:not([aria-selected="true"]) {
+  color: var(--foreground);
+}
+.rai-tabline .rai-tab[aria-selected="true"] {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+
+/* Status pills: restrained; colour only for problems, drafts, or active progress */
+.rai-badge {
+  border-radius: var(--radius-full);
+  height: 22px;
+  padding: 0 8.5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  gap: 5px;
+}
+.rai-badge-outline {
+  border-color: var(--hair-strong);
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  flex: none;
+}
+
+/* Surfaces: optically nested radii + specular dark top highlight */
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 20px;
+  padding: 20px;
+}
+.soft {
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--elev-card), var(--spec-top);
+}
+.rai-pop {
+  border: 1px solid var(--hair-strong);
+  border-radius: 14px;
+  padding: 5px;
+  box-shadow: var(--elev-float), var(--spec-top);
+}
+.rai-pop-search {
+  margin: -5px -5px 5px;
+  padding: 0 10px;
+  height: 36px;
+  border-bottom: 1px solid var(--hair);
+}
+.rai-item {
+  border-radius: 9px;
+  padding: 7px 9px;
+}
+.rai-item[aria-selected="true"] {
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+}
+.rai-item[aria-selected="true"] .rai-item-title {
+  color: var(--primary-subtle-foreground);
+}
+.rai-item[aria-selected="true"] .rai-item-sub {
+  color: color-mix(in oklch, var(--primary-subtle-foreground) 75%, var(--muted-foreground));
+}
+
+/* Composer */
+.rai-composer {
+  border: 1px solid var(--hair-strong);
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: var(--elev-composer), var(--spec-top);
+  padding: 12px 14px;
+  gap: 10px;
+}
+.rai-composer.is-focus, .rai-composer:focus-within {
+  border-color: color-mix(in oklch, var(--primary) 42%, var(--border));
+  box-shadow: var(--focus-halo), var(--elev-composer), var(--spec-top);
+}
+.rai-send {
+  width: 30px;
+  height: 30px;
+  transition: transform 120ms var(--ease-standard), background-color 120ms var(--ease-standard);
+}
+.rai-send:not(:disabled):hover {
+  background: var(--primary-hover);
+  transform: translateY(-1px);
+}
+
+/* Eyebrow: small caps with brand corner marker */
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.eyebrow::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: var(--primary);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  flex: none;
+}
+
+/* Headlines: tight, calm authority */
+.display {
+  margin: 0;
+  font-size: 40px;
+  line-height: 46px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  color: var(--foreground);
+}
+.title {
+  margin: 0;
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  color: var(--foreground);
+}
+
+/* Tiles: pixelated agent icons on primary-subtle (with crisp tonal rim); file/tool icons on muted */
+.tile {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+.tile:has(svg):not(.is-agent) {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.tile.is-agent {
+  background-color: var(--primary-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 18%, transparent) 1px, transparent 1px);
+  background-size: 6px 6px;
+  color: var(--primary-subtle-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 24%, transparent);
+}
+.tile .px-ico { width: 16px; height: 16px; display: block; }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; }
+.tile.sm .px-ico { width: 12px; height: 12px; }
+.tile.lg { width: 40px; height: 40px; border-radius: 11px; font-size: 16px; }
+.tile.lg .px-ico { width: 22px; height: 22px; }
+.tile.xl { width: 52px; height: 52px; border-radius: 14px; font-size: 20px; }
+.tile.xl .px-ico { width: 28px; height: 28px; }
+
+/* Keyboard shortcut chips */
+.rai-kbd {
+  border-color: var(--hair-strong);
+  background: var(--panel);
+  border-radius: 5px;
+  font-size: 10.5px;
+  padding: 0 5px;
+  height: 18px;
+}
+
+/* Plan pill */
+.rai-plan {
+  border-radius: var(--radius-full);
+  padding: 0 7px;
+  height: 19px;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+}
+
+/* Scrollbar polish */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: color-mix(in oklch, var(--muted-foreground) 22%, transparent); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in oklch, var(--muted-foreground) 38%, transparent); }
+</style>

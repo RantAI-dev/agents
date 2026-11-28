@@ -1,0 +1,10 @@
+* @kleopasevan
+/.agents/ @kleopasevan
+/scripts/ @kleopasevan
+/backend/crates/agents-auth/ @kleopasevan
+/backend/crates/agents-db/ @kleopasevan
+/backend/crates/agents-crypto/ @kleopasevan
+/backend/crates/agents-egress/ @kleopasevan
+/backend/crates/agents-billing/ @kleopasevan
+/backend/crates/agents-sandbox/ @kleopasevan
+/infra/ @kleopasevan

@@ -1,0 +1,8 @@
+//! Pure zero-I/O domain logic: validation, 5-layer authorization evaluator, step budgets, and
+//! deterministic prompt prefix ordering.
+
+pub mod authz;
+pub mod prompt;
+pub mod step_budget;
+
+pub use agents_kernel::FieldError;

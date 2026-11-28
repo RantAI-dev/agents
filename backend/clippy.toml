@@ -1,0 +1,6 @@
+# Disallowed types enforced workspace-wide by `cargo clippy --workspace --all-targets -- -D warnings`.
+disallowed-types = [
+  { path = "chrono::NaiveDateTime", reason = "Use chrono::DateTime<chrono::Utc> and TIMESTAMPTZ everywhere." },
+  { path = "sqlx::PgPool", reason = "Only agents-db may hold sqlx::PgPool; vertical crates must take &mut agents_db::TenantTx." },
+  { path = "sqlx::pool::Pool", reason = "Only agents-db may hold sqlx::Pool; vertical crates must take &mut agents_db::TenantTx." },
+]

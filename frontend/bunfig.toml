@@ -1,0 +1,3 @@
+[install]
+# Hoisted layout required for Metro / Expo React Native compatibility (M6 mobile readiness).
+linker = "hoisted"

@@ -1,0 +1,15 @@
+{
+  "name": "@rantai/api-client",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@rantai/contracts": "workspace:*",
+    "openapi-fetch": "0.13.5"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

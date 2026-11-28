@@ -1,0 +1,22 @@
+{
+  "name": "@rantai/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rantai/api-client": "workspace:*",
+    "@rantai/contracts": "workspace:*",
+    "@rantai/ui": "workspace:*",
+    "@tanstack/react-router": "1.114.27",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.4.1",
+    "vite": "6.3.2"
+  }
+}

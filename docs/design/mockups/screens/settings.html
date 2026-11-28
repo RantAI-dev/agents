@@ -1,0 +1,964 @@
+<title>Settings</title>
+<style>
+/* Dimmed workspace backdrop behind the Claude-style Settings modal */
+.bg-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px;
+  gap: 16px;
+  opacity: 0.35;
+  pointer-events: none;
+  user-select: none;
+}
+.bg-composer {
+  width: 100%;
+  max-width: 640px;
+  height: 112px;
+  border-radius: 18px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+}
+
+/* Modal overlay */
+.s-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: color-mix(in srgb, #000 52%, transparent);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.s-modal {
+  width: 980px;
+  max-width: 94vw;
+  height: 760px;
+  max-height: 88vh;
+  border-radius: 16px;
+  background: var(--background);
+  border: 1px solid var(--hair-strong);
+  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.55), var(--spec-top);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.s-topbar {
+  height: 52px;
+  flex: none;
+  padding: 0 18px 0 22px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.s-topbar h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+.s-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  text-decoration: none;
+}
+.s-close:hover { background: var(--accent); color: var(--foreground); }
+.s-close .rai-ico { width: 17px; height: 17px; }
+
+.s-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Left Settings Rail — Claude proportions in RantAI tokens */
+.s-rail {
+  width: 224px;
+  flex: none;
+  padding: 14px 10px 12px;
+  border-right: 1px solid var(--hair);
+  background: var(--sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.s-search {
+  position: relative;
+  margin-bottom: 10px;
+}
+.s-search .rai-ico {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.s-search input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 32px;
+  border-radius: 9px;
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  box-sizing: border-box;
+}
+.s-search input:focus { outline: none; border-color: var(--primary); }
+
+.s-nav-btn {
+  height: 35px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 450;
+  color: color-mix(in srgb, var(--sidebar-foreground) 88%, var(--muted-foreground));
+  cursor: pointer;
+  text-align: left;
+  text-decoration: none;
+  transition: background-color 120ms, color 120ms;
+}
+.s-nav-btn .rai-ico { width: 17px; height: 17px; color: var(--muted-foreground); flex: none; }
+.s-nav-btn:hover { background: var(--sidebar-accent); color: var(--foreground); }
+.s-nav-btn:hover .rai-ico { color: var(--foreground); }
+.s-nav-btn[aria-selected="true"] {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+  font-weight: 550;
+}
+.s-nav-btn[aria-selected="true"] .rai-ico { color: var(--primary); }
+.s-nav-btn.is-hidden { display: none; }
+.s-sep { height: 1px; background: var(--hair); margin: 8px 6px; }
+
+.s-rail-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+.s-rail-foot .tail { margin-left: auto; width: 14px; height: 14px; color: var(--muted-foreground); }
+
+/* Right Scrollable Content Pane */
+.s-content {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 26px 36px 40px;
+}
+.s-pane { display: none; flex-direction: column; gap: 0; max-width: 650px; }
+.s-pane.on { display: flex; }
+
+.s-sec {
+  padding: 20px 0;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.s-sec:first-child { padding-top: 0; }
+.s-sec:last-child { border-bottom: 0; padding-bottom: 0; }
+.s-sec-title { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
+.s-sec-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted-foreground); line-height: 18px; }
+
+/* Row pattern (label left, control right) */
+.s-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.s-row + .s-row { padding-top: 12px; border-top: 1px solid var(--hair); }
+.s-row-txt { flex: 1; min-width: 0; }
+.s-row-txt > b { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 550; }
+.s-row-txt > span { display: block; font-size: 12.5px; color: var(--muted-foreground); margin-top: 2px; line-height: 18px; }
+
+/* Profile photo & form fields */
+.av-row { display: flex; align-items: center; gap: 14px; }
+.av-lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 99px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 600;
+  flex: none;
+}
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.f-col { display: flex; flex-direction: column; gap: 6px; }
+.f-lbl { font-size: 12.5px; font-weight: 500; color: var(--muted-foreground); }
+.f-inp, .f-sel {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  color: var(--foreground);
+  font-size: 13.5px;
+  box-sizing: border-box;
+  width: 100%;
+}
+.f-inp:focus, .f-sel:focus { outline: none; border-color: var(--primary); background: var(--background); }
+.f-area {
+  width: 100%;
+  min-height: 76px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  color: var(--foreground);
+  font-size: 13.5px;
+  line-height: 20px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.f-area:focus { outline: none; border-color: var(--primary); background: var(--background); }
+
+.copy-row { display: flex; gap: 8px; align-items: center; }
+.copy-row .f-inp { font-family: var(--font-mono); font-size: 12px; color: var(--muted-foreground); }
+
+/* Clean compact tables */
+.s-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.s-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  padding: 6px 8px 8px 0;
+  border-bottom: 1px solid var(--hair);
+}
+.s-table td { padding: 10px 8px 10px 0; border-bottom: 1px solid var(--hair); vertical-align: middle; }
+.s-table tr:last-child td { border-bottom: 0; }
+.s-table .sub { display: block; font-size: 11.5px; color: var(--muted-foreground); }
+
+/* Toggle Switch */
+.sw {
+  width: 38px;
+  height: 22px;
+  border-radius: 99px;
+  border: 0;
+  background: var(--muted);
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 150ms;
+}
+.sw::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 99px;
+  background: #fff;
+  transition: transform 150ms;
+}
+.sw[aria-checked="true"] { background: var(--primary); }
+.sw[aria-checked="true"]::after { transform: translateX(16px); }
+
+/* Usage bars & callouts */
+.pace-alert {
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--warning-subtle);
+  color: var(--warning-subtle-foreground);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pace-alert .rai-ico { width: 15px; height: 15px; flex: none; }
+.bar-track { height: 7px; border-radius: 99px; background: var(--muted); overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 99px; background: var(--primary); }
+.usage-list { display: flex; flex-direction: column; gap: 11px; }
+.u-item { display: flex; flex-direction: column; gap: 5px; }
+.u-head { display: flex; justify-content: space-between; font-size: 13px; }
+.u-head span:last-child { font-family: var(--font-mono); font-size: 12px; color: var(--muted-foreground); }
+
+/* Appearance theme & code cards */
+.theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.theme-card {
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.theme-card[aria-pressed="true"] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+  background: color-mix(in srgb, var(--primary-subtle) 40%, var(--card));
+}
+.theme-sw {
+  height: 44px;
+  border-radius: 7px;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  display: flex;
+  overflow: hidden;
+}
+.theme-card span { font-size: 12.5px; font-weight: 500; }
+
+.code-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.code-sample {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+/* Memory bank inside Personalization */
+.mem-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mem-view { display: none; flex-direction: column; gap: 12px; }
+.mem-view.on { display: flex; }
+.mem-list {
+  border: 1px solid var(--hair);
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--panel-subtle);
+}
+.mem-item {
+  padding: 10px 13px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 19px;
+}
+.mem-item + .mem-item { border-top: 1px solid var(--hair); }
+.mem-text { flex: 1; min-width: 0; }
+.mem-meta { display: block; font-size: 11px; color: var(--muted-foreground); margin-top: 2px; }
+.mem-btns { display: inline-flex; gap: 2px; opacity: 0.7; }
+.mem-item:hover .mem-btns { opacity: 1; }
+.proj-box {
+  padding: 13px 15px;
+  border-radius: 11px;
+  border: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.proj-box-top { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.proj-box-top .rai-ico { width: 15px; height: 15px; color: var(--primary); }
+.proj-box ul { margin: 0; padding-left: 16px; font-size: 12.5px; color: var(--muted-foreground); display: flex; flex-direction: column; gap: 4px; }
+
+/* Plan summary card in Billing */
+.plan-box {
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.plan-box b { font-size: 15px; font-weight: 600; display: block; }
+.plan-box span { font-size: 12.5px; color: var(--muted-foreground); display: block; margin-top: 2px; }
+</style>
+
+<div class="shell" data-screen="settings">
+<!--#include _sidebar.html-->
+<main class="bg-main" aria-hidden="true">
+  <h1 class="display">What would you like to create?</h1>
+  <div class="bg-composer"></div>
+</main>
+</div>
+
+<!-- Centered Claude-style Settings Overlay -->
+<div class="s-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div class="s-modal">
+    <div class="s-topbar">
+      <h1 id="settings-title">Settings</h1>
+      <a class="s-close" href="home.html" aria-label="Close settings"><i data-i="x"></i></a>
+    </div>
+
+    <div class="s-layout">
+      <!-- Left Rail -->
+      <aside class="s-rail" aria-label="Settings navigation">
+        <div class="s-search">
+          <i data-i="search"></i>
+          <input id="s-filter" placeholder="Search" aria-label="Search settings">
+        </div>
+
+        <button type="button" class="s-nav-btn" aria-selected="true" data-tab="account"><i data-i="user"></i><span>Account</span></button>
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="billing"><i data-i="card"></i><span>Billing</span></button>
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="usage"><i data-i="gauge"></i><span>Usage</span></button>
+
+        <div class="s-sep"></div>
+
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="appearance"><i data-i="palette"></i><span>Appearance</span></button>
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="personalization"><i data-i="brain"></i><span>Personalization</span></button>
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="capabilities"><i data-i="briefcase"></i><span>Capabilities</span></button>
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="notifications"><i data-i="bell"></i><span>Notifications</span></button>
+        <button type="button" class="s-nav-btn" aria-selected="false" data-tab="privacy"><i data-i="shield"></i><span>Privacy</span></button>
+
+        <div class="s-rail-foot">
+          <button type="button" class="s-nav-btn" style="width:100%"><i data-i="key"></i><span>API keys</span><i data-i="external" class="tail"></i></button>
+        </div>
+      </aside>
+
+      <!-- Right Content -->
+      <div class="s-content">
+
+        <!-- 1. ACCOUNT -->
+        <section class="s-pane on" id="pane-account">
+          <div class="s-sec">
+            <h2 class="s-sec-title">Profile</h2>
+            <div class="av-row">
+              <span class="av-lg">S</span>
+              <div style="flex:1">
+                <b style="font-size:13.5px;display:block">Profile photo</b>
+                <span class="s-sec-sub">PNG, JPEG, or WebP, up to 10MB.</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Upload</button>
+            </div>
+            <div class="grid-2">
+              <label class="f-col"><span class="f-lbl">Full name</span><input class="f-inp" value="Shiro"></label>
+              <label class="f-col"><span class="f-lbl">What should RantAI call you?</span><input class="f-inp" value="Shiro"></label>
+            </div>
+            <div class="grid-2">
+              <label class="f-col">
+                <span class="f-lbl">What best describes your work?</span>
+                <select class="f-sel">
+                  <option selected>Product &amp; Engineering</option>
+                  <option>Design</option>
+                  <option>Legal &amp; Compliance</option>
+                  <option>Finance &amp; Operations</option>
+                </select>
+              </label>
+              <label class="f-col">
+                <span class="f-lbl">Organization ID</span>
+                <div class="copy-row">
+                  <input class="f-inp" value="82952da0-50d8-4130-b024" readonly>
+                  <button type="button" class="rai-btn rai-btn-outline rai-btn-icon rai-btn-sm" aria-label="Copy ID"><i data-i="copy" class="rai-ico-sm"></i></button>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <div>
+              <h2 class="s-sec-title">Where you're logged in</h2>
+              <p class="s-sec-sub">Active sessions for your account. Revoke any device you don't recognize.</p>
+            </div>
+            <table class="s-table">
+              <thead><tr><th>Device</th><th>Location</th><th>Last active</th><th></th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><b>Chrome (Linux)</b> <span class="rai-badge rai-badge-success" style="margin-left:6px">Current</span></td>
+                  <td>Jakarta, ID</td>
+                  <td class="rai-muted">Just now</td>
+                  <td></td>
+                </tr>
+                <tr>
+                  <td><b>Chrome (macOS)</b></td>
+                  <td>Jakarta, ID</td>
+                  <td class="rai-muted">Yesterday, 11:30 AM</td>
+                  <td style="text-align:right"><button type="button" class="rai-btn rai-btn-ghost rai-btn-sm">Revoke</button></td>
+                </tr>
+                <tr>
+                  <td><b>Chrome (Windows)</b></td>
+                  <td>Bandung, West Java, ID</td>
+                  <td class="rai-muted">Nov 24, 9:42 AM</td>
+                  <td style="text-align:right"><button type="button" class="rai-btn rai-btn-ghost rai-btn-sm">Revoke</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="s-sec">
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Passkey</b>
+                <span>Sign in faster with Touch ID, Windows Hello, or a hardware security key.</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Add a passkey</button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Delete account</b>
+                <span>Cancel your Team Pro subscription on Billing before deleting your account.</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm" style="color:var(--destructive)">Delete account</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. BILLING (Cloud only) -->
+        <section class="s-pane" id="pane-billing">
+          <div class="s-sec">
+            <div class="plan-box">
+              <div>
+                <b>Pro · Rp 199.000 / mo</b>
+                <span>RantAI Prime included · 4,000 Frontier credits/mo · Full solo features · Renews Dec 28, 2026</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Manage plan</button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Payment</h2>
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Visa •••• 5215 <span class="rai-badge">Default</span></b>
+                <span>Expires 08/2030 · Add a backup card in case your default method is declined.</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Add card</button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Extra top-up credits · 0 credits</b>
+                <span>Rp 30 / credit (min 1,000). Never expires — used automatically after monthly Frontier credits.</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-primary rai-btn-sm">Buy credits</button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Auto-reload</b>
+                <span>Automatically top up extra credits when your balance runs low, up to your monthly cap.</span>
+              </div>
+              <button type="button" class="sw" role="switch" aria-checked="false" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Tax ID</b>
+                <span>No tax ID on file. Add NPWP or VAT ID to display on invoices.</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Add tax ID</button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Invoices</h2>
+            <table class="s-table">
+              <thead><tr><th>Date</th><th>Total</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                <tr><td>Nov 28, 2026</td><td class="rai-mono">Rp 199.000</td><td><span class="rai-badge rai-badge-success">Paid</span></td><td style="text-align:right"><button class="rai-btn rai-btn-ghost rai-btn-sm">Download PDF</button></td></tr>
+                <tr><td>Oct 28, 2026</td><td class="rai-mono">Rp 199.000</td><td><span class="rai-badge rai-badge-success">Paid</span></td><td style="text-align:right"><button class="rai-btn rai-btn-ghost rai-btn-sm">Download PDF</button></td></tr>
+                <tr><td>Sep 28, 2026</td><td class="rai-mono">Rp 79.000</td><td><span class="rai-badge rai-badge-success">Paid</span></td><td style="text-align:right"><button class="rai-btn rai-btn-ghost rai-btn-sm">Download PDF</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="s-sec">
+            <div class="s-row">
+              <div class="s-row-txt"><b>Cancellation</b><span>Downgrade to Free at the end of the current billing period.</span></div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm" style="color:var(--destructive)">Cancel plan</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. USAGE -->
+        <section class="s-pane" id="pane-usage">
+          <div class="s-sec">
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>RantAI Models <span class="rai-badge">Included</span></b>
+                <span>Nano, Swift &amp; Prime weekly allowance · Resets Monday 07:00 WIB · Does not deduct credits</span>
+              </div>
+              <span class="rai-mono" style="font-size:14px;font-weight:600">62% used</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:62%"></div></div>
+            <div class="pace-alert"><i data-i="alert"></i><span>Heads up — at this pace you'll hit your weekly RantAI allowance Sunday night, before Monday's reset.</span></div>
+          </div>
+
+          <div class="s-sec">
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Frontier &amp; compute credits</b>
+                <span>Claude, GPT, Gemini &amp; sandbox · Resets Dec 28 · 1,420 / 4,000 used</span>
+              </div>
+              <span class="rai-mono" style="font-size:14px;font-weight:600">36% used</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:36%"></div></div>
+            <div class="s-row" style="padding-top:10px;border-top:0">
+              <div class="s-row-txt">
+                <b>Extra top-up balance · 0 credits</b>
+                <span>Monthly spend cap Rp 300.000 · Auto-reload off · Top-up credits never expire</span>
+              </div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Edit cap</button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">This week's usage by feature</h2>
+            <div class="usage-list">
+              <div class="u-item">
+                <div class="u-head"><span>Chats</span><span>48%</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:48%"></div></div>
+              </div>
+              <div class="u-item">
+                <div class="u-head"><span>Prisms &amp; Sandbox</span><span>31%</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:31%"></div></div>
+              </div>
+              <div class="u-item">
+                <div class="u-head"><span>Agents &amp; Pipelines</span><span>16%</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:16%"></div></div>
+              </div>
+              <div class="u-item">
+                <div class="u-head"><span>Knowledge &amp; Citations</span><span>5%</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:5%"></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. APPEARANCE -->
+        <section class="s-pane" id="pane-appearance">
+          <div class="s-sec">
+            <h2 class="s-sec-title">Theme</h2>
+            <div class="theme-grid">
+              <button type="button" class="theme-card" aria-pressed="false" data-theme="system">
+                <div class="theme-sw"><span style="flex:1;background:#FFFFFF"></span><span style="flex:1;background:#0B0E14"></span></div>
+                <span>System</span>
+              </button>
+              <button type="button" class="theme-card" aria-pressed="false" data-theme="light">
+                <div class="theme-sw" style="background:#FFFFFF"></div>
+                <span>Light</span>
+              </button>
+              <button type="button" class="theme-card" aria-pressed="true" data-theme="dark">
+                <div class="theme-sw" style="background:#0B0E14"></div>
+                <span>Dark</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <div class="s-row">
+              <div class="s-row-txt"><b>Home backdrop</b><span>Visual scene behind the New chat screen.</span></div>
+              <div class="rai-tabs" role="tablist">
+                <button class="rai-tab" aria-selected="true" data-seg>Dither</button>
+                <button class="rai-tab" aria-selected="false" data-seg>ASCII</button>
+                <button class="rai-tab" aria-selected="false" data-seg>Off</button>
+              </div>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Transcript width</b><span>Maximum reading width for chats and answers.</span></div>
+              <div class="rai-tabs" role="tablist">
+                <button class="rai-tab" aria-selected="false" data-seg>Narrow</button>
+                <button class="rai-tab" aria-selected="true" data-seg>Standard</button>
+                <button class="rai-tab" aria-selected="false" data-seg>Wide</button>
+              </div>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Reduce motion</b><span>Minimize transitions or follow your OS setting.</span></div>
+              <select class="f-sel" style="width:130px"><option selected>System</option><option>On</option><option>Off</option></select>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Contrast</b><span>Increase border and text contrast across the interface.</span></div>
+              <select class="f-sel" style="width:130px"><option selected>System</option><option>High</option></select>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Code blocks</h2>
+            <div class="code-grid">
+              <div class="code-sample" style="background:#F7F8FA;color:#0A0C0E">
+                <div style="color:#596870;margin-bottom:4px">RantAI Light</div>
+                <div>function greet(name: string) {</div>
+                <div>&nbsp;&nbsp;return `Hello, ${name}!`;</div>
+                <div>}</div>
+              </div>
+              <div class="code-sample" style="background:#0B0E14;color:#FAFBFB">
+                <div style="color:#9CA7AD;margin-bottom:4px">RantAI Dark</div>
+                <div>function greet(name: string) {</div>
+                <div>&nbsp;&nbsp;return `Hello, ${name}!`;</div>
+                <div>}</div>
+              </div>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Code font</b><span>Monospace font for code blocks, diffs, and Prisms.</span></div>
+              <input class="f-inp" style="width:200px" value="Geist Mono">
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. PERSONALIZATION & MEMORY (Exact Claude Parity) -->
+        <section class="s-pane" id="pane-personalization">
+          <div class="s-sec">
+            <div>
+              <h2 class="s-sec-title">Instructions</h2>
+              <p class="s-sec-sub">RantAI keeps these in mind across your chats.</p>
+            </div>
+            <textarea class="f-area">Product engineering lead at Acme. Prefer concise answers, calm UI copy without internal jargon, and clean TypeScript or Rust examples.</textarea>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Memory</h2>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Search and reference chats</b><span>Allow RantAI to look up relevant past chats on demand within the same scope.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Generate memory from chats</b><span>Automatically save useful work context and preferences. Incognito chats never read or write memory.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Include sensitive topics in memory</b><span>Allow saving details about health, personal beliefs, or private matters. Off by default.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="false" data-sw></button>
+            </div>
+            <div class="mem-actions">
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm" id="pause-mem"><i data-i="pause" class="rai-ico-sm"></i><span>Pause</span></button>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="upload" class="rai-ico-sm"></i>Import memory</button>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm"><i data-i="download" class="rai-ico-sm"></i>Export .zip</button>
+              <button type="button" class="rai-btn rai-btn-ghost rai-btn-sm" style="margin-left:auto;color:var(--destructive)"><i data-i="trash" class="rai-ico-sm"></i>Reset</button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <div class="s-row" style="margin-bottom:2px">
+              <div class="rai-tabs" role="tablist">
+                <button class="rai-tab" aria-selected="true" data-mtab="general">General memory <span class="tab-count" id="gen-cnt">4</span></button>
+                <button class="rai-tab" aria-selected="false" data-mtab="projects">Project memories <span class="tab-count">2</span></button>
+              </div>
+              <span class="rai-cap">Strictly isolated by scope</span>
+            </div>
+
+            <div class="mem-view on" id="mview-general">
+              <div class="mem-list">
+                <div class="mem-item">
+                  <div class="mem-text">Builds multi-tenant AI workspace deployed on Cloud SaaS and air-gapped On-Premise.<span class="mem-meta">Work &amp; role · Updated 2h ago</span></div>
+                  <div class="mem-btns"><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Edit"><i data-i="edit" class="rai-ico-sm"></i></button><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-del aria-label="Delete"><i data-i="trash" class="rai-ico-sm"></i></button></div>
+                </div>
+                <div class="mem-item">
+                  <div class="mem-text">Prefers calm, spacious UI layouts and terse copy without engineering jargon.<span class="mem-meta">Preferences · Updated yesterday</span></div>
+                  <div class="mem-btns"><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Edit"><i data-i="edit" class="rai-ico-sm"></i></button><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-del aria-label="Delete"><i data-i="trash" class="rai-ico-sm"></i></button></div>
+                </div>
+                <div class="mem-item">
+                  <div class="mem-text">Prefers chat-first workflows over multi-step settings forms.<span class="mem-meta">Preferences · Updated yesterday</span></div>
+                  <div class="mem-btns"><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Edit"><i data-i="edit" class="rai-ico-sm"></i></button><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-del aria-label="Delete"><i data-i="trash" class="rai-ico-sm"></i></button></div>
+                </div>
+                <div class="mem-item">
+                  <div class="mem-text">Evaluating CubeSandbox (XFS + KVM) for model-agnostic Prism generation.<span class="mem-meta">Active context · Updated today</span></div>
+                  <div class="mem-btns"><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Edit"><i data-i="edit" class="rai-ico-sm"></i></button><button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" data-del aria-label="Delete"><i data-i="trash" class="rai-ico-sm"></i></button></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mem-view" id="mview-projects">
+              <div class="proj-box">
+                <div class="proj-box-top"><i data-i="projects"></i><b>Q3 launch</b><span class="rai-cap" style="margin-left:auto">3 memories · Siloed</span></div>
+                <ul>
+                  <li>Standard vendor payment term is 30 days; 90 days applies to government buyers only.</li>
+                  <li>Pricing tiers locked at Free (Rp 0), Team Pro (Rp 299k/seat), and Enterprise (Custom).</li>
+                  <li>On-Premise Enterprise tier must highlight SSO and air-gapped MCP.</li>
+                </ul>
+              </div>
+              <div class="proj-box">
+                <div class="proj-box-top"><i data-i="projects"></i><b>Thesis research</b><span class="rai-cap" style="margin-left:auto">2 memories · Siloed</span></div>
+                <ul>
+                  <li>Focuses on hybrid Postgres FTS + pgvector recall latency under multi-tenant isolation.</li>
+                  <li>Use APA 7th edition citations for all exported literature review drafts.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. CAPABILITIES -->
+        <section class="s-pane" id="pane-capabilities">
+          <div class="s-sec">
+            <h2 class="s-sec-title">Prisms &amp; files</h2>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Prisms</b><span>Open pages, decks, documents, and sheets in their own canvas next to chat.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Charts and diagrams in chat</b><span>Render interactive charts and visual diagrams directly inside answers.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Create and edit files in sandbox</b><span>Generate downloadable .docx, .pptx, .xlsx, and .pdf files in a secure sandbox.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Use the internet while making files</b><span>Allow sandbox to fetch allowed packages or inspect brand URLs. Standard allowlist only.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="false" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Design systems</b><span>Apply your workspace colors, typography, and rules automatically when creating Prisms.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Tools</h2>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Connected tools in new chats</b><span>Choose when connected tools and skills are loaded.</span></div>
+              <select class="f-sel" style="width:190px"><option selected>Only when needed</option><option>Always ready</option></select>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Suggest tools</b><span>Let RantAI suggest relevant connected tools when they can help with your task.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. NOTIFICATIONS -->
+        <section class="s-pane" id="pane-notifications">
+          <div class="s-sec">
+            <h2 class="s-sec-title">In-app &amp; push notifications</h2>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Finished responses</b><span>Notify when RantAI finishes a long response or Prism build.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Scheduled agent pipelines</b><span>Notify when a scheduled pipeline finishes, fails, or waits for approval.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Email notifications</h2>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Scheduled pipeline summaries</b><span>Get an email when a scheduled agent run finishes or needs attention.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Mentions and replies</b><span>Get an email when someone @mentions you on a Prism or replies to your comment.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Comments on your Prisms</b><span>Get an email when someone leaves a comment on a Prism you own.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Prisms shared with you</b><span>Get an email when a teammate shares a Prism or Design System with you.</span></div>
+              <button type="button" class="sw" role="switch" aria-checked="true" data-sw></button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. PRIVACY -->
+        <section class="s-pane" id="pane-privacy">
+          <div class="s-sec">
+            <div>
+              <h2 class="s-sec-title">Data protection</h2>
+              <p class="s-sec-sub">Your chats, Knowledge files, and Prisms stay strictly isolated inside your workspace boundary.</p>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt">
+                <b>Help improve AI models</b>
+                <span>Off by default on Team Pro and Enterprise workspaces. Incognito chats are never logged.</span>
+              </div>
+              <button type="button" class="sw" role="switch" aria-checked="false" data-sw></button>
+            </div>
+          </div>
+
+          <div class="s-sec">
+            <h2 class="s-sec-title">Your data</h2>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Export data</b><span>Download your chats, memories, and profile as a zip archive.</span></div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Export</button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Shared chats</b><span>Manage links to conversations you've shared.</span></div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Manage (3)</button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Shared Prisms</b><span>Review people, teams, and links with access to your Prisms.</span></div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Manage (6)</button>
+            </div>
+            <div class="s-row">
+              <div class="s-row-txt"><b>Uploaded files</b><span>View or remove files uploaded across chats and Projects.</span></div>
+              <button type="button" class="rai-btn rai-btn-outline rai-btn-sm">Manage (18)</button>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const openTab = (t) => {
+  const btns = document.querySelectorAll("[data-tab]");
+  const valid = Array.from(btns).some((b) => b.dataset.tab === t);
+  const target = valid ? t : "account";
+  btns.forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === target)));
+  document.querySelectorAll(".s-pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + target));
+};
+
+document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => openTab(b.dataset.tab)));
+
+document.querySelectorAll("[data-sw]").forEach((s) => {
+  s.addEventListener("click", () => s.setAttribute("aria-checked", String(s.getAttribute("aria-checked") !== "true")));
+});
+
+document.querySelectorAll("[data-seg]").forEach((b) => {
+  b.addEventListener("click", () => {
+    const grp = b.closest(".rai-tabs");
+    grp.querySelectorAll("[data-seg]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+  });
+});
+
+document.querySelectorAll("[data-theme]").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("[data-theme]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    if (b.dataset.theme === "dark") document.documentElement.classList.add("dark");
+    else if (b.dataset.theme === "light") document.documentElement.classList.remove("dark");
+  });
+});
+
+document.querySelectorAll("[data-mtab]").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("[data-mtab]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    document.getElementById("mview-general").classList.toggle("on", b.dataset.mtab === "general");
+    document.getElementById("mview-projects").classList.toggle("on", b.dataset.mtab === "projects");
+  });
+});
+
+document.getElementById("pause-mem").addEventListener("click", (e) => {
+  const sp = e.currentTarget.querySelector("span");
+  sp.textContent = sp.textContent === "Pause" ? "Resume" : "Pause";
+});
+
+document.addEventListener("click", (e) => {
+  const del = e.target.closest("[data-del]");
+  if (!del) return;
+  del.closest(".mem-item")?.remove();
+  document.getElementById("gen-cnt").textContent = String(document.querySelectorAll("#mview-general .mem-item").length);
+});
+
+document.getElementById("s-filter").addEventListener("input", (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    const pane = document.getElementById("pane-" + b.dataset.tab);
+    const match = !q || b.textContent.toLowerCase().includes(q) || pane.textContent.toLowerCase().includes(q);
+    b.classList.toggle("is-hidden", !match);
+  });
+});
+
+const qTab = new URLSearchParams(location.search).get("tab");
+if (qTab) openTab(qTab);
+</script>

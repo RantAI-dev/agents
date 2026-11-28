@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: rantai_dev_password
+          POSTGRES_DB: rantai_agents
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d rantai_agents"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      CI: "true"
+      MIGRATOR_DATABASE_URL: postgres://rantai_migrator:rantai_migrator_dev@127.0.0.1:55433/rantai_agents
+      DATABASE_URL: postgres://rantai_app:rantai_app_dev@127.0.0.1:55433/rantai_agents
+      REDIS_URL: redis://127.0.0.1:56379
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install cargo-nextest & cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
+      - name: Bootstrap PostgreSQL 18 roles
+        run: |
+          PGPASSWORD=rantai_dev_password psql -h 127.0.0.1 -p 55433 -U postgres -d rantai_agents -f infra/postgres/init-roles.sql
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Run scripts/check.sh
+        run: scripts/check.sh

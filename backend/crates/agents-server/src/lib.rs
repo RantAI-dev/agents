@@ -1,0 +1,219 @@
+//! HTTP composition root for RantAI Agents v2.
+//!
+//! Merges vertical `OpenApiRouter`s, serves static SPA assets + `/s/{token}` escaped OG shell,
+//! and emits the canonical OpenAPI 3.1 contract via `--emit-openapi`.
+
+pub mod http;
+
+use std::sync::Arc;
+
+use agents_kernel::{ApiError, ErrorCode, Money, format_iso_utc};
+use agents_sandbox::{HostSandboxCapabilities, probe_host};
+use axum::extract::Path;
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::{Json, Router, middleware};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition {
+    Cloud,
+    Onprem,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HealthResponse {
+    pub status: String,
+    pub edition: Edition,
+    pub version: String,
+    pub checked_at: String,
+    pub sandbox: HostSandboxCapabilities,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub edition: Edition,
+    pub trusted_proxies: Arc<[agents_egress::net::Cidr]>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            edition: Edition::Onprem,
+            trusted_proxies: Arc::from([]),
+        }
+    }
+}
+
+struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "cookieAuth",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("__Host-rantai_session"))),
+        );
+        components.add_security_scheme(
+            "bearerAuth",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .bearer_format("rsa_access_token")
+                    .build(),
+            ),
+        );
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "RantAI Agents v2 API",
+        version = "2.0.0",
+        description = "Multi-tenant AI workspace API (Cloud & On-Premise)."
+    ),
+    modifiers(&SecurityAddon),
+    components(schemas(
+        Edition,
+        HealthResponse,
+        HostSandboxCapabilities,
+        Money,
+        agents_kernel::Currency,
+        agents_kernel::api_error::ApiErrorEnvelope,
+        agents_kernel::api_error::ApiErrorBody,
+        agents_kernel::FieldError,
+        agents_auth::AuthTransport,
+        agents_prism::PrismKind,
+    ))
+)]
+pub struct ApiDoc;
+
+#[utoipa::path(
+    get,
+    path = "/v1/health",
+    tag = "system",
+    responses(
+        (status = 200, description = "Service liveness and host capabilities", body = HealthResponse)
+    )
+)]
+async fn health(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok".to_owned(),
+        edition: state.edition,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        checked_at: format_iso_utc(Utc::now()),
+        sandbox: probe_host(),
+    })
+}
+
+/// Escapes HTML entities so `/s/{token}` Open Graph shells can never inject markup/XSS.
+#[must_use]
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+async fn public_share_shell(Path(token): Path<String>) -> Response {
+    let valid = (1..=128).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if !valid {
+        return ApiError::new(ErrorCode::NotFound).into_response(&http::request_id::current());
+    }
+    let safe_token = escape_html(&token);
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta property=\"og:title\" content=\"RantAI Shared Prism\">\
+         <meta name=\"rantai:share-token\" content=\"{safe_token}\">\
+         <title>RantAI Shared Prism</title></head><body>\
+         <div id=\"root\"></div></body></html>"
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        Html(html),
+    )
+        .into_response()
+}
+
+/// Builds the full axum router and its synchronized OpenAPI 3.1 document.
+pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
+    let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health))
+        .route("/s/{token}", axum::routing::get(public_share_shell))
+        .with_state(state)
+        .split_for_parts();
+    let router = router.layer(middleware::from_fn(http::request_id::middleware));
+    (router, api)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn health_endpoint_echoes_request_id_and_matches_openapi()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (app, openapi) = build_router_and_openapi(AppState::default());
+        assert!(openapi.paths.paths.contains_key("/v1/health"));
+
+        let req = Request::builder()
+            .uri("/v1/health")
+            .header("x-request-id", "req_m0_test_1")
+            .body(Body::empty())?;
+        let res = app.oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("req_m0_test_1")
+        );
+        let bytes = res.into_body().collect().await?.to_bytes();
+        let body: HealthResponse = serde_json::from_slice(&bytes)?;
+        assert_eq!(body.status, "ok");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn share_shell_escapes_and_rejects_bad_tokens() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(
+            escape_html("<script>\"&'"),
+            "&lt;script&gt;&quot;&amp;&#39;"
+        );
+        let (app, _) = build_router_and_openapi(AppState::default());
+        let bad = Request::builder()
+            .uri("/s/bad%20token")
+            .body(Body::empty())?;
+        let res = app.oneshot(bad).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+}

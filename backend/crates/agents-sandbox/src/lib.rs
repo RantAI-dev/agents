@@ -1,0 +1,59 @@
+//! Sandbox backend capability detection (CubeSandbox KVM+XFS vs gVisor `runsc` fallback).
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxDriver {
+    CubeSandboxKvm,
+    GvisorRunsc,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostSandboxCapabilities {
+    pub has_kvm: bool,
+    pub has_runsc: bool,
+    pub selected_driver: SandboxDriver,
+}
+
+/// Probes local host capabilities without executing privileged operations.
+#[must_use]
+pub fn probe_host() -> HostSandboxCapabilities {
+    let has_kvm = Path::new("/dev/kvm").exists();
+    let has_runsc =
+        Path::new("/usr/bin/runsc").exists() || Path::new("/usr/local/bin/runsc").exists();
+    let selected_driver = if has_kvm {
+        SandboxDriver::CubeSandboxKvm
+    } else if has_runsc {
+        SandboxDriver::GvisorRunsc
+    } else {
+        SandboxDriver::Unavailable
+    };
+    HostSandboxCapabilities {
+        has_kvm,
+        has_runsc,
+        selected_driver,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_host_returns_consistent_driver() {
+        let caps = probe_host();
+        if caps.has_kvm {
+            assert_eq!(caps.selected_driver, SandboxDriver::CubeSandboxKvm);
+        } else if caps.has_runsc {
+            assert_eq!(caps.selected_driver, SandboxDriver::GvisorRunsc);
+        } else {
+            assert_eq!(caps.selected_driver, SandboxDriver::Unavailable);
+        }
+    }
+}

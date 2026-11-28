@@ -1,0 +1,21 @@
+{
+  "name": "@rantai/frontend",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "typecheck": "bun run --filter '*' typecheck",
+    "lint": "bunx biome check .",
+    "boundaries": "bun run scripts/check-boundaries.ts",
+    "test": "bun test packages apps",
+    "codegen:openapi": "bunx openapi-typescript ../openapi.json -o packages/contracts/src/openapi.gen.ts",
+    "build:web": "bun run --filter @rantai/web build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "1.9.4",
+    "@types/bun": "1.2.10",
+    "@types/react": "19.1.0",
+    "@types/react-dom": "19.1.0",
+    "openapi-typescript": "7.6.1",
+    "typescript": "5.8.2"
+  }
+}

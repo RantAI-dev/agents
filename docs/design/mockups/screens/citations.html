@@ -1,0 +1,471 @@
+<title>Chat · cited answer</title>
+<style>
+.split { flex: 1; display: flex; min-height: 0; }
+.chat { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--background); }
+.scroll { flex: 1; overflow: auto; padding: 28px 32px; }
+.scroll .rai-thread { margin: 0 auto; max-width: 660px; gap: 22px; }
+.chat .rai-msg-user {
+  font-size: 15px;
+  line-height: 23px;
+  padding: 11px 16px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+}
+.chat .rai-msg-ai {
+  font-size: 15px;
+  line-height: 25px;
+  gap: 12px;
+}
+.answered-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+.answered-bar b { font-weight: 500; color: var(--foreground); }
+.cite {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 5px;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 600;
+  vertical-align: 2px;
+  cursor: pointer;
+  position: relative;
+  border: 0;
+  transition: background-color 120ms, color 120ms, box-shadow 120ms;
+}
+.cite:hover {
+  background: color-mix(in oklch, var(--primary) 22%, var(--primary-subtle));
+}
+.cite.is-open {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.cite[aria-expanded="true"] {
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+}
+.hover {
+  display: none;
+  position: absolute;
+  left: 26px;
+  top: -12px;
+  z-index: 25;
+  width: 344px;
+  padding: 14px 16px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 14px;
+  background: var(--popover);
+  box-shadow: var(--elev-float), var(--spec-top);
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 400;
+  color: var(--popover-foreground);
+  text-align: left;
+  cursor: default;
+}
+.cite[aria-expanded="true"] .hover { display: flex; }
+.hover q {
+  display: block;
+  padding: 2px 0 2px 11px;
+  border-left: 2.5px solid var(--primary);
+  color: var(--foreground);
+  font-style: normal;
+}
+.hover .h { display: flex; align-items: center; gap: 8px; }
+
+/* Sources block */
+.srcs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.src-list {
+  border: 1px solid var(--hair-strong);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 3%, transparent), var(--spec-top);
+}
+.src {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 18px;
+  position: relative;
+  transition: background-color 120ms var(--ease-standard);
+}
+.src + .src { border-top: 1px solid var(--hair); }
+.src:hover { background: var(--panel-subtle); }
+.src[aria-current="true"] {
+  background: color-mix(in srgb, var(--primary-subtle) 65%, var(--card));
+}
+.src[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2.5px;
+  background: var(--primary);
+}
+.src .n {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+}
+.src[aria-current="true"] .n {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.src .m { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.src .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
+.src .pg { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted-foreground); flex: none; }
+.src-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.src-more:hover { color: var(--foreground); }
+
+.foot { padding: 10px 32px 20px; display: flex; justify-content: center; }
+.foot .rai-composer { max-width: 660px; }
+.foot .rai-composer-text { font-size: 14.5px; line-height: 22px; min-height: 24px; }
+
+/* Right Source Viewer */
+.viewer {
+  width: 46%;
+  min-width: 420px;
+  flex: none;
+  border-left: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.viewer .rai-toolbar {
+  height: 48px;
+  padding: 0 14px;
+  gap: 8px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--background);
+}
+.doc {
+  flex: 1;
+  overflow: auto;
+  padding: 24px;
+  background: var(--panel);
+}
+.paper {
+  max-width: 540px;
+  margin: 0 auto;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  border-radius: 14px;
+  box-shadow: var(--elev-card), var(--spec-top);
+  padding: 28px 32px 32px;
+  font-size: 13.5px;
+  line-height: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.paper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hair);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.paper h3 {
+  margin: 2px 0 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.paper p { margin: 0; color: var(--muted-foreground); }
+.paper .quoted {
+  position: relative;
+  margin: 2px -12px;
+  padding: 10px 38px 10px 16px;
+  border-radius: 10px;
+  background: var(--primary-subtle);
+  color: var(--foreground);
+  border-left: 3px solid var(--primary);
+}
+.paper .quoted .q-num {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.pager {
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  border-top: 1px solid var(--hair);
+  background: var(--background);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.match-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--foreground);
+}
+</style>
+<div class="shell" data-screen="citations">
+<!--#include _sidebar.html-->
+<main class="main" style="overflow:hidden">
+  <div class="split">
+    <div class="chat">
+      <div class="topbar">
+        <span class="rai-muted" style="font-size:13px">Q3 launch</span>
+        <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+        <b style="font-weight:500;font-size:13px">Payment terms in the vendor draft</b>
+        <span style="flex:1"></span>
+        <button class="rai-btn rai-btn-ghost rai-btn-sm"><i data-i="share" class="rai-ico-sm"></i>Share</button>
+        <a class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" href="home.html?incognito=1" title="New incognito chat" aria-label="New incognito chat"><i data-i="ghost" class="rai-ico-sm"></i></a>
+      </div>
+
+      <div class="scroll">
+        <div class="rai-thread">
+          <div class="rai-msg-user">Is the 90-day payment term in clause 7 standard for us?</div>
+          <div class="rai-msg-ai">
+            <span class="answered-bar">
+              <span class="tile sm is-agent" style="width:18px;height:18px;border-radius:5px"><svg class="px-ico" style="width:11px;height:11px" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></span>
+              <span>Answered by <b>Contract reviewer</b></span>
+              <span>·</span>
+              <button class="rai-tlink">switch</button>
+            </span>
+
+            <p>
+              No. Our standard payment term is <b>30 days from a valid invoice</b><span class="cite is-open" data-cite="1" title="Open in viewer">1</span>.
+              Longer terms need written approval from Finance, and 90 days is only allowed for government buyers<span class="cite" data-cite="2" aria-expanded="false" id="cite-2">2
+                <span class="hover" onclick="event.stopPropagation()">
+                  <span class="h">
+                    <span class="tile sm"><i data-i="doc" class="rai-ico-sm"></i></span>
+                    <b style="font-weight:500">Finance policy 2025.docx</b>
+                    <span class="rai-cap rai-mono" style="margin-left:auto">p. 11</span>
+                  </span>
+                  <q>Payment terms longer than 30 days require written approval from the Head of Finance. Terms of up to 90 days may be approved for government buyers only.</q>
+                  <span style="display:flex;gap:6px">
+                    <button class="rai-btn rai-btn-outline rai-btn-sm" data-open-src="2"><i data-i="panel" class="rai-ico-sm"></i>Open at page 11</button>
+                    <button class="rai-btn rai-btn-ghost rai-btn-sm"><i data-i="copy" class="rai-ico-sm"></i>Copy quote</button>
+                  </span>
+                </span>
+              </span>.
+            </p>
+
+            <p>
+              Clause 7 also has no late-payment interest, which our template includes at 1% per month<span class="cite" data-cite="1">1</span><span class="cite" data-cite="3">3</span>.
+              Risk: <b>medium</b>.
+            </p>
+
+            <div class="srcs">
+              <span class="eyebrow">Sources</span>
+              <div class="src-list">
+                <div class="src" aria-current="true" data-src="1">
+                  <span class="n">1</span>
+                  <span class="tile sm"><i data-i="doc" class="rai-ico-sm"></i></span>
+                  <span class="m"><span class="t">Standard clauses 2026.pdf</span><span class="pg">p. 3, 4</span></span>
+                  <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+                </div>
+                <div class="src" data-src="2">
+                  <span class="n">2</span>
+                  <span class="tile sm"><i data-i="doc" class="rai-ico-sm"></i></span>
+                  <span class="m"><span class="t">Finance policy 2025.docx</span><span class="pg">p. 11</span></span>
+                  <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+                </div>
+                <div class="src" data-src="3">
+                  <span class="n">3</span>
+                  <span class="tile sm"><i data-i="doc" class="rai-ico-sm"></i></span>
+                  <span class="m"><span class="t">Vendor template v3.docx</span><span class="pg">p. 2</span></span>
+                  <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+                </div>
+                <div class="src-more"><span>2 more searched but not used</span><i data-i="chevron-right" class="rai-ico-sm"></i></div>
+              </div>
+            </div>
+
+            <div class="rai-msg-actions">
+              <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Copy"><i data-i="copy" class="rai-ico-sm"></i></button>
+              <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Retry"><i data-i="refresh" class="rai-ico-sm"></i></button>
+              <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="More"><i data-i="more" class="rai-ico-sm"></i></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="foot">
+        <div class="rai-composer">
+          <div class="rai-composer-text is-empty" contenteditable="true" role="textbox" aria-label="Reply">Reply…</div>
+          <div class="rai-composer-bar">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Attach"><i data-i="paperclip" class="rai-ico-sm"></i></button>
+            <button class="rai-chip"><span class="tile sm is-agent" style="width:18px;height:18px;border-radius:5px"><svg class="px-ico" style="width:11px;height:11px" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></span>Contract reviewer<i data-i="chevron-down" class="rai-ico-sm rai-muted"></i></button>
+            <button class="rai-send" disabled aria-label="Send"><i data-i="arrow-up" class="rai-ico-sm"></i></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="viewer" aria-label="Source">
+      <div class="rai-toolbar">
+        <span class="tile sm"><i data-i="doc" class="rai-ico-sm"></i></span>
+        <b id="v-title" style="font-weight:500;font-size:13px">Standard clauses 2026.pdf</b>
+        <span class="rai-badge" id="v-badge">Source 1</span>
+        <span style="flex:1"></span>
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Download"><i data-i="download" class="rai-ico-sm"></i></button>
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Expand"><i data-i="expand" class="rai-ico-sm"></i></button>
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Close"><i data-i="x" class="rai-ico-sm"></i></button>
+      </div>
+
+      <div class="doc">
+        <div class="paper" id="v-paper">
+          <div class="paper-head">
+            <span>Page 3</span>
+            <span class="rai-mono">Standard clauses 2026.pdf</span>
+          </div>
+          <h3>4. Payment</h3>
+          <p>4.1 The Supplier shall issue an invoice after acceptance of the Deliverables, stating the purchase order number and the bank account for payment.</p>
+          <p class="quoted"><span class="q-num">1</span>4.2 Payment shall be made within thirty (30) days of receipt of a valid invoice, unless a longer term is approved under the Finance Policy.</p>
+          <p>4.3 An invoice that does not meet clause 4.1 is not valid and the payment term does not start until a corrected invoice is received.</p>
+          <p>4.4 All amounts are in Indonesian Rupiah and include applicable taxes unless stated otherwise.</p>
+        </div>
+      </div>
+
+      <div class="pager">
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Previous page">‹</button>
+        <span id="v-page" class="rai-mono" style="font-size:11.5px">Page 3 of 18</span>
+        <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Next page">›</button>
+        <span style="flex:1"></span>
+        <span class="match-pill" id="v-match">1 of 2 matches</span>
+      </div>
+    </aside>
+  </div>
+</main>
+</div>
+<script>
+const DOCS = {
+  "1": {
+    title: "Standard clauses 2026.pdf",
+    pageLabel: "Page 3",
+    pager: "Page 3 of 18",
+    match: "1 of 2 matches",
+    heading: "4. Payment",
+    body: `
+      <p>4.1 The Supplier shall issue an invoice after acceptance of the Deliverables, stating the purchase order number and the bank account for payment.</p>
+      <p class="quoted"><span class="q-num">1</span>4.2 Payment shall be made within thirty (30) days of receipt of a valid invoice, unless a longer term is approved under the Finance Policy.</p>
+      <p>4.3 An invoice that does not meet clause 4.1 is not valid and the payment term does not start until a corrected invoice is received.</p>
+      <p>4.4 All amounts are in Indonesian Rupiah and include applicable taxes unless stated otherwise.</p>
+    `
+  },
+  "2": {
+    title: "Finance policy 2025.docx",
+    pageLabel: "Page 11",
+    pager: "Page 11 of 24",
+    match: "1 of 1 match",
+    heading: "6.3 Extended payment terms",
+    body: `
+      <p>Standard vendor settlement is net thirty (30) calendar days from invoice validation by Procurement.</p>
+      <p class="quoted"><span class="q-num">2</span>Payment terms longer than 30 days require written approval from the Head of Finance. Terms of up to 90 days may be approved for government buyers only.</p>
+      <p>Approval memos must be attached to the purchase order prior to contract execution.</p>
+    `
+  },
+  "3": {
+    title: "Vendor template v3.docx",
+    pageLabel: "Page 2",
+    pager: "Page 2 of 9",
+    match: "1 of 1 match",
+    heading: "3.2 Late payment",
+    body: `
+      <p>Invoices disputed in good faith shall not accrue interest until resolution.</p>
+      <p class="quoted"><span class="q-num">3</span>Overdue undisputed amounts shall bear late-payment interest at one percent (1%) per month, pro-rated daily.</p>
+    `
+  }
+};
+
+function openSource(id) {
+  const d = DOCS[id];
+  if (!d) return;
+  document.getElementById("v-title").textContent = d.title;
+  document.getElementById("v-badge").textContent = "Source " + id;
+  document.getElementById("v-page").textContent = d.pager;
+  document.getElementById("v-match").textContent = d.match;
+  document.getElementById("v-paper").innerHTML = `
+    <div class="paper-head"><span>${d.pageLabel}</span><span class="rai-mono">${d.title}</span></div>
+    <h3>${d.heading}</h3>
+    ${d.body}
+  `;
+  document.querySelectorAll(".src").forEach((s) => s.setAttribute("aria-current", s.dataset.src === id ? "true" : "false"));
+  document.querySelectorAll(".cite").forEach((c) => c.classList.toggle("is-open", c.dataset.cite === id));
+}
+
+document.addEventListener("click", (e) => {
+  const openBtn = e.target.closest("[data-open-src]");
+  if (openBtn) {
+    openSource(openBtn.dataset.openSrc);
+    document.getElementById("cite-2").setAttribute("aria-expanded", "false");
+    return;
+  }
+  const src = e.target.closest(".src[data-src]");
+  if (src) { openSource(src.dataset.src); return; }
+  const c2 = e.target.closest("#cite-2");
+  if (c2) {
+    const exp = c2.getAttribute("aria-expanded") === "true";
+    c2.setAttribute("aria-expanded", String(!exp));
+    return;
+  }
+  const cite = e.target.closest(".cite[data-cite]");
+  if (cite) { openSource(cite.dataset.cite); return; }
+  document.getElementById("cite-2").setAttribute("aria-expanded", "false");
+});
+</script>

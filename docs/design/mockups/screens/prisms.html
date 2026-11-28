@@ -1,0 +1,604 @@
+<title>Prisms</title>
+<style>
+.page {
+  padding: 34px 36px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 1140px;
+  width: 100%;
+  margin: 0 auto;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.head-left { display: flex; align-items: center; gap: 16px; }
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 240px;
+}
+.search .rai-ico {
+  position: absolute;
+  left: 11px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.search .rai-input {
+  padding-left: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  border-color: var(--hair-strong);
+  font-size: 13px;
+}
+
+.view { display: none; flex-direction: column; gap: 18px; }
+.view.on { display: flex; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.p-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  padding: 0;
+  cursor: pointer;
+}
+.p-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  box-shadow: var(--elev-card-hover), var(--spec-top);
+  transform: translateY(-2px);
+}
+
+/* Mini Prism thumbnails */
+.thumb {
+  height: 148px;
+  padding: 14px 16px;
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1px solid var(--hair);
+  background-color: var(--panel-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 16%, transparent) 1px, transparent 1px);
+  background-size: 8px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.thumb-kind {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.thumb-kind .rai-ico { width: 11px; height: 11px; }
+.thumb-ver {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+}
+.mini-ui {
+  width: 84%;
+  height: 92px;
+  margin-top: 16px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.35);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.m-line { height: 6px; border-radius: 3px; background: var(--muted); }
+.m-line.is-b { background: var(--primary); opacity: 0.75; width: 34%; }
+.m-line.is-t { width: 62%; height: 8px; background: color-mix(in srgb, var(--foreground) 22%, var(--muted)); }
+.m-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; flex: 1; }
+.m-col { border-radius: 5px; background: var(--panel); border: 1px solid var(--hair); }
+.m-col.is-hi { background: var(--primary-subtle); border-color: color-mix(in srgb, var(--primary) 30%, transparent); }
+.m-bars { display: flex; align-items: flex-end; gap: 6px; flex: 1; padding-top: 6px; }
+.m-bars i { flex: 1; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--primary) 55%, var(--muted)); display: block; }
+.m-rows { display: flex; flex-direction: column; gap: 5px; flex: 1; }
+.m-r { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 6px; }
+.m-r i { height: 7px; border-radius: 2px; background: var(--panel); display: block; }
+.m-r i:first-child { background: color-mix(in srgb, var(--foreground) 16%, var(--panel)); }
+
+.p-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.p-title { font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; color: var(--foreground); }
+.p-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
+.p-right { display: inline-flex; align-items: center; gap: 8px; }
+.c-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted-foreground); }
+.c-pill .rai-ico { width: 12px; height: 12px; }
+.avs { display: inline-flex; align-items: center; }
+.avs span {
+  width: 20px;
+  height: 20px;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 600;
+  border: 1.5px solid var(--card);
+  margin-left: -5px;
+  background: var(--panel);
+  color: var(--foreground);
+}
+.avs span:first-child { margin-left: 0; background: var(--primary-subtle); color: var(--primary-subtle-foreground); }
+.avs span:nth-child(2) { background: var(--warning-subtle); color: var(--warning-subtle-foreground); }
+
+/* Clean Design System Cards */
+.ds-stage {
+  height: 152px;
+  padding: 18px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+}
+.ds-spec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ds-aa {
+  font-size: 32px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+.ds-sample-btn {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+.ds-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.ds-swatches i {
+  display: block;
+  height: 20px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.22);
+}
+.ds-badge {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-full);
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Minimal Create Design System Modal */
+.modal-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+}
+.modal-bg.open { display: flex; }
+.modal {
+  width: 460px;
+  max-width: 92vw;
+  border-radius: 16px;
+  background: var(--background);
+  border: 1px solid var(--hair-strong);
+  box-shadow: var(--elev-float);
+  overflow: hidden;
+}
+.m-head {
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.m-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.m-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+.ds-preview {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ds-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.ds-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.m-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>
+
+<div class="shell" data-screen="prisms">
+<!--#include _sidebar.html-->
+<main class="main">
+  <div class="page">
+    <div class="head">
+      <div class="head-left">
+        <h1 class="title">Prisms</h1>
+        <div class="rai-tabs" role="tablist" aria-label="Section">
+          <button class="rai-tab" role="tab" aria-selected="true" data-sec="prisms">Prisms <span class="tab-count">6</span></button>
+          <button class="rai-tab" role="tab" aria-selected="false" data-sec="systems">Design systems <span class="tab-count">3</span></button>
+        </div>
+      </div>
+      <button class="rai-btn rai-btn-primary" id="cta-main"><i data-i="plus" class="rai-ico-sm"></i><span id="cta-lbl">New in chat</span></button>
+    </div>
+
+    <!-- VIEW 1: PRISMS GALLERY -->
+    <div class="view on" id="view-prisms">
+      <div class="bar">
+        <div class="rai-tabs" role="tablist">
+          <button class="rai-tab" role="tab" aria-selected="true" data-f="all">All <span class="tab-count">6</span></button>
+          <button class="rai-tab" role="tab" data-f="mine">Mine <span class="tab-count">3</span></button>
+          <button class="rai-tab" role="tab" data-f="shared">Shared with me <span class="tab-count">3</span></button>
+        </div>
+        <span style="flex:1"></span>
+        <label class="search"><i data-i="search"></i><input class="rai-input" id="p-search" placeholder="Search Prisms…"></label>
+      </div>
+
+      <div class="grid" id="p-grid">
+        <article class="p-card soft" data-s="mine">
+          <div class="thumb">
+            <span class="thumb-kind"><i data-i="page"></i>Page</span>
+            <span class="thumb-ver">v3</span>
+            <div class="mini-ui">
+              <span class="m-line is-b" style="margin:0 auto"></span>
+              <div class="m-cols"><span class="m-col"></span><span class="m-col is-hi"></span><span class="m-col"></span></div>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">Q3 Pricing Page</span>
+            <div class="p-meta">
+              <span>Q3 launch · 2m ago</span>
+              <span class="p-right"><span class="c-pill"><i data-i="comment"></i>1</span><span class="avs"><span>SF</span><span>MP</span><span>DP</span></span></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft" data-s="shared">
+          <div class="thumb">
+            <span class="thumb-kind"><i data-i="deck"></i>Deck</span>
+            <span class="thumb-ver">v5</span>
+            <div class="mini-ui">
+              <span class="m-line is-t"></span>
+              <div class="m-bars"><i style="height:40%"></i><i style="height:68%"></i><i style="height:52%"></i><i style="height:92%"></i><i style="height:78%"></i></div>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">Board Review Q3</span>
+            <div class="p-meta">
+              <span>Legal · 2h ago</span>
+              <span class="p-right"><span class="c-pill"><i data-i="comment"></i>3</span><span class="avs"><span>MP</span><span>SF</span></span></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft" data-s="shared">
+          <div class="thumb">
+            <span class="thumb-kind"><i data-i="doc"></i>Doc</span>
+            <span class="thumb-ver">v2</span>
+            <div class="mini-ui">
+              <span class="m-line is-t" style="width:48%"></span>
+              <span class="m-line" style="width:94%"></span>
+              <span class="m-line" style="width:86%"></span>
+              <span class="m-line" style="width:72%"></span>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">Acme NDA Redline</span>
+            <div class="p-meta">
+              <span>Legal · Yesterday</span>
+              <span class="p-right"><span class="avs"><span>DP</span><span>MP</span></span></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft" data-s="mine">
+          <div class="thumb">
+            <span class="thumb-kind"><i data-i="doc"></i>Sheet</span>
+            <span class="thumb-ver">v4</span>
+            <div class="mini-ui">
+              <div class="m-rows">
+                <span class="m-r"><i></i><i></i><i></i></span>
+                <span class="m-r"><i></i><i></i><i></i></span>
+                <span class="m-r"><i></i><i></i><i></i></span>
+                <span class="m-r"><i></i><i></i><i></i></span>
+              </div>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">2026 AI Cost Model</span>
+            <div class="p-meta">
+              <span>Finance · 2d ago</span>
+              <span class="p-right"><span class="avs"><span>SF</span></span></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft" data-s="mine">
+          <div class="thumb">
+            <span class="thumb-kind"><i data-i="video"></i>Motion</span>
+            <span class="thumb-ver">v2</span>
+            <div class="mini-ui" style="justify-content:center;align-items:center">
+              <span style="width:30px;height:30px;border-radius:99px;background:var(--primary-subtle);color:var(--primary-subtle-foreground);display:grid;place-items:center"><i data-i="play" class="rai-ico-sm"></i></span>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">Launch Teaser Clip</span>
+            <div class="p-meta">
+              <span>Q3 launch · 3d ago</span>
+              <span class="p-right"><span class="c-pill"><i data-i="comment"></i>2</span><span class="avs"><span>SF</span><span>AR</span></span></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft" data-s="shared">
+          <div class="thumb">
+            <span class="thumb-kind"><i data-i="workflow"></i>Diagram</span>
+            <span class="thumb-ver">v1</span>
+            <div class="mini-ui" style="flex-direction:row;align-items:center;justify-content:space-between;padding:14px">
+              <span class="m-col" style="width:26%;height:34px"></span>
+              <span class="m-line" style="width:14%"></span>
+              <span class="m-col is-hi" style="width:26%;height:34px"></span>
+              <span class="m-line" style="width:14%"></span>
+              <span class="m-col" style="width:26%;height:34px"></span>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">MCP Auth Architecture</span>
+            <div class="p-meta">
+              <span>Engineering · 4d ago</span>
+              <span class="p-right"><span class="avs"><span>SF</span><span>BK</span></span></span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <!-- VIEW 2: USER-CREATED DESIGN SYSTEMS -->
+    <div class="view" id="view-systems">
+      <div class="grid">
+        <article class="p-card soft">
+          <div class="ds-stage" style="background:#0B0E14;color:#FAFBFB">
+            <div class="ds-spec">
+              <span class="ds-aa">Aa</span>
+              <span class="ds-sample-btn" style="background:#44A6FA;color:#050A30;border-radius:99px">Button</span>
+            </div>
+            <div class="ds-swatches">
+              <i style="background:#050A30"></i>
+              <i style="background:#006AA7"></i>
+              <i style="background:#44A6FA"></i>
+              <i style="background:#FAFBFB"></i>
+            </div>
+          </div>
+          <div class="p-body">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span class="p-title">Acme Brand</span>
+              <span class="ds-badge">Default</span>
+            </div>
+            <div class="p-meta">
+              <span>Geist · acme.co</span>
+              <span>12 Prisms · Org</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft">
+          <div class="ds-stage" style="background:#FAF5EF;color:#1C1917">
+            <div class="ds-spec">
+              <span class="ds-aa" style="font-family:Georgia,serif">Aa</span>
+              <span class="ds-sample-btn" style="background:#1C1917;color:#FAF5EF;border-radius:4px">Button</span>
+            </div>
+            <div class="ds-swatches">
+              <i style="background:#1C1917"></i>
+              <i style="background:#C2410C"></i>
+              <i style="background:#78716C"></i>
+              <i style="background:#FAF5EF"></i>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">Editorial Report</span>
+            <div class="p-meta">
+              <span>Serif · Brand PDF</span>
+              <span>4 Prisms · Legal</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="p-card soft">
+          <div class="ds-stage" style="background:#09111A;color:#E8F4FF">
+            <div class="ds-spec">
+              <span class="ds-aa" style="font-family:var(--font-mono)">Aa</span>
+              <span class="ds-sample-btn" style="background:#167A55;color:#FFFFFF;border-radius:8px">Button</span>
+            </div>
+            <div class="ds-swatches">
+              <i style="background:#09111A"></i>
+              <i style="background:#167A55"></i>
+              <i style="background:#44A6FA"></i>
+              <i style="background:#E8F4FF"></i>
+            </div>
+          </div>
+          <div class="p-body">
+            <span class="p-title">Q3 Executive Deck</span>
+            <div class="p-meta">
+              <span>Geist Mono · tokens.json</span>
+              <span>3 Prisms · Mine</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </div>
+</main>
+</div>
+
+<!-- Minimal New Design System Modal -->
+<div class="modal-bg" id="ds-modal" role="dialog" aria-modal="true" aria-labelledby="ds-h">
+  <div class="modal">
+    <div class="m-head">
+      <h2 id="ds-h">New design system</h2>
+      <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" id="close-ds" aria-label="Close"><i data-i="x" class="rai-ico-sm"></i></button>
+    </div>
+    <div class="m-body">
+      <div class="rai-tabs" role="tablist" style="width:fit-content">
+        <button class="rai-tab" aria-selected="true" data-src="url">From URL</button>
+        <button class="rai-tab" aria-selected="false" data-src="file">PDF / Tokens</button>
+        <button class="rai-tab" aria-selected="false" data-src="chat">Describe</button>
+      </div>
+
+      <div class="rai-field">
+        <label class="rai-label">Name</label>
+        <input class="rai-input" value="RantAI Brand">
+      </div>
+
+      <div class="rai-field">
+        <label class="rai-label" id="src-lbl">Website URL</label>
+        <input class="rai-input" id="src-in" value="https://rantai.dev">
+      </div>
+
+      <div class="ds-preview">
+        <div class="ds-preview-top">
+          <b>Extracted tokens</b>
+          <span class="rai-cap">Geist · radius 8px</span>
+        </div>
+        <div class="ds-swatches">
+          <i style="background:#050A30"></i>
+          <i style="background:#006AA7"></i>
+          <i style="background:#44A6FA"></i>
+          <i style="background:#FAFBFB"></i>
+        </div>
+        <div class="ds-token-row">
+          <span>#050A30</span><span>#006AA7</span><span>#44A6FA</span><span>#FAFBFB</span>
+        </div>
+      </div>
+    </div>
+    <div class="m-foot">
+      <button type="button" class="rai-btn rai-btn-outline" id="cancel-ds">Cancel</button>
+      <button type="button" class="rai-btn rai-btn-primary" id="save-ds">Create</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let currentSec = "prisms";
+const ctaLbl = document.getElementById("cta-lbl");
+const dsModal = document.getElementById("ds-modal");
+
+document.querySelectorAll("[data-sec]").forEach((t) => {
+  t.addEventListener("click", () => {
+    document.querySelectorAll("[data-sec]").forEach((x) => x.setAttribute("aria-selected", x === t ? "true" : "false"));
+    currentSec = t.dataset.sec;
+    document.getElementById("view-prisms").classList.toggle("on", currentSec === "prisms");
+    document.getElementById("view-systems").classList.toggle("on", currentSec === "systems");
+    ctaLbl.textContent = currentSec === "systems" ? "New design system" : "New in chat";
+  });
+});
+
+document.getElementById("cta-main").addEventListener("click", () => {
+  if (currentSec === "systems") location.href = "design-system.html";
+});
+const closeDs = () => dsModal.classList.remove("open");
+document.getElementById("close-ds").addEventListener("click", closeDs);
+document.getElementById("cancel-ds").addEventListener("click", closeDs);
+document.getElementById("save-ds").addEventListener("click", closeDs);
+dsModal.addEventListener("click", (e) => { if (e.target === dsModal) closeDs(); });
+
+document.querySelectorAll("[data-src]").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("[data-src]").forEach((x) => x.setAttribute("aria-selected", x === b ? "true" : "false"));
+    const lbl = document.getElementById("src-lbl");
+    const inp = document.getElementById("src-in");
+    if (b.dataset.src === "url") { lbl.textContent = "Website URL"; inp.value = "https://rantai.dev"; }
+    else if (b.dataset.src === "file") { lbl.textContent = "Brand PDF or tokens.json"; inp.value = "rantai-brand-guidelines.pdf"; }
+    else { lbl.textContent = "Style direction"; inp.value = "Minimal obsidian slate with crisp sky-blue accents"; }
+  });
+});
+
+const cards = Array.from(document.querySelectorAll("#p-grid .p-card"));
+let flt = "all";
+const run = () => {
+  const q = document.getElementById("p-search").value.trim().toLowerCase();
+  cards.forEach((c) => {
+    const okF = flt === "all" || c.dataset.s === flt;
+    const okQ = !q || c.textContent.toLowerCase().includes(q);
+    c.style.display = okF && okQ ? "" : "none";
+  });
+};
+document.querySelectorAll("[data-f]").forEach((t) => {
+  t.addEventListener("click", () => {
+    document.querySelectorAll("[data-f]").forEach((x) => x.setAttribute("aria-selected", x === t ? "true" : "false"));
+    flt = t.dataset.f;
+    run();
+  });
+});
+document.getElementById("p-search").addEventListener("input", run);
+</script>

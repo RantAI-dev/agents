@@ -1,0 +1,13 @@
+# One regex per line. A change that touches a match goes to the owner lane + fresh-context
+# independent security review before it merges.
+^backend/crates/agents-auth/
+^backend/crates/agents-db/
+^backend/crates/agents-egress/
+^backend/crates/agents-crypto/
+^backend/crates/agents-billing/
+^backend/crates/agents-sandbox/
+^backend/crates/agents-telemetry/
+(^|/)migrations/
+^infra/
+^docker-compose.*\.ya?ml$
+^installer/

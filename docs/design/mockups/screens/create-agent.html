@@ -1,0 +1,764 @@
+<title>New agent</title>
+<style>
+.topbar .crumb { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.topbar .crumb a { color: var(--muted-foreground); cursor: pointer; }
+.topbar .crumb a:hover { color: var(--foreground); }
+.split { flex: 1; display: flex; min-height: 0; }
+
+/* Left pane: Conversational Builder <-> Manual Edit */
+.builder {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+}
+.scroll { flex: 1; overflow: auto; padding: 24px 32px; }
+.scroll-in {
+  margin: 0 auto;
+  width: 100%;
+  max-width: 650px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.builder .rai-msg-user {
+  align-self: flex-end;
+  font-size: 14px;
+  line-height: 21px;
+  padding: 11px 15px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--panel);
+  border: 1px solid var(--hair-strong);
+  max-width: 84%;
+  color: var(--foreground);
+}
+.builder .rai-msg-ai { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 21px; }
+.builder-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.builder-ic {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+.builder-ic .rai-ico { width: 12px; height: 12px; }
+
+/* Clean human-first inline config cards */
+.cfg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px 16px;
+  border-radius: 14px;
+}
+.cfg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cfg-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.cfg-card-title .rai-ico { width: 14px; height: 14px; color: var(--primary); }
+.cfg-sub { font-size: 11.5px; color: var(--muted-foreground); }
+.cfg-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+/* Pixel icon picker */
+.px-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.px-opt {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  background: var(--panel-subtle);
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.px-opt:hover { border-color: var(--input-border-hover); color: var(--foreground); }
+.px-opt[aria-pressed="true"] {
+  background-color: var(--primary-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 22%, transparent) 1px, transparent 1px);
+  background-size: 6px 6px;
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  color: var(--primary-subtle-foreground);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.px-opt .px-ico { width: 18px; height: 18px; display: block; }
+.px-upload {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--input-border-hover);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.px-upload:hover { border-style: solid; background: var(--accent); color: var(--foreground); }
+
+.opts { display: flex; gap: 7px; flex-wrap: wrap; }
+.opts .rai-chip { height: 29px; padding: 0 11px; font-size: 12.5px; }
+.opts .upload-chip { border: 1px dashed var(--input-border-hover); color: var(--muted-foreground); background: transparent; }
+.opts .upload-chip:hover { color: var(--foreground); background: var(--accent); border-style: solid; }
+
+/* Connected apps & actions list (plain English!) */
+.app-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel-subtle);
+}
+.app-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--card);
+}
+.app-row + .app-row { border-top: 1px solid var(--hair); }
+.app-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  color: var(--muted-foreground);
+  flex: none;
+}
+.app-ic .rai-ico { width: 13px; height: 13px; }
+.app-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.app-action { font-size: 13px; font-weight: 500; color: var(--foreground); }
+.app-source { font-size: 11.5px; color: var(--muted-foreground); }
+
+.guard-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--hair-strong);
+  background: var(--card);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.guard-btn:hover { border-color: var(--input-border-hover); color: var(--foreground); }
+.guard-btn[data-policy="ask"] {
+  background: var(--primary-subtle);
+  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+  color: var(--primary-subtle-foreground);
+}
+.guard-btn .rai-ico { width: 11px; height: 11px; }
+
+.app-add-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.direct-pane { display: none; }
+.direct-pane.on { display: flex; }
+.chat-pane { display: flex; }
+.chat-pane.off { display: none; }
+
+.foot {
+  padding: 12px 32px 18px;
+  display: flex;
+  justify-content: center;
+  border-top: 1px solid var(--hair);
+  background: var(--background);
+}
+.foot .rai-composer { max-width: 650px; }
+.foot .rai-composer-text { font-size: 14px; line-height: 21px; min-height: 22px; }
+
+/* Right pane: Preview <-> Test agent */
+.inspector {
+  width: 440px;
+  flex: none;
+  border-left: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.insp-head {
+  height: 46px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--panel);
+}
+.insp-body {
+  flex: 1;
+  overflow: auto;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.insp-pane { display: none; flex-direction: column; gap: 14px; }
+.insp-pane.on { display: flex; }
+
+.spec { display: flex; flex-direction: column; padding: 0; overflow: hidden; border-radius: 16px; }
+.spec-banner {
+  height: 36px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  background-color: var(--panel-subtle);
+  background-image: radial-gradient(color-mix(in srgb, var(--primary) 24%, transparent) 1px, transparent 1px);
+  background-size: 7px 7px;
+}
+.spec-top {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  padding: 0 18px 14px;
+  margin-top: -18px;
+  position: relative;
+}
+.spec-top .tile.lg {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  box-shadow: 0 0 0 3px var(--card), inset 0 0 0 1px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+.spec-top .m { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; padding-top: 22px; }
+.spec-top .name { font-size: 15.5px; line-height: 20px; font-weight: 600; letter-spacing: -0.018em; }
+.spec-prompt {
+  margin: 0 18px 14px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.spec-prompt .k {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.spec-prompt .v { font-size: 12.5px; line-height: 18.5px; color: var(--foreground); }
+.spec-grid { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--hair); }
+.spec-cell { padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; }
+.spec-cell:nth-child(odd) { border-right: 1px solid var(--hair); }
+.spec-cell:nth-child(n+3) { border-top: 1px solid var(--hair); }
+.spec-cell.full { grid-column: 1 / -1; border-right: 0; border-top: 1px solid var(--hair); }
+.spec-cell .k { font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
+.spec-cell .v { font-size: 12.5px; font-weight: 500; color: var(--foreground); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+
+.new-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+.new-tag.is-soft {
+  background: var(--panel);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--hair-strong);
+}
+.new-tag .rai-ico { width: 11px; height: 11px; }
+
+.try-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--hair);
+  background: var(--panel-subtle);
+  border-bottom: 0;
+  border-left: 0;
+  border-right: 0;
+  width: 100%;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.try-row:hover { background: var(--accent); }
+.try-row .rai-ico-sm { color: var(--primary); }
+
+/* Human-readable Test Agent pane */
+.sb-msg-user {
+  align-self: flex-end;
+  padding: 9px 13px;
+  border-radius: 13px 13px 4px 13px;
+  background: var(--card);
+  border: 1px solid var(--hair-strong);
+  font-size: 12.5px;
+  line-height: 18px;
+  max-width: 90%;
+}
+.trace-card { border-radius: 14px; padding: 13px 14px; display: flex; flex-direction: column; gap: 11px; }
+.trace-step { display: flex; align-items: flex-start; gap: 9px; font-size: 12.5px; line-height: 18px; }
+.trace-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-top: 1px;
+  background: var(--success-subtle);
+  color: var(--success);
+}
+.trace-dot.is-gate { background: var(--warning-subtle); color: var(--warning); }
+.trace-dot .rai-ico { width: 11px; height: 11px; }
+.trace-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.trace-title { font-weight: 500; color: var(--foreground); }
+.trace-note { font-size: 11.5px; color: var(--muted-foreground); }
+
+.gate-box {
+  margin-top: 6px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning-subtle) 45%, var(--panel-subtle));
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--hair));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.gate-box.is-approved {
+  background: color-mix(in srgb, var(--success-subtle) 45%, var(--panel-subtle));
+  border-color: color-mix(in srgb, var(--success) 30%, var(--hair));
+}
+.gate-detail { font-size: 11.5px; color: var(--muted-foreground); }
+.gate-acts { display: flex; align-items: center; gap: 6px; }
+
+.sb-reply { padding: 12px 14px; border-radius: 14px; font-size: 12.5px; line-height: 19px; color: var(--foreground); }
+.cite {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin: 0 2px;
+  border-radius: 4px;
+  background: var(--primary-subtle);
+  color: var(--primary-subtle-foreground);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.insp-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--hair);
+  background: var(--background);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+</style>
+<div class="shell" data-screen="agents">
+<!--#include _sidebar.html-->
+<main class="main" style="overflow:hidden">
+  <div class="topbar">
+    <span class="crumb"><a>Agents</a><i data-i="chevron-right" class="rai-ico-sm rai-muted"></i><b style="font-weight:500">New agent</b></span>
+    <span style="flex:1"></span>
+    <div class="rai-tabs" role="tablist" aria-label="Builder mode">
+      <button class="rai-tab" role="tab" aria-selected="true" data-mode="chat"><i data-i="wand" class="rai-ico-sm"></i>Chat</button>
+      <button class="rai-tab" role="tab" aria-selected="false" data-mode="direct"><i data-i="sliders" class="rai-ico-sm"></i>Manual edit</button>
+    </div>
+  </div>
+
+  <div class="split">
+    <!-- Left Pane -->
+    <div class="builder">
+      <div class="scroll">
+        <div class="scroll-in chat-pane" id="pane-chat">
+          <div class="rai-msg-user">Build a Legal &amp; Vendor Ops agent that checks contracts against our clause library, looks up vendor tickets in Linear, and asks before sending any contract for signature.</div>
+
+          <div class="rai-msg-ai">
+            <span class="builder-tag"><span class="builder-ic"><i data-i="wand"></i></span>Drafted your agent — adjust anything below</span>
+
+            <!-- Card 1: Look & sharing -->
+            <div class="cfg-card soft">
+              <div class="cfg-card-head">
+                <span class="cfg-card-title"><i data-i="sparkle"></i>Icon &amp; sharing</span>
+                <span class="cfg-sub">Pick an icon or upload an image</span>
+              </div>
+              <div class="px-picker" id="icon-picker">
+                <button type="button" class="px-opt" aria-pressed="true" title="Legal"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></button>
+                <button type="button" class="px-opt" aria-pressed="false" title="Pages"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 2h7v1H2z"/><path opacity=".45" d="M3 5h2v4H3z"/><path opacity=".6" d="M6 8h2v1H6z"/><path d="M1 1h9v1H1zM1 10h9v1H1zM1 2h1v8H1zM9 2h1v8H9zM2 3h7v1H2zM2 2h1v1H2zM4 2h1v1H4zM6 5h2v2H6z"/></svg></button>
+                <button type="button" class="px-opt" aria-pressed="false" title="Research"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".2" d="M3 2h5v7H3zM2 3h7v5H2z"/><path opacity=".5" d="M3 3h1v5H3zM7 3h1v5H7z"/><path d="M3 1h5v1H3zM3 9h5v1H3zM2 2h1v1H2zM8 2h1v1H8zM2 8h1v1H2zM8 8h1v1H8zM1 3h1v5H1zM9 3h1v5H9zM2 5h7v1H2zM5 2h1v7H5z"/></svg></button>
+                <button type="button" class="px-opt" aria-pressed="false" title="Decks"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".2" d="M2 2h7v5H2z"/><path d="M1 1h9v1H1zM1 7h9v1H1zM1 2h1v5H1zM9 2h1v5H9zM3 5h1v1H3zM5 4h1v2H5zM7 3h1v3H7zM5 8h1v1H5zM4 9h1v1H4zM6 9h1v1H6zM3 10h1v1H3zM7 10h1v1H7z"/></svg></button>
+                <button type="button" class="px-opt" aria-pressed="false" title="Helper"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 3h6v5H2z"/><path d="M8 1h1v1H8zM2 2h6v1H2zM2 8h6v1H2zM1 3h1v5H1zM8 3h1v5H8zM3 4h1v2H3zM6 4h1v2H6zM9 4h1v3H9zM8 7h1v1H8zM6 9h3v1H6z"/></svg></button>
+                <button type="button" class="px-opt" aria-pressed="false" title="Automation"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".28" d="M2 3h1v1H2zM8 3h1v1H8z"/><path opacity=".6" d="M4 3h3v1H4zM5 4h1v3H5z"/><path d="M1 2h3v1H1zM1 4h3v1H1zM1 3h1v1H1zM3 3h1v1H3zM7 2h3v1H7zM7 4h3v1H7zM7 3h1v1H7zM9 3h1v1H9zM4 7h3v3H4z"/></svg></button>
+                <button type="button" class="px-upload"><i data-i="image" class="rai-ico-sm"></i>Upload</button>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid var(--hair)">
+                <span class="cfg-label">Who can use it</span>
+                <div class="opts" data-group="access">
+                  <button class="rai-chip rai-chip-outline" aria-pressed="true" data-val="Legal"><i data-i="check" class="rai-ico-sm"></i>Legal team</button>
+                  <button class="rai-chip rai-chip-outline" data-val="Only me">Only me</button>
+                  <button class="rai-chip rai-chip-outline" data-val="Everyone">Everyone</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Card 2: Knowledge & playbooks -->
+            <div class="cfg-card soft">
+              <div class="cfg-card-head">
+                <span class="cfg-card-title"><i data-i="doc"></i>Knowledge &amp; playbooks</span>
+                <span class="cfg-sub">Reference files + how it should work</span>
+              </div>
+              <span class="cfg-label">Documents</span>
+              <div class="opts" data-group="kb">
+                <button class="rai-chip rai-chip-outline" aria-pressed="true" data-val="Clause library"><i data-i="check" class="rai-ico-sm"></i>Clause library</button>
+                <button class="rai-chip rai-chip-outline" aria-pressed="true" data-val="Finance policy 2025"><i data-i="check" class="rai-ico-sm"></i>Finance policy 2025</button>
+                <button class="rai-chip rai-chip-outline" data-val="Vendor agreements">Vendor agreements</button>
+                <button class="rai-chip upload-chip"><i data-i="paperclip" class="rai-ico-sm"></i>Upload</button>
+              </div>
+              <span class="cfg-label" style="margin-top:2px">Playbooks</span>
+              <div class="opts" data-group="skills">
+                <button class="rai-chip rai-chip-outline" aria-pressed="true" data-val="Redline checklist"><i data-i="check" class="rai-ico-sm"></i>Redline checklist</button>
+                <button class="rai-chip rai-chip-outline" aria-pressed="true" data-val="ID / EN Legal tone"><i data-i="check" class="rai-ico-sm"></i>ID / EN Legal tone</button>
+                <button class="rai-chip rai-chip-outline" data-val="Executive summary">Executive summary</button>
+              </div>
+            </div>
+
+            <!-- Card 3: Connected apps & actions -->
+            <div class="cfg-card soft">
+              <div class="cfg-card-head">
+                <span class="cfg-card-title"><i data-i="plug"></i>Connected apps &amp; actions</span>
+                <span class="cfg-sub">Choose when it should ask first</span>
+              </div>
+              <div class="app-list" id="apps-list">
+                <div class="app-row" data-label="Linear · Search tickets">
+                  <span class="app-ic"><i data-i="plug"></i></span>
+                  <div class="app-meta">
+                    <span class="app-action">Search tickets</span>
+                    <span class="app-source">Linear · Read only</span>
+                  </div>
+                  <button type="button" class="guard-btn" data-policy="free"><i data-i="zap"></i>Automatic</button>
+                </div>
+                <div class="app-row" data-label="Google Drive · Read files">
+                  <span class="app-ic"><i data-i="folder"></i></span>
+                  <div class="app-meta">
+                    <span class="app-action">Read Drive files</span>
+                    <span class="app-source">Google Drive · Read only</span>
+                  </div>
+                  <button type="button" class="guard-btn" data-policy="free"><i data-i="zap"></i>Automatic</button>
+                </div>
+                <div class="app-row" data-label="DocuSign · Send for signature">
+                  <span class="app-ic"><i data-i="shield"></i></span>
+                  <div class="app-meta">
+                    <span class="app-action">Send for signature</span>
+                    <span class="app-source">DocuSign Legal · Sends external email</span>
+                  </div>
+                  <button type="button" class="guard-btn" data-policy="ask"><i data-i="shield"></i>Ask before sending</button>
+                </div>
+                <div class="app-add-row">
+                  <span>Need another app or custom MCP?</span>
+                  <button type="button" class="rai-btn rai-btn-ghost rai-btn-sm" style="color:var(--primary)"><i data-i="plus" class="rai-ico-sm"></i>Connect app or MCP</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Manual Edit Mode (for power users & admins) -->
+        <div class="scroll-in direct-pane" id="pane-direct">
+          <div class="rai-field">
+            <label class="rai-label">Agent name</label>
+            <input class="rai-input" id="direct-name" value="Contract reviewer">
+          </div>
+          <div class="rai-field">
+            <label class="rai-label">Short description</label>
+            <input class="rai-input" id="direct-desc" value="Checks contracts against standard clauses and asks before sending.">
+          </div>
+          <div class="rai-field">
+            <label class="rai-label">Instructions</label>
+            <textarea class="rai-input" style="min-height:160px">Review vendor contracts against our Clause library and Finance policy 2025. Check open vendor tickets in Linear to confirm buyer type. Always ask for confirmation before sending any document for signature via DocuSign.</textarea>
+          </div>
+          <div class="rai-field">
+            <label class="rai-label">Model</label>
+            <div class="opts">
+              <button class="rai-chip rai-chip-outline" aria-pressed="true">RantAI Pro</button>
+              <button class="rai-chip rai-chip-outline">RantAI Reason</button>
+              <button class="rai-chip rai-chip-outline">RantAI Fast</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="foot">
+        <div class="rai-composer">
+          <div class="rai-composer-text is-empty" contenteditable="true" role="textbox" aria-label="Describe changes">Tell the builder what to change, add a rule, or attach a file…</div>
+          <div class="rai-composer-bar">
+            <button class="rai-btn rai-btn-ghost rai-btn-icon rai-btn-sm" aria-label="Attach"><i data-i="paperclip" class="rai-ico-sm"></i></button>
+            <button class="rai-btn rai-btn-ghost rai-btn-sm" style="color:var(--muted-foreground)"><i data-i="plug" class="rai-ico-sm"></i>Add app</button>
+            <span style="flex:1"></span>
+            <button class="rai-send" disabled aria-label="Send"><i data-i="arrow-up" class="rai-ico-sm"></i></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Pane: Preview <-> Test agent -->
+    <aside class="inspector" aria-label="Agent preview">
+      <div class="insp-head">
+        <div class="rai-tabs" role="tablist" aria-label="Inspector view">
+          <button class="rai-tab" role="tab" aria-selected="true" data-insp="spec">Preview</button>
+          <button class="rai-tab" role="tab" aria-selected="false" data-insp="sandbox"><i data-i="play" class="rai-ico-sm"></i>Test agent</button>
+        </div>
+        <span class="rai-badge rai-badge-primary"><span class="status-dot"></span>Ready</span>
+      </div>
+
+      <div class="insp-body">
+        <!-- Tab 1: Live Preview -->
+        <div class="insp-pane on" id="insp-spec">
+          <div class="spec soft">
+            <div class="spec-banner">
+              <span class="rai-badge rai-badge-warning"><span class="status-dot"></span>Draft</span>
+            </div>
+            <div class="spec-top">
+              <span class="tile lg is-agent" id="spec-icon"><svg class="px-ico" viewBox="0 0 11 11" fill="currentColor" shape-rendering="crispEdges"><path opacity=".22" d="M2 2h7v4H2zM3 6h5v2H3zM4 8h3v1H4zM5 9h1v1H5z"/><path d="M2 1h7v1H2zM1 2h1v4H1zM9 2h1v4H9zM2 6h1v2H2zM8 6h1v2H8zM3 8h1v1H3zM7 8h1v1H7zM4 9h1v1H4zM6 9h1v1H6zM5 10h1v1H5z"/><path d="M3 5h1v1H3zM4 6h1v1H4zM5 7h1v1H5zM6 6h1v1H6zM7 5h1v1H7zM8 4h1v1H8z"/></svg></span>
+              <span class="m">
+                <span class="name" id="spec-name">Contract reviewer</span>
+                <span class="rai-cap" id="spec-desc">Checks contracts against standard clauses and asks before sending</span>
+              </span>
+            </div>
+
+            <div class="spec-prompt">
+              <span class="k">How it works</span>
+              <span class="v">Compares vendor clauses against your Clause library and Finance policy, checks vendor context in Linear, rates the risk, and pauses for your approval before sending via DocuSign.</span>
+            </div>
+
+            <div class="spec-grid">
+              <div class="spec-cell">
+                <span class="k">Documents</span>
+                <span class="v" id="draft-kb">
+                  <span class="new-tag"><i data-i="doc"></i>Clause library</span>
+                  <span class="new-tag"><i data-i="doc"></i>Finance policy 2025</span>
+                </span>
+              </div>
+              <div class="spec-cell">
+                <span class="k">Playbooks</span>
+                <span class="v" id="draft-skills">
+                  <span class="new-tag is-soft">Redline checklist</span>
+                  <span class="new-tag is-soft">ID / EN Legal tone</span>
+                </span>
+              </div>
+              <div class="spec-cell full">
+                <span class="k">Connected apps</span>
+                <span class="v" id="draft-tools">
+                  <span class="new-tag is-soft"><i data-i="plug"></i>Linear · Search tickets</span>
+                  <span class="new-tag is-soft"><i data-i="folder"></i>Google Drive · Read files</span>
+                  <span class="new-tag"><i data-i="shield"></i>DocuSign · Ask first</span>
+                </span>
+              </div>
+              <div class="spec-cell">
+                <span class="k">Shared with</span>
+                <span class="v" id="draft-access"><span class="new-tag"><i data-i="users"></i>Legal team</span></span>
+              </div>
+              <div class="spec-cell">
+                <span class="k">Intelligence</span>
+                <span class="v">RantAI Pro</span>
+              </div>
+            </div>
+
+            <button type="button" class="try-row" id="jump-sandbox">
+              <i data-i="play" class="rai-ico-sm"></i>
+              <span>Try a sample conversation</span>
+              <span style="flex:1"></span>
+              <i data-i="chevron-right" class="rai-ico-sm rai-muted"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Human-friendly Test Agent -->
+        <div class="insp-pane" id="insp-sandbox">
+          <div class="sb-msg-user">Check Acme NDA clause 7 (90-day payment) and prepare it for signature.</div>
+
+          <div class="trace-card soft">
+            <span class="eyebrow">What the agent did</span>
+            <div class="trace-step">
+              <span class="trace-dot"><i data-i="check"></i></span>
+              <div class="trace-body">
+                <span class="trace-title">Checked your documents</span>
+                <span class="trace-note">Found matching rules in Clause library (p. 3) and Finance policy (p. 11)</span>
+              </div>
+            </div>
+            <div class="trace-step">
+              <span class="trace-dot"><i data-i="check"></i></span>
+              <div class="trace-body">
+                <span class="trace-title">Looked up Acme in Linear</span>
+                <span class="trace-note">Ticket LEG-142 confirms Acme Corp is a commercial SaaS buyer</span>
+              </div>
+            </div>
+            <div class="trace-step">
+              <span class="trace-dot is-gate" id="gate-dot"><i data-i="shield"></i></span>
+              <div class="trace-body">
+                <span class="trace-title" id="gate-heading">Waiting for your approval</span>
+                <div class="gate-box" id="gate-box">
+                  <span style="font-weight:500;color:var(--foreground)" id="gate-title">Send Acme-NDA-v2.pdf via DocuSign?</span>
+                  <span class="gate-detail">Recipient: legal@acme.co · Requires sign-off before sending</span>
+                  <div class="gate-acts" id="gate-acts">
+                    <button type="button" class="rai-btn rai-btn-primary rai-btn-sm" id="btn-approve">Approve &amp; send</button>
+                    <button type="button" class="rai-btn rai-btn-outline rai-btn-sm" id="btn-deny">Keep as draft</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sb-reply soft">
+            Clause 7 asks for a <b>90-day payment term</b>, which is longer than our <b>30-day standard</b><span class="cite">1</span>. Linear ticket <b>LEG-142</b> shows Acme is a commercial buyer, so the 90-day government exception does not apply<span class="cite">2</span>. Risk: <b>medium</b> — I've held the DocuSign send until you approve above.
+          </div>
+        </div>
+      </div>
+
+      <div class="insp-foot">
+        <button class="rai-btn rai-btn-outline">Save draft</button>
+        <span style="flex:1"></span>
+        <button class="rai-btn rai-btn-primary"><i data-i="check" class="rai-ico-sm"></i>Publish agent</button>
+      </div>
+    </aside>
+  </div>
+</main>
+</div>
+
+<script>
+document.querySelectorAll("[data-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-mode]").forEach((x) => x.setAttribute("aria-selected", x === btn ? "true" : "false"));
+    const isDirect = btn.dataset.mode === "direct";
+    document.getElementById("pane-chat").classList.toggle("off", isDirect);
+    document.getElementById("pane-direct").classList.toggle("on", isDirect);
+  });
+});
+
+const switchInsp = (target) => {
+  document.querySelectorAll("[data-insp]").forEach((x) => x.setAttribute("aria-selected", x.dataset.insp === target ? "true" : "false"));
+  document.getElementById("insp-spec").classList.toggle("on", target === "spec");
+  document.getElementById("insp-sandbox").classList.toggle("on", target === "sandbox");
+};
+document.querySelectorAll("[data-insp]").forEach((btn) => btn.addEventListener("click", () => switchInsp(btn.dataset.insp)));
+document.getElementById("jump-sandbox").addEventListener("click", () => switchInsp("sandbox"));
+
+document.getElementById("icon-picker").addEventListener("click", (e) => {
+  const opt = e.target.closest(".px-opt");
+  if (!opt) return;
+  document.querySelectorAll("#icon-picker .px-opt").forEach((x) => x.setAttribute("aria-pressed", x === opt ? "true" : "false"));
+  document.getElementById("spec-icon").innerHTML = opt.innerHTML;
+});
+
+document.addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-val]");
+  if (!chip) return;
+  const grp = chip.closest("[data-group]");
+  if (!grp) return;
+  if (grp.dataset.group === "access") {
+    grp.querySelectorAll("[data-val]").forEach((x) => x.setAttribute("aria-pressed", x === chip ? "true" : "false"));
+    const label = chip.dataset.val === "Legal" ? "Legal team" : chip.dataset.val;
+    document.getElementById("draft-access").innerHTML = `<span class="new-tag">${window.RantAI.icon("users")}${label}</span>`;
+    return;
+  }
+  const next = chip.getAttribute("aria-pressed") !== "true";
+  chip.setAttribute("aria-pressed", String(next));
+  const chosen = Array.from(grp.querySelectorAll('[aria-pressed="true"]')).map((x) => x.dataset.val);
+  if (grp.dataset.group === "kb") {
+    document.getElementById("draft-kb").innerHTML = chosen.length
+      ? chosen.map((v) => `<span class="new-tag">${window.RantAI.icon("doc")}${v}</span>`).join("")
+      : `<span class="rai-muted">None</span>`;
+  } else if (grp.dataset.group === "skills") {
+    document.getElementById("draft-skills").innerHTML = chosen.length
+      ? chosen.map((v) => `<span class="new-tag is-soft">${v}</span>`).join("")
+      : `<span class="rai-muted">None</span>`;
+  }
+});
+
+document.getElementById("apps-list").addEventListener("click", (e) => {
+  const btn = e.target.closest(".guard-btn");
+  if (!btn) return;
+  const isAsk = btn.dataset.policy === "ask";
+  btn.dataset.policy = isAsk ? "free" : "ask";
+  btn.innerHTML = isAsk ? `${window.RantAI.icon("zap")}Automatic` : `${window.RantAI.icon("shield")}Ask before running`;
+  const rows = Array.from(document.querySelectorAll("#apps-list .app-row"));
+  document.getElementById("draft-tools").innerHTML = rows
+    .map((r) => {
+      const label = r.dataset.label;
+      const ask = r.querySelector(".guard-btn").dataset.policy === "ask";
+      return ask
+        ? `<span class="new-tag">${window.RantAI.icon("shield")}${label.split(" · ")[0]} · Ask first</span>`
+        : `<span class="new-tag is-soft">${window.RantAI.icon("plug")}${label}</span>`;
+    })
+    .join("");
+});
+
+document.getElementById("btn-approve").addEventListener("click", () => {
+  document.getElementById("gate-box").classList.add("is-approved");
+  document.getElementById("gate-dot").classList.remove("is-gate");
+  document.getElementById("gate-dot").innerHTML = window.RantAI.icon("check");
+  document.getElementById("gate-heading").textContent = "Approved & sent";
+  document.getElementById("gate-title").textContent = "Sent Acme-NDA-v2.pdf to legal@acme.co";
+  document.getElementById("gate-acts").remove();
+});
+document.getElementById("btn-deny").addEventListener("click", () => {
+  document.getElementById("gate-heading").textContent = "Kept as draft";
+  document.getElementById("gate-title").textContent = "Document saved in draft — nothing sent";
+  document.getElementById("gate-acts").remove();
+});
+
+document.getElementById("direct-name").addEventListener("input", (e) => {
+  document.getElementById("spec-name").textContent = e.target.value || "Untitled agent";
+});
+document.getElementById("direct-desc").addEventListener("input", (e) => {
+  document.getElementById("spec-desc").textContent = e.target.value;
+});
+</script>
