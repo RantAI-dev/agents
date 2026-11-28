@@ -51,6 +51,15 @@ export interface ModelOption {
 
 export const MODEL_OPTIONS: readonly ModelOption[] = [
   { id: "auto", label: "Auto", hint: "Picks the right model for each message" },
-  { id: "fast", label: "RantAI Fast", hint: "Quick everyday answers" },
-  { id: "prime", label: "RantAI Prime", hint: "Deeper reasoning for harder work" },
+  { id: "fast", label: "RantAI Fast", hint: "Quick everyday answers (Hy4 Flash)" },
+  { id: "prime", label: "RantAI Prime", hint: "Deeper reasoning (DeepSeek-V4 Pro)" },
+  { id: "hy4-flash", label: "Hy4 Flash", hint: "Tencent TokenHub · fast multimodal" },
+  { id: "glm-5.3-flash", label: "GLM-5.3 Flash", hint: "Tencent TokenHub · reasoning flash" },
+  { id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash", hint: "Tencent TokenHub · lightweight" },
+  {
+    id: "deepseek-v4-pro",
+    label: "DeepSeek-V4 Pro",
+    hint: "Tencent TokenHub · frontier reasoning",
+  },
+  { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", hint: "Tencent TokenHub · long-context pro" },
 ];
