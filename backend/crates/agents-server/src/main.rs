@@ -33,8 +33,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
         .parse()?;
 
+    let secret = std::env::var("RANTAI_PREVIEW_SIGNING_SECRET").map_err(
+        |_| "RANTAI_PREVIEW_SIGNING_SECRET must be set (>= 32 bytes) before starting agents-server",
+    )?;
+    if secret.len() < 32 {
+        return Err("RANTAI_PREVIEW_SIGNING_SECRET must be at least 32 bytes".into());
+    }
+    let db = match std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty()) {
+        Some(url) => Some(agents_db::DbPool::connect(&url, 16).await?),
+        None => None,
+    };
+
     let (router, _) = build_router_and_openapi(AppState {
         edition,
+        db,
+        preview_signing_secret: Some(std::sync::Arc::from(secret.into_bytes())),
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;

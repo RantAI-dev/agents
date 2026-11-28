@@ -212,8 +212,12 @@ impl SessionService {
         let mut tx = pool.begin_tenant(tenant_id, Some(user_id)).await?;
         let (transport, expires_at, revoked): (String, DateTime<Utc>, Option<DateTime<Utc>>) =
             sqlx::query_as(
-                "SELECT transport, access_expires_at, family_revoked_at \
-                 FROM user_sessions WHERE id = $1",
+                "SELECT s.transport, s.access_expires_at, s.family_revoked_at \
+                 FROM user_sessions s \
+                 JOIN tenant_memberships m \
+                   ON m.tenant_id = s.tenant_id AND m.user_id = s.user_id \
+                  AND m.status = 'active' \
+                 WHERE s.id = $1",
             )
             .bind(session_id.as_uuid())
             .fetch_optional(tx.conn())
@@ -253,8 +257,12 @@ impl SessionService {
         let mut tx = pool.begin_tenant(tenant_id, Some(user_id)).await?;
         let (transport, expires_at, revoked): (String, DateTime<Utc>, Option<DateTime<Utc>>) =
             sqlx::query_as(
-                "SELECT transport, access_expires_at, family_revoked_at \
-                 FROM user_sessions WHERE id = $1",
+                "SELECT s.transport, s.access_expires_at, s.family_revoked_at \
+                 FROM user_sessions s \
+                 JOIN tenant_memberships m \
+                   ON m.tenant_id = s.tenant_id AND m.user_id = s.user_id \
+                  AND m.status = 'active' \
+                 WHERE s.id = $1",
             )
             .bind(session_id.as_uuid())
             .fetch_optional(tx.conn())
@@ -296,9 +304,13 @@ impl SessionService {
             .ok_or(AuthError::InvalidToken)?;
         let mut tx = pool.begin_tenant(tenant_id, Some(user_id)).await?;
         let row: SessionRow = sqlx::query_as(
-            "SELECT transport, refresh_hash, refresh_expires_at, \
-                    refresh_generation, prev_refresh_hash, prev_valid_until, family_revoked_at \
-             FROM user_sessions WHERE id = $1 FOR UPDATE",
+            "SELECT s.transport, s.refresh_hash, s.refresh_expires_at, \
+                    s.refresh_generation, s.prev_refresh_hash, s.prev_valid_until, s.family_revoked_at \
+             FROM user_sessions s \
+             JOIN tenant_memberships m \
+               ON m.tenant_id = s.tenant_id AND m.user_id = s.user_id \
+              AND m.status = 'active' \
+             WHERE s.id = $1 FOR UPDATE OF s",
         )
         .bind(session_id.as_uuid())
         .fetch_optional(tx.conn())
@@ -352,6 +364,48 @@ impl SessionService {
         tx.commit().await?;
         pool.revoke_session_lookups(session_id).await?;
         Err(AuthError::SessionRevoked)
+    }
+
+    /// Offboards a user inside a tenant: marks membership `'offboarded'`, bumps `authz_epoch`,
+    /// revokes every active session family, and purges all pre-tenant session lookups.
+    ///
+    /// # Errors
+    /// Returns [`AuthError::Db`] or [`AuthError::Sql`] on database failure.
+    #[instrument(skip_all, fields(tenant_id = %tenant_id, user_id = %user_id))]
+    pub async fn offboard_user(
+        pool: &DbPool,
+        tenant_id: TenantId,
+        user_id: UserId,
+    ) -> Result<usize, AuthError> {
+        let now = Utc::now();
+        let mut tx = pool.begin_tenant(tenant_id, Some(user_id)).await?;
+        sqlx::query(
+            "UPDATE tenant_memberships \
+             SET status = 'offboarded', authz_epoch = authz_epoch + 1, updated_at = $1 \
+             WHERE tenant_id = $2 AND user_id = $3",
+        )
+        .bind(now)
+        .bind(tenant_id.as_uuid())
+        .bind(user_id.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        let revoked_ids: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE user_sessions \
+             SET family_revoked_at = COALESCE(family_revoked_at, $1), updated_at = $1 \
+             WHERE tenant_id = $2 AND user_id = $3 \
+             RETURNING id",
+        )
+        .bind(now)
+        .bind(tenant_id.as_uuid())
+        .bind(user_id.as_uuid())
+        .fetch_all(tx.conn())
+        .await?;
+        tx.commit().await?;
+        for sid in &revoked_ids {
+            pool.revoke_session_lookups(SessionId::from_uuid(*sid))
+                .await?;
+        }
+        Ok(revoked_ids.len())
     }
 
     /// Creates a 60-second single-use mobile PKCE authorization code bound to a redirect URI.

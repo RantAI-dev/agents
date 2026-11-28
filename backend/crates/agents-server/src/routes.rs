@@ -9,8 +9,9 @@ use agents_auth::csrf::{self, bearer_token, cookie_token, resolve_transport};
 use agents_auth::sessions::{Principal, SessionService, TokenPair};
 use agents_auth::{AuthError, AuthTransport};
 use agents_billing::plans::{ModelFamily, PLAN_LADDER, PlanTier, TOPUP_PRICE_PER_CREDIT_IDR};
+use agents_core::authz::AuthzDecision;
 use agents_db::audit::{AuditPage, AuditStore};
-use agents_db::rbac::{CapabilitiesResponse, RbacStore};
+use agents_db::rbac::{AccessLevel, AuthzRequest, CapabilitiesResponse, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, Money, PrismId};
 use agents_prism::content_origin::{
     MAX_PREVIEW_TTL_SECONDS, SignedPreviewParams, content_origin_csp_header, sign_preview_url,
@@ -255,6 +256,26 @@ async fn list_audit_events(
     else {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     };
+    let authz = RbacStore::authorize(
+        &mut tx,
+        &AuthzRequest {
+            user_id: principal.user_id,
+            feature_key: "audit".to_owned(),
+            permission: "audit.read".to_owned(),
+            resource_kind: "tenant".to_owned(),
+            resource_id: principal.tenant_id.as_uuid(),
+            required_level: AccessLevel::Admin,
+            target_org_unit_id: None,
+        },
+    )
+    .await;
+    match authz {
+        Ok(AuthzDecision::Allow) => {}
+        Ok(AuthzDecision::DenyForbidden | AuthzDecision::DenyNotFound) => {
+            return ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id);
+        }
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     match AuditStore::list_page(&mut tx, limit, None).await {
         Ok(page) => {
@@ -321,6 +342,67 @@ async fn create_prism_preview_url(
         Ok(p) => p,
         Err(err) => return err.into_response(&req_id),
     };
+    let Some(secret) = state
+        .preview_signing_secret
+        .as_ref()
+        .filter(|s| s.len() >= 32)
+    else {
+        return ApiError::new(ErrorCode::Unavailable).into_response(&req_id);
+    };
+    let Some(pool) = &state.db else {
+        return ApiError::new(ErrorCode::Unavailable).into_response(&req_id);
+    };
+    let Ok(mut tx) = pool
+        .begin_tenant(principal.tenant_id, Some(principal.user_id))
+        .await
+    else {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+    };
+    let Ok(version_i32) = i32::try_from(body.version) else {
+        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+    };
+    let exists: Option<Uuid> = match sqlx::query_scalar(
+        "SELECT p.id FROM prisms p \
+         JOIN prism_versions pv ON pv.tenant_id = p.tenant_id AND pv.prism_id = p.id \
+         WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND pv.version = $3",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(id)
+    .bind(version_i32)
+    .fetch_optional(tx.conn())
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    };
+    if exists.is_none() {
+        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    }
+    let authz = RbacStore::authorize(
+        &mut tx,
+        &AuthzRequest {
+            user_id: principal.user_id,
+            feature_key: "prisms".to_owned(),
+            permission: "prism.view".to_owned(),
+            resource_kind: "prism".to_owned(),
+            resource_id: id,
+            required_level: AccessLevel::View,
+            target_org_unit_id: None,
+        },
+    )
+    .await;
+    match authz {
+        Ok(AuthzDecision::Allow) => {}
+        Ok(AuthzDecision::DenyNotFound) => {
+            return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+        }
+        Ok(AuthzDecision::DenyForbidden) => {
+            return ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id);
+        }
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    }
+    let _ = tx.commit().await;
+
     let now_unix = Utc::now().timestamp();
     let ttl = body.ttl_seconds.unwrap_or(MAX_PREVIEW_TTL_SECONDS);
     let expires_at_unix = now_unix.saturating_add(ttl);
@@ -332,7 +414,7 @@ async fn create_prism_preview_url(
     };
     match sign_preview_url(
         &state.content_origin_base,
-        state.preview_signing_secret.as_ref(),
+        secret.as_ref(),
         &params,
         now_unix,
     ) {

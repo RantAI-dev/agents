@@ -61,6 +61,19 @@ async fn fixture() -> Result<Option<Fixture>, Box<dyn Error>> {
     .bind(format!("user-b-{user_b}@example.test"))
     .execute(pool.raw_pool())
     .await?;
+    for (tenant, user) in [(tenant_a, user_a), (tenant_b, user_b)] {
+        let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
+        sqlx::query(
+            "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
+             VALUES ($1, $2, $3, 'member', 'active')",
+        )
+        .bind(uuid::Uuid::now_v7())
+        .bind(tenant.as_uuid())
+        .bind(user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
     Ok(Some(Fixture {
         pool,
         tenant_a,
@@ -85,6 +98,42 @@ async fn cookie_and_bearer_auth_are_positive_and_negative_controlled() -> Result
     assert_eq!(principal.user_id, fx.user_a);
     assert_eq!(principal.tenant_id, fx.tenant_a);
     assert_eq!(principal.transport, AuthTransport::Cookie);
+
+    // H3 regression proof: offboarding immediately revokes both cookie and bearer sessions.
+    let pair_off = SessionService::issue_bearer_session(
+        &fx.pool,
+        fx.tenant_b,
+        fx.user_b,
+        ClientKind::Mobile,
+        "iphone",
+    )
+    .await?;
+    let (_, cookie_off) =
+        SessionService::issue_cookie_session(&fx.pool, fx.tenant_b, fx.user_b, "web").await?;
+    assert!(
+        SessionService::authenticate_bearer(&fx.pool, &pair_off.access_token)
+            .await
+            .is_ok()
+    );
+    assert!(
+        SessionService::authenticate_cookie(&fx.pool, &cookie_off)
+            .await
+            .is_ok()
+    );
+    let revoked = SessionService::offboard_user(&fx.pool, fx.tenant_b, fx.user_b).await?;
+    assert!(revoked >= 2);
+    assert!(matches!(
+        SessionService::authenticate_bearer(&fx.pool, &pair_off.access_token).await,
+        Err(AuthError::InvalidToken)
+    ));
+    assert!(matches!(
+        SessionService::authenticate_cookie(&fx.pool, &cookie_off).await,
+        Err(AuthError::InvalidToken)
+    ));
+    assert!(matches!(
+        SessionService::rotate_refresh_token(&fx.pool, &pair_off.refresh_token).await,
+        Err(AuthError::InvalidToken)
+    ));
 
     let pair = SessionService::issue_bearer_session(
         &fx.pool,

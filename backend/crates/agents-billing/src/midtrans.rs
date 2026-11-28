@@ -25,6 +25,9 @@ pub fn verify_midtrans_signature(
     server_key: &str,
     received_sig_hex: &str,
 ) -> bool {
+    if server_key.trim().is_empty() || received_sig_hex.trim().is_empty() {
+        return false;
+    }
     let mut hasher = Sha512::new();
     hasher.update(order_id.as_bytes());
     hasher.update(status_code.as_bytes());
@@ -33,6 +36,21 @@ pub fn verify_midtrans_signature(
     let expected = hex::encode(hasher.finalize());
     let received = received_sig_hex.to_ascii_lowercase();
     bool::from(expected.as_bytes().ct_eq(received.as_bytes()))
+}
+
+/// Normalizes Midtrans statuses so card `capture` (with `accept`) and `settlement` collapse into
+/// one idempotent terminal `"settled"` key, preventing double top-up credit grants.
+#[must_use]
+pub fn normalize_midtrans_status(transaction_status: &str, fraud_status: Option<&str>) -> String {
+    let status = transaction_status.trim().to_ascii_lowercase();
+    if status == "settlement"
+        || (status == "capture"
+            && fraud_status.is_none_or(|f| f.trim().eq_ignore_ascii_case("accept")))
+    {
+        "settled".to_owned()
+    } else {
+        status
+    }
 }
 
 /// Idempotency key for one Midtrans notification. Contains no time component.
@@ -46,9 +64,22 @@ pub struct WebhookEventKey {
 impl WebhookEventKey {
     #[must_use]
     pub fn new(order_id: impl Into<String>, transaction_status: impl Into<String>) -> Self {
+        let status = transaction_status.into();
         Self {
             order_id: order_id.into(),
-            transaction_status: transaction_status.into(),
+            transaction_status: normalize_midtrans_status(&status, None),
+        }
+    }
+
+    #[must_use]
+    pub fn with_fraud_status(
+        order_id: impl Into<String>,
+        transaction_status: &str,
+        fraud_status: Option<&str>,
+    ) -> Self {
+        Self {
+            order_id: order_id.into(),
+            transaction_status: normalize_midtrans_status(transaction_status, fraud_status),
         }
     }
 }
@@ -170,10 +201,20 @@ mod tests {
         assert!(dedup.is_duplicate(&key));
         assert_eq!(dedup.len(), 1);
 
-        // A distinct status for the same order is a distinct grant event.
-        let captured = WebhookEventKey::new(ORDER_ID, "capture");
-        assert!(dedup.register_with_time(captured, ts("2026-12-01T12:00:00Z")));
+        // Card capture followed by settlement MUST collapse into one terminal settled key (no double-grant).
+        let captured = WebhookEventKey::with_fraud_status(ORDER_ID, "capture", Some("accept"));
+        assert!(!dedup.register_with_time(captured, ts("2026-12-01T12:00:00Z")));
+        assert_eq!(dedup.len(), 1);
+
+        // Refund is a distinct lifecycle event for the same order.
+        let refunded = WebhookEventKey::new(ORDER_ID, "refund");
+        assert!(dedup.register_with_time(refunded, ts("2026-12-02T12:00:00Z")));
         assert_eq!(dedup.len(), 2);
+
+        // Empty server key is always rejected.
+        assert!(!verify_midtrans_signature(
+            ORDER_ID, "200", "199000", "", SIGNATURE
+        ));
 
         // A different order is also distinct.
         assert!(dedup.register(WebhookEventKey::new("order-2026-12-0002", "settlement")));

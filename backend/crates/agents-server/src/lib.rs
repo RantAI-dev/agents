@@ -47,7 +47,9 @@ pub struct AppState {
     pub db: Option<DbPool>,
     pub csrf_policy: CsrfPolicy,
     pub content_origin_base: String,
-    pub preview_signing_secret: Arc<[u8]>,
+    /// Must be loaded from `RANTAI_PREVIEW_SIGNING_SECRET` (>= 32 bytes) in production.
+    /// `None` fails closed on preview-URL signing so no hard-coded secret ships in binaries.
+    pub preview_signing_secret: Option<Arc<[u8]>>,
 }
 
 impl Default for AppState {
@@ -58,7 +60,7 @@ impl Default for AppState {
             db: None,
             csrf_policy: CsrfPolicy::new(["http://localhost:5173", "https://app.rantai.ai"]),
             content_origin_base: "https://rantaiusercontent.com".to_owned(),
-            preview_signing_secret: Arc::from(b"dev-only-preview-signing-secret-32b".as_slice()),
+            preview_signing_secret: None,
         }
     }
 }

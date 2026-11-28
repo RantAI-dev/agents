@@ -165,5 +165,43 @@ async fn m2_m6_schema_invariants_incognito_immutability_and_rls()
         tx.rollback().await?;
     }
 
+    // 4. H7 regression proof: rantai_app cannot overwrite users.password_hash or is_platform_admin.
+    let priv_esc = sqlx::query("UPDATE users SET is_platform_admin = true WHERE id = $1")
+        .bind(user_a.as_uuid())
+        .execute(app.raw_pool())
+        .await;
+    assert!(
+        priv_esc.is_err(),
+        "rantai_app must NOT be permitted to UPDATE users.is_platform_admin"
+    );
+    let pw_overwrite = sqlx::query("UPDATE users SET password_hash = 'hijacked' WHERE id = $1")
+        .bind(user_a.as_uuid())
+        .execute(app.raw_pool())
+        .await;
+    assert!(
+        pw_overwrite.is_err(),
+        "rantai_app must NOT be permitted to UPDATE users.password_hash"
+    );
+
+    // 5. H4 regression proof: rantai_maintenance cannot invoke register_session_token (PUBLIC revoked).
+    if let Ok(maint_url) = std::env::var("MAINTENANCE_DATABASE_URL") {
+        let maint = DbPool::connect(&maint_url, 1).await?;
+        let forged = maint
+            .register_session_token(
+                b"forged-by-maintenance",
+                tenant_a,
+                user_a,
+                agents_kernel::SessionId::new(),
+                "cookie",
+                "access",
+                Utc::now() + chrono::Duration::hours(1),
+            )
+            .await;
+        assert!(
+            forged.is_err(),
+            "rantai_maintenance must NOT have EXECUTE on register_session_token"
+        );
+    }
+
     Ok(())
 }

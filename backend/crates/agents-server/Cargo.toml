@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 agents-auth.workspace = true
 agents-billing = { path = "../agents-billing" }
+agents-core = { path = "../agents-core" }
 agents-db = { path = "../agents-db" }
 agents-egress.workspace = true
 agents-kernel.workspace = true
@@ -22,6 +23,7 @@ axum.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -195,6 +195,7 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -265,6 +266,7 @@ version = "0.1.0"
 dependencies = [
  "agents-auth",
  "agents-billing",
+ "agents-core",
  "agents-db",
  "agents-egress",
  "agents-kernel",
