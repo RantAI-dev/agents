@@ -11,7 +11,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/v1": { target: apiTarget, changeOrigin: false },
-      "/s": { target: apiTarget, changeOrigin: false },
+      "/s/": { target: apiTarget, changeOrigin: false },
     },
   },
   build: {
