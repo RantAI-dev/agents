@@ -8,6 +8,9 @@
     reason = "agents-db is the sole crate allowed to own sqlx::PgPool"
 )]
 
+pub mod audit;
+pub mod rbac;
+
 use agents_kernel::{SessionId, TenantId, UserId};
 use chrono::{DateTime, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
