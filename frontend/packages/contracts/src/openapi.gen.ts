@@ -20,6 +20,150 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/erasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["request_tenant_erasure"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/org-units": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_admin_org_units"];
+        put?: never;
+        post: operations["create_admin_org_unit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_admin_roles"];
+        put?: never;
+        post: operations["create_admin_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_admin_users"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/users/{id}/offboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["offboard_admin_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_agents"];
+        put?: never;
+        post: operations["create_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_agent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/mobile/token": {
         parameters: {
             query?: never;
@@ -52,6 +196,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/sso/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["discover_sso"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/checkout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_checkout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/credits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_credits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/billing/plans": {
         parameters: {
             query?: never;
@@ -60,6 +252,70 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_billing_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_chats"];
+        put?: never;
+        post: operations["create_chat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_chat"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_chat_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/runs/{runId}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["replay_chat_stream"];
         put?: never;
         post?: never;
         delete?: never;
@@ -84,6 +340,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/approvals/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["verify_approval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/capabilities": {
         parameters: {
             query?: never;
@@ -92,6 +364,86 @@ export interface paths {
             cookie?: never;
         };
         get: operations["me_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/personalization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_personalization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["patch_personalization"];
+        trace?: never;
+    };
+    "/v1/memories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_memories"];
+        put?: never;
+        post: operations["create_memory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_memory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_prisms"];
+        put?: never;
+        post: operations["create_prism"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_prism"];
         put?: never;
         post?: never;
         delete?: never;
@@ -116,10 +468,132 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/public-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_public_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_prism_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_projects"];
+        put?: never;
+        post: operations["create_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_project"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scim/v2/Users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["scim_patch_user"];
+        trace?: never;
+    };
+    "/v1/webhooks/midtrans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["midtrans_webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AdminUserRow: {
+            /** Format: int32 */
+            authzEpoch: number;
+            displayName: string;
+            email: string;
+            roleSlug: string;
+            status: string;
+            userId: components["schemas"]["UserId"];
+        };
+        AgentDto: {
+            createdAt: string;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            intendedPurpose: string;
+            name: string;
+            riskTier: string;
+            systemPrompt: string;
+            /** Format: int32 */
+            version: number;
+        };
+        AgentsPage: {
+            data: components["schemas"]["AgentDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
         ApiErrorBody: {
             code: string;
             errors?: components["schemas"]["FieldError"][];
@@ -128,6 +602,22 @@ export interface components {
         };
         ApiErrorEnvelope: {
             error: components["schemas"]["ApiErrorBody"];
+        };
+        ApprovalBindingDto: {
+            actorId: components["schemas"]["UserId"];
+            /** Format: uuid */
+            approvalId: string;
+            /** @description Raw JSON arguments; canonicalized and hashed server-side into JCS form. */
+            args: unknown;
+            /** Format: int64 */
+            expiresAtUnix: number;
+            /** Format: int32 */
+            resourceVersion: number;
+            /** Format: uuid */
+            serverId: string;
+            tenantId: components["schemas"]["TenantId"];
+            toolName: string;
+            toolSchemaSha256: string;
         };
         /** @description One audit event on the wire (`occurredAt` is RFC 3339 UTC with 3 decimals). */
         AuditEventRow: {
@@ -187,10 +677,126 @@ export interface components {
             tenantId: components["schemas"]["TenantId"];
             userId: components["schemas"]["UserId"];
         };
+        ChatDetailDto: {
+            messages: components["schemas"]["ChatMessageDto"][];
+            session: components["schemas"]["ChatSessionDto"];
+        };
+        ChatMessageDto: {
+            content: string;
+            createdAt: string;
+            excludeFromMemory: boolean;
+            /** Format: uuid */
+            id: string;
+            role: string;
+            /** Format: int64 */
+            seq: number;
+        };
+        ChatPage: {
+            data: components["schemas"]["ChatSessionDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        ChatSessionDto: {
+            createdAt: string;
+            expiresAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            isIncognito: boolean;
+            /** Format: uuid */
+            projectId?: string | null;
+            title: string;
+            updatedAt: string;
+        };
+        /** @enum {string} */
+        CheckoutKind: "plan" | "topup";
+        CheckoutRequest: {
+            /**
+             * Format: int64
+             * @description Required for `topup` checkouts; whole Frontier credits.
+             */
+            credits?: number | null;
+            kind: components["schemas"]["CheckoutKind"];
+            tier?: null | components["schemas"]["PlanTier"];
+        };
+        CheckoutResponse: {
+            amount: components["schemas"]["Money"];
+            /** Format: int64 */
+            creditsGranted: number;
+            externalOrderId: string;
+            /** Format: uuid */
+            orderId: string;
+            status: string;
+        };
+        CreateAgentRequest: {
+            description?: string | null;
+            intendedPurpose?: string | null;
+            name: string;
+            riskTier?: null | components["schemas"]["RiskTier"];
+            systemPrompt?: string | null;
+        };
+        CreateChatRequest: {
+            isIncognito?: boolean | null;
+            /** Format: uuid */
+            projectId?: string | null;
+            title?: string | null;
+        };
+        CreateMemoryRequest: {
+            content: string;
+            /** Format: uuid */
+            projectId?: string | null;
+        };
+        CreateOrgUnitRequest: {
+            name: string;
+            /** Format: uuid */
+            parentId?: string | null;
+        };
+        CreatePrismRequest: {
+            entryFile: string;
+            files: components["schemas"]["ManifestFileEntry"][];
+            kind: components["schemas"]["PrismKind"];
+            title: string;
+        };
+        CreatePrismVersionRequest: {
+            baseHtml?: string | null;
+            entryFile?: string | null;
+            files?: components["schemas"]["ManifestFileEntry"][] | null;
+            patch?: components["schemas"]["RidPatchOp"][] | null;
+        };
+        CreateProjectRequest: {
+            description?: string | null;
+            instructions?: string | null;
+            name: string;
+        };
+        CreatePublicLinkRequest: {
+            /** Format: int64 */
+            ttlSeconds?: number | null;
+        };
+        CreateRoleRequest: {
+            name: string;
+            permissions: string[];
+            slug: string;
+        };
+        CreditsResponse: {
+            /** Format: int64 */
+            includedRemaining: number;
+            /** Format: int64 */
+            pooledRemaining: number;
+            /** Format: int64 */
+            topupRemaining: number;
+            /** Format: int64 */
+            totalRemaining: number;
+        };
         /** @enum {string} */
         Currency: "IDR" | "USD";
         /** @enum {string} */
         Edition: "cloud" | "onprem";
+        ErasureRequest: {
+            reason?: string | null;
+        };
+        ErasureResponse: {
+            requestedAt: string;
+            state: string;
+        };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
             code: string;
@@ -210,6 +816,78 @@ export interface components {
             hasRunsc: boolean;
             selectedDriver: components["schemas"]["SandboxDriver"];
         };
+        ListResponse_AdminUserRow: {
+            data: {
+                /** Format: int32 */
+                authzEpoch: number;
+                displayName: string;
+                email: string;
+                roleSlug: string;
+                status: string;
+                userId: components["schemas"]["UserId"];
+            }[];
+            nextCursor?: string | null;
+        };
+        ListResponse_OrgUnitRow: {
+            data: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                /** Format: uuid */
+                parentId?: string | null;
+            }[];
+            nextCursor?: string | null;
+        };
+        ListResponse_RoleRow: {
+            data: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                permissions: string[];
+                slug: string;
+            }[];
+            nextCursor?: string | null;
+        };
+        LoginRequest: {
+            email: string;
+            password: string;
+        };
+        LoginResponse: {
+            displayName: string;
+            sessionId: components["schemas"]["SessionId"];
+            tenantId: components["schemas"]["TenantId"];
+            userId: components["schemas"]["UserId"];
+        };
+        /** @description One file referenced by a version manifest. */
+        ManifestFileEntry: {
+            contentType: string;
+            path: string;
+            sha256Hex: string;
+            /** Format: int64 */
+            sizeBytes: number;
+        };
+        MemoryDto: {
+            content: string;
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            projectId?: string | null;
+            source: string;
+        };
+        MemoryPage: {
+            data: components["schemas"]["MemoryDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        MidtransWebhookBody: {
+            fraudStatus?: string | null;
+            grossAmount: string;
+            orderId: string;
+            signatureKey?: string | null;
+            statusCode: string;
+            transactionStatus: string;
+        };
         MobileTokenExchangeRequest: {
             code: string;
             codeVerifier: string;
@@ -225,11 +903,38 @@ export interface components {
             amount: number;
             currency: components["schemas"]["Currency"];
         };
+        OkResponse: {
+            ok: boolean;
+        };
+        OrgUnitRow: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            parentId?: string | null;
+        };
+        PatchPersonalizationRequest: {
+            displayRole?: string | null;
+            memoryEnabled?: boolean | null;
+            sensitiveTopicsEnabled?: boolean | null;
+            stylePreferences?: string | null;
+        };
+        PersonalizationDto: {
+            displayRole: string;
+            memoryEnabled: boolean;
+            sensitiveTopicsEnabled: boolean;
+            stylePreferences: string;
+            updatedAt?: string | null;
+        };
         /**
          * @description The five locked Cloud tiers. Ordering is significant: ladder order is Free → Max.
          * @enum {string}
          */
         PlanTier: "free" | "lite" | "pro" | "team" | "max";
+        PostMessageRequest: {
+            content: string;
+            model?: string | null;
+        };
         PreviewUrlRequest: {
             /** Format: int64 */
             ttlSeconds?: number | null;
@@ -242,10 +947,71 @@ export interface components {
             expiresAtUnix: number;
             previewUrl: string;
         };
+        PrismDetailDto: {
+            prism: components["schemas"]["PrismDto"];
+            versions: components["schemas"]["PrismVersionDto"][];
+        };
+        PrismDto: {
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** Format: int32 */
+            latestVersion: number;
+            title: string;
+        };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
+        PrismVersionDto: {
+            contentSha256: string;
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            manifestObjectKey: string;
+            /** Format: int32 */
+            version: number;
+        };
+        PrismsPage: {
+            data: components["schemas"]["PrismDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        ProjectDto: {
+            createdAt: string;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            updatedAt: string;
+        };
+        ProjectPage: {
+            data: components["schemas"]["ProjectDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        PublicLinkResponse: {
+            expiresAt?: string | null;
+            token: string;
+            url: string;
+            /** Format: int32 */
+            version: number;
+        };
         RefreshTokenRequest: {
             refreshToken: string;
+        };
+        /** @description One structured edit produced by a *Send to agent* comment annotation. */
+        RidPatchOp: {
+            replaceInnerHtml: string;
+            rid: string;
+        };
+        /** @enum {string} */
+        RiskTier: "low" | "medium" | "high";
+        RoleRow: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            permissions: string[];
+            slug: string;
         };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
@@ -254,6 +1020,16 @@ export interface components {
          * @description Unique session or chat session identifier (UUID v7).
          */
         SessionId: string;
+        SsoDiscoverRequest: {
+            email: string;
+        };
+        SsoDiscoveryResponse: {
+            clientId?: string | null;
+            issuerUrl?: string | null;
+            mode: string;
+            /** Format: uuid */
+            providerId?: string | null;
+        };
         /**
          * Format: uuid
          * @description Unique tenant/workspace identifier (UUID v7).
@@ -272,6 +1048,18 @@ export interface components {
          * @description Unique user identifier (UUID v7).
          */
         UserId: string;
+        VerifyApprovalRequest: {
+            actual: components["schemas"]["ApprovalBindingDto"];
+            expected: components["schemas"]["ApprovalBindingDto"];
+        };
+        VerifyApprovalResponse: {
+            verified: boolean;
+        };
+        WebhookResponse: {
+            credited: boolean;
+            received: boolean;
+            status: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -301,6 +1089,470 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    request_tenant_erasure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErasureRequest"];
+            };
+        };
+        responses: {
+            /** @description Erasure requested; 30-day grace started */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErasureResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Caller lacks erasure.write */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A legal hold vetoes erasure */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_admin_org_units: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-isolated organization units */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListResponse_OrgUnitRow"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_admin_org_unit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOrgUnitRequest"];
+            };
+        };
+        responses: {
+            /** @description Organization unit created with its closure edges */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgUnitRow"];
+                };
+            };
+            /** @description Invalid unit fields or unknown parent */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_admin_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-isolated custom roles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListResponse_RoleRow"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_admin_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Custom role created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleRow"];
+                };
+            };
+            /** @description Invalid role fields */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Role slug already exists in this tenant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_admin_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant-isolated membership and identity rows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListResponse_AdminUserRow"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    offboard_admin_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User UUID to offboard from the caller's tenant */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Membership offboarded and every session family revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User is not a member of this tenant */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_agents: {
+        parameters: {
+            query?: {
+                /** @description Keyset cursor (last agent id) */
+                cursor?: string;
+                /** @description Page size, capped at 200 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agents granted to the caller in this tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentsPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description New tenant agent with an Admin grant for its creator */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDto"];
+                };
+            };
+            /** @description Invalid agent metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Granted tenant agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, ungranted, or cross-tenant agent */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Cookie session issued for an active tenant member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Invalid email or password */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session family revoked and cookie cleared */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description CSRF origin rejected for a cookie mutation */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -370,6 +1622,95 @@ export interface operations {
             };
         };
     };
+    discover_sso: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SsoDiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified IdP route or password fallback */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoDiscoveryResponse"];
+                };
+            };
+        };
+    };
+    create_checkout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckoutRequest"];
+            };
+        };
+        responses: {
+            /** @description Payment order; replaying the key returns the same order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckoutResponse"];
+                };
+            };
+            /** @description Missing Idempotency-Key or invalid plan/top-up */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_credits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active remaining credits by bucket */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_billing_plans: {
         parameters: {
             query?: never;
@@ -387,6 +1728,214 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["BillingPlansResponse"];
                 };
+            };
+        };
+    };
+    list_chats: {
+        parameters: {
+            query?: {
+                /** @description Page size (1-100) */
+                limit?: number;
+                /** @description Last session id from the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller's non-deleted, non-incognito chat recents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Created chat session */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSessionDto"];
+                };
+            };
+            /** @description Invalid chat parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Chat metadata with ordered messages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatDetailDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat not found for this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_chat_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PostMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description SSE delta frames followed by a done frame */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Empty message content */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat not found for this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    replay_chat_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+                /** @description Chat run UUID v7 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE frames after Last-Event-ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Malformed Last-Event-ID cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found for this chat and user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -410,6 +1959,44 @@ export interface operations {
             };
         };
     };
+    verify_approval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Approval matches every bound dimension and is unexpired */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyApprovalResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Approval mismatch, expiry, or cross-actor replay */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     me_capabilities: {
         parameters: {
             query?: never;
@@ -430,6 +2017,292 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_personalization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller's personalization settings (defaults when unset) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalizationDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_personalization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchPersonalizationRequest"];
+            };
+        };
+        responses: {
+            /** @description Upserted personalization settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalizationDto"];
+                };
+            };
+            /** @description Invalid personalization fields */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_memories: {
+        parameters: {
+            query?: {
+                /** @description Project silo; omit for general memory only */
+                projectId?: string;
+                /** @description Page size (1-100) */
+                limit?: number;
+                /** @description Last entry id from the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active memories in exactly one scope */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMemoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Created manual memory in the requested scope */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryDto"];
+                };
+            };
+            /** @description Empty or unsafe memory fact */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Memory UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Memory superseded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Memory not found for this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_prisms: {
+        parameters: {
+            query?: {
+                /** @description Keyset cursor (last prism id) */
+                cursor?: string;
+                /** @description Page size, capped at 200 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Granted prisms in the caller's tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismsPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_prism: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePrismRequest"];
+            };
+        };
+        responses: {
+            /** @description Prism and its immutable version 1 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismDto"];
+                };
+            };
+            /** @description Invalid manifest or title */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_prism: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prism and its immutable versions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismDetailDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, ungranted, or cross-tenant prism */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -478,6 +2351,291 @@ export interface operations {
             };
             /** @description CSRF origin rejected */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_public_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePublicLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Opaque 256-bit public link; only its hash is stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicLinkResponse"];
+                };
+            };
+            /** @description Invalid TTL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, ungranted, or cross-tenant prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_prism_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePrismVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description New immutable prism version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismVersionDto"];
+                };
+            };
+            /** @description Invalid manifest or patch */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, ungranted, or cross-tenant prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_projects: {
+        parameters: {
+            query?: {
+                /** @description Page size (1-100) */
+                limit?: number;
+                /** @description Last project id from the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-deleted projects in the caller's tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectPage"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Created project with an Admin resource grant for the creator */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDto"];
+                };
+            };
+            /** @description Invalid project name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project soft-deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    scim_patch_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description SCIM user UUID inside the caller's tenant */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SCIM PATCH applied; active=false immediately offboards the user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description SCIM PATCH failed validation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User is not a member of this tenant */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    midtrans_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MidtransWebhookBody"];
+            };
+        };
+        responses: {
+            /** @description Notification accepted; first settled event credits the order once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookResponse"];
+                };
+            };
+            /** @description Invalid provider signature */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown payment order */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Webhook signing key is not configured */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

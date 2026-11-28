@@ -61,12 +61,21 @@ async fn list_projects(
             .await
             .map_err(|_| internal())?;
         let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>)>(
-            "SELECT id, name, description, created_at, updated_at FROM projects \
-             WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR id < $1::uuid) \
-             ORDER BY id DESC LIMIT $2",
+            "SELECT p.id, p.name, p.description, p.created_at, p.updated_at FROM projects p \
+             WHERE p.deleted_at IS NULL \
+               AND (p.owner_user_id = $3 OR EXISTS ( \
+                 SELECT 1 FROM resource_grants g \
+                 WHERE g.tenant_id = p.tenant_id \
+                   AND g.resource_kind = 'project' \
+                   AND g.resource_id = p.id \
+                   AND ((g.principal_kind = 'user' AND g.principal_id = $3) \
+                        OR g.principal_kind = 'tenant'))) \
+               AND ($1::uuid IS NULL OR p.id < $1::uuid) \
+             ORDER BY p.id DESC LIMIT $2",
         )
         .bind(query.cursor)
         .bind(page_limit(query.limit))
+        .bind(principal.user_id.as_uuid())
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
@@ -184,10 +193,19 @@ async fn delete_project(
             .await
             .map_err(|_| internal())?;
         let affected = sqlx::query(
-            "UPDATE projects SET deleted_at = now(), updated_at = now() \
-             WHERE id = $1 AND deleted_at IS NULL",
+            "UPDATE projects p SET deleted_at = now(), updated_at = now() \
+             WHERE p.id = $1 AND p.deleted_at IS NULL \
+               AND (p.owner_user_id = $2 OR EXISTS ( \
+                 SELECT 1 FROM resource_grants g \
+                 WHERE g.tenant_id = p.tenant_id \
+                   AND g.resource_kind = 'project' \
+                   AND g.resource_id = p.id \
+                   AND g.principal_kind = 'user' \
+                   AND g.principal_id = $2 \
+                   AND g.access_level = 'admin'))",
         )
         .bind(id)
+        .bind(principal.user_id.as_uuid())
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?
