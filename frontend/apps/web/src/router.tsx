@@ -6,8 +6,33 @@ import { RootLayout } from "./routes/root";
 
 const rootRoute = createRootRoute({ component: RootLayout });
 
+const workspaceLayout = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "_workspace",
+  component: IndexRoute,
+});
+
+const emptyLeaf = () => null;
+
 const routeTree = rootRoute.addChildren([
-  createRoute({ getParentRoute: () => rootRoute, path: "/", component: IndexRoute }),
+  workspaceLayout.addChildren([
+    createRoute({ getParentRoute: () => workspaceLayout, path: "/", component: emptyLeaf }),
+    createRoute({
+      getParentRoute: () => workspaceLayout,
+      path: "/chat/$chatId",
+      component: emptyLeaf,
+    }),
+    createRoute({ getParentRoute: () => workspaceLayout, path: "/search", component: emptyLeaf }),
+    createRoute({ getParentRoute: () => workspaceLayout, path: "/projects", component: emptyLeaf }),
+    createRoute({ getParentRoute: () => workspaceLayout, path: "/agents", component: emptyLeaf }),
+    createRoute({ getParentRoute: () => workspaceLayout, path: "/prisms", component: emptyLeaf }),
+    createRoute({ getParentRoute: () => workspaceLayout, path: "/tools", component: emptyLeaf }),
+    createRoute({
+      getParentRoute: () => workspaceLayout,
+      path: "/knowledge",
+      component: emptyLeaf,
+    }),
+  ]),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginRoute }),
   createRoute({ getParentRoute: () => rootRoute, path: "/admin", component: AdminRoute }),
 ]);

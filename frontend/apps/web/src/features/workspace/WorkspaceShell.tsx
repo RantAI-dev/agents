@@ -1,5 +1,5 @@
 import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
-import { useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { settle, useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
@@ -24,7 +24,13 @@ import {
   withCreatedChat,
 } from "./chatThread";
 import { PRIMARY_NAV, type RecentChat, SAMPLE_USER } from "./data";
-import { INITIAL_WORKSPACE, type WorkspaceAction, workspaceReducer } from "./incognito";
+import {
+  INITIAL_WORKSPACE,
+  type WorkspaceAction,
+  type WorkspaceView,
+  workspaceReducer,
+} from "./incognito";
+import { pathForChat, pathForView } from "./workspaceUrl";
 
 /** Phones start with the sidebar folded so the composer is visible. */
 function startsCollapsed(): boolean {
@@ -51,11 +57,29 @@ async function loadExtras(api: RantaiApi): Promise<Extras> {
   };
 }
 
-export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
+export interface WorkspaceShellProps {
+  api?: RantaiApi;
+  /** Route-driven active destination (e.g. `/agents`, `/tools`). */
+  routeView?: WorkspaceView;
+  /** Route-driven chat session ID (e.g. `/chat/:chatId`). */
+  routeChatId?: string | null;
+  /** Syncs workspace navigation into the URL router. */
+  onNavigatePath?: (to: string, replace?: boolean) => void;
+}
+
+export function WorkspaceShell({
+  api = liveApi,
+  routeView,
+  routeChatId = null,
+  onNavigatePath,
+}: WorkspaceShellProps) {
   const health = useHealth();
   const edition = editionOf(health);
   const [collapsed, setCollapsed] = useState(startsCollapsed);
-  const [{ incognito, view }, dispatch] = useReducer(workspaceReducer, INITIAL_WORKSPACE);
+  const [{ incognito, view }, dispatch] = useReducer(workspaceReducer, {
+    ...INITIAL_WORKSPACE,
+    view: routeView ?? INITIAL_WORKSPACE.view,
+  });
   const [thread, threadDispatch] = useReducer(threadReducer, emptyThread());
   const [sidebar] = useResource(() => loadSidebar(api), api);
   const [extras] = useResource(() => loadExtras(api), api);
@@ -69,23 +93,59 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("account");
   const user = SAMPLE_USER;
-  const activeItem = PRIMARY_NAV.find((n) => n.id === view);
+  const activeView = routeView ?? view;
+  const activeItem = PRIMARY_NAV.find((n) => n.id === activeView);
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
   const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
   const projects = projectsOverride ?? live.projects;
   const recents = [...created, ...live.recents.filter((r) => !created.some((c) => c.id === r.id))];
 
+  // Sync browser Back/Forward and direct URL loads (`/agents`, `/tools`, `/chat/:id`).
+  useEffect(() => {
+    if (!routeView) return;
+    if (routeView !== view) {
+      streamRef.current?.abort();
+      streamRef.current = null;
+      dispatch({ type: "navigate", view: routeView });
+    }
+  }, [routeView, view]);
+
+  useEffect(() => {
+    if (activeView !== "chat") return;
+    if (!routeChatId) {
+      if (thread.chatId && !thread.incognito && !thread.streaming) {
+        threadDispatch({ type: "reset", incognito: false });
+      }
+      return;
+    }
+    if (thread.chatId === routeChatId) return;
+    let cancelled = false;
+    void api.getChat(routeChatId).then(
+      (detail) => {
+        if (cancelled) return;
+        setSelectedProjectId(detail.session.projectId ?? null);
+        setSelectedAgentId(detail.session.agentId ?? null);
+        threadDispatch({ type: "load", thread: threadFromDetail(detail) });
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, api, routeChatId, thread.chatId, thread.incognito, thread.streaming]);
+
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
   const go = (action: WorkspaceAction) => {
     streamRef.current?.abort();
     streamRef.current = null;
-    const next = workspaceReducer({ incognito, view }, action);
+    const next = workspaceReducer({ incognito, view: activeView }, action);
     if (next.incognito) {
       setSelectedProjectId(null);
       setActiveKbs([]);
     }
     threadDispatch({ type: "reset", incognito: next.incognito });
     dispatch(action);
+    onNavigatePath?.(pathForView(next.view));
   };
 
   const send = (text: string) => {
@@ -102,12 +162,18 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
     };
     void runChatTurn(api, input, threadDispatch, controller.signal).then((chat) => {
-      if (chat) setCreated((list) => withCreatedChat(list, chat));
+      if (chat) {
+        setCreated((list) => withCreatedChat(list, chat));
+        if (!chat.isIncognito) onNavigatePath?.(pathForChat(chat.id), true);
+      }
     });
   };
 
   const openRecent = (id: string) => {
-    go({ type: "new-chat" });
+    streamRef.current?.abort();
+    streamRef.current = null;
+    dispatch({ type: "new-chat" });
+    onNavigatePath?.(pathForChat(id));
     void api.getChat(id).then(
       (detail) => {
         setSelectedProjectId(detail.session.projectId ?? null);
@@ -161,7 +227,7 @@ export function WorkspaceShell({ api = liveApi }: { api?: RantaiApi }) {
   );
 
   const renderMain = () => {
-    switch (view) {
+    switch (activeView) {
       case "search":
         return (
           <SearchView
