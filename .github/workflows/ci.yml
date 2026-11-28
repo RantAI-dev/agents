@@ -40,6 +40,7 @@ jobs:
       CI: "true"
       MIGRATOR_DATABASE_URL: postgres://rantai_migrator:rantai_migrator_dev@127.0.0.1:55433/rantai_agents
       DATABASE_URL: postgres://rantai_app:rantai_app_dev@127.0.0.1:55433/rantai_agents
+      MAINTENANCE_DATABASE_URL: postgres://rantai_maintenance:rantai_maintenance_dev@127.0.0.1:55433/rantai_agents
       REDIS_URL: redis://127.0.0.1:56379
     steps:
       - uses: actions/checkout@v4

@@ -5,6 +5,9 @@
 
 pub mod http;
 pub mod routes;
+pub mod routes_auth_admin;
+pub mod routes_prisms_billing;
+pub mod routes_workspace;
 
 use std::sync::Arc;
 
@@ -50,6 +53,10 @@ pub struct AppState {
     /// Must be loaded from `RANTAI_PREVIEW_SIGNING_SECRET` (>= 32 bytes) in production.
     /// `None` fails closed on preview-URL signing so no hard-coded secret ships in binaries.
     pub preview_signing_secret: Option<Arc<[u8]>>,
+    /// Midtrans webhook signing key (`RANTAI_MIDTRANS_SERVER_KEY`); `None` fails closed (503).
+    pub midtrans_server_key: Option<Arc<str>>,
+    /// Allowed image proxy URL prefix for markdown image sanitization.
+    pub image_proxy_prefix: String,
 }
 
 impl Default for AppState {
@@ -61,6 +68,8 @@ impl Default for AppState {
             csrf_policy: CsrfPolicy::new(["http://localhost:5173", "https://app.rantai.ai"]),
             content_origin_base: "https://rantaiusercontent.com".to_owned(),
             preview_signing_secret: None,
+            midtrans_server_key: None,
+            image_proxy_prefix: "https://img-proxy.rantaiusercontent.com/".to_owned(),
         }
     }
 }
@@ -175,6 +184,9 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(health))
         .merge(routes::v1_router())
+        .merge(routes_auth_admin::router())
+        .merge(routes_workspace::router())
+        .merge(routes_prisms_billing::router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
         .with_state(state)
         .split_for_parts();

@@ -44,10 +44,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
+    let midtrans_server_key = std::env::var("RANTAI_MIDTRANS_SERVER_KEY")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::sync::Arc::<str>::from);
+    let image_proxy_prefix = std::env::var("RANTAI_IMAGE_PROXY_PREFIX")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| AppState::default().image_proxy_prefix);
+
     let (router, _) = build_router_and_openapi(AppState {
         edition,
         db,
         preview_signing_secret: Some(std::sync::Arc::from(secret.into_bytes())),
+        midtrans_server_key,
+        image_proxy_prefix,
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;

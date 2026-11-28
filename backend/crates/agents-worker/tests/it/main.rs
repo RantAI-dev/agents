@@ -23,14 +23,17 @@ use uuid::Uuid;
 
 type BoxError = Box<dyn Error + Send + Sync>;
 
-fn test_urls() -> Result<Option<(String, String)>, BoxError> {
+fn test_urls() -> Result<Option<(String, String, String)>, BoxError> {
     let Ok(migrator) = std::env::var("MIGRATOR_DATABASE_URL") else {
         return no_db();
     };
     let Ok(app) = std::env::var("DATABASE_URL") else {
         return no_db();
     };
-    Ok(Some((migrator, app)))
+    let Ok(maint) = std::env::var("MAINTENANCE_DATABASE_URL") else {
+        return no_db();
+    };
+    Ok(Some((migrator, app, maint)))
 }
 
 fn no_db<T>() -> Result<Option<T>, BoxError> {
@@ -111,8 +114,13 @@ async fn seed_chat_run(
     Ok(run_id)
 }
 
-async fn chat_run_status(pool: &DbPool, tenant_id: TenantId, id: Uuid) -> Result<String, BoxError> {
-    let mut tx = pool.begin_tenant(tenant_id, None).await?;
+async fn chat_run_status(
+    pool: &DbPool,
+    tenant_id: TenantId,
+    user_id: UserId,
+    id: Uuid,
+) -> Result<String, BoxError> {
+    let mut tx = pool.begin_tenant(tenant_id, Some(user_id)).await?;
     let status: String = sqlx::query_scalar("SELECT status FROM chat_runs WHERE id = $1")
         .bind(id)
         .fetch_one(tx.conn())
@@ -195,13 +203,14 @@ fn pitr_replay_catches_resurrected_tenants() {
 
 #[tokio::test]
 async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxError> {
-    let Some((migrator_url, app_url)) = test_urls()? else {
+    let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
         return Ok(());
     };
 
     let migrator = DbPool::connect(&migrator_url, 2).await?;
     migrator.migrate().await?;
     let pool = DbPool::connect(&app_url, 12).await?;
+    let maint = DbPool::connect(&maint_url, 4).await?;
 
     let tenant_a = TenantId::new();
     let tenant_b = TenantId::new();
@@ -312,7 +321,7 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     let live_run =
         seed_chat_run(&pool, tenant_a, user_a, Utc::now() + Duration::minutes(5)).await?;
 
-    let report = reap_expired_leases(&pool).await?;
+    let report = reap_expired_leases(&maint).await?;
     assert!(report.jobs_failed >= 1, "no expired job was reaped");
     assert!(
         report.chat_runs_failed >= 1,
@@ -322,10 +331,13 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     assert_eq!(job_status(&pool, live_job).await?, "running");
     assert_eq!(job_status(&pool, queued_job).await?, "queued");
     assert_eq!(
-        chat_run_status(&pool, tenant_a, expired_run).await?,
+        chat_run_status(&pool, tenant_a, user_a, expired_run).await?,
         "failed"
     );
-    assert_eq!(chat_run_status(&pool, tenant_a, live_run).await?, "running");
+    assert_eq!(
+        chat_run_status(&pool, tenant_a, user_a, live_run).await?,
+        "running"
+    );
 
     Ok(())
 }

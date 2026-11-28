@@ -7,11 +7,14 @@
 
 use std::time::Duration;
 
-use opentelemetry::KeyValue;
 use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::{Context, KeyValue, Value};
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::trace::{BatchConfigBuilder, BatchSpanProcessor, SdkTracerProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{
+    BatchConfigBuilder, BatchSpanProcessor, SdkTracerProvider, Span, SpanData, SpanProcessor,
+};
 use thiserror::Error;
 
 /// Pinned OTel GenAI Semantic Convention attribute names & schema URL.
@@ -72,22 +75,69 @@ impl Default for TelemetryConfig {
     }
 }
 
+#[must_use]
+fn is_allowed_attribute(key: &str, is_incognito: bool) -> bool {
+    ALLOWED_SPAN_ATTRIBUTES.contains(&key)
+        && (!is_incognito || !matches!(key, genai::SESSION_ID | genai::RUN_ID))
+}
+
 /// Filters span attributes through the strict allowlist and strips session/run identifiers in
 /// Incognito mode so prompts, tool arguments, and sensitive errors can never leak.
 #[must_use]
 pub fn sanitize_attributes(attrs: &[(&str, String)], is_incognito: bool) -> Vec<(String, String)> {
     attrs
         .iter()
-        .filter(|(k, _)| ALLOWED_SPAN_ATTRIBUTES.contains(k))
-        .filter(|(k, _)| {
-            if is_incognito {
-                !matches!(*k, genai::SESSION_ID | genai::RUN_ID)
-            } else {
-                true
-            }
-        })
+        .filter(|(k, _)| is_allowed_attribute(k, is_incognito))
         .map(|(k, v)| ((*k).to_owned(), v.clone()))
         .collect()
+}
+
+/// OTel `SpanProcessor` wrapper that enforces [`ALLOWED_SPAN_ATTRIBUTES`] and Incognito ID
+/// suppression on every span and span event before delegating to the inner exporter processor.
+#[derive(Debug)]
+pub struct SanitizingSpanProcessor<P: SpanProcessor> {
+    inner: P,
+}
+
+impl<P: SpanProcessor> SanitizingSpanProcessor<P> {
+    #[must_use]
+    pub const fn new(inner: P) -> Self {
+        Self { inner }
+    }
+}
+
+impl<P: SpanProcessor> SpanProcessor for SanitizingSpanProcessor<P> {
+    fn on_start(&self, span: &mut Span, cx: &Context) {
+        self.inner.on_start(span, cx);
+    }
+
+    fn on_end(&self, mut span: SpanData) {
+        let is_incognito = span.attributes.iter().any(|kv| {
+            kv.key.as_str() == genai::INCOGNITO
+                && (matches!(&kv.value, Value::Bool(true))
+                    || matches!(&kv.value, Value::String(s) if s.as_str().eq_ignore_ascii_case("true")))
+        });
+        span.attributes
+            .retain(|kv| is_allowed_attribute(kv.key.as_str(), is_incognito));
+        for event in &mut span.events.events {
+            event
+                .attributes
+                .retain(|kv| is_allowed_attribute(kv.key.as_str(), is_incognito));
+        }
+        self.inner.on_end(span);
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn shutdown(&self) -> OTelSdkResult {
+        self.inner.shutdown()
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.inner.set_resource(resource);
+    }
 }
 
 /// Handle owning the OTel tracer provider so SIGTERM flushes with a hard 2-second cap.
@@ -116,9 +166,10 @@ impl TelemetryGuard {
             .with_max_queue_size(config.max_queue_size)
             .with_scheduled_delay(Duration::from_millis(500))
             .build();
-        let processor = BatchSpanProcessor::builder(exporter)
+        let batch_processor = BatchSpanProcessor::builder(exporter)
             .with_batch_config(batch_cfg)
             .build();
+        let processor = SanitizingSpanProcessor::new(batch_processor);
 
         let provider = SdkTracerProvider::builder()
             .with_resource(
@@ -182,6 +233,82 @@ mod tests {
                 .iter()
                 .all(|(k, _)| k != genai::SESSION_ID && k != genai::RUN_ID)
         );
+    }
+
+    #[test]
+    fn sanitizing_span_processor_strips_pii_and_incognito_ids_on_export() {
+        use opentelemetry::trace::Span as _;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug, Default, Clone)]
+        struct RecordingProcessor {
+            spans: Arc<Mutex<Vec<SpanData>>>,
+        }
+
+        impl SpanProcessor for RecordingProcessor {
+            fn on_start(&self, _span: &mut Span, _cx: &Context) {}
+            fn on_end(&self, span: SpanData) {
+                if let Ok(mut guard) = self.spans.lock() {
+                    guard.push(span);
+                }
+            }
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+            fn shutdown(&self) -> OTelSdkResult {
+                Ok(())
+            }
+        }
+
+        let recorder = RecordingProcessor::default();
+        let captured = Arc::clone(&recorder.spans);
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(SanitizingSpanProcessor::new(recorder))
+            .build();
+
+        let tracer = provider.tracer("sanitizer-test");
+        let canary = "CANARY_LIVE_SPAN_SECRET_42";
+        let mut span = tracer.start("chat.turn");
+        span.set_attribute(KeyValue::new(genai::REQUEST_MODEL, "claude-sonnet"));
+        span.set_attribute(KeyValue::new(genai::INCOGNITO, true));
+        span.set_attribute(KeyValue::new(genai::SESSION_ID, "sess-incog-1"));
+        span.set_attribute(KeyValue::new(genai::RUN_ID, "run-incog-1"));
+        span.set_attribute(KeyValue::new("gen_ai.prompt", canary));
+        span.add_event(
+            "tool.call",
+            vec![
+                KeyValue::new("tool.arguments", canary),
+                KeyValue::new(genai::OPERATION_NAME, "tool"),
+            ],
+        );
+        span.end();
+
+        let spans = captured.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(spans.len(), 1);
+        let Some(recorded) = spans.first() else {
+            return;
+        };
+        let keys: Vec<&str> = recorded
+            .attributes
+            .iter()
+            .map(|kv| kv.key.as_str())
+            .collect();
+        assert!(keys.contains(&genai::REQUEST_MODEL));
+        assert!(keys.contains(&genai::INCOGNITO));
+        assert!(!keys.contains(&"gen_ai.prompt"));
+        assert!(!keys.contains(&genai::SESSION_ID));
+        assert!(!keys.contains(&genai::RUN_ID));
+        for event in &recorded.events.events {
+            assert!(event.attributes.iter().all(
+                |kv| kv.key.as_str() != "tool.arguments" && !kv.value.as_str().contains(canary)
+            ));
+            assert!(
+                event
+                    .attributes
+                    .iter()
+                    .any(|kv| kv.key.as_str() == genai::OPERATION_NAME)
+            );
+        }
     }
 
     #[tokio::test]

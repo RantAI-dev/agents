@@ -203,5 +203,108 @@ async fn m2_m6_schema_invariants_incognito_immutability_and_rls()
         );
     }
 
+    // 6. Phase 2 M1 proof: lookup_user_for_signin works under rantai_app pre-tenant (no FORCE RLS empty bug).
+    let email_a = format!("ua-{user_a}@example.test");
+    {
+        let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query(
+            "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
+             VALUES ($1, $2, $3, 'member', 'active')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_a.as_uuid())
+        .bind(user_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let found_signin = app
+        .lookup_user_for_signin(&email_a)
+        .await?
+        .ok_or("lookup_user_for_signin must find active member pre-tenant")?;
+    assert_eq!(found_signin.user_id, user_a);
+    assert_eq!(found_signin.default_tenant_id, tenant_a);
+
+    // 7. Phase 2 M2 proof: global verified_domains routes SSO discovery & blocks cross-tenant hijack.
+    let domain = format!("corp-{tenant_a}.example.test");
+    let idp_a = Uuid::now_v7();
+    {
+        let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query(
+            "INSERT INTO identity_providers \
+             (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
+             VALUES ($1, $2, 'oidc', 'Okta A', 'https://okta-a.example.test', 'cid-a', $3, true)",
+        )
+        .bind(idp_a)
+        .bind(tenant_a.as_uuid())
+        .bind(vec![domain.clone()])
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    let route = app
+        .lookup_verified_idp_by_domain(&domain)
+        .await?
+        .ok_or("lookup_verified_idp_by_domain must return verified IdP pre-tenant")?;
+    assert_eq!(route.tenant_id, tenant_a);
+    assert_eq!(route.provider_id, idp_a);
+    {
+        let mut tx = app.begin_tenant(tenant_b, Some(user_b)).await?;
+        let hijack = sqlx::query(
+            "INSERT INTO identity_providers \
+             (id, tenant_id, kind, display_name, issuer_url, client_id, verified_domains, is_enabled) \
+             VALUES ($1, $2, 'oidc', 'Evil B', 'https://evil-b.example.test', 'cid-b', $3, true)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_b.as_uuid())
+        .bind(vec![domain.clone()])
+        .execute(tx.conn())
+        .await;
+        assert!(
+            hijack.is_err(),
+            "Tenant B must NOT claim a domain already verified by Tenant A"
+        );
+        tx.rollback().await?;
+    }
+
+    // 8. Phase 2 M3 proof: same-tenant User B cannot read User A's private chat_sessions or memory_entries.
+    let mem_a = Uuid::now_v7();
+    {
+        let mut tx = app.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query(
+            "INSERT INTO memory_entries (id, tenant_id, user_id, source, content) \
+             VALUES ($1, $2, $3, 'manual', 'User A secret preference')",
+        )
+        .bind(mem_a)
+        .bind(tenant_a.as_uuid())
+        .bind(user_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    {
+        // Same tenant_a, different user_b!
+        let mut tx = app.begin_tenant(tenant_a, Some(user_b)).await?;
+        let leaked_chats: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_sessions WHERE id = $1")
+                .bind(session_id)
+                .fetch_one(tx.conn())
+                .await?;
+        let leaked_mems: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM memory_entries WHERE id = $1")
+                .bind(mem_a)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(
+            leaked_chats, 0,
+            "same-tenant User B must see 0 of User A's chat_sessions"
+        );
+        assert_eq!(
+            leaked_mems, 0,
+            "same-tenant User B must see 0 of User A's memory_entries"
+        );
+        tx.rollback().await?;
+    }
+
     Ok(())
 }

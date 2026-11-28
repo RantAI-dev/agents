@@ -36,6 +36,14 @@ pub struct VerifiedIdpRoute {
     pub client_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInUserRow {
+    pub user_id: UserId,
+    pub password_hash: Option<String>,
+    pub display_name: String,
+    pub default_tenant_id: TenantId,
+}
+
 /// Application pool connected as `rantai_app` (`NOSUPERUSER NOBYPASSRLS`).
 #[derive(Clone)]
 pub struct DbPool {
@@ -217,6 +225,32 @@ impl DbPool {
                 kind,
                 issuer_url,
                 client_id,
+            },
+        ))
+    }
+
+    /// Pre-tenant email sign-in lookup returning active user credentials and default tenant.
+    ///
+    /// # Errors
+    /// Returns `DbError::Sqlx` on database error.
+    #[instrument(skip_all)]
+    pub async fn lookup_user_for_signin(
+        &self,
+        email: &str,
+    ) -> Result<Option<SignInUserRow>, DbError> {
+        let row: Option<(Uuid, Option<String>, String, Uuid)> = sqlx::query_as(
+            "SELECT user_id, password_hash, display_name, default_tenant_id \
+             FROM lookup_user_for_signin($1)",
+        )
+        .bind(email.trim().to_ascii_lowercase())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(
+            |(user_id, password_hash, display_name, default_tenant_id)| SignInUserRow {
+                user_id: UserId::from_uuid(user_id),
+                password_hash,
+                display_name,
+                default_tenant_id: TenantId::from_uuid(default_tenant_id),
             },
         ))
     }

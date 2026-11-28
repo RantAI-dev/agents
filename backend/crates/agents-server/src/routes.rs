@@ -86,7 +86,7 @@ pub struct AuditQuery {
 }
 
 /// Authenticates Cookie or Bearer transport with strict precedence, CSRF check, and query guard.
-async fn authenticate(
+pub(crate) async fn authenticate(
     state: &AppState,
     method: &Method,
     uri: &Uri,
