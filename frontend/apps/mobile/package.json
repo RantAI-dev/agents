@@ -1,0 +1,16 @@
+{
+  "name": "@rantai/mobile",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@rantai/api-client": "workspace:*",
+    "@rantai/contracts": "workspace:*",
+    "@rantai/ui": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
