@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     tracing::info!("agents-worker ready");
-    let _ = tokio::signal::ctrl_c().await;
+    agents_worker::run().await?;
     telemetry.shutdown_bounded(Duration::from_secs(2)).await;
     Ok(())
 }
