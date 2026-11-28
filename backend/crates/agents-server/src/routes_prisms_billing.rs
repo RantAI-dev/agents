@@ -1,4 +1,15 @@
 //! Vertical routes for Prisms, Agents/MCP Approvals, Billing/Midtrans, and GDPR Erasure (Slice P2-C).
+//!
+//! Tenant reads and writes run inside `&mut TenantTx` on `rantai_app`. Tables that the least-
+//! privileged app role deliberately cannot touch (`prism_public_links`, `payment_orders`,
+//! `payment_events`) are reached through the narrow `rantai_maintenance` pool instead.
+
+mod agents_mcp;
+mod billing;
+pub mod dto;
+mod erasure;
+mod prisms;
+mod shared;
 
 use utoipa_axum::router::OpenApiRouter;
 
@@ -6,4 +17,8 @@ use crate::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(prisms::router())
+        .merge(agents_mcp::router())
+        .merge(billing::router())
+        .merge(erasure::router())
 }
