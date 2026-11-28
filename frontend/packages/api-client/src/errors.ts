@@ -1,0 +1,106 @@
+// Maps the `{ "error": { code, message, requestId } }` envelope (and transport failures) to one
+// typed error so callers branch on `code`, never on raw upstream text.
+
+import { ERROR_CODES, type ErrorCode } from "@rantai/contracts";
+
+/** Registry codes plus two client-side outcomes the server never sends. */
+export type ApiErrorCode = ErrorCode | "network_error" | "unknown";
+
+export interface FieldErrorDetail {
+  field: string;
+  code: string;
+  message: string;
+}
+
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly code: ApiErrorCode;
+  readonly requestId: string | null;
+  readonly fieldErrors: readonly FieldErrorDetail[];
+
+  constructor(init: {
+    status: number;
+    code: ApiErrorCode;
+    message: string;
+    requestId?: string | null;
+    fieldErrors?: readonly FieldErrorDetail[];
+  }) {
+    super(init.message);
+    this.name = "ApiRequestError";
+    this.status = init.status;
+    this.code = init.code;
+    this.requestId = init.requestId ?? null;
+    this.fieldErrors = init.fieldErrors ?? [];
+  }
+
+  get isUnauthenticated(): boolean {
+    return this.status === 401;
+  }
+
+  get isForbidden(): boolean {
+    return this.status === 403;
+  }
+
+  get isNetwork(): boolean {
+    return this.code === "network_error";
+  }
+}
+
+export const NETWORK_ERROR_MESSAGE = "We couldn't reach the server. Check your connection.";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isKnownCode(code: string): code is ErrorCode {
+  return Object.hasOwn(ERROR_CODES, code);
+}
+
+function codeForStatus(status: number): ApiErrorCode {
+  for (const [code, meta] of Object.entries(ERROR_CODES)) {
+    if (meta.status === status && isKnownCode(code)) return code;
+  }
+  return "unknown";
+}
+
+function fieldErrorsOf(value: unknown): FieldErrorDetail[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((e) => ({
+    field: typeof e.field === "string" ? e.field : "",
+    code: typeof e.code === "string" ? e.code : "",
+    message: typeof e.message === "string" ? e.message : "",
+  }));
+}
+
+/** Builds an `ApiRequestError` from a non-2xx status and its (possibly empty) parsed body. */
+export function errorFromEnvelope(status: number, body: unknown): ApiRequestError {
+  const inner = isRecord(body) && isRecord(body.error) ? body.error : null;
+  const rawCode = inner && typeof inner.code === "string" ? inner.code : null;
+  const code: ApiErrorCode = rawCode && isKnownCode(rawCode) ? rawCode : codeForStatus(status);
+  const fallback = code in ERROR_CODES ? ERROR_CODES[code as ErrorCode].message : "Request failed.";
+  const message = inner && typeof inner.message === "string" ? inner.message : fallback;
+  const requestId = inner && typeof inner.requestId === "string" ? inner.requestId : null;
+  return new ApiRequestError({
+    status,
+    code,
+    message,
+    requestId,
+    fieldErrors: fieldErrorsOf(inner?.errors),
+  });
+}
+
+export function networkError(): ApiRequestError {
+  return new ApiRequestError({ status: 0, code: "network_error", message: NETWORK_ERROR_MESSAGE });
+}
+
+/** Reads a failed response body without throwing; empty or non-JSON bodies become `null`. */
+export async function errorFromResponse(res: Response): Promise<ApiRequestError> {
+  let body: unknown = null;
+  try {
+    const text = await res.text();
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  return errorFromEnvelope(res.status, body);
+}

@@ -1,6 +1,9 @@
 import { Badge, Button, Card, EmptyState } from "@rantai/ui";
-import type { Edition } from "../../../lib/api";
-import { Row, Section } from "../Row";
+import { useState } from "react";
+import type { Edition, RantaiApi } from "../../../lib/api";
+import { failureCopy, failureOf, useResource } from "../../../lib/resource";
+import { LiveNote, Row, Section } from "../Row";
+import { formatCredits, planSummary, startCheckout, tierLabel } from "../billing";
 
 const INVOICES = [
   { id: "i3", date: "Nov 28, 2026", total: "Rp 199.000" },
@@ -39,7 +42,24 @@ function OnPremBilling() {
   );
 }
 
-function CloudBilling() {
+const TOPUP_CREDITS = 1000;
+
+function CloudBilling({ api }: { api: RantaiApi }) {
+  const [plans] = useResource(() => api.listBillingPlans(), api);
+  const [credits] = useResource(() => api.getBillingCredits(), api);
+  const [checkout, setCheckout] = useState<string | null>(null);
+
+  const buy = async (request: Parameters<typeof startCheckout>[1]) => {
+    setCheckout("Starting checkout…");
+    try {
+      const order = await startCheckout(api, request);
+      setCheckout(`Order ${order.externalOrderId} created · ${order.status}`);
+    } catch (err) {
+      setCheckout(failureOf(err).message);
+    }
+  };
+
+  const extra = credits.kind === "ready" ? formatCredits(credits.data.topupRemaining) : "—";
   return (
     <>
       <Section>
@@ -55,13 +75,35 @@ function CloudBilling() {
           <Button size="sm">Update card</Button>
         </Row>
         <Row
-          label="Extra credits · 0"
+          label={`Extra credits · ${extra}`}
           description="Used after your monthly credits run out. Never expire."
         >
-          <Button size="sm" variant="primary">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void buy({ kind: "topup", credits: TOPUP_CREDITS })}
+          >
             Buy credits
           </Button>
         </Row>
+        {checkout ? <LiveNote>{checkout}</LiveNote> : null}
+      </Section>
+      <Section title="Plans">
+        {plans.kind === "loading" ? <LiveNote>Loading plans…</LiveNote> : null}
+        {plans.kind === "error" ? <LiveNote>{failureCopy(plans.reason)}</LiveNote> : null}
+        {plans.kind === "ready"
+          ? plans.data.data.map((plan) => (
+              <Row key={plan.tier} label={tierLabel(plan.tier)} description={planSummary(plan)}>
+                {plan.price.amount > 0 ? (
+                  <Button size="sm" onClick={() => void buy({ kind: "plan", tier: plan.tier })}>
+                    Choose
+                  </Button>
+                ) : (
+                  <Badge>Included</Badge>
+                )}
+              </Row>
+            ))
+          : null}
       </Section>
       <Section title="Invoices">
         <table className="s-table">
@@ -97,7 +139,7 @@ function CloudBilling() {
   );
 }
 
-export function BillingPane({ edition }: { edition: Edition | null }) {
+export function BillingPane({ edition, api }: { edition: Edition | null; api: RantaiApi }) {
   if (edition === null) {
     return (
       <EmptyState
@@ -107,5 +149,5 @@ export function BillingPane({ edition }: { edition: Edition | null }) {
       />
     );
   }
-  return edition === "onprem" ? <OnPremBilling /> : <CloudBilling />;
+  return edition === "onprem" ? <OnPremBilling /> : <CloudBilling api={api} />;
 }

@@ -1,5 +1,5 @@
 export type AuditCategory = "access" | "tools" | "sign-in" | "settings";
-export type AuditOutcome = "allowed" | "denied" | "recorded";
+export type AuditOutcome = "allowed" | "denied" | "recorded" | "error";
 
 export interface AuditEvent {
   id: string;

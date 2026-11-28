@@ -14,6 +14,9 @@ export interface SidebarProps {
   onNavigate: (id: NavItem["id"]) => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
+  onOpenRecent?: (id: string) => void;
+  activeChatId?: string | null;
+  onSignOut?: () => void;
 }
 
 export function Sidebar({
@@ -25,6 +28,9 @@ export function Sidebar({
   onNavigate,
   onNewChat,
   onOpenSettings,
+  onOpenRecent,
+  activeChatId = null,
+  onSignOut,
 }: SidebarProps) {
   const [recentsOpen, setRecentsOpen] = useState(true);
   return (
@@ -89,9 +95,15 @@ export function Sidebar({
             </button>
             {recentsOpen ? (
               <ul className="side__recents-list">
+                {recents.length === 0 ? <li className="side__recents-none">No chats yet</li> : null}
                 {recents.map((chat) => (
                   <li key={chat.id}>
-                    <button type="button" className="side__recent">
+                    <button
+                      type="button"
+                      className="side__recent"
+                      aria-current={activeChatId === chat.id ? "page" : undefined}
+                      onClick={() => onOpenRecent?.(chat.id)}
+                    >
                       <span>{chat.title}</span>
                     </button>
                   </li>
@@ -103,7 +115,12 @@ export function Sidebar({
       </div>
 
       <div className="side__foot">
-        <UserMenu user={user} collapsed={collapsed} onOpenSettings={onOpenSettings} />
+        <UserMenu
+          user={user}
+          collapsed={collapsed}
+          onOpenSettings={onOpenSettings}
+          {...(onSignOut ? { onSignOut } : {})}
+        />
       </div>
     </nav>
   );

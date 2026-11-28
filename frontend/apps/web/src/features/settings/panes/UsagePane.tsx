@@ -1,4 +1,7 @@
-import { Meter, Row, Section } from "../Row";
+import type { RantaiApi } from "../../../lib/api";
+import { failureCopy, useResource } from "../../../lib/resource";
+import { LiveNote, Meter, Row, Section } from "../Row";
+import { creditBreakdown } from "../billing";
 
 const BY_FEATURE = [
   { label: "Chats", percent: 48 },
@@ -7,7 +10,9 @@ const BY_FEATURE = [
   { label: "Knowledge", percent: 5 },
 ];
 
-export function UsagePane() {
+export function UsagePane({ api }: { api: RantaiApi }) {
+  const [credits] = useResource(() => api.getBillingCredits(), api);
+  const live = credits.kind === "ready" ? creditBreakdown(credits.data) : null;
   return (
     <>
       <Section>
@@ -17,10 +22,11 @@ export function UsagePane() {
         <Meter percent={62} label="RantAI models allowance used" />
       </Section>
       <Section>
-        <Row label="Other models" description="1,420 of 4,000 credits · Resets Dec 28">
-          <span className="usage-num">36% used</span>
+        <Row label="Other models" description={live ? live.detail : "Credits for frontier models"}>
+          <span className="usage-num">{live ? live.total : "—"}</span>
         </Row>
-        <Meter percent={36} label="Credits used" />
+        {credits.kind === "loading" ? <LiveNote>Loading credits…</LiveNote> : null}
+        {credits.kind === "error" ? <LiveNote>{failureCopy(credits.reason)}</LiveNote> : null}
       </Section>
       <Section title="This week by feature">
         <div className="usage-list">

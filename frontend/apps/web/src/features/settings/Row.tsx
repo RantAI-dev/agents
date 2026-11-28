@@ -43,26 +43,56 @@ export function Row({
   );
 }
 
-/** A labelled row with a local on/off switch (preferences are not persisted yet). */
+/**
+ * A labelled on/off row. Uncontrolled (`defaultOn`) for preferences that are not persisted yet;
+ * controlled (`checked` + `onChange`) when the value comes from the API.
+ */
 export function ToggleRow({
   label,
   description,
-  defaultOn,
+  defaultOn = false,
+  checked,
+  onChange,
+  disabled,
 }: {
   label: string;
   description: string;
-  defaultOn: boolean;
+  defaultOn?: boolean;
+  checked?: boolean;
+  onChange?: (on: boolean) => void;
+  disabled?: boolean;
 }) {
-  const [on, setOn] = useState(defaultOn);
+  const [local, setLocal] = useState(defaultOn);
   const id = useId();
+  const on = checked ?? local;
   return (
     <div className="s-row">
       <div className="s-row__txt">
         <b id={id}>{label}</b>
         <span>{description}</span>
       </div>
-      <Switch checked={on} onCheckedChange={setOn} aria-labelledby={id} />
+      <Switch
+        checked={on}
+        onCheckedChange={(next) => {
+          if (checked === undefined) setLocal(next);
+          onChange?.(next);
+        }}
+        aria-labelledby={id}
+        disabled={disabled}
+      />
     </div>
+  );
+}
+
+/** One-line status under a live section: loading, unavailable, or saved. */
+export function LiveNote({
+  children,
+  tone = "muted",
+}: { children: ReactNode; tone?: "muted" | "danger" }) {
+  return (
+    <p className={`s-live s-live--${tone}`} role={tone === "danger" ? "alert" : "status"}>
+      {children}
+    </p>
   );
 }
 

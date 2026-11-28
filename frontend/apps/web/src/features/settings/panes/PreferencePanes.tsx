@@ -1,34 +1,7 @@
 import { Button } from "@rantai/ui";
 import { Row, Section, ToggleRow } from "../Row";
 
-export function PersonalizationPane() {
-  return (
-    <>
-      <Section title="Instructions" description="RantAI keeps these in mind across your chats.">
-        <textarea
-          className="field__area"
-          aria-label="Instructions for RantAI"
-          defaultValue="Prefer concise answers and clear examples."
-        />
-      </Section>
-      <Section title="Memory">
-        <ToggleRow
-          label="Reference past chats"
-          description="Let RantAI look up relevant earlier chats when it helps."
-          defaultOn
-        />
-        <ToggleRow
-          label="Learn from chats"
-          description="Save useful context and preferences. Incognito chats are never used."
-          defaultOn
-        />
-        <Row label="Saved memories" description="See, edit, or remove what RantAI remembers.">
-          <Button size="sm">Manage</Button>
-        </Row>
-      </Section>
-    </>
-  );
-}
+export { PersonalizationPane } from "./PersonalizationPane";
 
 export function CapabilitiesPane() {
   return (

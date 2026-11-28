@@ -1,0 +1,176 @@
+/* Live conversation thread, docked composer, and projects list. Tokens only; no raw colors. */
+.convo {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.thread {
+  flex: 1;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 28px 32px 8px;
+}
+.thread__banner {
+  align-self: center;
+}
+.thread__list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.msg {
+  display: flex;
+  gap: 12px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--rai-text-primary);
+}
+.msg--user {
+  justify-content: flex-end;
+}
+.msg--user .msg__body {
+  max-width: 78%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--rai-bg-surface);
+  border: 1px solid var(--rai-hair);
+}
+.msg--assistant .msg__body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+}
+.msg__body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg__avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent);
+}
+.msg--failed .msg__body {
+  color: var(--rai-text-muted);
+}
+.msg__caret {
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 2px;
+  background: var(--rai-text-muted);
+  animation: msg-caret 1s steps(2, start) infinite;
+}
+@keyframes msg-caret {
+  to {
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg__caret {
+    animation: none;
+  }
+}
+.thread__error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--rai-radius-md);
+  border: 1px solid color-mix(in srgb, var(--rai-danger) 32%, transparent);
+  background: color-mix(in srgb, var(--rai-danger) 9%, transparent);
+  font-size: 13px;
+  color: var(--rai-danger);
+}
+
+/* Incognito: same muted, dashed language as the incognito composer. */
+.thread--incognito .msg--user .msg__body {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--rai-text-primary) 34%, transparent);
+}
+.thread--incognito .msg__avatar {
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-secondary);
+}
+
+.home--docked {
+  flex: none;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 8px 32px 20px;
+  position: sticky;
+  bottom: 0;
+  background: linear-gradient(to bottom, transparent, var(--rai-bg-base) 28%);
+}
+
+.side__recents-none {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+
+.projects {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 32px;
+}
+.projects__title {
+  margin: 0 0 18px;
+  font-family: var(--rai-font-serif);
+  font-size: 28px;
+  font-weight: 400;
+}
+.projects__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.projects__card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--rai-radius-lg);
+  border: 1px solid var(--rai-hair);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-muted);
+}
+.projects__card b {
+  color: var(--rai-text-primary);
+  font-weight: 500;
+}
+.projects__card span {
+  font-size: 12.5px;
+}
+
+@media (max-width: 760px) {
+  .thread {
+    padding: 20px 16px 8px;
+  }
+  .home--docked {
+    padding: 8px 16px 16px;
+  }
+  .msg--user .msg__body {
+    max-width: 88%;
+  }
+}
+.side__recent[aria-current="page"] {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}

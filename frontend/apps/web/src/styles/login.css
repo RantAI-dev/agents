@@ -50,9 +50,25 @@
   width: 100%;
 }
 .login__error {
-  margin: -4px 0 0;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--rai-radius-md);
+  border: 1px solid color-mix(in srgb, var(--rai-danger) 32%, transparent);
+  background: color-mix(in srgb, var(--rai-danger) 9%, transparent);
   font-size: 12.5px;
+  line-height: 1.45;
   color: var(--rai-danger);
+}
+.login__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--rai-accent);
+  cursor: pointer;
+}
+.login__link:hover {
+  text-decoration: underline;
 }
 .login__divider {
   display: flex;

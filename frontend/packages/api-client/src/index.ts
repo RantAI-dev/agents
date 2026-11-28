@@ -33,3 +33,14 @@ export function createApiClient(config: ApiClientConfig) {
   };
   return createClient<paths>(options);
 }
+
+export {
+  ApiRequestError,
+  type ApiErrorCode,
+  type FieldErrorDetail,
+  NETWORK_ERROR_MESSAGE,
+  errorFromEnvelope,
+} from "./errors";
+export { SseParser, type SseFrame, readSseStream } from "./sse";
+export { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./chatStream";
+export * from "./rantai";

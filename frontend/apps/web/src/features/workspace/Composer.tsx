@@ -9,6 +9,10 @@ export interface ComposerProps {
   model: string;
   onModelChange: (id: string) => void;
   onSend?: (text: string) => void;
+  /** Docked under a live thread: no greeting or suggestions. */
+  docked?: boolean;
+  /** Blocks sending while a response is still streaming. */
+  busy?: boolean;
 }
 
 const SUGGESTIONS = [
@@ -17,10 +21,18 @@ const SUGGESTIONS = [
   { icon: "sparkle", label: "Brainstorm ideas" },
 ] as const;
 
-export function Composer({ incognito, firstName, model, onModelChange, onSend }: ComposerProps) {
+export function Composer({
+  incognito,
+  firstName,
+  model,
+  onModelChange,
+  onSend,
+  docked = false,
+  busy = false,
+}: ComposerProps) {
   const [text, setText] = useState("");
   const copy = incognitoCopy(incognito, firstName);
-  const canSend = text.trim().length > 0;
+  const canSend = text.trim().length > 0 && !busy;
 
   const send = () => {
     if (!canSend) return;
@@ -29,14 +41,14 @@ export function Composer({ incognito, firstName, model, onModelChange, onSend }:
   };
 
   return (
-    <div className={cx("home", incognito && "home--incognito")}>
-      {incognito ? (
+    <div className={cx("home", incognito && "home--incognito", docked && "home--docked")}>
+      {incognito && !docked ? (
         <span className="incog-banner">
           <Icon name="ghost" size={14} />
           Incognito
         </span>
       ) : null}
-      <h1 className="home__greeting">{copy.greeting}</h1>
+      {docked ? null : <h1 className="home__greeting">{copy.greeting}</h1>}
 
       <div className="composer-wrap">
         <form
@@ -99,7 +111,7 @@ export function Composer({ incognito, firstName, model, onModelChange, onSend }:
           </div>
         </form>
 
-        {incognito ? null : (
+        {incognito || docked ? null : (
           <div className="sugg">
             {SUGGESTIONS.map((s) => (
               <button

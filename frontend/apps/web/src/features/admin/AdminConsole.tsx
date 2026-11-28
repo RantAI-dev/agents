@@ -1,8 +1,17 @@
 import { Badge, Icon } from "@rantai/ui";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { type Edition, editionLabel, editionOf, useHealth } from "../../lib/api";
+import {
+  type Edition,
+  type RantaiApi,
+  editionLabel,
+  editionOf,
+  api as liveApi,
+  useHealth,
+} from "../../lib/api";
+import { useResource } from "../../lib/resource";
 import { HealthIndicator } from "../workspace/HealthIndicator";
+import { type AdminAccess, accessFrom } from "./live";
 import { type AdminSection, type AdminSectionId, adminSections } from "./sections";
 import { AuditSection } from "./sections/AuditSection";
 import { BillingSection } from "./sections/BillingSection";
@@ -12,20 +21,25 @@ import { RolesSection } from "./sections/RolesSection";
 import { SsoSection } from "./sections/SsoSection";
 import { ToolsSection } from "./sections/ToolsSection";
 
-function SectionBody({ id, edition }: { id: AdminSectionId; edition: Edition | null }) {
+function SectionBody({
+  id,
+  edition,
+  api,
+  access,
+}: { id: AdminSectionId; edition: Edition | null; api: RantaiApi; access: AdminAccess }) {
   switch (id) {
     case "overview":
       return <OverviewSection edition={edition} />;
     case "people":
-      return <PeopleSection />;
+      return <PeopleSection api={api} access={access} />;
     case "roles":
-      return <RolesSection />;
+      return <RolesSection api={api} access={access} />;
     case "tools":
       return <ToolsSection />;
     case "sso":
       return <SsoSection />;
     case "audit":
-      return <AuditSection />;
+      return <AuditSection api={api} access={access} />;
     case "billing":
       return <BillingSection edition={edition} />;
   }
@@ -37,8 +51,10 @@ function groupSections(sections: AdminSection[]): Array<[AdminSection["group"], 
   return [...groups.entries()];
 }
 
-export function AdminConsole() {
+export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
   const health = useHealth();
+  const [caps] = useResource(() => api.getCapabilities(), api);
+  const access = accessFrom(caps);
   const edition = editionOf(health);
   const sections = adminSections(edition);
   const [active, setActive] = useState<AdminSectionId>("overview");
@@ -94,7 +110,7 @@ export function AdminConsole() {
         </header>
         <div className="adm-scroll">
           <div className="adm-page">
-            <SectionBody id={active} edition={edition} />
+            <SectionBody id={active} edition={edition} api={api} access={access} />
           </div>
         </div>
       </main>
