@@ -2,6 +2,7 @@
 //! deterministic prompt prefix ordering.
 
 pub mod authz;
+pub mod enterprise_auth;
 pub mod prompt;
 pub mod step_budget;
 
