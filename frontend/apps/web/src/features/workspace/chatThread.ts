@@ -1,0 +1,272 @@
+import type {
+  ChatDetailDto,
+  ChatSessionDto,
+  ChatStreamEvent,
+  ChatStreamResult,
+  ProjectDto,
+} from "@rantai/api-client";
+import type { RantaiApi } from "../../lib/api";
+import { failureOf, settle } from "../../lib/resource";
+import type { RecentChat } from "./data";
+
+export interface ThreadMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  /** `sending` until the server echoes the persisted (redacted) user text back. */
+  status: "sending" | "streaming" | "done" | "failed";
+}
+
+export interface ChatThread {
+  chatId: string | null;
+  incognito: boolean;
+  messages: ThreadMessage[];
+  streaming: boolean;
+  error: string | null;
+  /** Resume cursor (`{run_id}:{seq}`) for the latest run. */
+  runId: string | null;
+  lastEventId: string | null;
+}
+
+export interface Turn {
+  userId: string;
+  assistantId: string;
+}
+
+export type ThreadAction =
+  | { type: "reset"; incognito: boolean }
+  | { type: "load"; thread: ChatThread }
+  | { type: "user-sent"; turn: Turn; text: string }
+  | { type: "chat-created"; chat: ChatSessionDto }
+  | { type: "stream-event"; turn: Turn; event: ChatStreamEvent }
+  | { type: "stream-ended"; turn: Turn; result: ChatStreamResult }
+  | { type: "turn-failed"; turn: Turn; message: string };
+
+export function emptyThread(incognito = false): ChatThread {
+  return {
+    chatId: null,
+    incognito,
+    messages: [],
+    streaming: false,
+    error: null,
+    runId: null,
+    lastEventId: null,
+  };
+}
+
+export const STREAM_FAILED = "RantAI couldn't finish this response. Try sending it again.";
+
+function patch(
+  messages: ThreadMessage[],
+  id: string,
+  change: (m: ThreadMessage) => ThreadMessage,
+): ThreadMessage[] {
+  return messages.map((m) => (m.id === id ? change(m) : m));
+}
+
+function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): ChatThread {
+  const lastEventId = event.id ?? state.lastEventId;
+  switch (event.type) {
+    case "delta": {
+      const user = state.messages.find((m) => m.id === turn.userId);
+      // The run's first delta is the server's persisted copy of the user turn.
+      if (user?.status === "sending") {
+        return {
+          ...state,
+          lastEventId,
+          messages: patch(state.messages, turn.userId, (m) => ({
+            ...m,
+            content: event.text,
+            status: "done",
+          })),
+        };
+      }
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => ({
+          ...m,
+          content: m.content + event.text,
+        })),
+      };
+    }
+    case "failed":
+      return {
+        ...state,
+        lastEventId,
+        streaming: false,
+        error: STREAM_FAILED,
+        messages: patch(state.messages, turn.assistantId, (m) => ({ ...m, status: "failed" })),
+      };
+    case "done":
+      return finish(state, turn, lastEventId);
+    default:
+      return { ...state, lastEventId };
+  }
+}
+
+function finish(state: ChatThread, turn: Turn, lastEventId: string | null): ChatThread {
+  return {
+    ...state,
+    lastEventId,
+    streaming: false,
+    messages: state.messages.map((m) =>
+      m.id === turn.userId || m.id === turn.assistantId
+        ? { ...m, status: m.status === "failed" ? "failed" : "done" }
+        : m,
+    ),
+  };
+}
+
+export function threadReducer(state: ChatThread, action: ThreadAction): ChatThread {
+  switch (action.type) {
+    case "reset":
+      return emptyThread(action.incognito);
+    case "load":
+      return action.thread;
+    case "user-sent":
+      return {
+        ...state,
+        streaming: true,
+        error: null,
+        messages: [
+          ...state.messages,
+          { id: action.turn.userId, role: "user", content: action.text, status: "sending" },
+          { id: action.turn.assistantId, role: "assistant", content: "", status: "streaming" },
+        ],
+      };
+    case "chat-created":
+      return { ...state, chatId: action.chat.id, incognito: action.chat.isIncognito };
+    case "stream-event":
+      return applyEvent(state, action.turn, action.event);
+    case "stream-ended": {
+      const next = { ...state, runId: action.result.runId ?? state.runId };
+      if (action.result.outcome === "incomplete" && state.streaming) {
+        return {
+          ...next,
+          streaming: false,
+          error: STREAM_FAILED,
+          messages: patch(next.messages, action.turn.assistantId, (m) => ({
+            ...m,
+            status: "failed",
+          })),
+        };
+      }
+      return state.streaming ? finish(next, action.turn, state.lastEventId) : next;
+    }
+    case "turn-failed":
+      return {
+        ...state,
+        streaming: false,
+        error: action.message,
+        messages: state.messages.filter((m) => m.id !== action.turn.assistantId),
+      };
+  }
+}
+
+let localSeq = 0;
+function localId(prefix: string): string {
+  localSeq += 1;
+  return `${prefix}-${localSeq}`;
+}
+
+/** Chat titles come from the first message, trimmed to one readable line. */
+export function titleFrom(text: string): string {
+  const line = text.trim().split("\n")[0] ?? "";
+  return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
+}
+
+export interface TurnInput {
+  chatId: string | null;
+  incognito: boolean;
+  text: string;
+  /** Picker id; `auto` leaves routing to the server. */
+  model: string;
+}
+
+/**
+ * Sends one user turn: creates the chat on first send, then streams the run into `dispatch`.
+ * Resolves with the chat it created (if any) so callers can add it to Recents.
+ */
+export async function runChatTurn(
+  api: RantaiApi,
+  input: TurnInput,
+  dispatch: (action: ThreadAction) => void,
+  signal?: AbortSignal,
+): Promise<ChatSessionDto | null> {
+  const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
+  dispatch({ type: "user-sent", turn, text: input.text });
+  let created: ChatSessionDto | null = null;
+  try {
+    let chatId = input.chatId;
+    if (!chatId) {
+      created = await api.createChat({
+        title: titleFrom(input.text),
+        isIncognito: input.incognito,
+      });
+      dispatch({ type: "chat-created", chat: created });
+      chatId = created.id;
+    }
+    const result = await api.sendChatMessageStream(
+      chatId,
+      { content: input.text, model: input.model === "auto" ? null : input.model },
+      (event) => dispatch({ type: "stream-event", turn, event }),
+      signal,
+    );
+    dispatch({ type: "stream-ended", turn, result });
+  } catch (err) {
+    if (!(err instanceof Error && err.name === "AbortError")) {
+      dispatch({ type: "turn-failed", turn, message: failureOf(err).message });
+    }
+  }
+  return created;
+}
+
+/** Rebuilds a thread from `GET /v1/chats/{id}` (opening a chat from Recents). */
+export function threadFromDetail(detail: ChatDetailDto): ChatThread {
+  return {
+    ...emptyThread(detail.session.isIncognito),
+    chatId: detail.session.id,
+    messages: [...detail.messages]
+      .sort((a, b) => a.seq - b.seq)
+      .map((m) => ({
+        id: m.id,
+        role: m.role === "user" ? "user" : "assistant",
+        content: m.content,
+        status: "done",
+      })),
+  };
+}
+
+/** Incognito chats never enter Recents, whether the flag came from us or the server. */
+export function withCreatedChat(
+  recents: readonly RecentChat[],
+  chat: ChatSessionDto,
+): RecentChat[] {
+  if (chat.isIncognito || recents.some((r) => r.id === chat.id)) return [...recents];
+  return [{ id: chat.id, title: chat.title || "Untitled chat" }, ...recents];
+}
+
+export interface SidebarData {
+  recents: RecentChat[];
+  projects: ProjectDto[];
+}
+
+export const EMPTY_SIDEBAR: SidebarData = { recents: [], projects: [] };
+
+/** Live recents + projects; signed-out or offline sessions fall back to empty lists. */
+export async function loadSidebar(api: RantaiApi): Promise<SidebarData> {
+  const [chats, projects] = await Promise.all([
+    settle(() => api.listChats()),
+    settle(() => api.listProjects()),
+  ]);
+  return {
+    recents:
+      chats.kind === "ready"
+        ? chats.data.data
+            .filter((c) => !c.isIncognito)
+            .map((c) => ({ id: c.id, title: c.title || "Untitled chat" }))
+        : [],
+    projects: projects.kind === "ready" ? projects.data.data : [],
+  };
+}

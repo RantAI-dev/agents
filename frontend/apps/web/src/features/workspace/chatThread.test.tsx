@@ -1,0 +1,205 @@
+import { describe, expect, test } from "bun:test";
+import type { ChatSessionDto } from "@rantai/api-client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
+import { ChatThreadView } from "./ChatThreadView";
+import {
+  type ChatThread,
+  STREAM_FAILED,
+  type ThreadAction,
+  emptyThread,
+  loadSidebar,
+  runChatTurn,
+  threadFromDetail,
+  threadReducer,
+  titleFrom,
+  withCreatedChat,
+} from "./chatThread";
+
+const RUN = "0193b5c2-0000-7000-8000-0000000000f1";
+
+function chat(over: Partial<ChatSessionDto> = {}): ChatSessionDto {
+  return {
+    id: "0193b5c2-0000-7000-8000-0000000000d1",
+    title: "Summarize the NDA",
+    isIncognito: false,
+    createdAt: "2026-11-28T08:30:00.000Z",
+    updatedAt: "2026-11-28T08:30:00.000Z",
+    projectId: null,
+    expiresAt: null,
+    ...over,
+  };
+}
+
+/** Backend shape: user echo delta, assistant delta(s) split across chunks, then `done`. */
+const STREAM = [
+  `id: ${RUN}:1\nevent: delta\ndata: {"kind":"message_delta","text":"Summarize the NDA"}\n\n`,
+  `id: ${RUN}:2\nevent: delta\ndata: {"kind":"message_delta","text":"Echo: "}\n\nid: ${RUN}:3\nev`,
+  'ent: delta\ndata: {"kind":"message_delta","text":"Summarize the NDA"}\n\n',
+  'event: done\ndata: {"kind":"run_completed"}\n\n',
+];
+
+function recorder() {
+  let state: ChatThread = emptyThread();
+  const states: ChatThread[] = [];
+  const dispatch = (action: ThreadAction) => {
+    state = threadReducer(state, action);
+    states.push(state);
+  };
+  return { dispatch, states, current: () => state };
+}
+
+function chatServer(
+  created: ChatSessionDto,
+  stream: () => Response = () => sse(STREAM, { "x-run-id": RUN }),
+) {
+  return mockApi((req) => {
+    if (req.method === "POST" && req.path === "/v1/chats") return json(created, 201);
+    if (req.method === "POST" && req.path.endsWith("/messages")) return stream();
+    return errorEnvelope(404, "not_found", "Not found.");
+  });
+}
+
+describe("live chat turn", () => {
+  test("creates the chat, then streams assistant tokens live", async () => {
+    const { api, seen } = chatServer(chat());
+    const r = recorder();
+    const createdChat = await runChatTurn(
+      api,
+      { chatId: null, incognito: false, text: "Summarize the NDA", model: "auto" },
+      r.dispatch,
+    );
+
+    expect(createdChat?.id).toBe(chat().id);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual([
+      "POST /v1/chats",
+      `POST /v1/chats/${chat().id}/messages`,
+    ]);
+    expect(seen[0]?.body).toEqual({ title: "Summarize the NDA", isIncognito: false });
+    expect(seen[1]?.body).toEqual({ content: "Summarize the NDA", model: null });
+
+    const partial = r.states.map((s) => s.messages.find((m) => m.role === "assistant")?.content);
+    expect(partial).toContain("Echo: ");
+    const done = r.current();
+    expect(done.streaming).toBe(false);
+    expect(done.chatId).toBe(chat().id);
+    expect(done.runId).toBe(RUN);
+    expect(done.lastEventId).toBe(`${RUN}:3`);
+    expect(done.messages.map((m) => [m.role, m.content, m.status])).toEqual([
+      ["user", "Summarize the NDA", "done"],
+      ["assistant", "Echo: Summarize the NDA", "done"],
+    ]);
+  });
+
+  test("incognito chats are created incognito and never enter Recents", async () => {
+    const incog = chat({ id: "0193b5c2-0000-7000-8000-0000000000e1", isIncognito: true });
+    const { api, seen } = chatServer(incog);
+    const r = recorder();
+    const created = await runChatTurn(
+      api,
+      { chatId: null, incognito: true, text: "private question", model: "prime" },
+      r.dispatch,
+    );
+    expect(seen[0]?.body).toEqual({ title: "private question", isIncognito: true });
+    expect(seen[1]?.body).toEqual({ content: "private question", model: "prime" });
+    expect(r.current().incognito).toBe(true);
+    expect(created && withCreatedChat([], created)).toEqual([]);
+    expect(withCreatedChat([], chat())).toEqual([{ id: chat().id, title: "Summarize the NDA" }]);
+
+    const html = renderToStaticMarkup(<ChatThreadView thread={r.current()} />);
+    expect(html).toContain("thread--incognito");
+    expect(html).toContain('aria-label="Incognito conversation"');
+  });
+
+  test("a stream that ends without done marks the turn failed", async () => {
+    const { api } = chatServer(chat(), () => sse([STREAM[0] ?? ""]));
+    const r = recorder();
+    await runChatTurn(
+      api,
+      { chatId: null, incognito: false, text: "hi", model: "auto" },
+      r.dispatch,
+    );
+    expect(r.current().error).toBe(STREAM_FAILED);
+    expect(r.current().streaming).toBe(false);
+  });
+
+  test("a rejected send drops the empty assistant bubble and shows the error", async () => {
+    const { api } = mockApi(() => errorEnvelope(401, "unauthenticated", "Sign in again."));
+    const r = recorder();
+    const created = await runChatTurn(
+      api,
+      { chatId: "c-1", incognito: false, text: "hi", model: "auto" },
+      r.dispatch,
+    );
+    expect(created).toBeNull();
+    expect(r.current().messages.map((m) => m.role)).toEqual(["user"]);
+    expect(r.current().error).toBe("Sign in again.");
+  });
+
+  test("titles are one readable line", () => {
+    expect(titleFrom("  first line\nsecond")).toBe("first line");
+    expect(titleFrom("x".repeat(80))).toHaveLength(58);
+  });
+});
+
+describe("sidebar hydration", () => {
+  test("recents exclude incognito chats; projects come through", async () => {
+    const { api } = mockApi((req) =>
+      req.path.startsWith("/v1/chats")
+        ? json({
+            data: [chat(), chat({ id: "x", title: "secret", isIncognito: true })],
+            nextCursor: null,
+          })
+        : json({
+            data: [
+              {
+                id: "p1",
+                name: "Vendor contracts",
+                description: "",
+                createdAt: "2026-11-28T08:30:00.000Z",
+                updatedAt: "2026-11-28T08:30:00.000Z",
+              },
+            ],
+            nextCursor: null,
+          }),
+    );
+    const data = await loadSidebar(api);
+    expect(data.recents).toEqual([{ id: chat().id, title: "Summarize the NDA" }]);
+    expect(data.projects.map((p) => p.name)).toEqual(["Vendor contracts"]);
+  });
+
+  test("signed-out or offline sessions fall back to empty lists", async () => {
+    const signedOut = mockApi(() => errorEnvelope(401, "unauthenticated", "Sign in."));
+    expect(await loadSidebar(signedOut.api)).toEqual({ recents: [], projects: [] });
+    const offline = mockApi(() => {
+      throw new TypeError("offline");
+    });
+    expect(await loadSidebar(offline.api)).toEqual({ recents: [], projects: [] });
+  });
+
+  test("opening a chat rebuilds the thread in seq order", () => {
+    const thread = threadFromDetail({
+      session: chat(),
+      messages: [
+        {
+          id: "m2",
+          seq: 2,
+          role: "assistant",
+          content: "Echo: hi",
+          excludeFromMemory: false,
+          createdAt: "2026-11-28T08:30:01.000Z",
+        },
+        {
+          id: "m1",
+          seq: 1,
+          role: "user",
+          content: "hi",
+          excludeFromMemory: false,
+          createdAt: "2026-11-28T08:30:00.000Z",
+        },
+      ],
+    });
+    expect(thread.chatId).toBe(chat().id);
+    expect(thread.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+});

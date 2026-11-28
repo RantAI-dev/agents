@@ -3,6 +3,7 @@ import "./styles/shell.css";
 import "./styles/settings.css";
 import "./styles/login.css";
 import "./styles/admin.css";
+import "./styles/thread.css";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

@@ -1,38 +1,64 @@
 import { Button, Icon } from "@rantai/ui";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
+import { type RantaiApi, api as liveApi } from "../../lib/api";
 import { BrandMark } from "../workspace/BrandMark";
+import { discoverRoute, signInWithPassword } from "./session";
 import { isLikelyEmail, ssoDomainFrom } from "./sso";
 
 type Step = { kind: "password" } | { kind: "sso" } | { kind: "sso-found"; domain: string };
 
-export function LoginPage() {
+export function LoginPage({ api = liveApi }: { api?: RantaiApi }) {
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>({ kind: "password" });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [ssoInput, setSsoInput] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [ssoHint, setSsoHint] = useState<string | null>(null);
 
-  const signIn = (event: FormEvent) => {
+  const signIn = async (event: FormEvent) => {
     event.preventDefault();
-    if (!isLikelyEmail(email) || password.length === 0) {
-      setError("Enter your email and password.");
+    if (busy) return;
+    setBusy(true);
+    const outcome = await signInWithPassword(api, email, password);
+    setBusy(false);
+    if (outcome.kind === "error") {
+      setError(outcome.message);
       return;
     }
     setError(null);
     void navigate({ to: "/" });
   };
 
-  const findSso = (event: FormEvent) => {
+  /** Quietly checks the domain on blur; only a verified IdP route surfaces a hint. */
+  const checkEmail = async () => {
+    if (!isLikelyEmail(email)) return;
+    const route = await discoverRoute(api, email);
+    setSsoHint(route.kind === "sso" ? route.domain : null);
+  };
+
+  const findSso = async (event: FormEvent) => {
     event.preventDefault();
     const result = ssoDomainFrom(ssoInput);
     if (result.kind === "invalid") {
       setError(result.message);
       return;
     }
+    setBusy(true);
+    const route = await discoverRoute(api, ssoInput);
+    setBusy(false);
+    if (route.kind === "error") {
+      setError(route.message);
+      return;
+    }
+    if (route.kind === "password") {
+      setError(`${result.domain} doesn't use single sign-on yet. Sign in with email instead.`);
+      return;
+    }
     setError(null);
-    setStep({ kind: "sso-found", domain: result.domain });
+    setStep({ kind: "sso-found", domain: route.domain });
   };
 
   const goTo = (next: Step) => {
@@ -56,7 +82,7 @@ export function LoginPage() {
         </p>
 
         {step.kind === "password" ? (
-          <form className="login__form" onSubmit={signIn} noValidate>
+          <form className="login__form" onSubmit={(e) => void signIn(e)} noValidate>
             <label className="field">
               <span className="field__label">Email</span>
               <input
@@ -65,8 +91,29 @@ export function LoginPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                onBlur={() => void checkEmail()}
               />
             </label>
+            {ssoHint ? (
+              <output className="login__found">
+                <Icon name="shield" size={18} />
+                <div>
+                  <b>{ssoHint} uses single sign-on</b>
+                  <span>
+                    <button
+                      type="button"
+                      className="login__link"
+                      onClick={() => {
+                        setSsoInput(email);
+                        goTo({ kind: "sso-found", domain: ssoHint });
+                      }}
+                    >
+                      Continue with SSO
+                    </button>
+                  </span>
+                </div>
+              </output>
+            ) : null}
             <label className="field">
               <span className="field__label">Password</span>
               <input
@@ -82,8 +129,14 @@ export function LoginPage() {
                 {error}
               </p>
             ) : null}
-            <Button type="submit" variant="primary" size="lg" className="login__submit">
-              Sign in
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="login__submit"
+              disabled={busy}
+            >
+              {busy ? "Signing in…" : "Sign in"}
             </Button>
             <div className="login__divider">
               <span>or</span>
@@ -99,7 +152,7 @@ export function LoginPage() {
         ) : null}
 
         {step.kind === "sso" ? (
-          <form className="login__form" onSubmit={findSso} noValidate>
+          <form className="login__form" onSubmit={(e) => void findSso(e)} noValidate>
             <label className="field">
               <span className="field__label">Work email or company domain</span>
               <input
@@ -115,8 +168,14 @@ export function LoginPage() {
                 {error}
               </p>
             ) : null}
-            <Button type="submit" variant="primary" size="lg" className="login__submit">
-              Find my organization
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="login__submit"
+              disabled={busy}
+            >
+              {busy ? "Looking up…" : "Find my organization"}
             </Button>
           </form>
         ) : null}

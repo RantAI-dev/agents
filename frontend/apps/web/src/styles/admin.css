@@ -421,3 +421,38 @@
     padding: 20px 16px 40px;
   }
 }
+
+/* Live data states and inline create forms. */
+.adm-live {
+  margin: 0;
+  padding: 12px 0;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.adm-live--danger {
+  color: var(--rai-danger);
+}
+.adm-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rai-hair);
+}
+.adm-inline .field__input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.adm-inline .adm-live {
+  flex-basis: 100%;
+  padding: 0;
+}
+.adm-perms {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.adm-tbl__end {
+  text-align: right;
+}

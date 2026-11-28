@@ -1,14 +1,38 @@
 import { Badge, Button, Card, EmptyState, Icon, Segmented } from "@rantai/ui";
 import { useState } from "react";
-import { AUDIT_CATEGORIES, type AuditFilter, SAMPLE_AUDIT, auditTime, filterAudit } from "../audit";
+import type { RantaiApi } from "../../../lib/api";
+import { useResource } from "../../../lib/resource";
+import { AUDIT_CATEGORIES, type AuditFilter, auditTime, filterAudit } from "../audit";
+import { ADMIN_PERMISSIONS, type AdminAccess, auditEventFromRow, canRead } from "../live";
+import { LiveState, NoAccess } from "./LiveState";
 import { PageHead } from "./PageHead";
 
-const OUTCOME_TONE = { allowed: "success", denied: "danger", recorded: "neutral" } as const;
-const OUTCOME_LABEL = { allowed: "Allowed", denied: "Denied", recorded: "Recorded" } as const;
+const OUTCOME_TONE = {
+  allowed: "success",
+  denied: "danger",
+  recorded: "neutral",
+  error: "warning",
+} as const;
+const OUTCOME_LABEL = {
+  allowed: "Allowed",
+  denied: "Denied",
+  recorded: "Recorded",
+  error: "Error",
+} as const;
 
-export function AuditSection() {
+export const AUDIT_PAGE_SIZE = 100;
+
+export function AuditSection({ api, access }: { api: RantaiApi; access: AdminAccess }) {
   const [filter, setFilter] = useState<AuditFilter>({ query: "", category: "all" });
-  const rows = filterAudit(SAMPLE_AUDIT, filter);
+  const allowed = canRead(access, ADMIN_PERMISSIONS.auditRead);
+  const [events] = useResource(
+    (ok: boolean) =>
+      ok ? api.listAdminAuditEvents(AUDIT_PAGE_SIZE) : Promise.resolve({ data: [] }),
+    allowed,
+  );
+  const all = events.kind === "ready" ? events.data.data.map(auditEventFromRow) : [];
+  const rows = filterAudit(all, filter);
+
   return (
     <>
       <PageHead
@@ -38,11 +62,19 @@ export function AuditSection() {
         />
       </div>
       <Card>
-        {rows.length === 0 ? (
+        {!allowed ? (
+          <NoAccess icon="history" what="the audit log" />
+        ) : events.kind !== "ready" ? (
+          <LiveState resource={events} icon="history" what="audit events" />
+        ) : rows.length === 0 ? (
           <EmptyState
             icon="history"
-            title="No matching events"
-            description="Try another search or event type."
+            title={all.length === 0 ? "No events yet" : "No matching events"}
+            description={
+              all.length === 0
+                ? "Sign-ins and admin changes will show up here."
+                : "Try another search or event type."
+            }
           />
         ) : (
           <table className="adm-tbl">
@@ -59,7 +91,7 @@ export function AuditSection() {
               {rows.map((e) => (
                 <tr key={e.id}>
                   <td className="num rai-muted">{auditTime(e.at)}</td>
-                  <td>{e.actor}</td>
+                  <td className="rai-mono">{e.actor}</td>
                   <td>
                     <b>{e.action}</b>
                   </td>

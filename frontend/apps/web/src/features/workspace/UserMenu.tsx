@@ -7,9 +7,11 @@ export interface UserMenuProps {
   user: CurrentUser;
   collapsed: boolean;
   onOpenSettings: () => void;
+  /** Ends the server session; the link still navigates to sign-in either way. */
+  onSignOut?: () => void;
 }
 
-export function UserMenu({ user, collapsed, onOpenSettings }: UserMenuProps) {
+export function UserMenu({ user, collapsed, onOpenSettings, onSignOut }: UserMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -54,7 +56,7 @@ export function UserMenu({ user, collapsed, onOpenSettings }: UserMenuProps) {
             </Link>
           ) : null}
           <div className="user-pop__sep" />
-          <Link to="/login" role="menuitem" className="user-pop__item">
+          <Link to="/login" role="menuitem" className="user-pop__item" onClick={onSignOut}>
             <Icon name="logout" size={17} />
             <span>Sign out</span>
           </Link>

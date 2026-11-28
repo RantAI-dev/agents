@@ -1,4 +1,9 @@
-import { type FetchLike, createApiClient } from "@rantai/api-client";
+import {
+  type FetchLike,
+  type RantaiApi,
+  createApiClient,
+  createRantaiApi,
+} from "@rantai/api-client";
 import type { components } from "@rantai/contracts";
 import { useEffect, useState } from "react";
 
@@ -12,6 +17,20 @@ export const apiClient = createApiClient({
 });
 
 export type ApiClient = typeof apiClient;
+
+/** Same-origin cookie transport: Vite proxies `/v1` in dev, `agents-server` serves the SPA in prod. */
+export const api: RantaiApi = createRantaiApi({
+  baseUrl: "",
+  fetch: (input, init) => globalThis.fetch(input, init),
+  includeCredentials: true,
+});
+
+export type { RantaiApi };
+
+/** A cookie-mode typed API against an injected fetch (tests, previews). */
+export function apiWithFetch(fetch: FetchLike): RantaiApi {
+  return createRantaiApi({ baseUrl: "http://localhost", fetch, includeCredentials: true });
+}
 
 export type HealthState =
   | { kind: "loading" }

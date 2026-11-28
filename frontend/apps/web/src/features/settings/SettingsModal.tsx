@@ -1,6 +1,6 @@
 import { Icon, Modal, cx } from "@rantai/ui";
 import { type KeyboardEvent, useRef, useState } from "react";
-import type { Edition } from "../../lib/api";
+import { type Edition, type RantaiApi, api as liveApi } from "../../lib/api";
 import type { CurrentUser } from "../workspace/data";
 import { AccountPane } from "./panes/AccountPane";
 import { AppearancePane } from "./panes/AppearancePane";
@@ -21,24 +21,26 @@ export interface SettingsModalProps {
   onTabChange: (tab: SettingsTabId) => void;
   user: CurrentUser;
   edition: Edition | null;
+  api?: RantaiApi;
 }
 
 function Pane({
   tab,
   user,
   edition,
-}: { tab: SettingsTabId; user: CurrentUser; edition: Edition | null }) {
+  api,
+}: { tab: SettingsTabId; user: CurrentUser; edition: Edition | null; api: RantaiApi }) {
   switch (tab) {
     case "account":
       return <AccountPane user={user} />;
     case "billing":
-      return <BillingPane edition={edition} />;
+      return <BillingPane edition={edition} api={api} />;
     case "usage":
-      return <UsagePane />;
+      return <UsagePane api={api} />;
     case "appearance":
       return <AppearancePane />;
     case "personalization":
-      return <PersonalizationPane />;
+      return <PersonalizationPane api={api} />;
     case "capabilities":
       return <CapabilitiesPane />;
     case "notifications":
@@ -55,6 +57,7 @@ export function SettingsModal({
   onTabChange,
   user,
   edition,
+  api = liveApi,
 }: SettingsModalProps) {
   const [query, setQuery] = useState("");
   const railRef = useRef<HTMLDivElement>(null);
@@ -123,7 +126,7 @@ export function SettingsModal({
       >
         <h2 className="s-content__title">{active?.label}</h2>
         <div className="s-pane">
-          <Pane tab={tab} user={user} edition={edition} />
+          <Pane tab={tab} user={user} edition={edition} api={api} />
         </div>
       </div>
     </Modal>
