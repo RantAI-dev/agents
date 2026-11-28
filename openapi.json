@@ -1027,6 +1027,50 @@
         }
       }
     },
+    "/v1/mcp/approvals": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "create_approval",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Server-stored single-use MCP approval minted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid approval payload"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/mcp/approvals/verify": {
       "post": {
         "tags": [
@@ -1045,7 +1089,7 @@
         },
         "responses": {
           "200": {
-            "description": "Approval matches every bound dimension and is unexpired",
+            "description": "Server-stored approval verified and consumed single-use",
             "content": {
               "application/json": {
                 "schema": {
@@ -1058,7 +1102,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "Approval mismatch, expiry, or cross-actor replay"
+            "description": "Approval missing, already consumed, expired, or mismatched"
           }
         },
         "security": [
@@ -1851,6 +1895,9 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid gross amount or mismatched signed status code"
+          },
           "401": {
             "description": "Invalid provider signature"
           },
@@ -1999,29 +2046,19 @@
           }
         }
       },
-      "ApprovalBindingDto": {
+      "ApprovalDto": {
         "type": "object",
         "required": [
           "approvalId",
-          "tenantId",
-          "actorId",
           "serverId",
           "toolName",
           "resourceVersion",
-          "toolSchemaSha256",
-          "args",
           "expiresAtUnix"
         ],
         "properties": {
-          "actorId": {
-            "$ref": "#/components/schemas/UserId"
-          },
           "approvalId": {
             "type": "string",
             "format": "uuid"
-          },
-          "args": {
-            "description": "Raw JSON arguments; canonicalized and hashed server-side into JCS form."
           },
           "expiresAtUnix": {
             "type": "integer",
@@ -2036,13 +2073,7 @@
             "type": "string",
             "format": "uuid"
           },
-          "tenantId": {
-            "$ref": "#/components/schemas/TenantId"
-          },
           "toolName": {
-            "type": "string"
-          },
-          "toolSchemaSha256": {
             "type": "string"
           }
         },
@@ -2486,6 +2517,45 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateApprovalRequest": {
+        "type": "object",
+        "required": [
+          "serverId",
+          "toolName",
+          "resourceVersion",
+          "toolSchemaSha256",
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "description": "Raw JSON arguments; canonicalized and hashed server-side into JCS form."
+          },
+          "resourceVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "serverId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "toolName": {
+            "type": "string"
+          },
+          "toolSchemaSha256": {
+            "type": "string"
+          },
+          "ttlSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "TTL in seconds (clamped to 10..=300 seconds server-side)."
           }
         },
         "additionalProperties": false
@@ -3675,15 +3745,35 @@
       "VerifyApprovalRequest": {
         "type": "object",
         "required": [
-          "expected",
-          "actual"
+          "approvalId",
+          "serverId",
+          "toolName",
+          "resourceVersion",
+          "toolSchemaSha256",
+          "args"
         ],
         "properties": {
-          "actual": {
-            "$ref": "#/components/schemas/ApprovalBindingDto"
+          "approvalId": {
+            "type": "string",
+            "format": "uuid"
           },
-          "expected": {
-            "$ref": "#/components/schemas/ApprovalBindingDto"
+          "args": {
+            "description": "Raw JSON arguments executed at call time; must match the server-stored JCS hash."
+          },
+          "resourceVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "serverId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "toolName": {
+            "type": "string"
+          },
+          "toolSchemaSha256": {
+            "type": "string"
           }
         },
         "additionalProperties": false

@@ -1,9 +1,7 @@
 //! Wire DTOs for the P2-C routes. Every struct is camelCase and strict.
 
 use agents_billing::plans::PlanTier;
-use agents_kernel::{Money, TenantId, UserId};
-use agents_mcp::approval::ApprovalBinding;
-use agents_mcp::jcs::{canonical_json, sha256_hex};
+use agents_kernel::Money;
 use agents_prism::patching::RidPatchOp;
 use agents_prism::{ManifestFileEntry, PrismKind};
 use serde::{Deserialize, Serialize};
@@ -136,41 +134,37 @@ pub struct CreateAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ApprovalBindingDto {
-    pub approval_id: Uuid,
-    pub tenant_id: TenantId,
-    pub actor_id: UserId,
+pub struct CreateApprovalRequest {
     pub server_id: Uuid,
     pub tool_name: String,
     pub resource_version: u32,
     pub tool_schema_sha256: String,
     /// Raw JSON arguments; canonicalized and hashed server-side into JCS form.
     pub args: Value,
-    pub expires_at_unix: i64,
+    /// TTL in seconds (clamped to 10..=300 seconds server-side).
+    pub ttl_seconds: Option<i64>,
 }
 
-impl ApprovalBindingDto {
-    #[must_use]
-    pub fn to_binding(&self) -> ApprovalBinding {
-        ApprovalBinding {
-            approval_id: self.approval_id,
-            tenant_id: self.tenant_id,
-            actor_id: self.actor_id,
-            server_id: self.server_id,
-            tool_name: self.tool_name.clone(),
-            resource_version: self.resource_version,
-            tool_schema_sha256: self.tool_schema_sha256.clone(),
-            jcs_args_hash: sha256_hex(&canonical_json(&self.args)),
-            expires_at_unix: self.expires_at_unix,
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalDto {
+    pub approval_id: Uuid,
+    pub server_id: Uuid,
+    pub tool_name: String,
+    pub resource_version: u32,
+    pub expires_at_unix: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VerifyApprovalRequest {
-    pub expected: ApprovalBindingDto,
-    pub actual: ApprovalBindingDto,
+    pub approval_id: Uuid,
+    pub server_id: Uuid,
+    pub tool_name: String,
+    pub resource_version: u32,
+    pub tool_schema_sha256: String,
+    /// Raw JSON arguments executed at call time; must match the server-stored JCS hash.
+    pub args: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

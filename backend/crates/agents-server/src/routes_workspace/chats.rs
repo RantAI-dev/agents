@@ -136,9 +136,18 @@ async fn create_chat(
             .map_err(|_| internal())?;
         if let Some(project_id) = body.project_id {
             let found = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM projects WHERE id = $1 AND deleted_at IS NULL",
+                "SELECT p.id FROM projects p \
+                 WHERE p.id = $1 AND p.deleted_at IS NULL \
+                   AND (p.owner_user_id = $2 OR EXISTS ( \
+                     SELECT 1 FROM resource_grants g \
+                     WHERE g.tenant_id = p.tenant_id \
+                       AND g.resource_kind = 'project' \
+                       AND g.resource_id = p.id \
+                       AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
+                            OR g.principal_kind = 'tenant')))",
             )
             .bind(project_id)
+            .bind(principal.user_id.as_uuid())
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
@@ -228,7 +237,8 @@ async fn get_chat(
             ),
         >(
             "SELECT id, title, project_id, is_incognito, expires_at, created_at, updated_at \
-             FROM chat_sessions WHERE id = $1 AND deleted_at IS NULL",
+             FROM chat_sessions \
+             WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
         )
         .bind(id)
         .fetch_optional(tx.conn())
@@ -302,7 +312,7 @@ async fn post_chat_message(
             .map_err(|_| internal())?;
         let session = sqlx::query_as::<_, (Option<Uuid>, bool)>(
             "SELECT project_id, is_incognito FROM chat_sessions \
-             WHERE id = $1 AND deleted_at IS NULL",
+             WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
         )
         .bind(id)
         .fetch_optional(tx.conn())
@@ -345,7 +355,7 @@ async fn post_chat_message(
         .map_err(|_| internal())?;
 
         for (seq, role, content) in [
-            (next_seq, "user", body.content.clone()),
+            (next_seq, "user", safe_user_text.clone()),
             (next_seq + 1, "assistant", reply.clone()),
         ] {
             sqlx::query(

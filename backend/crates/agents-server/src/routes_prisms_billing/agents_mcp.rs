@@ -5,7 +5,7 @@ use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use agents_mcp::verify_approval_binding;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use utoipa_axum::router::OpenApiRouter;
@@ -13,8 +13,8 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::dto::{
-    AgentDto, AgentsPage, ApprovalBindingDto, CreateAgentRequest, ListQuery, RiskTier,
-    VerifyApprovalRequest, VerifyApprovalResponse,
+    AgentDto, AgentsPage, ApprovalDto, CreateAgentRequest, CreateApprovalRequest, ListQuery,
+    RiskTier, VerifyApprovalRequest, VerifyApprovalResponse,
 };
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
@@ -285,12 +285,76 @@ async fn get_agent(
     }
 }
 
-/// Rejects a binding that is not scoped to the authenticated actor and tenant.
-fn binding_is_scoped(
-    binding: &ApprovalBindingDto,
-    principal: &agents_auth::sessions::Principal,
-) -> bool {
-    binding.tenant_id == principal.tenant_id && binding.actor_id == principal.user_id
+#[utoipa::path(
+    post,
+    path = "/v1/mcp/approvals",
+    tag = "mcp",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = CreateApprovalRequest,
+    responses(
+        (status = 201, description = "Server-stored single-use MCP approval minted", body = ApprovalDto),
+        (status = 400, description = "Invalid approval payload"),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn create_approval(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<CreateApprovalRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let principal = match authenticate(&state, &method, &uri, &headers).await {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
+    let tool_name = body.tool_name.trim();
+    if tool_name.is_empty() || body.tool_schema_sha256.trim().is_empty() {
+        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+    }
+    let ttl = body.ttl_seconds.unwrap_or(120).clamp(10, 300);
+    let expires_at = Utc::now() + chrono::TimeDelta::seconds(ttl);
+    let approval_id = Uuid::now_v7();
+    let jcs_hash = agents_mcp::sha256_hex(&agents_mcp::canonical_json(&body.args));
+    let Ok(version_i32) = i32::try_from(body.resource_version) else {
+        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+    };
+    let mut tx = match tenant_tx(&state, &principal).await {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO mcp_approvals \
+           (id, tenant_id, actor_user_id, server_id, tool_name, resource_version, \
+            tool_schema_sha256, jcs_args_hash, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(approval_id)
+    .bind(principal.tenant_id.as_uuid())
+    .bind(principal.user_id.as_uuid())
+    .bind(body.server_id)
+    .bind(tool_name)
+    .bind(version_i32)
+    .bind(body.tool_schema_sha256.trim())
+    .bind(&jcs_hash)
+    .bind(expires_at)
+    .execute(tx.conn())
+    .await;
+    if inserted.is_err() || tx.commit().await.is_err() {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+    }
+    (
+        StatusCode::CREATED,
+        Json(ApprovalDto {
+            approval_id,
+            server_id: body.server_id,
+            tool_name: tool_name.to_owned(),
+            resource_version: body.resource_version,
+            expires_at_unix: expires_at.timestamp(),
+        }),
+    )
+        .into_response()
 }
 
 #[utoipa::path(
@@ -300,8 +364,8 @@ fn binding_is_scoped(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     request_body = VerifyApprovalRequest,
     responses(
-        (status = 200, description = "Approval matches every bound dimension and is unexpired", body = VerifyApprovalResponse),
-        (status = 403, description = "Approval mismatch, expiry, or cross-actor replay"),
+        (status = 200, description = "Server-stored approval verified and consumed single-use", body = VerifyApprovalResponse),
+        (status = 403, description = "Approval missing, already consumed, expired, or mismatched"),
         (status = 401, description = "Authentication required")
     )
 )]
@@ -317,16 +381,61 @@ async fn verify_approval(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    if !binding_is_scoped(&body.expected, &principal)
-        || !binding_is_scoped(&body.actual, &principal)
+    let mut tx = match tenant_tx(&state, &principal).await {
+        Ok(value) => value,
+        Err(err) => return err.into_response(&req_id),
+    };
+    type StoredApprovalRow = (Uuid, String, i32, String, String, DateTime<Utc>);
+    // Atomically claim the single-use approval row under FORCE RLS (tenant + actor scoped).
+    let stored: Option<StoredApprovalRow> = match sqlx::query_as(
+        "UPDATE mcp_approvals SET consumed_at = now() \
+         WHERE id = $1 AND consumed_at IS NULL \
+         RETURNING server_id, tool_name, resource_version, tool_schema_sha256, jcs_args_hash, expires_at",
+    )
+    .bind(body.approval_id)
+    .fetch_optional(tx.conn())
+    .await
     {
+        Ok(row) => row,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    };
+    let Some((server_id, tool_name, version_i32, schema_sha, args_hash, expires_at)) = stored
+    else {
+        return ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id);
+    };
+    let Ok(stored_version) = u32::try_from(version_i32) else {
+        let _ = tx.rollback().await;
+        return ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id);
+    };
+    let expected = agents_mcp::ApprovalBinding {
+        approval_id: body.approval_id,
+        tenant_id: principal.tenant_id,
+        actor_id: principal.user_id,
+        server_id,
+        tool_name,
+        resource_version: stored_version,
+        tool_schema_sha256: schema_sha,
+        jcs_args_hash: args_hash,
+        expires_at_unix: expires_at.timestamp(),
+    };
+    let actual = agents_mcp::ApprovalBinding {
+        approval_id: body.approval_id,
+        tenant_id: principal.tenant_id,
+        actor_id: principal.user_id,
+        server_id: body.server_id,
+        tool_name: body.tool_name,
+        resource_version: body.resource_version,
+        tool_schema_sha256: body.tool_schema_sha256,
+        jcs_args_hash: agents_mcp::sha256_hex(&agents_mcp::canonical_json(&body.args)),
+        expires_at_unix: expires_at.timestamp(),
+    };
+    if verify_approval_binding(&expected, &actual, Utc::now().timestamp()).is_err() {
+        let _ = tx.rollback().await;
         return ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id);
     }
-    let expected = body.expected.to_binding();
-    let actual = body.actual.to_binding();
-    match verify_approval_binding(&expected, &actual, Utc::now().timestamp()) {
+    match tx.commit().await {
         Ok(()) => Json(VerifyApprovalResponse { verified: true }).into_response(),
-        Err(_) => ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id),
+        Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
 }
 
@@ -335,5 +444,6 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_agents))
         .routes(routes!(create_agent))
         .routes(routes!(get_agent))
+        .routes(routes!(create_approval))
         .routes(routes!(verify_approval))
 }

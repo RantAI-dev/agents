@@ -1,5 +1,6 @@
 //! Prism CRUD, immutable versions, and 256-bit public share links.
 
+use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::{AccessLevel, AuthzRequest, OrgUnitStore, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId, format_iso_utc};
 use agents_mcp::jcs::sha256_hex;
@@ -18,7 +19,7 @@ use super::dto::{
     CreatePrismRequest, CreatePrismVersionRequest, CreatePublicLinkRequest, ListQuery,
     PrismDetailDto, PrismDto, PrismVersionDto, PrismsPage, PublicLinkResponse,
 };
-use super::shared::{authenticate, authorize, maintenance_pool, tenant_tx};
+use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
@@ -517,6 +518,8 @@ async fn create_public_link(
         Err(err) => return err.into_response(&req_id),
     };
     let ttl = body.ttl_seconds.unwrap_or(3600).clamp(60, 604_800);
+    let (token, hash) = generate_public_share_token();
+    let expires_at = Utc::now().checked_add_signed(Duration::seconds(ttl));
     let version: i32 = {
         let mut tx = match tenant_tx(&state, &principal).await {
             Ok(value) => value,
@@ -537,15 +540,16 @@ async fn create_public_link(
         let Some(version) = row else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         };
+        // M6: Public internet publishing requires Admin level on the prism + audit trail.
         if authorize(
             &mut tx,
             &AuthzRequest {
                 user_id: principal.user_id,
                 feature_key: "prisms".to_owned(),
-                permission: "prism.edit".to_owned(),
+                permission: "prism.share".to_owned(),
                 resource_kind: "prism".to_owned(),
                 resource_id: id,
-                required_level: AccessLevel::Edit,
+                required_level: AccessLevel::Admin,
                 target_org_unit_id: None,
             },
             ErrorCode::NotFound,
@@ -555,32 +559,41 @@ async fn create_public_link(
         {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         }
+        // M8: Persist via narrow SECURITY DEFINER function inside TenantTx (zero maintenance pool).
+        if sqlx::query("SELECT create_prism_public_link_for_app($1, $2, $3, $4)")
+            .bind(hash.as_slice())
+            .bind(id)
+            .bind(version)
+            .bind(expires_at)
+            .execute(tx.conn())
+            .await
+            .is_err()
+        {
+            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+        }
+        if AuditStore::record(
+            &mut tx,
+            &AuditRecordInput {
+                actor_user_id: Some(principal.user_id),
+                action: "prism.public_link.created".to_owned(),
+                resource_kind: "prism".to_owned(),
+                resource_id: Some(id),
+                outcome: AuditOutcome::Allowed,
+                ip_addr: None,
+                request_id: req_id.clone(),
+                metadata: serde_json::json!({ "version": version }),
+            },
+        )
+        .await
+        .is_err()
+        {
+            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+        }
         match tx.commit().await {
             Ok(()) => version,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         }
     };
-    let (token, hash) = generate_public_share_token();
-    let expires_at = Utc::now().checked_add_signed(Duration::seconds(ttl));
-    let pool = match maintenance_pool().await {
-        Ok(value) => value,
-        Err(err) => return err.into_response(&req_id),
-    };
-    if sqlx::query(
-        "INSERT INTO prism_public_links (token_hash, tenant_id, prism_id, version, expires_at) \
-         VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(hash.as_slice())
-    .bind(principal.tenant_id.as_uuid())
-    .bind(id)
-    .bind(version)
-    .bind(expires_at)
-    .execute(pool.raw_pool())
-    .await
-    .is_err()
-    {
-        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-    }
     let url = format!(
         "{}/s/{token}",
         state.content_origin_base.trim_end_matches('/')

@@ -240,6 +240,9 @@ fn cookie_headers(token: Option<&str>) -> Result<HeaderMap, ApiError> {
 // Email / SSO authentication.
 // ---------------------------------------------------------------------------
 
+/// Fixed Argon2id dummy hash evaluated on email/hash misses so login timing does not enumerate users.
+const DUMMY_ARGON2_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRmb3JkdW1teQ$7k2y3k4m5n6p7q8r9s0t1u2v3w4x5y6z7a8b9c0d1e2";
+
 #[utoipa::path(
     post,
     path = "/v1/auth/login",
@@ -257,10 +260,14 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) ->
     };
     let row = match pool.lookup_user_for_signin(&body.email).await {
         Ok(Some(row)) => row,
-        Ok(None) => return ApiError::new(ErrorCode::Unauthenticated).into_response(&req_id),
+        Ok(None) => {
+            let _ = verify_password(&body.password, DUMMY_ARGON2_HASH).await;
+            return ApiError::new(ErrorCode::Unauthenticated).into_response(&req_id);
+        }
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
     let Some(stored_hash) = row.password_hash.as_deref() else {
+        let _ = verify_password(&body.password, DUMMY_ARGON2_HASH).await;
         return ApiError::new(ErrorCode::Unauthenticated).into_response(&req_id);
     };
     // verify_password already offloads Argon2id to spawn_blocking behind a permit semaphore.

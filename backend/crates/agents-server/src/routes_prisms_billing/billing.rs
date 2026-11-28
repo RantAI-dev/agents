@@ -17,9 +17,22 @@ use super::dto::{
     CheckoutKind, CheckoutRequest, CheckoutResponse, CreditsResponse, MidtransWebhookBody,
     WebhookResponse,
 };
-use super::shared::{authenticate, hex_to_bytes, maintenance_pool, tenant_tx, tenant_tx_for};
+use super::shared::{authenticate, hex_to_bytes, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
+
+/// Parses Midtrans `gross_amount` (whole IDR like `"150000"` or `"150000.00"`).
+fn parse_gross_amount_idr(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if let Some((whole, frac)) = trimmed.split_once('.') {
+        if !frac.bytes().all(|b| b == b'0') {
+            return None;
+        }
+        whole.parse::<i64>().ok().filter(|&v| v > 0)
+    } else {
+        trimmed.parse::<i64>().ok().filter(|&v| v > 0)
+    }
+}
 
 #[utoipa::path(
     get,
@@ -148,17 +161,18 @@ async fn create_checkout(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let request_sha = sha256_hex(&canonical_json(
+    let request_sha = hex_to_bytes(&sha256_hex(&canonical_json(
         &serde_json::to_value(&body).unwrap_or_default(),
-    ));
+    )));
     let external_order_id = format!("{}-{}", principal.tenant_id, idem_key);
 
     let mut tx = match tenant_tx(&state, &principal).await {
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let replay: Option<serde_json::Value> = match sqlx::query_scalar(
-        "SELECT response_body FROM idempotency_keys \
+    type ReplayRow = (Vec<u8>, serde_json::Value);
+    let replay: Option<ReplayRow> = match sqlx::query_as(
+        "SELECT request_sha256, response_body FROM idempotency_keys \
          WHERE tenant_id = $1 AND idempotency_key = $2 AND expires_at > now()",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -169,66 +183,53 @@ async fn create_checkout(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    if let Some(value) = replay {
+    if let Some((stored_sha, value)) = replay {
         let _ = tx.rollback().await;
+        if stored_sha != request_sha {
+            return ApiError::new(ErrorCode::InvalidRequest)
+                .message("Idempotency-Key already used with a different request payload")
+                .into_response(&req_id);
+        }
         return match serde_json::from_value::<CheckoutResponse>(value) {
             Ok(response) => Json(response).into_response(),
             Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
     }
-    let _ = tx.rollback().await;
 
-    let pool = match maintenance_pool().await {
-        Ok(value) => value,
-        Err(err) => return err.into_response(&req_id),
-    };
-    let order_id = Uuid::now_v7();
-    let inserted: Option<Uuid> = match sqlx::query_scalar(
-        "INSERT INTO payment_orders \
-           (id, tenant_id, external_order_id, amount_idr, credits_granted, status) \
-         VALUES ($1, $2, $3, $4, $5, 'pending') \
-         ON CONFLICT (external_order_id) DO NOTHING RETURNING id",
+    type OrderRow = (Uuid, String, i64, i64, String);
+    let stored_order: Option<OrderRow> = match sqlx::query_as(
+        "SELECT r_order_id, r_external_order_id, r_amount_idr, r_credits_granted, r_status \
+         FROM create_payment_order_for_app($1, $2, $3, $4)",
     )
-    .bind(order_id)
-    .bind(principal.tenant_id.as_uuid())
+    .bind(Uuid::now_v7())
     .bind(&external_order_id)
     .bind(amount.amount)
     .bind(credits)
-    .fetch_optional(pool.raw_pool())
+    .fetch_optional(tx.conn())
     .await
     {
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let order_id = if let Some(id) = inserted {
-        id
-    } else {
-        match sqlx::query_scalar(
-            "SELECT id FROM payment_orders WHERE external_order_id = $1 AND tenant_id = $2",
-        )
-        .bind(&external_order_id)
-        .bind(principal.tenant_id.as_uuid())
-        .fetch_optional(pool.raw_pool())
-        .await
-        {
-            Ok(Some(id)) => id,
-            Ok(None) | Err(_) => {
-                return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-            }
-        }
+    let Some((order_id, stored_ext_id, stored_amount, stored_credits, stored_status)) =
+        stored_order
+    else {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     };
+    if stored_amount != amount.amount || stored_credits != credits {
+        let _ = tx.rollback().await;
+        return ApiError::new(ErrorCode::InvalidRequest)
+            .message("Idempotency-Key already bound to an order with different pricing")
+            .into_response(&req_id);
+    }
     let response = CheckoutResponse {
         order_id,
-        external_order_id: external_order_id.clone(),
-        amount,
-        credits_granted: credits,
-        status: "pending".to_owned(),
+        external_order_id: stored_ext_id,
+        amount: Money::idr(stored_amount),
+        credits_granted: stored_credits,
+        status: stored_status,
     };
 
-    let mut idem_tx = match tenant_tx(&state, &principal).await {
-        Ok(value) => value,
-        Err(err) => return err.into_response(&req_id),
-    };
     let expires_at = Utc::now().checked_add_signed(Duration::hours(24));
     let recorded = sqlx::query(
         "INSERT INTO idempotency_keys \
@@ -238,13 +239,13 @@ async fn create_checkout(
     )
     .bind(principal.tenant_id.as_uuid())
     .bind(idem_key)
-    .bind(hex_to_bytes(&request_sha))
+    .bind(&request_sha)
     .bind(sqlx::types::Json(&response))
     .bind(expires_at)
-    .execute(idem_tx.conn())
+    .execute(tx.conn())
     .await;
     match recorded {
-        Ok(_) => match idem_tx.commit().await {
+        Ok(_) => match tx.commit().await {
             Ok(()) => Json(response).into_response(),
             Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
         },
@@ -259,6 +260,7 @@ async fn create_checkout(
     request_body = MidtransWebhookBody,
     responses(
         (status = 200, description = "Notification accepted; first settled event credits the order once", body = WebhookResponse),
+        (status = 400, description = "Invalid gross amount or mismatched signed status code"),
         (status = 401, description = "Invalid provider signature"),
         (status = 404, description = "Unknown payment order"),
         (status = 503, description = "Webhook signing key is not configured")
@@ -271,6 +273,9 @@ async fn midtrans_webhook(
 ) -> Response {
     let req_id = request_id::current();
     let Some(server_key) = state.midtrans_server_key.as_ref() else {
+        return ApiError::new(ErrorCode::Unavailable).into_response(&req_id);
+    };
+    let Some(app_pool) = &state.db else {
         return ApiError::new(ErrorCode::Unavailable).into_response(&req_id);
     };
     let signature = body.signature_key.as_deref().or_else(|| {
@@ -290,103 +295,53 @@ async fn midtrans_webhook(
     ) {
         return ApiError::new(ErrorCode::Unauthenticated).into_response(&req_id);
     }
-    let pool = match maintenance_pool().await {
-        Ok(value) => value,
-        Err(err) => return err.into_response(&req_id),
-    };
-    let order: Option<(Uuid, uuid::Uuid, i64)> = match sqlx::query_as(
-        "SELECT id, tenant_id, credits_granted FROM payment_orders WHERE external_order_id = $1",
-    )
-    .bind(&body.order_id)
-    .fetch_optional(pool.raw_pool())
-    .await
-    {
-        Ok(value) => value,
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-    };
-    let Some((order_id, tenant_id, credits_granted)) = order else {
-        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    let Some(gross_amount_idr) = parse_gross_amount_idr(&body.gross_amount) else {
+        return ApiError::new(ErrorCode::InvalidRequest)
+            .message("grossAmount must be a positive whole IDR amount")
+            .into_response(&req_id);
     };
     let event_key = WebhookEventKey::with_fraud_status(
         &body.order_id,
         &body.transaction_status,
         body.fraud_status.as_deref(),
     );
-    let payload_sha = sha256_hex(&canonical_json(
+    // M1: Midtrans signature covers status_code; never credit unless signed status_code == "200".
+    if event_key.transaction_status == "settled" && body.status_code.trim() != "200" {
+        return ApiError::new(ErrorCode::InvalidRequest)
+            .message("Settled notification requires signed status_code 200")
+            .into_response(&req_id);
+    }
+    let payload_sha = hex_to_bytes(&sha256_hex(&canonical_json(
         &serde_json::to_value(&body).unwrap_or_default(),
-    ));
-    let mut mtx = match pool.raw_pool().begin().await {
-        Ok(value) => value,
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-    };
-    let inserted = match sqlx::query(
-        "INSERT INTO payment_events (id, order_id, status, payload_sha256) \
-         VALUES ($1, $2, $3, $4) ON CONFLICT (order_id, status) DO NOTHING",
+    )));
+    // H2 + M1 + M8: Lock order, check amount, dedup payment_events, transition status, and
+    // insert credit_grants atomically inside ONE single transaction via SECURITY DEFINER.
+    let result: Option<(String, bool)> = match sqlx::query_as(
+        "SELECT outcome, credited FROM settle_midtrans_order($1, $2, $3, $4, $5, $6)",
     )
+    .bind(&body.order_id)
     .bind(Uuid::now_v7())
-    .bind(order_id)
+    .bind(Uuid::now_v7())
     .bind(&event_key.transaction_status)
-    .bind(hex_to_bytes(&payload_sha))
-    .execute(&mut *mtx)
+    .bind(&payload_sha)
+    .bind(gross_amount_idr)
+    .fetch_optional(app_pool.raw_pool())
     .await
     {
-        Ok(result) => result.rows_affected(),
+        Ok(row) => row,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let first_settlement = inserted > 0 && event_key.transaction_status == "settled";
-    if first_settlement {
-        let Some(app_pool) = &state.db else {
-            let _ = mtx.rollback().await;
-            return ApiError::new(ErrorCode::Unavailable).into_response(&req_id);
-        };
-        let mut grant_tx = match tenant_tx_for(
-            app_pool,
-            agents_kernel::TenantId::from_uuid(tenant_id),
-            None,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(_) => {
-                let _ = mtx.rollback().await;
-                return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-            }
-        };
-        let granted = sqlx::query(
-            "INSERT INTO credit_grants \
-               (id, tenant_id, bucket_kind, initial_credits, remaining_credits, created_at) \
-             VALUES ($1, $2, 'topup', $3, $3, now())",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant_id)
-        .bind(credits_granted)
-        .execute(grant_tx.conn())
-        .await
-        .is_ok();
-        if !granted || grant_tx.commit().await.is_err() {
-            let _ = mtx.rollback().await;
-            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-        }
-        if sqlx::query(
-            "UPDATE payment_orders SET status = 'settled', updated_at = now() WHERE id = $1",
-        )
-        .bind(order_id)
-        .execute(&mut *mtx)
-        .await
-        .is_err()
-        {
-            let _ = mtx.rollback().await;
-            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
-        }
-    }
-    match mtx.commit().await {
-        Ok(()) => Json(WebhookResponse {
+    match result.as_ref().map(|(o, c)| (o.as_str(), *c)) {
+        Some(("not_found", _)) | None => ApiError::new(ErrorCode::NotFound).into_response(&req_id),
+        Some(("amount_mismatch", _)) => ApiError::new(ErrorCode::InvalidRequest)
+            .message("Notification grossAmount does not match order amount")
+            .into_response(&req_id),
+        Some((_outcome, credited)) => Json(WebhookResponse {
             received: true,
             status: event_key.transaction_status,
-            credited: first_settlement,
+            credited,
         })
         .into_response(),
-        Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
 }
 

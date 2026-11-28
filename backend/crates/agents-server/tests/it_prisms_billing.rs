@@ -14,9 +14,8 @@ use agents_db::audit::AuditStore;
 use agents_db::rbac::{AccessLevel, PrincipalKind, RbacStore};
 use agents_kernel::{TenantId, UserId};
 use agents_server::routes_prisms_billing::dto::{
-    AgentsPage, ApprovalBindingDto, CheckoutResponse, CreditsResponse, ErasureResponse,
-    PrismDetailDto, PrismDto, PrismsPage, PublicLinkResponse, VerifyApprovalRequest,
-    VerifyApprovalResponse,
+    AgentsPage, ApprovalDto, CheckoutResponse, CreditsResponse, ErasureResponse, PrismDetailDto,
+    PrismDto, PrismsPage, PublicLinkResponse, VerifyApprovalRequest, VerifyApprovalResponse,
 };
 use agents_server::{AppState, build_router_and_openapi};
 use axum::body::Body;
@@ -66,25 +65,6 @@ async fn json_body(response: Response) -> Result<Value, Box<dyn Error>> {
 async fn parse<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, Box<dyn Error>> {
     let value = json_body(response).await?;
     Ok(serde_json::from_value(value)?)
-}
-
-fn approval_binding(
-    tenant: TenantId,
-    actor: UserId,
-    tool: &str,
-    expires_at_unix: i64,
-) -> ApprovalBindingDto {
-    ApprovalBindingDto {
-        approval_id: Uuid::now_v7(),
-        tenant_id: tenant,
-        actor_id: actor,
-        server_id: Uuid::now_v7(),
-        tool_name: tool.to_owned(),
-        resource_version: 1,
-        tool_schema_sha256: "a".repeat(64),
-        args: json!({ "recordId": "rec-1" }),
-        expires_at_unix,
-    }
 }
 
 #[tokio::test]
@@ -440,12 +420,75 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
     let agents: AgentsPage = parse(res).await?;
     assert!(agents.data.iter().any(|a| a.id == agent_id));
 
-    // ---- MCP approval binding (valid / wrong tool / expired / wrong tenant) --------------------
-    let now = chrono::Utc::now().timestamp();
-    let expected = approval_binding(tenant_a, admin_a, "read_record", now + 300);
-    let valid_request = VerifyApprovalRequest {
-        expected: expected.clone(),
-        actual: expected.clone(),
+    // ---- H1-hardened MCP approvals: server-stored, actor-scoped, single-use --------------------
+    let server_id = Uuid::now_v7();
+    let schema_sha = "a".repeat(64);
+    let args = json!({ "recordId": "rec-1" });
+    let mint_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/mcp/approvals",
+            Some(&admin_a_token),
+            Some(json!({
+                "serverId": server_id,
+                "toolName": "read_record",
+                "resourceVersion": 1,
+                "toolSchemaSha256": schema_sha,
+                "args": args,
+                "ttlSeconds": 120
+            })),
+        )?)
+        .await?;
+    assert_eq!(mint_res.status(), StatusCode::CREATED);
+    let minted: ApprovalDto = parse(mint_res).await?;
+
+    // Wrong tool name must be rejected (and NOT consume the approval).
+    let wrong_tool = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/mcp/approvals/verify",
+            Some(&admin_a_token),
+            Some(serde_json::to_value(VerifyApprovalRequest {
+                approval_id: minted.approval_id,
+                server_id,
+                tool_name: "delete_record".to_owned(),
+                resource_version: 1,
+                tool_schema_sha256: schema_sha.clone(),
+                args: args.clone(),
+            })?),
+        )?)
+        .await?;
+    assert_eq!(wrong_tool.status(), StatusCode::FORBIDDEN);
+
+    // Different actor in the same tenant cannot verify admin_a's approval (RLS actor_user_id).
+    let cross_actor = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/mcp/approvals/verify",
+            Some(&member_a_token),
+            Some(serde_json::to_value(VerifyApprovalRequest {
+                approval_id: minted.approval_id,
+                server_id,
+                tool_name: "read_record".to_owned(),
+                resource_version: 1,
+                tool_schema_sha256: schema_sha.clone(),
+                args: args.clone(),
+            })?),
+        )?)
+        .await?;
+    assert_eq!(cross_actor.status(), StatusCode::FORBIDDEN);
+
+    // Valid first verification succeeds and consumes the approval atomically.
+    let valid_verify = VerifyApprovalRequest {
+        approval_id: minted.approval_id,
+        server_id,
+        tool_name: "read_record".to_owned(),
+        resource_version: 1,
+        tool_schema_sha256: schema_sha.clone(),
+        args: args.clone(),
     };
     let res = app
         .clone()
@@ -453,36 +496,30 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
             Method::POST,
             "/v1/mcp/approvals/verify",
             Some(&admin_a_token),
-            Some(serde_json::to_value(valid_request)?),
+            Some(serde_json::to_value(&valid_verify)?),
         )?)
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
     let verified: VerifyApprovalResponse = parse(res).await?;
     assert!(verified.verified);
 
-    let mut wrong_tool = expected.clone();
-    wrong_tool.tool_name = "delete_record".to_owned();
-    let mut expired = expected.clone();
-    expired.expires_at_unix = now - 1;
-    let mut wrong_tenant = expected.clone();
-    wrong_tenant.tenant_id = tenant_b;
-    for actual in [wrong_tool, expired, wrong_tenant] {
-        let res = app
-            .clone()
-            .oneshot(request(
-                Method::POST,
-                "/v1/mcp/approvals/verify",
-                Some(&admin_a_token),
-                Some(serde_json::to_value(VerifyApprovalRequest {
-                    expected: expected.clone(),
-                    actual,
-                })?),
-            )?)
-            .await?;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    }
+    // Replaying the exact same consumed approval must be rejected (403).
+    let replay_consumed = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/mcp/approvals/verify",
+            Some(&admin_a_token),
+            Some(serde_json::to_value(&valid_verify)?),
+        )?)
+        .await?;
+    assert_eq!(
+        replay_consumed.status(),
+        StatusCode::FORBIDDEN,
+        "consumed MCP approval must be single-use"
+    );
 
-    // ---- Credits + idempotent checkout ---------------------------------------------------------
+    // ---- Credits + idempotent checkout (M2 payload binding) ------------------------------------
     let res = app
         .clone()
         .oneshot(request(
@@ -536,6 +573,24 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
     assert_eq!(res.status(), StatusCode::OK);
     let replayed_order: CheckoutResponse = parse(res).await?;
     assert_eq!(replayed_order.order_id, first_order.order_id);
+
+    // M2 proof: reusing the same Idempotency-Key with a different payload must be rejected.
+    let mut mismatch = request(
+        Method::POST,
+        "/v1/billing/checkout",
+        Some(&admin_a_token),
+        Some(json!({ "kind": "topup", "credits": 500 })),
+    )?;
+    mismatch
+        .headers_mut()
+        .insert("idempotency-key", "p2c-idem-1".parse()?);
+    let res = app.clone().oneshot(mismatch).await?;
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "idempotency replay with mutated payload must fail"
+    );
+
     let order_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM payment_orders WHERE external_order_id = $1")
             .bind(&first_order.external_order_id)
@@ -546,7 +601,7 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
         "idempotency must not create a duplicate order"
     );
 
-    // ---- Midtrans webhook: signature, fail-closed, and single settlement grant -----------------
+    // ---- H2 + M1 Midtrans webhook: signature, status_code=200, amount check, 10-way race -------
     sqlx::query(
         "INSERT INTO payment_orders \
            (id, tenant_id, external_order_id, amount_idr, credits_granted, status) \
@@ -589,6 +644,54 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
         .await?;
     assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
 
+    // M1 proof: signed status_code "201" spoofed with transactionStatus "settlement" must reject.
+    let sig_201 = agents_billing::midtrans::compute_midtrans_signature(
+        WEBHOOK_ORDER,
+        "201",
+        "3000",
+        SERVER_KEY,
+    );
+    let spoof_201 = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/webhooks/midtrans",
+            None,
+            Some(json!({
+                "orderId": WEBHOOK_ORDER,
+                "transactionStatus": "settlement",
+                "statusCode": "201",
+                "grossAmount": "3000",
+                "signatureKey": sig_201
+            })),
+        )?)
+        .await?;
+    assert_eq!(spoof_201.status(), StatusCode::BAD_REQUEST);
+
+    // M1 proof: underpaid grossAmount with valid signature must be rejected.
+    let sig_underpay = agents_billing::midtrans::compute_midtrans_signature(
+        WEBHOOK_ORDER,
+        "200",
+        "100",
+        SERVER_KEY,
+    );
+    let underpay = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/webhooks/midtrans",
+            None,
+            Some(json!({
+                "orderId": WEBHOOK_ORDER,
+                "transactionStatus": "settlement",
+                "statusCode": "200",
+                "grossAmount": "100",
+                "signatureKey": sig_underpay
+            })),
+        )?)
+        .await?;
+    assert_eq!(underpay.status(), StatusCode::BAD_REQUEST);
+
     let (fail_closed, _) = build_router_and_openapi(AppState {
         db: Some(pool.clone()),
         ..AppState::default()
@@ -603,17 +706,27 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
         .await?;
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    for status in ["capture", "settlement"] {
-        let res = app
-            .clone()
-            .oneshot(request(
-                Method::POST,
-                "/v1/webhooks/midtrans",
-                None,
-                Some(webhook_body(status, SIGNATURE)),
-            )?)
-            .await?;
-        assert_eq!(res.status(), StatusCode::OK, "{status} webhook");
+    // H2 concurrency proof: fire 10 parallel capture/settlement webhooks simultaneously and
+    // assert atomic single-transaction settlement credits the tenant EXACTLY ONCE.
+    let mut race = tokio::task::JoinSet::new();
+    for idx in 0..10usize {
+        let app_clone = app.clone();
+        let status = if idx % 2 == 0 {
+            "capture"
+        } else {
+            "settlement"
+        };
+        let body = webhook_body(status, SIGNATURE);
+        race.spawn(async move {
+            let req = request(Method::POST, "/v1/webhooks/midtrans", None, Some(body))
+                .map_err(|e| e.to_string())?;
+            let Ok(res) = app_clone.oneshot(req).await;
+            Ok::<StatusCode, String>(res.status())
+        });
+    }
+    while let Some(joined) = race.join_next().await {
+        let status = joined??;
+        assert_eq!(status, StatusCode::OK, "concurrent webhook must succeed");
     }
     {
         let mut tx = pool.begin_tenant(tenant_a, Some(admin_a)).await?;
@@ -627,7 +740,7 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
         assert_eq!(
             grants.len(),
             1,
-            "capture + settlement must credit exactly once"
+            "10 parallel capture/settlement webhooks must credit EXACTLY ONCE"
         );
         assert_eq!(grants.first().map(|g| g.0), Some(100));
         assert_eq!(grants.first().map(|g| g.1), Some(100));

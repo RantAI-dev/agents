@@ -340,6 +340,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_approval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp/approvals/verify": {
         parameters: {
             query?: never;
@@ -603,21 +619,16 @@ export interface components {
         ApiErrorEnvelope: {
             error: components["schemas"]["ApiErrorBody"];
         };
-        ApprovalBindingDto: {
-            actorId: components["schemas"]["UserId"];
+        ApprovalDto: {
             /** Format: uuid */
             approvalId: string;
-            /** @description Raw JSON arguments; canonicalized and hashed server-side into JCS form. */
-            args: unknown;
             /** Format: int64 */
             expiresAtUnix: number;
             /** Format: int32 */
             resourceVersion: number;
             /** Format: uuid */
             serverId: string;
-            tenantId: components["schemas"]["TenantId"];
             toolName: string;
-            toolSchemaSha256: string;
         };
         /** @description One audit event on the wire (`occurredAt` is RFC 3339 UTC with 3 decimals). */
         AuditEventRow: {
@@ -733,6 +744,21 @@ export interface components {
             name: string;
             riskTier?: null | components["schemas"]["RiskTier"];
             systemPrompt?: string | null;
+        };
+        CreateApprovalRequest: {
+            /** @description Raw JSON arguments; canonicalized and hashed server-side into JCS form. */
+            args: unknown;
+            /** Format: int32 */
+            resourceVersion: number;
+            /** Format: uuid */
+            serverId: string;
+            toolName: string;
+            toolSchemaSha256: string;
+            /**
+             * Format: int64
+             * @description TTL in seconds (clamped to 10..=300 seconds server-side).
+             */
+            ttlSeconds?: number | null;
         };
         CreateChatRequest: {
             isIncognito?: boolean | null;
@@ -1049,8 +1075,16 @@ export interface components {
          */
         UserId: string;
         VerifyApprovalRequest: {
-            actual: components["schemas"]["ApprovalBindingDto"];
-            expected: components["schemas"]["ApprovalBindingDto"];
+            /** Format: uuid */
+            approvalId: string;
+            /** @description Raw JSON arguments executed at call time; must match the server-stored JCS hash. */
+            args: unknown;
+            /** Format: int32 */
+            resourceVersion: number;
+            /** Format: uuid */
+            serverId: string;
+            toolName: string;
+            toolSchemaSha256: string;
         };
         VerifyApprovalResponse: {
             verified: boolean;
@@ -1959,6 +1993,44 @@ export interface operations {
             };
         };
     };
+    create_approval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Server-stored single-use MCP approval minted */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalDto"];
+                };
+            };
+            /** @description Invalid approval payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     verify_approval: {
         parameters: {
             query?: never;
@@ -1972,7 +2044,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Approval matches every bound dimension and is unexpired */
+            /** @description Server-stored approval verified and consumed single-use */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1988,7 +2060,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Approval mismatch, expiry, or cross-actor replay */
+            /** @description Approval missing, already consumed, expired, or mismatched */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2619,6 +2691,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WebhookResponse"];
                 };
+            };
+            /** @description Invalid gross amount or mismatched signed status code */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid provider signature */
             401: {

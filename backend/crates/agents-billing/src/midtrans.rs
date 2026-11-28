@@ -13,6 +13,22 @@ use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
 
+/// Computes lowercase hex `SHA512(order_id + status_code + gross_amount + server_key)`.
+#[must_use]
+pub fn compute_midtrans_signature(
+    order_id: &str,
+    status_code: &str,
+    gross_amount: &str,
+    server_key: &str,
+) -> String {
+    let mut hasher = Sha512::new();
+    hasher.update(order_id.as_bytes());
+    hasher.update(status_code.as_bytes());
+    hasher.update(gross_amount.as_bytes());
+    hasher.update(server_key.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 /// Verifies a Midtrans webhook signature in constant time with respect to its content.
 ///
 /// Hex casing is normalised to lowercase because Midtrans emits lowercase while
@@ -28,12 +44,7 @@ pub fn verify_midtrans_signature(
     if server_key.trim().is_empty() || received_sig_hex.trim().is_empty() {
         return false;
     }
-    let mut hasher = Sha512::new();
-    hasher.update(order_id.as_bytes());
-    hasher.update(status_code.as_bytes());
-    hasher.update(gross_amount.as_bytes());
-    hasher.update(server_key.as_bytes());
-    let expected = hex::encode(hasher.finalize());
+    let expected = compute_midtrans_signature(order_id, status_code, gross_amount, server_key);
     let received = received_sig_hex.to_ascii_lowercase();
     bool::from(expected.as_bytes().ct_eq(received.as_bytes()))
 }

@@ -2,17 +2,12 @@
 
 use agents_auth::sessions::Principal;
 use agents_core::authz::AuthzDecision;
+use agents_db::TenantTx;
 use agents_db::rbac::{AuthzRequest, RbacStore};
-use agents_db::{DbPool, TenantTx};
-use agents_kernel::{ApiError, ErrorCode, TenantId, UserId};
+use agents_kernel::{ApiError, ErrorCode};
 use axum::http::{HeaderMap, Method, Uri};
-use tokio::sync::OnceCell;
 
 use crate::AppState;
-
-/// `rantai_maintenance` is the only role allowed to touch the append-only payment tables and the
-/// public-link table. One lazy pool per process; never used for tenant-scoped RLS reads.
-static MAINTENANCE_POOL: OnceCell<DbPool> = OnceCell::const_new();
 
 pub(crate) async fn authenticate(
     state: &AppState,
@@ -33,28 +28,6 @@ pub(crate) async fn tenant_tx<'a>(
     pool.begin_tenant(principal.tenant_id, Some(principal.user_id))
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))
-}
-
-pub(crate) async fn tenant_tx_for(
-    pool: &DbPool,
-    tenant_id: TenantId,
-    user_id: Option<UserId>,
-) -> Result<TenantTx<'_>, ApiError> {
-    pool.begin_tenant(tenant_id, user_id)
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))
-}
-
-pub(crate) async fn maintenance_pool() -> Result<&'static DbPool, ApiError> {
-    MAINTENANCE_POOL
-        .get_or_try_init(|| async {
-            let url = std::env::var("MAINTENANCE_DATABASE_URL")
-                .map_err(|_| ApiError::new(ErrorCode::Unavailable))?;
-            DbPool::connect(&url, 4)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Unavailable))
-        })
-        .await
 }
 
 /// Authorizes one L5 request. `deny_code` is the caller's chosen code for both deny outcomes, so
