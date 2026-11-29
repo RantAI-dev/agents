@@ -1,6 +1,11 @@
 import type { ProjectDto, RantaiApi } from "@rantai/api-client";
 import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
+import {
+  type OwnershipScope,
+  OwnershipTabs,
+  filterByOwnership,
+} from "../../components/OwnershipTabs";
 
 export interface ProjectForm {
   name: string;
@@ -49,6 +54,7 @@ export interface ProjectsViewProps {
   onStartChatInProject?: (project: ProjectDto) => void;
   /** Opens a dialog on first render (tests, deep links). */
   initialEditing?: Editing;
+  initialScope?: OwnershipScope;
 }
 
 /** Projects from `GET /v1/projects`, with create, edit and delete when an API is passed. */
@@ -58,8 +64,11 @@ export function ProjectsView({
   onProjectsChange,
   onStartChatInProject,
   initialEditing = null,
+  initialScope = "all",
 }: ProjectsViewProps) {
   const [list, setList] = useState<ProjectDto[]>(() => [...projects]);
+  const [scope, setScope] = useState<OwnershipScope>(initialScope);
+  const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing>(initialEditing);
   useEffect(() => setList([...projects]), [projects]);
 
@@ -68,6 +77,11 @@ export function ProjectsView({
     onProjectsChange?.(next);
   };
   const canEdit = api !== undefined;
+  const needle = query.trim().toLowerCase();
+  const scoped = filterByOwnership(list, scope);
+  const shown = needle
+    ? scoped.filter((p) => `${p.name} ${p.description}`.toLowerCase().includes(needle))
+    : scoped;
 
   return (
     <section className="pj-page" aria-label="Projects">
@@ -84,6 +98,22 @@ export function ProjectsView({
         ) : null}
       </header>
 
+      <div className="own-bar">
+        <OwnershipTabs value={scope} onChange={setScope} ariaLabel="Filter projects by ownership" />
+        <div className="own-bar__right">
+          <label className="own-search">
+            <Icon name="search" size={14} />
+            <input
+              type="search"
+              placeholder="Search projects"
+              aria-label="Search projects"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+        </div>
+      </div>
+
       {list.length === 0 ? (
         <div className="pj-state">
           <EmptyState
@@ -99,9 +129,13 @@ export function ProjectsView({
             }
           />
         </div>
+      ) : shown.length === 0 ? (
+        <div className="pj-state">
+          <EmptyState icon="search" title="No matching projects" />
+        </div>
       ) : (
         <ul className="pj-grid">
-          {list.map((p) => (
+          {shown.map((p) => (
             <li key={p.id} className="pj-card">
               <button
                 type="button"
@@ -191,36 +225,45 @@ function ProjectDialog({
   };
 
   return (
-    <Modal open onClose={onClose} title={existing ? "Edit project" : "New project"} size="lg">
-      <form className="pj-form" onSubmit={submit}>
-        <label className="pj-field">
+    <Modal open onClose={onClose} title={existing ? "Edit project" : "New project"}>
+      <form className="cmodal" onSubmit={submit}>
+        <label className="cmodal__field">
           <span>Name</span>
           <input
+            className="cmodal__input"
             value={form.name}
             onChange={(e) => set("name", e.target.value)}
             placeholder="Q3 launch"
             required
           />
         </label>
-        <label className="pj-field">
+        <label className="cmodal__field">
           <span>Description</span>
-          <input value={form.description} onChange={(e) => set("description", e.target.value)} />
-        </label>
-        <label className="pj-field">
-          <span>Instructions</span>
-          <textarea
-            rows={7}
-            value={form.instructions}
-            onChange={(e) => set("instructions", e.target.value)}
-            placeholder="Shared with every chat in this project"
+          <input
+            className="cmodal__input"
+            value={form.description}
+            placeholder="What this project covers"
+            onChange={(e) => set("description", e.target.value)}
           />
         </label>
+        <label className="cmodal__field">
+          <span>Instructions</span>
+          <div className="cmodal__box">
+            <textarea
+              className="cmodal__textarea"
+              rows={6}
+              value={form.instructions}
+              onChange={(e) => set("instructions", e.target.value)}
+              placeholder="Shared with every chat in this project"
+            />
+          </div>
+        </label>
         {error ? (
-          <p className="pj-error" role="alert">
+          <p className="cmodal__error" role="alert">
             {error}
           </p>
         ) : null}
-        <div className="pj-form__actions">
+        <div className="cmodal__actions">
           {existing ? (
             confirmDelete ? (
               <>
@@ -249,14 +292,17 @@ function ProjectDialog({
               </Button>
             )
           ) : null}
-          <span className="pj-spacer" />
+          <span className="cmodal__spacer" />
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
           {existing && onStartChat ? (
             <Button size="sm" onClick={() => onStartChat(existing)}>
               New chat in project
             </Button>
           ) : null}
           <Button type="submit" variant="primary" size="sm" disabled={busy || !form.name.trim()}>
-            {existing ? "Save" : "Create project"}
+            {existing ? "Save" : "Create"}
           </Button>
         </div>
       </form>

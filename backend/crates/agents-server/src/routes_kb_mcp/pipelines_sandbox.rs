@@ -24,11 +24,13 @@ use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 
-const PIPELINE_COLUMNS: &str = "id, name, description, steps_json, version, created_at, updated_at";
+const PIPELINE_COLUMNS: &str =
+    "id, owner_user_id, name, description, steps_json, version, created_at, updated_at";
 
 #[derive(sqlx::FromRow)]
 struct PipelineRow {
     id: Uuid,
+    owner_user_id: Uuid,
     name: String,
     description: String,
     steps_json: Jsonb<Vec<PipelineStepDto>>,
@@ -37,17 +39,16 @@ struct PipelineRow {
     updated_at: DateTime<Utc>,
 }
 
-impl From<PipelineRow> for PipelineDto {
-    fn from(row: PipelineRow) -> Self {
-        Self {
-            id: row.id,
-            name: row.name,
-            description: row.description,
-            steps: row.steps_json.0,
-            version: row.version,
-            created_at: format_iso_utc(row.created_at),
-            updated_at: format_iso_utc(row.updated_at),
-        }
+fn pipeline_dto(row: PipelineRow, viewer_id: Uuid) -> PipelineDto {
+    PipelineDto {
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        steps: row.steps_json.0,
+        version: row.version,
+        created_at: format_iso_utc(row.created_at),
+        updated_at: format_iso_utc(row.updated_at),
+        owned_by_me: row.owner_user_id == viewer_id,
     }
 }
 
@@ -81,9 +82,13 @@ async fn list_pipelines(
         .await
         .map_err(|_| internal())?;
         let next_cursor = next_cursor(&rows, |row| row.id, limit);
+        let viewer = principal.user_id.as_uuid();
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(PipelinesPage {
-            data: rows.into_iter().map(Into::into).collect(),
+            data: rows
+                .into_iter()
+                .map(|row| pipeline_dto(row, viewer))
+                .collect(),
             next_cursor,
         })
         .into_response())
@@ -141,7 +146,11 @@ async fn create_pipeline(
         .map_err(write_error)?;
         grant_creator(&mut tx, principal.user_id, "pipeline", id).await?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::CREATED, Json(PipelineDto::from(row))).into_response())
+        Ok((
+            StatusCode::CREATED,
+            Json(pipeline_dto(row, principal.user_id.as_uuid())),
+        )
+            .into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

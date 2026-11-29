@@ -4,6 +4,7 @@ import { useResource } from "../../lib/resource";
 import { AgentEditorView } from "./AgentEditorView";
 import { AgentsList } from "./AgentsList";
 import { CreateAgentView } from "./CreateAgentView";
+import { NewAgentModal } from "./NewAgentModal";
 import { type AgentDraft, type StarterTemplate, draftFromTemplate } from "./agentDraft";
 import { createAgentFromDraft, loadAgents } from "./agentsApi";
 
@@ -28,15 +29,17 @@ export function AgentsView({
   initialScreen = { kind: "list" },
 }: AgentsViewProps) {
   const [screen, setScreen] = useState<AgentsScreen>(initialScreen);
+  const [createModalDraft, setCreateModalDraft] = useState<AgentDraft | null>(null);
   const [agents, reload] = useResource(loadAgents, api);
 
   const openCreate = (template: StarterTemplate | null) =>
-    setScreen({ kind: "create", draft: draftFromTemplate(template) });
+    setCreateModalDraft(draftFromTemplate(template));
 
   const create = async (draft: AgentDraft, publish: boolean) => {
     const agent = await createAgentFromDraft(api, draft, publish);
     reload();
     onAgentsChanged?.();
+    setCreateModalDraft(null);
     setScreen({ kind: "edit", agent });
   };
 
@@ -73,13 +76,25 @@ export function AgentsView({
     );
   }
   return (
-    <AgentsList
-      agents={agents}
-      onRetry={reload}
-      onCreate={openCreate}
-      onChat={onStartChatWithAgent}
-      onEdit={(agent) => setScreen({ kind: "edit", agent })}
-      onDelete={remove}
-    />
+    <>
+      <AgentsList
+        agents={agents}
+        onRetry={reload}
+        onCreate={openCreate}
+        onChat={onStartChatWithAgent}
+        onEdit={(agent) => setScreen({ kind: "edit", agent })}
+        onDelete={remove}
+      />
+      <NewAgentModal
+        open={createModalDraft !== null}
+        initialDraft={createModalDraft ?? draftFromTemplate(null)}
+        onClose={() => setCreateModalDraft(null)}
+        onCreate={create}
+        onUseAi={(draft) => {
+          setCreateModalDraft(null);
+          setScreen({ kind: "create", draft });
+        }}
+      />
+    </>
   );
 }

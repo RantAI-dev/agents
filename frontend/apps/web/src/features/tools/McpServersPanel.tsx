@@ -1,6 +1,7 @@
 import type { McpServerDto, McpToolDto } from "@rantai/api-client";
 import { Badge, Button, Icon, Modal, Segmented, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
+import { type OwnershipScope, filterByOwnership } from "../../components/OwnershipTabs";
 import type { RantaiApi } from "../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../lib/resource";
 import {
@@ -35,7 +36,7 @@ export function ConnectServerForm({
   const set = (patch: Partial<ServerDraft>) => setDraft((d) => ({ ...d, ...patch }));
   return (
     <form
-      className="tl-form"
+      className="cmodal"
       aria-label="Connect MCP server"
       onSubmit={(event) => {
         event.preventDefault();
@@ -44,29 +45,29 @@ export function ConnectServerForm({
         });
       }}
     >
-      <div className="tl-form__grid">
-        <label className="field">
-          <span className="field__label">Name</span>
+      <div className="cmodal__grid2">
+        <label className="cmodal__field">
+          <span>Name</span>
           <input
-            className="field__input"
+            className="cmodal__input"
             value={draft.name}
             placeholder="Linear"
             onChange={(e) => set({ name: e.target.value })}
           />
         </label>
-        <label className="field">
-          <span className="field__label">Endpoint URL</span>
+        <label className="cmodal__field">
+          <span>Endpoint URL</span>
           <input
-            className="field__input rai-mono"
+            className="cmodal__input rai-mono"
             value={draft.endpointUrl}
             placeholder="https://mcp.example.com/mcp"
             onChange={(e) => set({ endpointUrl: e.target.value })}
           />
         </label>
-        <label className="field">
-          <span className="field__label">Credentials</span>
+        <label className="cmodal__field">
+          <span>Credentials</span>
           <select
-            className="field__input"
+            className="cmodal__select"
             value={draft.credentialMode}
             onChange={(e) => {
               const mode = CREDENTIAL_MODES.find((m) => m.value === e.target.value);
@@ -80,25 +81,25 @@ export function ConnectServerForm({
             ))}
           </select>
         </label>
-        <label className="field">
-          <span className="field__label">Tool name (optional)</span>
+        <label className="cmodal__field">
+          <span>Tool name (optional)</span>
           <input
-            className="field__input rai-mono"
+            className="cmodal__input rai-mono"
             value={draft.toolName}
             placeholder="search_issues"
             onChange={(e) => set({ toolName: e.target.value })}
           />
         </label>
       </div>
-      <label className="field">
-        <span className="field__label">Tool description (optional)</span>
+      <label className="cmodal__field">
+        <span>Tool description (optional)</span>
         <input
-          className="field__input"
+          className="cmodal__input"
           value={draft.toolDescription}
           onChange={(e) => set({ toolDescription: e.target.value })}
         />
       </label>
-      <div className="tl-form__actions">
+      <div className="cmodal__actions">
         <Button size="sm" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
@@ -205,10 +206,12 @@ export function McpServersPanel({
   api,
   defaultConnecting = false,
   initialQuery = "",
+  ownershipScope = "all",
 }: {
   api: RantaiApi;
   defaultConnecting?: boolean;
   initialQuery?: string;
+  ownershipScope?: OwnershipScope;
 }) {
   const [resource] = useResource(() => api.listMcpServers(), api);
   const [servers, setServers] = useState<McpServerDto[] | null>(null);
@@ -223,7 +226,8 @@ export function McpServersPanel({
   }, [resource]);
 
   const list = servers ?? [];
-  const shown = filterServers(list, query);
+  const scoped = filterByOwnership(list, ownershipScope);
+  const shown = filterServers(scoped, query);
   const run = async (change: () => Promise<McpServerDto[] | null>): Promise<boolean> => {
     setBusy(true);
     try {
@@ -243,18 +247,16 @@ export function McpServersPanel({
     <section className="tl-section" aria-label="MCP servers">
       <div className="tl-section__head">
         <span className="tl-eyebrow">Connected MCP servers</span>
-        {connecting ? null : (
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<Icon name="plus" size={14} />}
-            onClick={() => setConnecting(true)}
-          >
-            Connect MCP server
-          </Button>
-        )}
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<Icon name="plus" size={14} />}
+          onClick={() => setConnecting(true)}
+        >
+          Connect MCP server
+        </Button>
       </div>
-      {connecting ? (
+      <Modal open={connecting} onClose={() => setConnecting(false)} title="Connect MCP server">
         <ConnectServerForm
           busy={busy}
           onCancel={() => setConnecting(false)}
@@ -264,7 +266,7 @@ export function McpServersPanel({
             return ok;
           }}
         />
-      ) : null}
+      </Modal>
       {list.length > 0 ? (
         <label className="tl-search">
           <Icon name="search" size={14} />
@@ -288,7 +290,11 @@ export function McpServersPanel({
         <p className="tl-note">No MCP servers connected yet.</p>
       ) : null}
       {list.length > 0 && shown.length === 0 ? (
-        <p className="tl-note">No servers or tools match “{query.trim()}”.</p>
+        <p className="tl-note">
+          {query.trim()
+            ? `No servers or tools match “${query.trim()}”.`
+            : "No MCP servers in this view."}
+        </p>
       ) : null}
       <ul className="tl-cards">
         {shown.map((s) => (

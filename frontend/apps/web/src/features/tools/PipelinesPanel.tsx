@@ -1,6 +1,7 @@
 import type { PipelineDto, PipelineRunDto } from "@rantai/api-client";
-import { Badge, Button, Icon, Switch } from "@rantai/ui";
+import { Badge, Button, Icon, Modal, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
+import { type OwnershipScope, filterByOwnership } from "../../components/OwnershipTabs";
 import type { RantaiApi } from "../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../lib/resource";
 import {
@@ -29,7 +30,7 @@ export function PipelineBuilder({
   const [draft, setDraft] = useState<PipelineDraft>(emptyPipelineDraft);
   return (
     <form
-      className="tl-form"
+      className="cmodal"
       aria-label="New pipeline"
       onSubmit={(event) => {
         event.preventDefault();
@@ -38,20 +39,20 @@ export function PipelineBuilder({
         });
       }}
     >
-      <div className="tl-form__grid tl-form__grid--2">
-        <label className="field">
-          <span className="field__label">Name</span>
+      <div className="cmodal__grid2">
+        <label className="cmodal__field">
+          <span>Name</span>
           <input
-            className="field__input"
+            className="cmodal__input"
             value={draft.name}
             placeholder="Invoice triage"
             onChange={(e) => setDraft({ ...draft, name: e.target.value })}
           />
         </label>
-        <label className="field">
-          <span className="field__label">Description</span>
+        <label className="cmodal__field">
+          <span>Description</span>
           <input
-            className="field__input"
+            className="cmodal__input"
             value={draft.description}
             placeholder="Optional"
             onChange={(e) => setDraft({ ...draft, description: e.target.value })}
@@ -197,11 +198,19 @@ export function PipelineCard({ pipeline, run, busy, onRun, onDelete }: PipelineC
 }
 
 /** Agent pipelines (1–4 tool steps): build, run with live persisted step states, delete. */
-export function PipelinesPanel({ api }: { api: RantaiApi }) {
+export function PipelinesPanel({
+  api,
+  ownershipScope = "all",
+  defaultBuilding = false,
+}: {
+  api: RantaiApi;
+  ownershipScope?: OwnershipScope;
+  defaultBuilding?: boolean;
+}) {
   const [resource] = useResource(() => api.listPipelines(), api);
   const [pipelines, setPipelines] = useState<PipelineDto[] | null>(null);
   const [runs, setRuns] = useState<Record<string, PipelineRunDto>>({});
-  const [building, setBuilding] = useState(false);
+  const [building, setBuilding] = useState(defaultBuilding);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -210,6 +219,7 @@ export function PipelinesPanel({ api }: { api: RantaiApi }) {
   }, [resource]);
 
   const list = pipelines ?? [];
+  const shown = filterByOwnership(list, ownershipScope);
   const guard = async (change: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -226,18 +236,16 @@ export function PipelinesPanel({ api }: { api: RantaiApi }) {
     <section className="tl-section" aria-label="Pipelines">
       <div className="tl-section__head">
         <span className="tl-eyebrow">Pipelines</span>
-        {building ? null : (
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<Icon name="plus" size={14} />}
-            onClick={() => setBuilding(true)}
-          >
-            New pipeline
-          </Button>
-        )}
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<Icon name="plus" size={14} />}
+          onClick={() => setBuilding(true)}
+        >
+          New pipeline
+        </Button>
       </div>
-      {building ? (
+      <Modal open={building} onClose={() => setBuilding(false)} title="New pipeline">
         <PipelineBuilder
           busy={busy}
           onCancel={() => setBuilding(false)}
@@ -254,7 +262,7 @@ export function PipelinesPanel({ api }: { api: RantaiApi }) {
             return ok;
           }}
         />
-      ) : null}
+      </Modal>
       {error ? (
         <p className="tl-error" role="alert">
           {error}
@@ -265,8 +273,11 @@ export function PipelinesPanel({ api }: { api: RantaiApi }) {
       {resource.kind === "ready" && list.length === 0 ? (
         <p className="tl-note">No pipelines yet.</p>
       ) : null}
+      {list.length > 0 && shown.length === 0 ? (
+        <p className="tl-note">No pipelines in this view.</p>
+      ) : null}
       <ul className="tl-cards">
-        {list.map((p) => (
+        {shown.map((p) => (
           <PipelineCard
             key={p.id}
             pipeline={p}

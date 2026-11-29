@@ -27,6 +27,7 @@ type ServerRow = (Uuid, String, String, String, bool, DateTime<Utc>);
 fn server_dto(
     (id, name, endpoint_url, credential_mode, is_enabled, created_at): ServerRow,
     tools: Vec<McpToolDto>,
+    owned_by_me: bool,
 ) -> McpServerDto {
     McpServerDto {
         id,
@@ -36,7 +37,30 @@ fn server_dto(
         is_enabled,
         tools,
         created_at: format_iso_utc(created_at),
+        owned_by_me,
     }
+}
+
+async fn server_owned_by(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    server_id: Uuid,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM resource_grants g
+            WHERE g.resource_kind = 'mcp_server'
+              AND g.resource_id = $1
+              AND g.principal_kind = 'user'
+              AND g.principal_id = $2
+              AND g.access_level = 'admin'
+        )",
+    )
+    .bind(server_id)
+    .bind(user.as_uuid())
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())
 }
 
 const SERVER_COLUMNS: &str = "id, name, endpoint_url, credential_mode, is_enabled, created_at";
@@ -129,8 +153,9 @@ async fn list_servers(
         let next_cursor = next_cursor(&rows, |row| row.0, limit);
         let mut data = Vec::with_capacity(rows.len());
         for row in rows {
+            let owned = server_owned_by(&mut tx, principal.user_id, row.0).await?;
             let tools = tools_for(&mut tx, row.0).await?;
-            data.push(server_dto(row, tools));
+            data.push(server_dto(row, tools, owned));
         }
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(McpServersPage { data, next_cursor }).into_response())
@@ -228,7 +253,7 @@ async fn create_server(
         }
         let tools = tools_for(&mut tx, id).await?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::CREATED, Json(server_dto(row, tools))).into_response())
+        Ok((StatusCode::CREATED, Json(server_dto(row, tools, true))).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -302,9 +327,10 @@ async fn update_server(
                 return Err(not_found());
             }
         }
+        let owned = server_owned_by(&mut tx, principal.user_id, id).await?;
         let tools = tools_for(&mut tx, id).await?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(server_dto(row, tools)).into_response())
+        Ok(Json(server_dto(row, tools, owned)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

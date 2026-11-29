@@ -1,0 +1,243 @@
+/* Shared ownership scope tabs (`All | Yours | Shared with you`) and centered creation modal layout. */
+
+.own-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.own-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.own-tab {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rai-text-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms var(--rai-ease), color 120ms var(--rai-ease);
+}
+
+.own-tab:hover {
+  color: var(--rai-text-primary);
+  background: var(--rai-hover);
+}
+
+.own-tab[aria-selected="true"] {
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-primary);
+  box-shadow: inset 0 0 0 1px var(--rai-hair);
+}
+
+.own-bar__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.own-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--rai-hair);
+  background: var(--rai-bg-elev);
+  color: var(--rai-text-muted);
+}
+
+.own-search input {
+  width: 170px;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+/* Centered creation modal form layout */
+.cmodal {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  padding: 18px 22px 20px;
+  overflow-y: auto;
+}
+
+.cmodal__sublink {
+  align-self: flex-start;
+  margin: -6px 0 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-muted);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.cmodal__sublink:hover {
+  color: var(--rai-text-primary);
+}
+
+.cmodal__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cmodal__field > span,
+.cmodal__field > label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--rai-text-primary);
+}
+
+.cmodal__input,
+.cmodal__select {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rai-hair-strong);
+  background: var(--rai-bg-base);
+  color: var(--rai-text-primary);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.cmodal__input:focus,
+.cmodal__select:focus {
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 2px var(--rai-accent-tint);
+}
+
+/* Instructions composite card: textarea + inline option footer bar */
+.cmodal__box {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--rai-hair-strong);
+  background: var(--rai-bg-base);
+  overflow: hidden;
+}
+
+.cmodal__box:focus-within {
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 2px var(--rai-accent-tint);
+}
+
+.cmodal__textarea {
+  width: 100%;
+  padding: 11px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+}
+
+.cmodal__box-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--rai-hair);
+  background: color-mix(in srgb, var(--rai-bg-surface) 45%, transparent);
+}
+
+.cmodal__inline-select {
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+
+.cmodal__inline-select:hover {
+  color: var(--rai-text-primary);
+}
+
+.cmodal__callout {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--rai-hair);
+  background: color-mix(in srgb, var(--rai-bg-surface) 55%, transparent);
+  color: var(--rai-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.cmodal__disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cmodal__disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rai-hair);
+  background: color-mix(in srgb, var(--rai-bg-surface) 40%, transparent);
+}
+
+.cmodal__grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .cmodal__grid2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cmodal__error {
+  margin: 0;
+  color: var(--rai-danger);
+  font-size: 12.5px;
+}
+
+.cmodal__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.cmodal__spacer {
+  flex: 1;
+}

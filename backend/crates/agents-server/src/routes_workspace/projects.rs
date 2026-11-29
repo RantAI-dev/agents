@@ -62,7 +62,7 @@ async fn list_projects(
             .await
             .map_err(|_| internal())?;
         let rows = sqlx::query_as::<_, ProjectRow>(
-            "SELECT p.id, p.name, p.description, p.instructions, p.created_at, p.updated_at FROM projects p \
+            "SELECT p.id, p.owner_user_id, p.name, p.description, p.instructions, p.created_at, p.updated_at FROM projects p \
              WHERE p.deleted_at IS NULL \
                AND (p.owner_user_id = $3 OR EXISTS ( \
                  SELECT 1 FROM resource_grants g \
@@ -81,7 +81,11 @@ async fn list_projects(
         .await
         .map_err(|_| internal())?;
         let cursor = next_cursor(&rows, |row| row.0, page_limit(query.limit));
-        let data = rows.into_iter().map(project_dto).collect();
+        let viewer = principal.user_id.as_uuid();
+        let data = rows
+            .into_iter()
+            .map(|row| project_dto(row, viewer))
+            .collect();
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(ProjectPage {
             data,
@@ -151,14 +155,18 @@ async fn create_project(
         .await
         .map_err(|_| internal())?;
         let row = sqlx::query_as::<_, ProjectRow>(
-            "SELECT id, name, description, instructions, created_at, updated_at FROM projects WHERE id = $1",
+            "SELECT id, owner_user_id, name, description, instructions, created_at, updated_at FROM projects WHERE id = $1",
         )
         .bind(id)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok((axum::http::StatusCode::CREATED, Json(project_dto(row))).into_response())
+        Ok((
+            axum::http::StatusCode::CREATED,
+            Json(project_dto(row, principal.user_id.as_uuid())),
+        )
+            .into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
@@ -268,7 +276,7 @@ async fn update_project(
             "UPDATE projects SET name = COALESCE($2, name), description = COALESCE($3, description),
                 instructions = COALESCE($4, instructions), updated_at = now()
              WHERE id = $1 AND deleted_at IS NULL
-             RETURNING id, name, description, instructions, created_at, updated_at",
+             RETURNING id, owner_user_id, name, description, instructions, created_at, updated_at",
         )
         .bind(id)
         .bind(name)
@@ -279,7 +287,7 @@ async fn update_project(
         .map_err(|_| internal())?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(project_dto(row)).into_response())
+        Ok(Json(project_dto(row, principal.user_id.as_uuid())).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

@@ -260,13 +260,14 @@ a {
 
 /* Modal */
 .rai-modal {
+  margin: auto;
   width: 560px;
   max-width: 94vw;
   max-height: 88vh;
   padding: 0;
   overflow: hidden;
   border-radius: var(--rai-radius-lg);
-  background: var(--rai-bg-base);
+  background: var(--rai-bg-elev);
   color: var(--rai-text-primary);
   border: 1px solid var(--rai-hair-strong);
   box-shadow: var(--rai-shadow-float);

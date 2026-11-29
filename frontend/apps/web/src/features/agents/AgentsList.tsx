@@ -1,6 +1,11 @@
 import type { AgentDto } from "@rantai/api-client";
 import { Badge, Button, EmptyState, Eyebrow, Icon, Modal, PixelAgentTile } from "@rantai/ui";
 import { useState } from "react";
+import {
+  type OwnershipScope,
+  OwnershipTabs,
+  filterByOwnership,
+} from "../../components/OwnershipTabs";
 import { type Resource, failureCopy } from "../../lib/resource";
 import {
   type AgentFilter,
@@ -27,6 +32,7 @@ export interface AgentsListProps {
   onDelete: (agent: AgentDto) => Promise<void>;
   initialFilter?: AgentFilter;
   initialQuery?: string;
+  initialScope?: OwnershipScope;
 }
 
 export function AgentsList({
@@ -38,13 +44,16 @@ export function AgentsList({
   onDelete,
   initialFilter = "all",
   initialQuery = "",
+  initialScope = "all",
 }: AgentsListProps) {
+  const [scope, setScope] = useState<OwnershipScope>(initialScope);
   const [filter, setFilter] = useState<AgentFilter>(initialFilter);
   const [query, setQuery] = useState(initialQuery);
   const [confirming, setConfirming] = useState<AgentDto | null>(null);
   const [deleting, setDeleting] = useState(false);
   const all = agents.kind === "ready" ? agents.data : [];
-  const shown = filterAgents(all, filter, query);
+  const scoped = filterByOwnership(all, scope);
+  const shown = filterAgents(scoped, filter, query);
 
   const confirmDelete = () => {
     if (!confirming) return;
@@ -60,7 +69,7 @@ export function AgentsList({
       <header className="ag-head">
         <div className="ag-head__title">
           <h1 className="ag-title">Agents</h1>
-          {agents.kind === "ready" ? <span className="ag-count">{all.length}</span> : null}
+          {agents.kind === "ready" ? <span className="ag-count">{scoped.length}</span> : null}
         </div>
         <Button
           variant="primary"
@@ -70,6 +79,36 @@ export function AgentsList({
           Create agent
         </Button>
       </header>
+
+      <div className="own-bar">
+        <OwnershipTabs value={scope} onChange={setScope} ariaLabel="Filter agents by ownership" />
+        <div className="own-bar__right">
+          <div className="ag-pills" role="tablist" aria-label="Filter agents">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={filter === f.id}
+                className="ag-pill"
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <label className="own-search">
+            <Icon name="search" size={14} />
+            <input
+              type="search"
+              placeholder="Search agents"
+              aria-label="Search agents"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+        </div>
+      </div>
 
       <Eyebrow count={STARTER_TEMPLATES.length}>Start from a template</Eyebrow>
       <div className="ag-templates" aria-label="Start from a template">
@@ -86,33 +125,6 @@ export function AgentsList({
             </span>
           </button>
         ))}
-      </div>
-
-      <div className="ag-bar">
-        <div className="ag-pills" role="tablist" aria-label="Filter agents">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              role="tab"
-              aria-selected={filter === f.id}
-              className="ag-pill"
-              onClick={() => setFilter(f.id)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <label className="ag-search">
-          <Icon name="search" size={14} />
-          <input
-            type="search"
-            placeholder="Search agents"
-            aria-label="Search agents"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
       </div>
 
       {agents.kind === "loading" ? (

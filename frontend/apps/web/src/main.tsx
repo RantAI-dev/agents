@@ -13,6 +13,7 @@ import "./styles/projects.css";
 import "./styles/knowledge.css";
 import "./styles/tools.css";
 import "./styles/citations.css";
+import "./styles/ownership-modal.css";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

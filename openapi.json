@@ -3862,6 +3862,9 @@
               "type": "string"
             }
           },
+          "ownedByMe": {
+            "type": "boolean"
+          },
           "refusedTopics": {
             "type": "string"
           },
@@ -6125,6 +6128,9 @@
           "name": {
             "type": "string"
           },
+          "ownedByMe": {
+            "type": "boolean"
+          },
           "tools": {
             "type": "array",
             "items": {
@@ -6554,6 +6560,9 @@
           "name": {
             "type": "string"
           },
+          "ownedByMe": {
+            "type": "boolean"
+          },
           "steps": {
             "type": "array",
             "items": {
@@ -6828,6 +6837,9 @@
             "type": "integer",
             "format": "int32"
           },
+          "ownedByMe": {
+            "type": "boolean"
+          },
           "title": {
             "type": "string"
           }
@@ -6928,6 +6940,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "ownedByMe": {
+            "type": "boolean"
           },
           "updatedAt": {
             "type": "string"

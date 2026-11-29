@@ -41,6 +41,8 @@ pub struct ProjectDto {
     pub instructions: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub owned_by_me: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -247,7 +249,15 @@ pub struct PatchPersonalizationRequest {
 // ---------------------------------------------------------------------------
 
 pub(crate) type ApiResult = Result<Response, ApiError>;
-pub(crate) type ProjectRow = (Uuid, String, String, String, DateTime<Utc>, DateTime<Utc>);
+pub(crate) type ProjectRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    String,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
 pub(crate) type ChatRow = (
     Uuid,
     String,
@@ -275,14 +285,15 @@ pub(crate) fn next_cursor<T>(rows: &[T], id_of: impl Fn(&T) -> Uuid, limit: i64)
     }
 }
 
-pub(crate) fn project_dto(row: ProjectRow) -> ProjectDto {
+pub(crate) fn project_dto(row: ProjectRow, viewer_id: Uuid) -> ProjectDto {
     ProjectDto {
         id: row.0,
-        name: row.1,
-        description: row.2,
-        instructions: row.3,
-        created_at: format_iso_utc(row.4),
-        updated_at: format_iso_utc(row.5),
+        name: row.2,
+        description: row.3,
+        instructions: row.4,
+        created_at: format_iso_utc(row.5),
+        updated_at: format_iso_utc(row.6),
+        owned_by_me: row.1 == viewer_id,
     }
 }
 

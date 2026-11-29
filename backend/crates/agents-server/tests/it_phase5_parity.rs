@@ -755,11 +755,13 @@ async fn default_agents_are_editable_non_deletable_and_ground_knowledge_chat() -
         Some(&json!("default:just-chat"))
     );
     assert_eq!(just_row.get("name"), Some(&json!("Just Chat")));
+    assert_eq!(just_row.get("ownedByMe"), Some(&json!(false)));
     assert_eq!(
         knowledge_row.get("intendedPurpose"),
         Some(&json!("default:knowledge-chat"))
     );
     assert_eq!(knowledge_row.get("name"), Some(&json!("Knowledge Chat")));
+    assert_eq!(knowledge_row.get("ownedByMe"), Some(&json!(false)));
 
     let just_id = id(just_row)?;
     let knowledge_id = id(knowledge_row)?;

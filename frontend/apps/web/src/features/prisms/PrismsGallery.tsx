@@ -1,6 +1,11 @@
 import type { PrismDto, PrismKind } from "@rantai/api-client";
 import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
 import { type FormEvent, type ReactNode, useState } from "react";
+import {
+  type OwnershipScope,
+  OwnershipTabs,
+  filterByOwnership,
+} from "../../components/OwnershipTabs";
 import { type Resource, failureCopy } from "../../lib/resource";
 import {
   KIND_FILTERS,
@@ -17,6 +22,7 @@ export interface PrismsGalleryProps {
   onOpen: (prism: PrismDto) => void;
   onCreate: (input: { title: string; kind: PrismKind }) => Promise<void>;
   initialKind?: KindFilter;
+  initialScope?: OwnershipScope;
   initialCreateOpen?: boolean;
   /** The Design systems tab's content; owned by the caller because it loads its own data. */
   designSystems?: ReactNode;
@@ -31,16 +37,19 @@ export function PrismsGallery({
   onOpen,
   onCreate,
   initialKind = "all",
+  initialScope = "all",
   initialCreateOpen = false,
   designSystems,
   initialSection = "prisms",
 }: PrismsGalleryProps) {
   const [section, setSection] = useState<GallerySection>(initialSection);
+  const [scope, setScope] = useState<OwnershipScope>(initialScope);
   const [kind, setKind] = useState<KindFilter>(initialKind);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(initialCreateOpen);
   const all = prisms.kind === "ready" ? prisms.data : [];
-  const shown = filterPrisms(all, kind, query);
+  const scoped = filterByOwnership(all, scope);
+  const shown = filterPrisms(scoped, kind, query);
 
   return (
     <section className="pz-page" aria-label="Prisms">
@@ -82,31 +91,38 @@ export function PrismsGallery({
         designSystems
       ) : (
         <>
-          <div className="pz-bar">
-            <div className="pz-pills" role="tablist" aria-label="Filter by kind">
-              {KIND_FILTERS.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  role="tab"
-                  aria-selected={kind === k}
-                  className="pz-pill"
-                  onClick={() => setKind(k)}
-                >
-                  {k === "all" ? "All" : KIND_LABELS[k]}
-                </button>
-              ))}
+          <div className="own-bar">
+            <OwnershipTabs
+              value={scope}
+              onChange={setScope}
+              ariaLabel="Filter Prisms by ownership"
+            />
+            <div className="own-bar__right">
+              <div className="pz-pills" role="tablist" aria-label="Filter by kind">
+                {KIND_FILTERS.map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="tab"
+                    aria-selected={kind === k}
+                    className="pz-pill"
+                    onClick={() => setKind(k)}
+                  >
+                    {k === "all" ? "All" : KIND_LABELS[k]}
+                  </button>
+                ))}
+              </div>
+              <label className="own-search">
+                <Icon name="search" size={14} />
+                <input
+                  type="search"
+                  placeholder="Search Prisms"
+                  aria-label="Search Prisms"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
             </div>
-            <label className="pz-search">
-              <Icon name="search" size={14} />
-              <input
-                type="search"
-                placeholder="Search Prisms"
-                aria-label="Search Prisms"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
           </div>
 
           {prisms.kind === "loading" ? (
@@ -193,10 +209,11 @@ function NewPrismModal({
 
   return (
     <Modal open={open} onClose={onClose} title="New Prism">
-      <form className="pz-form" onSubmit={submit}>
-        <label className="pz-field">
+      <form className="cmodal" onSubmit={submit}>
+        <label className="cmodal__field">
           <span>Title</span>
           <input
+            className="cmodal__input"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Q3 pricing page"
@@ -218,13 +235,15 @@ function NewPrismModal({
           ))}
         </fieldset>
         {error ? (
-          <p className="pz-error" role="alert">
+          <p className="cmodal__error" role="alert">
             {error}
           </p>
         ) : null}
-        <div className="pz-form__actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={busy || !title.trim()}>
+        <div className="cmodal__actions">
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" size="sm" disabled={busy || !title.trim()}>
             {busy ? "Creating…" : "Create"}
           </Button>
         </div>

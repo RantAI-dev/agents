@@ -53,6 +53,7 @@ fn prism_dto(
     title: String,
     latest_version: i32,
     created_at: DateTime<Utc>,
+    owned_by_me: bool,
 ) -> PrismDto {
     PrismDto {
         id,
@@ -60,6 +61,7 @@ fn prism_dto(
         title,
         latest_version,
         created_at: format_iso_utc(created_at),
+        owned_by_me,
     }
 }
 
@@ -98,8 +100,8 @@ async fn list_prisms(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let rows: Vec<(Uuid, String, String, i32, DateTime<Utc>)> = match sqlx::query_as(
-        "SELECT p.id, p.kind, p.title, p.latest_version, p.created_at \
+    let rows: Vec<(Uuid, Uuid, String, String, i32, DateTime<Utc>)> = match sqlx::query_as(
+        "SELECT p.id, p.owner_user_id, p.kind, p.title, p.latest_version, p.created_at \
          FROM prisms p \
          WHERE p.tenant_id = $1 AND p.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR p.id < $2::uuid) \
@@ -128,9 +130,12 @@ async fn list_prisms(
     } else {
         None
     };
+    let viewer = principal.user_id.as_uuid();
     let data = rows
         .into_iter()
-        .map(|(id, kind, title, version, created)| prism_dto(id, kind, title, version, created))
+        .map(|(id, owner, kind, title, version, created)| {
+            prism_dto(id, kind, title, version, created, owner == viewer)
+        })
         .collect();
     match tx.commit().await {
         Ok(()) => Json(PrismsPage { data, next_cursor }).into_response(),
@@ -242,6 +247,7 @@ async fn create_prism(
             body.title.trim().to_owned(),
             1,
             created,
+            true,
         ))
         .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
@@ -276,8 +282,8 @@ async fn get_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let row: Option<(String, String, i32, DateTime<Utc>)> = match sqlx::query_as(
-        "SELECT kind, title, latest_version, created_at FROM prisms \
+    let row: Option<(Uuid, String, String, i32, DateTime<Utc>)> = match sqlx::query_as(
+        "SELECT owner_user_id, kind, title, latest_version, created_at FROM prisms \
          WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -288,7 +294,7 @@ async fn get_prism(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((kind, title, latest_version, created)) = row else {
+    let Some((owner, kind, title, latest_version, created)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if authorize(
@@ -337,7 +343,14 @@ async fn get_prism(
         .collect();
     match tx.commit().await {
         Ok(()) => Json(PrismDetailDto {
-            prism: prism_dto(id, kind, title, latest_version, created),
+            prism: prism_dto(
+                id,
+                kind,
+                title,
+                latest_version,
+                created,
+                owner == principal.user_id.as_uuid(),
+            ),
             versions,
         })
         .into_response(),

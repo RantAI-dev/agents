@@ -24,6 +24,8 @@ pub struct PrismDto {
     pub title: String,
     pub latest_version: i32,
     pub created_at: String,
+    #[serde(default)]
+    pub owned_by_me: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -128,6 +130,8 @@ pub struct AgentDto {
     pub tool_ids: Vec<Uuid>,
     pub version: i32,
     pub created_at: String,
+    #[serde(default)]
+    pub owned_by_me: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

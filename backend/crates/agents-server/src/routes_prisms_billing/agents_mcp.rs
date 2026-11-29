@@ -22,13 +22,14 @@ use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
-const AGENT_COLUMNS: &str = "id, name, description, intended_purpose, risk_tier, system_prompt, \
-    model_id, opening_questions, cite_sources, only_from_sources, memory_enabled, answer_length, \
-    refused_topics, status, kb_ids, tool_ids, version, created_at";
+const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, risk_tier, \
+    system_prompt, model_id, opening_questions, cite_sources, only_from_sources, memory_enabled, \
+    answer_length, refused_topics, status, kb_ids, tool_ids, version, created_at";
 
 #[derive(sqlx::FromRow)]
 struct AgentRow {
     id: Uuid,
+    owner_user_id: Uuid,
     name: String,
     description: String,
     intended_purpose: String,
@@ -48,7 +49,9 @@ struct AgentRow {
     created_at: DateTime<Utc>,
 }
 
-fn agent_dto(row: AgentRow) -> AgentDto {
+fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> AgentDto {
+    let owned_by_me =
+        row.owner_user_id == viewer_id && !default_agents::is_default_agent(tenant_id, row.id);
     AgentDto {
         id: row.id,
         name: row.name,
@@ -68,6 +71,7 @@ fn agent_dto(row: AgentRow) -> AgentDto {
         tool_ids: row.tool_ids,
         version: row.version,
         created_at: format_iso_utc(row.created_at),
+        owned_by_me,
     }
 }
 
@@ -157,7 +161,12 @@ async fn list_agents(
     } else {
         None
     };
-    let data = rows.into_iter().map(agent_dto).collect();
+    let tenant_id = principal.tenant_id.as_uuid();
+    let viewer_id = principal.user_id.as_uuid();
+    let data = rows
+        .into_iter()
+        .map(|row| agent_dto(row, tenant_id, viewer_id))
+        .collect();
     match tx.commit().await {
         Ok(()) => Json(AgentsPage { data, next_cursor }).into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
@@ -253,7 +262,12 @@ async fn create_agent(
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
     match tx.commit().await {
-        Ok(()) => Json(agent_dto(row)).into_response(),
+        Ok(()) => Json(agent_dto(
+            row,
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+        ))
+        .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
 }
@@ -316,7 +330,12 @@ async fn get_agent(
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
     match tx.commit().await {
-        Ok(()) => Json(agent_dto(row)).into_response(),
+        Ok(()) => Json(agent_dto(
+            row,
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+        ))
+        .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
 }
@@ -390,7 +409,12 @@ async fn update_agent(
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        Ok(Json(agent_dto(row)).into_response())
+        Ok(Json(agent_dto(
+            row,
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+        ))
+        .into_response())
     }.await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }

@@ -114,6 +114,8 @@ pub(super) struct McpServerDto {
     pub is_enabled: bool,
     pub tools: Vec<McpToolDto>,
     pub created_at: String,
+    #[serde(default)]
+    pub owned_by_me: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -213,6 +215,8 @@ pub(super) struct PipelineDto {
     pub version: i32,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub owned_by_me: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

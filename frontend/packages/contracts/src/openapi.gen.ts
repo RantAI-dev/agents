@@ -1001,6 +1001,7 @@ export interface components {
             name: string;
             onlyFromSources: boolean;
             openingQuestions: string[];
+            ownedByMe?: boolean;
             refusedTopics: string;
             riskTier: string;
             status: string;
@@ -1568,6 +1569,7 @@ export interface components {
             id: string;
             isEnabled: boolean;
             name: string;
+            ownedByMe?: boolean;
             tools: components["schemas"]["McpToolDto"][];
         };
         McpServersPage: {
@@ -1683,6 +1685,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+            ownedByMe?: boolean;
             steps: components["schemas"]["PipelineStepDto"][];
             updatedAt: string;
             /** Format: int32 */
@@ -1755,6 +1758,7 @@ export interface components {
             kind: string;
             /** Format: int32 */
             latestVersion: number;
+            ownedByMe?: boolean;
             title: string;
         };
         /** @enum {string} */
@@ -1781,6 +1785,7 @@ export interface components {
             id: string;
             instructions: string;
             name: string;
+            ownedByMe?: boolean;
             updatedAt: string;
         };
         ProjectPage: {
