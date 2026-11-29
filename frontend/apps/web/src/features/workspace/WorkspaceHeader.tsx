@@ -1,27 +1,27 @@
 import { Icon, cx } from "@rantai/ui";
-import type { HealthState } from "../../lib/api";
-import { HealthIndicator } from "./HealthIndicator";
 import { incognitoCopy } from "./incognito";
 
 export interface WorkspaceHeaderProps {
   incognito: boolean;
   onToggleIncognito: () => void;
-  health: HealthState;
   firstName: string;
+  /** Incognito applies to a chat being composed, so only the empty New chat screen offers it. */
+  showIncognitoToggle?: boolean;
 }
 
 export function WorkspaceHeader({
   incognito,
   onToggleIncognito,
-  health,
   firstName,
+  showIncognitoToggle = true,
 }: WorkspaceHeaderProps) {
   const copy = incognitoCopy(incognito, firstName);
+  // Nothing else lives in the bar, so pages without the toggle get their 52px back.
+  if (!showIncognitoToggle) return null;
   return (
     <header className={cx("topbar", incognito && "topbar--incognito")}>
       <span className="topbar__label">{copy.topLabel}</span>
       <div className="topbar__end">
-        <HealthIndicator state={health} />
         <button
           type="button"
           className="incog-btn"

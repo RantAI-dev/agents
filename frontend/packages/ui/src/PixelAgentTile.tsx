@@ -1,7 +1,15 @@
 import type { SVGProps } from "react";
 import { cx } from "./cx";
 
-export type PixelGlyph = "mascot" | "shield" | "browser" | "globe" | "slides" | "workflow" | "auto";
+export type PixelGlyph =
+  | "mascot"
+  | "spy"
+  | "shield"
+  | "browser"
+  | "globe"
+  | "slides"
+  | "workflow"
+  | "auto";
 
 export type PixelTileSize = "sm" | "md" | "lg";
 
@@ -44,6 +52,15 @@ const GLYPHS: Record<PixelGlyph, Layer[]> = {
     { opacity: 0.22, d: "M2 3h6v5H2z" },
     {
       d: "M8 1h1v1H8zM2 2h6v1H2zM2 8h6v1H2zM1 3h1v5H1zM8 3h1v5H8zM3 4h1v2H3zM6 4h1v2H6zM9 4h1v3H9zM8 7h1v1H8zM6 9h3v1H6z",
+    },
+  ],
+  /** The mascot in its incognito disguise: fedora with a band, wayfarer shades with a gleam. */
+  spy: [
+    { opacity: 0.22, d: "M2 3h6v5H2z" },
+    { opacity: 0.5, d: "M3 1h5v1H3z" },
+    { opacity: 0.4, d: "M2 4h1v1H2zM6 4h1v1H6z" },
+    {
+      d: "M4 0h3v1H4zM0 2h10v1H0zM1 3h1v5H1zM8 3h1v5H8zM2 8h6v1H2zM9 4h1v3H9zM6 9h3v1H6zM3 4h3v1H3zM7 4h1v1H7zM2 5h2v1H2zM6 5h2v1H6z",
     },
   ],
   workflow: [

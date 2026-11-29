@@ -4,8 +4,12 @@
  * (`src/components/agent-scene/agent-scene.tsx`), kept to the subtle Chat Home variant.
  *
  * Ink regions: 0 sky, 1 mascot shell, 2 towers, 3 eyes and cream windows, 4 moon,
- * 5 stars and clouds, 6 sun, 7 amber windows, 8 brand-sky accents (ear node, glass, beacons).
+ * 5 stars and clouds, 6 sun, 7 amber windows, 8 brand-sky accents (ear node, glass, beacons),
+ * 9 spy hat felt, 10 spy lenses. Incognito dresses the mascot (`spy.ts`) and shifts the inks
+ * toward the dusky `MOOD` set.
  */
+
+import { SPY_BOUNDS, disguise } from "./spy";
 
 const INKS = {
   day: [
@@ -18,6 +22,8 @@ const INKS = {
     "#e08a1e",
     "#d9913b",
     "#1e88e5",
+    "#2b3046",
+    "#050A30",
   ],
   night: [
     "#2e456e",
@@ -29,6 +35,38 @@ const INKS = {
     "#f2b04a",
     "#f2c16b",
     "#5cb6f9",
+    "#a3abc6",
+    "#5b54b0",
+  ],
+} as const;
+
+/** Incognito inks: dusk-slate by day, deep indigo by night, warm windows cooled to lavender. */
+const MOOD = {
+  day: [
+    "#6a6f8f",
+    "#050A30",
+    "#3a3e58",
+    "#050A30",
+    "#4f5c8c",
+    "#9c9fb8",
+    "#8f93ad",
+    "#a88a72",
+    "#4a6fd0",
+    "#262a3e",
+    "#050A30",
+  ],
+  night: [
+    "#2a2550",
+    "#8fb4ff",
+    "#26223f",
+    "#ece6f7",
+    "#ece6f7",
+    "#8f8ab8",
+    "#c99a5a",
+    "#a996d6",
+    "#7f9cff",
+    "#b4b1d4",
+    "#5b54b0",
   ],
 } as const;
 
@@ -53,8 +91,10 @@ export interface MascotPose {
   readonly bob: number;
   readonly eye: number;
   readonly pulse: number;
+  /** Progress of the spy shades' glint (0–1), or −1 between glints. */
+  readonly glint: number;
 }
-export const REST_POSE: MascotPose = { bob: 0, eye: 1, pulse: 0.35 };
+export const REST_POSE: MascotPose = { bob: 0, eye: 1, pulse: 0.35, glint: -1 };
 
 function hash(i: number, j: number): number {
   const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
@@ -63,8 +103,9 @@ function hash(i: number, j: number): number {
 
 const BLINK = { every: 8.5, jitter: 1.4, dur: 0.13, salt: 19 } as const;
 const PULSE = { every: 4.8, jitter: 0.4, dur: 2.2, salt: 41 } as const;
+const GLINT = { every: 6.2, jitter: 0.8, dur: 0.5, salt: 73 } as const;
 
-function eventAt(t: number, e: typeof BLINK | typeof PULSE): number {
+function eventAt(t: number, e: typeof BLINK | typeof PULSE | typeof GLINT): number {
   const n = Math.floor(t / e.every);
   for (let k = n - 1; k <= n + 1; k++) {
     const start = e.every * (k + 0.5) + e.jitter * (2 * hash(k, e.salt) - 1);
@@ -79,6 +120,7 @@ export function poseFor(t: number, still: boolean): MascotPose {
     bob: 0.01 * Math.sin((2 * Math.PI * t) / 4.4),
     eye: eventAt(t, BLINK) >= 0 ? 0 : 1,
     pulse: eventAt(t, PULSE),
+    glint: eventAt(t, GLINT),
   };
 }
 
@@ -111,6 +153,8 @@ export function toInk(light: number, region: number, night: boolean): number {
     0.62 + 0.38 * light,
     0.52 + 0.4 * light,
     Math.min(1, 0.42 + 0.56 * light),
+    0.78 + 0.21 * (1 - light),
+    0.99,
   ];
   return day[region] ?? 0;
 }
@@ -219,7 +263,19 @@ function skyline(u: number, v: number, t: number, phase: number): [number, numbe
 }
 
 /** Mascot geometry mirrors the logo's 130×100 viewBox. */
-function mascot(lx: number, ly: number, phase: number, pose: MascotPose): [number, number] | null {
+function mascot(
+  lx: number,
+  ly: number,
+  phase: number,
+  pose: MascotPose,
+  spy: number,
+): [number, number] | null {
+  if (spy > 0) {
+    const b = SPY_BOUNDS;
+    if (lx < b.x0 || lx > b.x1 || ly < b.y0 || ly > b.y1) return null;
+    const gear = disguise(lx, ly, spy, phase, pose.glint);
+    if (gear) return gear;
+  }
   if (lx < -4 || lx > 136 || ly < -4 || ly > 106) return null;
   const earDx = lx - 115;
   const earDy = ly - 50;
@@ -247,7 +303,7 @@ function mascot(lx: number, ly: number, phase: number, pose: MascotPose): [numbe
   return null;
 }
 
-/** Light (0–1) and ink region (0–8) at normalised (u, v). */
+/** Light (0–1) and ink region (0–10) at normalised (u, v); `spy` (0–1) is the disguise. */
 export function field(
   u: number,
   v: number,
@@ -257,6 +313,7 @@ export function field(
   i: number,
   j: number,
   pose: MascotPose,
+  spy = 0,
 ): [number, number] {
   const x = (u - 0.5) * aspect;
   const down = HZ + 0.16;
@@ -265,7 +322,7 @@ export function field(
   const lx = ((x - (MASCOT.x - 0.5) * aspect) / MASCOT.scale) * 100 + 65;
   const ly = ((v - (MASCOT.y + pose.bob)) / MASCOT.scale) * 100 + 50;
 
-  const body = mascot(lx, ly, phase, pose);
+  const body = mascot(lx, ly, phase, pose, spy);
   if (body) return body;
 
   const ear = Math.hypot(lx - 115, ly - 50);
@@ -309,10 +366,18 @@ const mix = (a: Rgb, b: Rgb, k: number): Rgb => [
   Math.round(a[2] + (b[2] - a[2]) * k),
 ];
 
-/** Region colours and the base colour for a day/night phase (0 day … 1 night). */
-export function sceneInks(phase: number): { inks: Rgb[]; base: Rgb } {
+/**
+ * Region colours and the base colour for a day/night phase (0 day … 1 night) and an
+ * incognito mood (0 normal … 1 dusky). The base never moves, so the band still fades into
+ * the page and text contrast holds.
+ */
+export function sceneInks(phase: number, mood = 0): { inks: Rgb[]; base: Rgb } {
   const base = mix(rgb(BASE.day), rgb(BASE.night), phase);
   const k = DIM.day + (DIM.night - DIM.day) * phase;
-  const inks = INKS.day.map((d, r) => mix(mix(rgb(d), rgb(INKS.night[r] ?? d), phase), base, k));
+  const inks = INKS.day.map((d, r) => {
+    const normal = mix(rgb(d), rgb(INKS.night[r] ?? d), phase);
+    const dusk = mix(rgb(MOOD.day[r] ?? d), rgb(MOOD.night[r] ?? d), phase);
+    return mix(mix(normal, dusk, mood), base, k);
+  });
   return { inks, base };
 }

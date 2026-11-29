@@ -47,6 +47,11 @@ export type WorkspaceAction =
   | { type: "new-chat" }
   | { type: "navigate"; view: WorkspaceView };
 
+/** The top-bar toggle lives only on the empty New chat screen, on or off. */
+export function offersIncognito(view: WorkspaceView, hasThread: boolean): boolean {
+  return view === "chat" && !hasThread;
+}
+
 export const INITIAL_WORKSPACE: WorkspaceState = { incognito: false, view: "chat" };
 
 /**

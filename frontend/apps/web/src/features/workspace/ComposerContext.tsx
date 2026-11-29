@@ -32,6 +32,8 @@ export interface ModePickerProps {
   agents: readonly AgentDto[];
   selectedAgentId: string | null;
   chatMode: ChatMode;
+  /** Incognito swaps the pill's tile for the mascot in its spy disguise. */
+  incognito?: boolean;
   /** Once a conversation starts, agent/mode stays locked to preserve KB & tool boundaries. */
   locked?: boolean;
   open: boolean;
@@ -45,6 +47,7 @@ export function ModePicker({
   agents,
   selectedAgentId,
   chatMode,
+  incognito = false,
   locked = false,
   open,
   onOpenChange,
@@ -71,7 +74,13 @@ export function ModePicker({
     : isKnowledgeMode
       ? "Knowledge Chat"
       : "Just Chat";
-  const glyph = effectiveAgent ? agentGlyph(effectiveAgent) : isKnowledgeMode ? "globe" : "mascot";
+  const glyph = incognito
+    ? "spy"
+    : effectiveAgent
+      ? agentGlyph(effectiveAgent)
+      : isKnowledgeMode
+        ? "globe"
+        : "mascot";
   const modeChecked = (id: ChatMode) => !explicitAgent && chatMode === id;
 
   if (locked) {

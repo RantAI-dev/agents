@@ -160,7 +160,7 @@ export function Composer({
     }
   };
 
-  const showBand = !docked && !incognito;
+  const showBand = !docked;
   const suggestions =
     incognito || docked ? null : (
       <div className="sugg">
@@ -180,7 +180,9 @@ export function Composer({
 
   return (
     <div className={cx("home", incognito && "home--incognito", docked && "home--docked")}>
-      {showBand && backdrop === "dither" ? <AgentBand className="home__band" /> : null}
+      {showBand && backdrop === "dither" ? (
+        <AgentBand className="home__band" incognito={incognito} />
+      ) : null}
       {showBand ? (
         <div className="home__backdrop">
           <BackdropToggle value={backdrop} onChange={chooseBackdrop} />
@@ -209,6 +211,7 @@ export function Composer({
               agents={agents}
               selectedAgentId={selectedAgentId}
               chatMode={effectiveMode}
+              incognito={incognito}
               locked={docked}
               open={openMenu === "agent"}
               onOpenChange={(open) => setOpenMenu(open ? "agent" : null)}

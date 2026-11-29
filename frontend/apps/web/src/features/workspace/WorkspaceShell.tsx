@@ -30,6 +30,7 @@ import {
   INITIAL_WORKSPACE,
   type WorkspaceAction,
   type WorkspaceView,
+  offersIncognito,
   workspaceReducer,
 } from "./incognito";
 import { pathForChat, pathForView } from "./workspaceUrl";
@@ -363,8 +364,8 @@ export function WorkspaceShell({
         <WorkspaceHeader
           incognito={incognito}
           onToggleIncognito={() => go({ type: "toggle-incognito" })}
-          health={health}
           firstName={user.name}
+          showIncognitoToggle={offersIncognito(activeView, hasThread)}
         />
         {renderMain()}
       </main>
