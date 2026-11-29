@@ -5,6 +5,7 @@
 //! SECURITY`). No tenant query is made on the raw pool.
 
 mod chat_context;
+mod chat_grounding;
 mod chat_replay;
 mod chat_replies;
 mod chats;

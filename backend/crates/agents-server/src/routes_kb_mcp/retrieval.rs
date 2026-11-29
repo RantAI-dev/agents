@@ -26,6 +26,73 @@ struct CitationRow {
     page_count: i32,
 }
 
+const STOPWORDS: &[&str] = &[
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "can",
+    "do",
+    "does",
+    "for",
+    "from",
+    "how",
+    "in",
+    "is",
+    "it",
+    "of",
+    "on",
+    "or",
+    "our",
+    "that",
+    "the",
+    "this",
+    "to",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "apa",
+    "apakah",
+    "bagaimana",
+    "berapa",
+    "bisa",
+    "dan",
+    "dari",
+    "di",
+    "itu",
+    "ini",
+    "ke",
+    "mana",
+    "siapa",
+    "untuk",
+    "yang",
+];
+
+/// Builds a safe Postgres OR `tsquery` (`term1 | term2 | ...`) from non-stopword alphanumeric
+/// tokens so natural-language chat questions match documents even without exact full-sentence AND.
+fn relaxed_or_tsquery(query: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for raw in query.split(|ch: char| !ch.is_alphanumeric()) {
+        let token = raw.to_ascii_lowercase();
+        if token.len() < 3 || STOPWORDS.contains(&token.as_str()) || terms.contains(&token) {
+            continue;
+        }
+        terms.push(token);
+        if terms.len() >= 10 {
+            break;
+        }
+    }
+    (!terms.is_empty()).then(|| terms.join(" | "))
+}
+
 pub(crate) async fn search_documents(
     tx: &mut TenantTx<'_>,
     user: UserId,
@@ -44,7 +111,7 @@ pub(crate) async fn search_documents(
         .replace('%', "\\%")
         .replace('_', "\\_");
     let pattern = format!("%{literal}%");
-    let (lexical, substring): (Vec<Uuid>, Vec<Uuid>) = sqlx::query_as(
+    let (mut lexical, substring): (Vec<Uuid>, Vec<Uuid>) = sqlx::query_as(
         "SELECT ARRAY(
             SELECT id FROM kb_documents
             WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
@@ -67,6 +134,29 @@ pub(crate) async fn search_documents(
     .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
+    if lexical.len() < limit
+        && let Some(or_query) = relaxed_or_tsquery(query)
+    {
+        let relaxed: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM kb_documents
+             WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
+               AND content_tsv @@ to_tsquery('simple', $3)
+             ORDER BY ts_rank_cd(content_tsv, to_tsquery('simple', $3)) DESC, id
+             LIMIT $4",
+        )
+        .bind(tenant)
+        .bind(&visible)
+        .bind(&or_query)
+        .bind(probe_limit)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        for doc_id in relaxed {
+            if !lexical.contains(&doc_id) {
+                lexical.push(doc_id);
+            }
+        }
+    }
     let ranked = rrf_merge(&lexical, &substring, DEFAULT_RRF_K, limit);
     let ids: Vec<_> = ranked.iter().map(|hit| hit.id).collect();
     if ids.is_empty() {

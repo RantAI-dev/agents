@@ -93,7 +93,14 @@ pub(super) async fn run(request: RunRequest) {
     let mut started_tools: Vec<(usize, String)> = Vec::new();
     let mut finished_tools: Vec<usize> = Vec::new();
 
-    match build_llm_request(&state, &content, &model, &chat.system_prompt, &chat.history) {
+    match build_llm_request(
+        &state,
+        &content,
+        &model,
+        &chat.system_prompt,
+        &chat.history,
+        &chat.tools,
+    ) {
         Some((client, llm_request, family)) => {
             provider_family = family;
             let mut stream = client.stream(llm_request, Cancel::never());

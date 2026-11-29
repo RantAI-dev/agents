@@ -6726,6 +6726,13 @@
           "content": {
             "type": "string"
           },
+          "designSystemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "kbIds": {
             "type": [
               "array",
@@ -6746,6 +6753,32 @@
           "model": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "prismIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "toolIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "useMemory": {
+            "type": [
+              "boolean",
               "null"
             ]
           }

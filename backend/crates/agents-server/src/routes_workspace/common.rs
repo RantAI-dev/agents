@@ -174,6 +174,14 @@ pub struct PostMessageRequest {
     pub agent_id: Option<Uuid>,
     #[serde(default)]
     pub kb_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub design_system_id: Option<Uuid>,
+    #[serde(default)]
+    pub prism_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub tool_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub use_memory: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

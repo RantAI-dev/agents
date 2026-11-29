@@ -1730,10 +1730,15 @@ export interface components {
             /** Format: uuid */
             agentId?: string | null;
             content: string;
+            /** Format: uuid */
+            designSystemId?: string | null;
             kbIds?: string[] | null;
             /** @description Built-in default chat mode (`just-chat` or `knowledge-chat`), orthogonal to the LLM model. */
             mode?: string | null;
             model?: string | null;
+            prismIds?: string[] | null;
+            toolIds?: string[] | null;
+            useMemory?: boolean | null;
         };
         PreviewUrlRequest: {
             /** Format: int64 */

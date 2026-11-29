@@ -43,7 +43,7 @@ async fn grant_creator(
     .map_err(|_| internal())
 }
 
-async fn visible_resource_ids(
+pub(crate) async fn visible_resource_ids(
     tx: &mut TenantTx<'_>,
     user: UserId,
     feature: &str,

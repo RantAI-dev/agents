@@ -5,8 +5,13 @@ use std::fmt::Write;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, UserId};
+use serde_json::Value;
 use uuid::Uuid;
 
+use super::chat_grounding::{
+    UserPromptContext, interpolate_prompt, load_attached_prisms_block, load_chat_tools,
+    load_design_system_block, load_user_context,
+};
 use super::common::{ChatCitationDto, PostMessageRequest, internal};
 use crate::routes_kb_mcp::retrieval::search_documents;
 use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
@@ -16,9 +21,9 @@ pub(super) async fn project_instructions(
     tx: &mut TenantTx<'_>,
     user: UserId,
     id: Uuid,
-) -> Result<String, ApiError> {
-    let (owner, instructions): (Uuid, String) = sqlx::query_as(
-        "SELECT owner_user_id, instructions FROM projects WHERE id = $1 AND deleted_at IS NULL",
+) -> Result<(String, String), ApiError> {
+    let (owner, name, instructions): (Uuid, String, String) = sqlx::query_as(
+        "SELECT owner_user_id, name, instructions FROM projects WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(tx.conn())
@@ -29,7 +34,7 @@ pub(super) async fn project_instructions(
         let req = resource_request(user, "projects", "project", id, "view", AccessLevel::View);
         authorize(tx, &req, ErrorCode::NotFound).await?;
     }
-    Ok(instructions)
+    Ok((name, instructions))
 }
 
 #[derive(sqlx::FromRow)]
@@ -38,8 +43,10 @@ pub(super) struct AgentConfig {
     system_prompt: String,
     model_id: String,
     kb_ids: Vec<Uuid>,
+    tool_ids: Vec<Uuid>,
     cite_sources: bool,
     only_from_sources: bool,
+    memory_enabled: bool,
     answer_length: String,
     refused_topics: String,
 }
@@ -52,8 +59,8 @@ pub(super) async fn load_agent(
     let req = resource_request(user, "agents", "agent", id, "view", AccessLevel::View);
     authorize(tx, &req, ErrorCode::NotFound).await?;
     sqlx::query_as(
-        "SELECT intended_purpose, system_prompt, model_id, kb_ids, cite_sources, \
-                only_from_sources, answer_length, refused_topics \
+        "SELECT intended_purpose, system_prompt, model_id, kb_ids, tool_ids, cite_sources, \
+                only_from_sources, memory_enabled, answer_length, refused_topics \
          FROM agents WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -69,6 +76,7 @@ pub(super) struct ChatContext {
     pub model: Option<String>,
     pub system_prompt: String,
     pub citations: Vec<ChatCitationDto>,
+    pub tools: Vec<Value>,
     /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most.
     pub history: Vec<(String, String)>,
 }
@@ -103,13 +111,13 @@ impl ChatContext {
         .await
         .map_err(|_| internal())?;
         let history = rows.into_iter().rev().collect();
-        let instructions = match project_id {
+        let (project_name, instructions) = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
-                Ok(instructions) => instructions,
-                Err(err) if err.code == ErrorCode::NotFound => String::new(),
+                Ok(pair) => pair,
+                Err(err) if err.code == ErrorCode::NotFound => (String::new(), String::new()),
                 Err(err) => return Err(err),
             },
-            None => String::new(),
+            None => (String::new(), String::new()),
         };
         // Once a chat session is bound to an agent at creation time, later turns stay locked to
         // that agent boundary so sensitive KB context cannot leak across agents or tools.
@@ -137,6 +145,7 @@ impl ChatContext {
         let ids = body
             .kb_ids
             .as_deref()
+            .filter(|list| !list.is_empty())
             .or_else(|| agent.as_ref().map(|agent| agent.kb_ids.as_slice()))
             .unwrap_or_default();
         // Knowledge Chat automatically searches all authorized KBs in the tenant when no subset
@@ -148,32 +157,80 @@ impl ChatContext {
         } else {
             Vec::new()
         };
+        let allow_memory = !is_incognito
+            && body.use_memory.unwrap_or(true)
+            && agent.as_ref().is_none_or(|a| a.memory_enabled);
+        let user_ctx = load_user_context(tx, user, project_id, allow_memory).await?;
+        let design_system_block = match body.design_system_id {
+            Some(ds_id) => load_design_system_block(tx, ds_id).await?,
+            None => None,
+        };
+        let prisms_block = match body.prism_ids.as_deref() {
+            Some(prism_ids) if !prism_ids.is_empty() => {
+                load_attached_prisms_block(tx, user, prism_ids).await?
+            }
+            _ => None,
+        };
+        let mut combined_tools = Vec::new();
+        if let Some(a) = agent.as_ref() {
+            combined_tools.extend(a.tool_ids.iter().copied());
+        }
+        if let Some(extra) = body.tool_ids.as_deref() {
+            for &tid in extra {
+                if !combined_tools.contains(&tid) {
+                    combined_tools.push(tid);
+                }
+            }
+        }
+        let tools = load_chat_tools(tx, user, &combined_tools).await?;
         let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
-        let system_prompt = system_prompt(
-            agent.as_ref(),
-            &instructions,
-            &sources,
+        let system_prompt = system_prompt(&PromptInputs {
+            agent: agent.as_ref(),
+            user_ctx: &user_ctx,
+            project_name: &project_name,
+            instructions: &instructions,
+            design_system: design_system_block.as_deref(),
+            attached_prisms: prisms_block.as_deref(),
+            sources: &sources,
             cite_sources,
             is_knowledge_chat,
-        );
+        });
         Ok(Self {
             project_id,
             is_incognito,
             model,
             system_prompt,
             citations: if cite_sources { sources } else { Vec::new() },
+            tools,
             history,
         })
     }
 }
 
-fn system_prompt(
-    agent: Option<&AgentConfig>,
-    instructions: &str,
-    sources: &[ChatCitationDto],
+struct PromptInputs<'a> {
+    agent: Option<&'a AgentConfig>,
+    user_ctx: &'a UserPromptContext,
+    project_name: &'a str,
+    instructions: &'a str,
+    design_system: Option<&'a str>,
+    attached_prisms: Option<&'a str>,
+    sources: &'a [ChatCitationDto],
     cite_sources: bool,
     is_knowledge_chat: bool,
-) -> String {
+}
+
+fn system_prompt(inputs: &PromptInputs<'_>) -> String {
+    let PromptInputs {
+        agent,
+        user_ctx,
+        project_name,
+        instructions,
+        design_system,
+        attached_prisms,
+        sources,
+        cite_sources,
+        is_knowledge_chat,
+    } = *inputs;
     let mut parts = Vec::new();
     if is_knowledge_chat && agent.is_none() {
         parts.push(
@@ -183,7 +240,11 @@ fn system_prompt(
     }
     if let Some(agent) = agent {
         if !agent.system_prompt.trim().is_empty() {
-            parts.push(agent.system_prompt.clone());
+            parts.push(interpolate_prompt(
+                &agent.system_prompt,
+                &user_ctx.display_name,
+                project_name,
+            ));
         }
         parts.push(format!("Answer length: {}.", agent.answer_length));
         if !agent.refused_topics.trim().is_empty() {
@@ -199,8 +260,24 @@ fn system_prompt(
             );
         }
     }
+    if !user_ctx.style_block.trim().is_empty() {
+        parts.push(user_ctx.style_block.clone());
+    }
+    if !user_ctx.memories.is_empty() {
+        let mut mem_block = String::from("Saved user memories (use when relevant):\n");
+        for item in &user_ctx.memories {
+            let _ = writeln!(mem_block, "- {}", item.trim());
+        }
+        parts.push(mem_block);
+    }
     if !instructions.trim().is_empty() {
         parts.push(format!("Project instructions:\n{instructions}"));
+    }
+    if let Some(ds) = design_system {
+        parts.push(ds.to_owned());
+    }
+    if let Some(prisms) = attached_prisms {
+        parts.push(prisms.to_owned());
     }
     if !sources.is_empty() {
         let mut block = String::from(

@@ -78,6 +78,7 @@ pub(super) fn build_llm_request(
     model: &str,
     system_prompt: &str,
     history: &[(String, String)],
+    tools: &[serde_json::Value],
 ) -> Option<(LlmClient, LlmRequest, &'static str)> {
     let base_url = state.llm_base_url.as_deref()?;
     let provider_family = detect_provider_family(base_url);
@@ -108,6 +109,9 @@ pub(super) fn build_llm_request(
     request
         .messages
         .push(json!({"role": "user", "content": content}));
+    if !tools.is_empty() {
+        request.tools = tools.to_vec();
+    }
     Some((client, request, provider_family))
 }
 

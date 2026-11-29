@@ -847,7 +847,7 @@ async fn default_agents_are_editable_non_deletable_and_ground_knowledge_chat() -
             Method::POST,
             &format!("/v1/chats/{chat_id}/messages"),
             Some(&f.admin_token),
-            Some(json!({"content": "stipend"})),
+            Some(json!({"content": "What stipend does a new engineer receive?"})),
         )
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
