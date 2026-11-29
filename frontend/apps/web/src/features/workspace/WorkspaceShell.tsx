@@ -14,6 +14,7 @@ import { ChatThreadView } from "./ChatThreadView";
 import { Composer } from "./Composer";
 import { ProjectsView } from "./ProjectsView";
 import { Sidebar } from "./Sidebar";
+import { ViewStage } from "./ViewStage";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 import {
   EMPTY_SIDEBAR,
@@ -367,7 +368,9 @@ export function WorkspaceShell({
           firstName={user.name}
           showIncognitoToggle={offersIncognito(activeView, hasThread)}
         />
-        {renderMain()}
+        <ViewStage key={activeView} view={activeView}>
+          {renderMain()}
+        </ViewStage>
       </main>
       <SettingsModal
         open={settingsOpen}

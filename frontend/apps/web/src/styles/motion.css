@@ -1,0 +1,57 @@
+/*
+ * Page and incognito motion. Kept out of shell.css, which is frozen by the size ratchet.
+ * Swaps are keyed remounts: the element that changes copy is replaced and fades up into
+ * place, so text never snaps. Every animation here is entry-only (no fill), so no transform
+ * outlives it to trap fixed-position popovers inside a moving box.
+ */
+
+/* Active workspace destination; keeps the flex chain that thread scrolling relies on. */
+.view-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: rai-view-settle 180ms var(--rai-ease);
+}
+
+/* Incognito swap: greeting, banner, composer note and top-bar label. */
+.swap-in,
+.home:not(.home--docked) > .sugg {
+  animation: rai-swap-rise 240ms var(--rai-ease) backwards;
+}
+.home__greeting.swap-in {
+  animation-delay: 40ms;
+}
+/* The chips remount when incognito ends; their markup is pinned by the parity test. */
+.home:not(.home--docked) > .sugg {
+  animation-delay: 90ms;
+}
+
+.home .composer {
+  transition: border-color 240ms var(--rai-ease), background-color 240ms var(--rai-ease), box-shadow
+    240ms var(--rai-ease);
+}
+
+@keyframes rai-view-settle {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes rai-swap-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-stage,
+  .swap-in,
+  .home > .sugg {
+    animation: none;
+  }
+  .home .composer {
+    transition: none;
+  }
+}

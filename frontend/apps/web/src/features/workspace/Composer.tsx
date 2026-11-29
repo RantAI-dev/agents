@@ -189,12 +189,17 @@ export function Composer({
         </div>
       ) : null}
       {incognito && !docked ? (
-        <span className="incog-banner">
+        <span className="incog-banner swap-in">
           <Icon name="ghost" size={14} />
           Incognito
         </span>
       ) : null}
-      {docked ? null : <h1 className="home__greeting">{copy.greeting}</h1>}
+      {/* Keyed so the new greeting remounts and fades up instead of snapping in place. */}
+      {docked ? null : (
+        <h1 key={copy.greeting} className="home__greeting swap-in">
+          {copy.greeting}
+        </h1>
+      )}
       {suggestions}
 
       <div className="composer-wrap">
@@ -223,7 +228,7 @@ export function Composer({
             />
 
             {copy.note ? (
-              <span className="composer__note" role="note">
+              <span className="composer__note swap-in" role="note">
                 <Icon name="ghost" size={13} />
                 {copy.note}
               </span>

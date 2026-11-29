@@ -20,7 +20,9 @@ export function WorkspaceHeader({
   if (!showIncognitoToggle) return null;
   return (
     <header className={cx("topbar", incognito && "topbar--incognito")}>
-      <span className="topbar__label">{copy.topLabel}</span>
+      <span key={copy.topLabel} className="topbar__label swap-in">
+        {copy.topLabel}
+      </span>
       <div className="topbar__end">
         <button
           type="button"

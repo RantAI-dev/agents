@@ -5,8 +5,9 @@
  *
  * Ink regions: 0 sky, 1 mascot shell, 2 towers, 3 eyes and cream windows, 4 moon,
  * 5 stars and clouds, 6 sun, 7 amber windows, 8 brand-sky accents (ear node, glass, beacons),
- * 9 spy hat felt, 10 spy lenses. Incognito dresses the mascot (`spy.ts`) and shifts the inks
- * toward the dusky `MOOD` set.
+ * 9 spy hat felt, 10 spy lenses, 11 sunset glow. Incognito dresses the mascot (`spy.ts`) and
+ * turns the scene to senja: the `MOOD` inks, a sun parked low over the skyline, and a warm
+ * glow dithered into the violet sky above the horizon. Region 11 only appears in incognito.
  */
 
 import { SPY_BOUNDS, disguise } from "./spy";
@@ -24,6 +25,7 @@ const INKS = {
     "#1e88e5",
     "#2b3046",
     "#050A30",
+    "#5d7ea8",
   ],
   night: [
     "#2e456e",
@@ -37,36 +39,43 @@ const INKS = {
     "#5cb6f9",
     "#a3abc6",
     "#5b54b0",
+    "#2e456e",
   ],
 } as const;
 
-/** Incognito inks: dusk-slate by day, deep indigo by night, warm windows cooled to lavender. */
+/**
+ * Incognito (senja) inks: plum-violet sky over plum-indigo towers, honey windows, a coral sun
+ * and a rose-gold brand accent. Saturated on purpose — `DIM` pulls every ink most of the way
+ * to the page base, so these read as pastel dusk on white and deep ember on black.
+ */
 const MOOD = {
   day: [
-    "#6a6f8f",
-    "#050A30",
-    "#3a3e58",
-    "#050A30",
-    "#4f5c8c",
-    "#9c9fb8",
-    "#8f93ad",
-    "#a88a72",
-    "#4a6fd0",
-    "#262a3e",
-    "#050A30",
+    "#7048b0",
+    "#2a1648",
+    "#4b2f86",
+    "#2a1648",
+    "#a088d8",
+    "#ff7f6a",
+    "#ff4d14",
+    "#f08a00",
+    "#f0604a",
+    "#2a1a3e",
+    "#1a0e2e",
+    "#ff6a1a",
   ],
   night: [
-    "#2a2550",
-    "#8fb4ff",
-    "#26223f",
-    "#ece6f7",
-    "#ece6f7",
-    "#8f8ab8",
-    "#c99a5a",
-    "#a996d6",
-    "#7f9cff",
-    "#b4b1d4",
-    "#5b54b0",
+    "#6a3aa8",
+    "#ffc29a",
+    "#4a2a78",
+    "#fff0d8",
+    "#f4e8ff",
+    "#ffd2ec",
+    "#ffa030",
+    "#ffb340",
+    "#ff6a8a",
+    "#c4a0e8",
+    "#6a40b0",
+    "#ff6a2a",
   ],
 } as const;
 
@@ -85,6 +94,8 @@ const SUN = { x: 0.16, r: 0.064 };
 const MOON = { x: 0.84, r: 0.058 };
 const UP = 0.17;
 const MASCOT = { x: 0.5, y: 0.28, scale: 0.24 };
+/** Where the senja sun settles: low in the gap under the mascot, just over the skyline. */
+const SET = { x: 0.5, v: HZ - 0.11 };
 
 export type Rgb = readonly [number, number, number];
 export interface MascotPose {
@@ -155,6 +166,7 @@ export function toInk(light: number, region: number, night: boolean): number {
     Math.min(1, 0.42 + 0.56 * light),
     0.78 + 0.21 * (1 - light),
     0.99,
+    0.1 + 0.62 * light,
   ];
   return day[region] ?? 0;
 }
@@ -203,13 +215,13 @@ function windowInk(
   idx: number,
   layer: number,
   t: number,
-  phase: number,
+  dusk: boolean,
   depth: number,
 ): [number, number] {
   const seed = hash(ci * 13 + idx * 37 + layer * 101, ri * 29 + idx * 7);
   const slow = hash(ci + idx * 17, ri + Math.floor(t / 12));
   const occupied = seed > (isFront ? 0.44 : 0.56) || (seed > 0.34 && slow > 0.72);
-  if (phase > 0.45) {
+  if (dusk) {
     if (!occupied) return [(isFront ? 0.14 : 0.1) * depth, 2];
     const kind = hash(ci * 7 + idx, ri * 11);
     const bright = (isFront ? 0.84 : 0.52) * depth;
@@ -221,7 +233,15 @@ function windowInk(
   return [(occupied ? 0.22 : 0.42) * depth, 2];
 }
 
-function skyline(u: number, v: number, t: number, phase: number): [number, number] | null {
+function skyline(
+  u: number,
+  v: number,
+  t: number,
+  phase: number,
+  spy: number,
+): [number, number] | null {
+  // Senja switches the office lights on even by day, halfway through the disguise.
+  const dusk = phase > 0.45 || spy > 0.5;
   for (let layer = 0; layer < 2; layer++) {
     const isFront = layer === 0;
     const list = isFront ? FRONT : BACK;
@@ -252,7 +272,7 @@ function skyline(u: number, v: number, t: number, phase: number): [number, numbe
       const cx = colF - ci;
       const cy = rowF - ri;
       if (fx > 0.09 && fx < 0.91 && fy > 0.015 && cx > 0.2 && cx < 0.8 && cy > 0.24 && cy < 0.74) {
-        return windowInk(b, isFront, ci, ri, idx, layer, t, phase, depth);
+        return windowInk(b, isFront, ci, ri, idx, layer, t, dusk, depth);
       }
       if (b.glass && phase < 0.5) return [Math.min(0.95, (0.34 + 0.22 * lit + roof) * depth), 8];
       const tone = isFront ? 0.26 + 0.18 * lit + edge + roof : 0.17 + 0.12 * lit + roof * 0.7;
@@ -303,7 +323,24 @@ function mascot(
   return null;
 }
 
-/** Light (0–1) and ink region (0–10) at normalised (u, v); `spy` (0–1) is the disguise. */
+const smooth = (k: number) => {
+  const c = Math.max(0, Math.min(1, k));
+  return c * c * (3 - 2 * c);
+};
+
+/**
+ * Warm glow (0–1) for senja: a band hugging the horizon plus a halo around the low sun.
+ * Zero when `s` is 0, so the normal scene is untouched.
+ */
+export function sunsetGlow(v: number, sd: number, s: number): number {
+  if (s <= 0) return 0;
+  // The band sits where the sky shows between the tower tops, not at HZ behind them.
+  const band = Math.exp(-(((v - 0.41) / 0.16) ** 2));
+  const halo = Math.exp(-((Math.max(0, sd - SUN.r) / 0.07) ** 2));
+  return s * Math.min(1, 0.9 * band + 0.5 * halo);
+}
+
+/** Light (0–1) and ink region (0–11) at normalised (u, v); `spy` (0–1) is the disguise. */
 export function field(
   u: number,
   v: number,
@@ -317,8 +354,11 @@ export function field(
 ): [number, number] {
   const x = (u - 0.5) * aspect;
   const down = HZ + 0.16;
-  const sunY = UP + (down - UP) * phase;
-  const moonY = down - (down - UP) * phase;
+  // Senja glides the sun down to the skyline and lifts a pale moon, by day and by night.
+  const s = smooth(spy);
+  const sunX = SUN.x + (SET.x - SUN.x) * s;
+  const sunY = UP + (down - UP) * phase + (SET.v - (UP + (down - UP) * phase)) * s;
+  const moonY = down - (down - UP) * phase + (UP - (down - (down - UP) * phase)) * s;
   const lx = ((x - (MASCOT.x - 0.5) * aspect) / MASCOT.scale) * 100 + 65;
   const ly = ((v - (MASCOT.y + pose.bob)) / MASCOT.scale) * 100 + 50;
 
@@ -332,27 +372,32 @@ export function field(
     if (band < 4.2 && fade > 0.14) return [Math.min(0.95, 0.35 + 0.65 * fade), 8];
   }
 
-  const tower = skyline(u, v, t, phase);
+  const tower = skyline(u, v, t, phase, spy);
   if (tower) return tower;
 
   const above = (y: number) => Math.max(0, Math.min(1, (HZ - y) / Math.max(0.05, HZ - UP)));
   let light = 0.08 + 0.36 * Math.min(1, v / (HZ + 0.15)) ** 1.7;
   light += (phase > 0.5 ? 0.22 : 0.16) * Math.exp(-(((v - (HZ - 0.05)) / 0.18) ** 2));
-  const sd = Math.hypot(x - (SUN.x - 0.5) * aspect, v - sunY);
+  const sd = Math.hypot(x - (sunX - 0.5) * aspect, v - sunY);
   if (sd < SUN.r && v < HZ + 0.04) return [0.84 + 0.16 * (1 - sd / SUN.r), 6];
   const md = Math.hypot(x - (MOON.x - 0.5) * aspect, v - moonY);
   if (md < MOON.r && v < HZ + 0.04) return [0.8 + 0.2 * (1 - md / MOON.r), 4];
   light += 0.28 * above(sunY) * Math.exp(-((sd - SUN.r) ** 2) / 0.012);
   light += 0.26 * above(moonY) * Math.exp(-((md - MOON.r) ** 2) / 0.01);
+  const glow = sunsetGlow(v, sd, s);
+  light += (0.35 + 0.2 * phase) * glow;
 
   if (phase < 0.5 && v > 0.08 && v < 0.38) {
     const d = u + t * 0.004;
     if (Math.sin(d * 13 + v * 4) * Math.cos(d * 7 - v * 9) + 0.4 * Math.sin(d * 23 + v * 11) > 0.85)
       return [0.88, 5];
-  } else if (v < HZ * 0.82 && hash(i, j) > 0.991) {
+  } else if (v < HZ * (0.82 - 0.4 * s) && hash(i, j) > 0.991) {
     return [0.58, 5];
   }
-  return [Math.max(0, Math.min(1, light)), 0];
+  // Two-zone sky: a shifted Bayer cell picks glow over violet, so the zones dither together
+  // without lining up with the light dither drawn on top.
+  const cut = BAYER[((j + 2) % 4) * 4 + ((i + 1) % 4)] ?? 1;
+  return [Math.max(0, Math.min(1, light)), glow > cut ? 11 : 0];
 }
 
 const rgb = (hex: string): Rgb => [
