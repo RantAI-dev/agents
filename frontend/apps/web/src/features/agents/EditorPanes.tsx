@@ -1,8 +1,8 @@
 import type { KbDto, McpServerDto } from "@rantai/api-client";
-import { Badge, Button, EmptyState, Icon, Segmented, SelectMenu, Switch } from "@rantai/ui";
-import { useState } from "react";
+import { Badge, EmptyState, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
+import { OpeningQuestionsField } from "./OpeningQuestionsField";
 import {
   ANSWER_LENGTHS,
   type AgentDraft,
@@ -34,15 +34,8 @@ export function GeneralPane({
   onChange,
   isDefault = false,
 }: PaneProps & { isDefault?: boolean }) {
-  const [question, setQuestion] = useState("");
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
-  const addQuestion = () => {
-    const q = question.trim();
-    if (!q || draft.openingQuestions.includes(q)) return;
-    set("openingQuestions", [...draft.openingQuestions, q]);
-    setQuestion("");
-  };
   return (
     <div className="ag-pane">
       <label className="ag-field">
@@ -95,51 +88,15 @@ export function GeneralPane({
           </div>
         </div>
       </div>
-      <div className="ag-field">
-        <span>Opening questions</span>
-        <ul className="ag-list">
-          {draft.openingQuestions.map((q) => (
-            <li key={q} className="ag-list__row">
-              <span className="ag-list__text">{q}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                iconOnly
-                aria-label={`Remove ${q}`}
-                icon={<Icon name="x" size={14} />}
-                onClick={() =>
-                  set(
-                    "openingQuestions",
-                    draft.openingQuestions.filter((x) => x !== q),
-                  )
-                }
-              />
-            </li>
-          ))}
-        </ul>
-        <div className="ag-inline">
-          <input
-            value={question}
-            placeholder="Add a question"
-            aria-label="New opening question"
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                addQuestion();
-              }
-            }}
-          />
-          <Button size="sm" icon={<Icon name="plus" size={14} />} onClick={addQuestion}>
-            Add
-          </Button>
-        </div>
-      </div>
+      <OpeningQuestionsField
+        questions={draft.openingQuestions}
+        onChange={(qs) => set("openingQuestions", qs)}
+      />
     </div>
   );
 }
 
-function SwitchRow({
+export function SwitchRow({
   label,
   hint,
   checked,

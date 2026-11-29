@@ -1,18 +1,21 @@
 import type { RantaiApi } from "@rantai/api-client";
-import { Badge, Button, Eyebrow, Icon, PixelAgentTile, SelectMenu } from "@rantai/ui";
-import { type FormEvent, useState } from "react";
-import { MODEL_MENU_OPTIONS, MODEL_OPTIONS } from "../workspace/data";
-import { ChangeList } from "./EditorSidePanel";
+import { Badge, Button, Icon, PixelAgentTile, Segmented } from "@rantai/ui";
+import { useState } from "react";
+import { MODEL_OPTIONS } from "../workspace/data";
+import { AgentPreviewCard } from "./AgentPreviewCard";
+import { type BuilderLine, BuilderStudio } from "./BuilderStudio";
+import { CreateManualForm } from "./CreateManualForm";
 import { type AgentDraft, BUILDER_STEPS, applyBuilderAnswer } from "./agentDraft";
 import { agentGlyph, diffDrafts, draftWithAi } from "./aiDraft";
 import type { DraftChange } from "./buildRequest";
+import "./agentCreate.css";
 
-interface BuilderLine {
-  id: number;
-  from: "builder" | "user";
-  text: string;
-  changes?: DraftChange[];
-}
+type CreateMode = "ai" | "manual";
+
+const MODES: ReadonlyArray<{ value: CreateMode; label: string }> = [
+  { value: "ai", label: "Build with AI" },
+  { value: "manual", label: "Configure manually" },
+];
 
 export interface CreateAgentViewProps {
   api: RantaiApi;
@@ -38,6 +41,10 @@ export function modelLabel(id: string): string {
   return MODEL_OPTIONS.find((m) => m.id === id)?.label ?? id;
 }
 
+const nextPrompt = (at: number) =>
+  BUILDER_STEPS[at]?.question ??
+  "Your draft is ready. Save or publish it, or tell me what to change.";
+
 export function CreateAgentView({
   api,
   initialDraft,
@@ -48,12 +55,12 @@ export function CreateAgentView({
   const [draft, setDraft] = useState<AgentDraft>(initialDraft);
   const [lines, setLines] = useState<BuilderLine[]>(() => opening(initialDraft));
   const [step, setStep] = useState(0);
-  const [input, setInput] = useState("");
-  const [manual, setManual] = useState(initialManual);
+  const [mode, setMode] = useState<CreateMode>(initialManual ? "manual" : "ai");
   const [thinking, setThinking] = useState(false);
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const current = BUILDER_STEPS[step];
+  const modelName = modelLabel(draft.modelId);
 
   const say = (said: string, reply: string, changes: DraftChange[] = []) =>
     setLines((l) => [
@@ -62,15 +69,12 @@ export function CreateAgentView({
       { id: l.length + 1, from: "builder", text: reply, changes },
     ]);
 
-  const nextPrompt = (at: number) =>
-    BUILDER_STEPS[at]?.question ??
-    "Your draft is ready. Save or publish it, or tell me what to change.";
-
   /** One-tap chips stay instant and local; they map onto a known field. */
   const pick = (chip: string) => {
     if (!current) return;
-    setDraft((d) => applyBuilderAnswer(d, current.id, chip));
-    say(chip, nextPrompt(step + 1));
+    const next = applyBuilderAnswer(draft, current.id, chip);
+    setDraft(next);
+    say(chip, nextPrompt(step + 1), diffDrafts(draft, next));
     setStep((s) => s + 1);
   };
 
@@ -78,7 +82,6 @@ export function CreateAgentView({
   const ask = (text: string) => {
     const t = text.trim();
     if (!t || thinking) return;
-    setInput("");
     setThinking(true);
     const asked = current;
     const prompt = asked ? `${asked.question}\nAnswer: ${t}` : t;
@@ -104,11 +107,6 @@ export function CreateAgentView({
     });
   };
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    ask(input);
-  };
-
   const save = (publish: boolean) => {
     setSaving(publish ? "publish" : "draft");
     setError(null);
@@ -118,192 +116,77 @@ export function CreateAgentView({
     });
   };
 
-  const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
-    setDraft((d) => ({ ...d, [key]: value }));
-
   return (
-    <section className="ag-create" aria-label="Create agent">
-      <header className="ag-topbar">
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<Icon name="chevron-left" size={15} />}
-          onClick={onBack}
-        >
-          Agents
-        </Button>
-        <span className="ag-topbar__title">New agent</span>
-        <span className="ag-spacer" />
-        <Button variant="ghost" size="sm" onClick={() => setManual((m) => !m)}>
-          {manual ? "Back to chat" : "Fill in manually"}
-        </Button>
-        <Button size="sm" disabled={saving !== null} onClick={() => save(false)}>
-          {saving === "draft" ? "Saving…" : "Save draft"}
-        </Button>
-        <Button variant="primary" size="sm" disabled={saving !== null} onClick={() => save(true)}>
-          {saving === "publish" ? "Publishing…" : "Publish agent"}
-        </Button>
+    <section className="acr" aria-label="Create agent">
+      <header className="acr-bar">
+        <div className="acr-bar__lead">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Icon name="chevron-left" size={15} />}
+            onClick={onBack}
+          >
+            Agents
+          </Button>
+          <span className="acr-bar__sep" aria-hidden="true">
+            /
+          </span>
+          <span className="acr-bar__crumb">
+            <PixelAgentTile size="sm" glyph={agentGlyph(draft)} />
+            <span className="acr-bar__name">{draft.name.trim() || "New agent"}</span>
+            <Badge tone="neutral">Draft</Badge>
+          </span>
+        </div>
+        <Segmented
+          label="How to set up this agent"
+          className="acr-mode"
+          options={MODES}
+          value={mode}
+          onChange={setMode}
+        />
+        <div className="acr-bar__actions">
+          {error ? (
+            <p className="acr-alert" role="alert" title={error}>
+              <Icon name="alert" size={14} />
+              <span>{error}</span>
+            </p>
+          ) : null}
+          <Button
+            size="sm"
+            disabled={saving !== null}
+            aria-busy={saving === "draft"}
+            onClick={() => save(false)}
+          >
+            {saving === "draft" ? "Saving…" : "Save draft"}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={saving !== null}
+            aria-busy={saving === "publish"}
+            onClick={() => save(true)}
+          >
+            {saving === "publish" ? "Publishing…" : "Publish agent"}
+          </Button>
+        </div>
       </header>
 
-      <div className="ag-split">
-        <div className="ag-builder">
-          {manual ? (
-            <div className="ag-form" aria-label="Agent details">
-              <label className="ag-field">
-                <span>Name</span>
-                <input value={draft.name} onChange={(e) => set("name", e.target.value)} />
-              </label>
-              <label className="ag-field">
-                <span>Description</span>
-                <input
-                  value={draft.description}
-                  onChange={(e) => set("description", e.target.value)}
-                />
-              </label>
-              <div className="ag-field">
-                <span>Model</span>
-                <SelectMenu
-                  ariaLabel="Model"
-                  value={draft.modelId}
-                  options={MODEL_MENU_OPTIONS}
-                  onChange={(v) => set("modelId", v)}
-                />
-              </div>
-              <label className="ag-field">
-                <span>Instructions</span>
-                <textarea
-                  rows={8}
-                  value={draft.systemPrompt}
-                  onChange={(e) => set("systemPrompt", e.target.value)}
-                />
-              </label>
-            </div>
+      <div className="acr-split">
+        <div className="acr-work">
+          {mode === "manual" ? (
+            <CreateManualForm draft={draft} modelLabel={modelName} onChange={setDraft} />
           ) : (
-            <>
-              <ol className="ag-chat" aria-label="Builder conversation" aria-live="polite">
-                {lines.map((line) => (
-                  <li
-                    key={line.id}
-                    className={line.from === "user" ? "ag-msg ag-msg--user" : "ag-msg"}
-                  >
-                    {line.from === "builder" ? (
-                      <span className="ag-msg__tag">
-                        <Icon name="sparkle" size={13} />
-                      </span>
-                    ) : null}
-                    <span className="ag-msg__body">
-                      <span>{line.text}</span>
-                      {line.changes && line.changes.length > 0 ? (
-                        <ChangeList changes={line.changes} />
-                      ) : null}
-                    </span>
-                  </li>
-                ))}
-                {thinking ? (
-                  <li className="ag-msg ag-msg--thinking">
-                    <span className="ag-msg__tag">
-                      <Icon name="sparkle" size={13} />
-                    </span>
-                    <span>Drafting…</span>
-                  </li>
-                ) : null}
-              </ol>
-              {current ? (
-                <div className="ag-chips" aria-label="Quick answers">
-                  {current.chips.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className="ag-chip"
-                      disabled={thinking}
-                      onClick={() => pick(c)}
-                    >
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <form className="ag-ask" onSubmit={submit}>
-                <input
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  placeholder={current ? "Or type your own answer" : "Describe a change"}
-                  aria-label="Message the builder"
-                />
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  iconOnly
-                  aria-label="Send"
-                  disabled={!input.trim() || thinking}
-                  icon={<Icon name="arrow-up" size={15} />}
-                />
-              </form>
-            </>
+            <BuilderStudio
+              lines={lines}
+              step={step}
+              thinking={thinking}
+              onPick={pick}
+              onAsk={ask}
+            />
           )}
         </div>
-
-        <DraftPreview draft={draft} error={error} />
+        <AgentPreviewCard draft={draft} modelLabel={modelName} />
       </div>
     </section>
-  );
-}
-
-function DraftPreview({ draft, error }: { draft: AgentDraft; error: string | null }) {
-  return (
-    <aside className="ag-preview" aria-label="Draft preview">
-      <div className="ag-preview__card">
-        <div className="ag-preview__head">
-          <PixelAgentTile glyph={agentGlyph(draft)} />
-          <div className="ag-preview__titles">
-            <b>{draft.name || "Untitled agent"}</b>
-            <span>{draft.description || "No description yet"}</span>
-          </div>
-          <Badge tone="neutral">Draft</Badge>
-        </div>
-        <dl className="ag-preview__grid">
-          <div>
-            <dt>Model</dt>
-            <dd>{modelLabel(draft.modelId)}</dd>
-          </div>
-          <div>
-            <dt>Risk tier</dt>
-            <dd className="ag-cap">{draft.riskTier}</dd>
-          </div>
-          <div>
-            <dt>Answers</dt>
-            <dd className="ag-cap">{draft.answerLength}</dd>
-          </div>
-          <div>
-            <dt>Sources</dt>
-            <dd>
-              {draft.onlyFromSources ? "Only from sources" : draft.citeSources ? "Cited" : "Off"}
-            </dd>
-          </div>
-        </dl>
-        <div className="ag-preview__section">
-          <Eyebrow>Instructions</Eyebrow>
-          <pre className="ag-inset">
-            {draft.systemPrompt || "Instructions appear as you answer."}
-          </pre>
-        </div>
-        {draft.openingQuestions.length > 0 ? (
-          <div className="ag-preview__section">
-            <Eyebrow count={draft.openingQuestions.length}>Opening questions</Eyebrow>
-            <ul className="ag-questions">
-              {draft.openingQuestions.map((q) => (
-                <li key={q}>{q}</li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        {error ? (
-          <p className="ag-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    </aside>
   );
 }

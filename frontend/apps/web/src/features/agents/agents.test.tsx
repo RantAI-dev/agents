@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { apiWithFetch } from "../../lib/api";
 import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
 import { AgentEditorView } from "./AgentEditorView";
+import { capabilities } from "./AgentPreviewCard";
 import { AgentsList } from "./AgentsList";
 import { CreateAgentView } from "./CreateAgentView";
 import type { EditorTab } from "./EditorPanes";
@@ -233,12 +234,58 @@ describe("create agent (chat-first)", () => {
     );
     for (const chip of BUILDER_STEPS[0]?.chips ?? []) expect(html).toContain(esc(chip));
     expect(html).toContain("Policy &amp; Contract Q&amp;A");
-    expect(html).toContain("Draft preview");
+    expect(html).toContain('aria-label="Agent preview"');
     expect(html).toContain("Only from sources");
-    expect(html).toContain("Fill in manually");
+    expect(html).toContain("Medium risk");
+    expect(html).toContain("What does our leave policy say?");
+    expect(html).toContain("Step 1 of 3");
+    expect(html).toContain(">Build with AI<");
+    expect(html).toContain(">Configure manually<");
+    expect(html).toMatch(/checked="" value="ai"/);
     expect(html).toContain(">Save draft<");
     expect(html).toContain(">Publish agent<");
     expect(html).toContain("rai-tile--agent");
+    expect(html).not.toContain('aria-label="Agent details"');
+  });
+
+  test("manual mode is a full form with themed menus and no native select", () => {
+    const html = renderToStaticMarkup(
+      <CreateAgentView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        initialDraft={draftFromTemplate(STARTER_TEMPLATES[0] ?? null)}
+        onBack={noop}
+        onCreate={noopAsync}
+        initialManual
+      />,
+    );
+    expect(html).toMatch(/checked="" value="manual"/);
+    expect(html).toContain('aria-label="Agent details"');
+    expect(html).not.toContain('aria-label="Builder conversation"');
+    expect(html).toContain('aria-label="Answer length"');
+    expect(html).toContain('aria-label="Model"');
+    expect(html).not.toContain("<select");
+    for (const v of ["{{user_name}}", "{{today}}", "{{project}}"]) expect(html).toContain(v);
+    expect(html).toContain('aria-label="New opening question"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("Advanced settings");
+    expect(html).toContain('aria-label="Agent preview"');
+    expect(html).toContain("Triage this ticket");
+  });
+
+  test("preview badges follow the draft and leave quiet defaults out", () => {
+    const base = emptyDraft();
+    expect(capabilities(base, "Auto").map((c) => c.label)).toEqual(["Auto", "Balanced answers"]);
+    const loud = { ...base, citeSources: true, memoryEnabled: true, riskTier: "high" as const };
+    expect(capabilities(loud, "RantAI Prime")).toEqual([
+      { label: "RantAI Prime", tone: "accent" },
+      { label: "Balanced answers", tone: "neutral" },
+      { label: "Cites sources", tone: "neutral" },
+      { label: "Memory on", tone: "neutral" },
+      { label: "High risk", tone: "danger" },
+    ]);
+    const only = capabilities({ ...loud, onlyFromSources: true }, "x").map((c) => c.label);
+    expect(only).toContain("Only from sources");
+    expect(only).not.toContain("Cites sources");
   });
 });
 

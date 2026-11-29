@@ -215,9 +215,6 @@
   font-family: var(--rai-font-mono);
   font-size: 12.5px;
 }
-.ag-cap {
-  text-transform: capitalize;
-}
 
 /* Builder replies with a diff, the Test toolbar and Markdown replies */
 .ag-msg__body {

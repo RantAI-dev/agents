@@ -1,0 +1,233 @@
+/* Create agent live preview: the agent welcome card and instructions block. --rai-* only. */
+
+.acr-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 22px 28px 28px;
+  border-left: 1px solid var(--rai-hair);
+  background: var(--acr-canvas);
+  overflow: auto;
+}
+.acr-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acr-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--rai-text-secondary);
+}
+.acr-live__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rai-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rai-success) 22%, transparent);
+}
+.acr-preview__note {
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
+
+.acr-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  overflow: hidden;
+  padding: 40px 28px 22px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 20px;
+  background: var(--rai-bg-elevated);
+  box-shadow: var(--rai-elev-card), var(--rai-spec-top);
+}
+.acr-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 230px;
+  background: radial-gradient(70% 100% at 50% 0%, var(--rai-accent-subtle), transparent 72%),
+    radial-gradient(var(--rai-accent-subtle) 1px, transparent 1px) 0 0 / 8px 8px;
+  mask-image: linear-gradient(to bottom, #000 10%, transparent);
+  pointer-events: none;
+}
+.acr-stage > * {
+  position: relative;
+}
+.acr-stage__hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.acr-stage__hero .rai-tile {
+  margin-bottom: 8px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--rai-accent) 8%, transparent);
+}
+.acr-stage__name {
+  margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--rai-font-display);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+.acr-stage__desc {
+  margin: 0;
+  max-width: 380px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--rai-text-secondary);
+}
+.acr-stage__desc--empty,
+.acr-starters__empty {
+  color: var(--rai-text-muted);
+  font-style: italic;
+}
+.acr-caps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.acr-starters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.acr-starter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 12px 9px 14px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-lg);
+  background: var(--rai-bg-base);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--rai-text-primary);
+}
+:root[data-theme="light"] .acr-starter {
+  background: var(--rai-bg-elevated);
+}
+.acr-starter .rai-icon {
+  color: var(--rai-text-muted);
+}
+.acr-starters__empty {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--rai-hair-strong);
+  border-radius: var(--rai-radius-lg);
+  font-size: 12.5px;
+  text-align: center;
+}
+.acr-stage__composer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 46px;
+  padding: 0 7px 0 16px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-base);
+  color: var(--rai-text-muted);
+  font-size: 13.5px;
+}
+:root[data-theme="light"] .acr-stage__composer {
+  background: var(--rai-bg-elevated);
+}
+.acr-stage__composer > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acr-stage__send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--rai-accent);
+  color: var(--rai-on-accent);
+  opacity: 0.85;
+}
+
+.acr-instr {
+  border: 1px solid var(--rai-hair);
+  border-radius: 16px;
+  background: var(--rai-bg-elevated);
+}
+.acr-instr summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+.acr-instr summary::-webkit-details-marker {
+  display: none;
+}
+.acr-instr summary > .rai-icon {
+  color: var(--rai-text-muted);
+  transition: transform 160ms var(--rai-ease);
+}
+.acr-instr:not([open]) summary > .rai-icon {
+  transform: rotate(-90deg);
+}
+.acr-instr__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+.acr-instr__title .rai-icon {
+  color: var(--rai-accent);
+}
+.acr-instr__meta {
+  font-family: var(--rai-font-mono);
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.acr-instr__body {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--rai-hair);
+  font-family: var(--rai-font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--rai-text-secondary);
+}
+.acr-instr__body--empty {
+  font-family: var(--rai-font-sans);
+  font-style: italic;
+  color: var(--rai-text-muted);
+}

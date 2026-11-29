@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AgentDto, PrismDto, ProjectDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentsList } from "../features/agents/AgentsList";
-import { NewAgentModal } from "../features/agents/NewAgentModal";
+import { AgentsView } from "../features/agents/AgentsView";
 import { emptyDraft } from "../features/agents/agentDraft";
 import { PrismsGallery } from "../features/prisms/PrismsGallery";
 import { McpServersPanel } from "../features/tools/McpServersPanel";
@@ -153,24 +153,17 @@ describe("ownership scope tabs and filtering", () => {
 });
 
 describe("centered creation modals", () => {
-  test("NewAgentModal renders centered dialog with AI switch, instructions bar, and Advanced settings", () => {
+  test("agent creation stays a full page, not a modal", () => {
     const html = renderToStaticMarkup(
-      <NewAgentModal
-        open
-        initialDraft={emptyDraft()}
-        onClose={noop}
-        onCreate={noopAsync}
-        onUseAi={noop}
+      <AgentsView
+        api={dummyApi}
+        onStartChatWithAgent={noop}
+        initialScreen={{ kind: "create", draft: emptyDraft() }}
       />,
     );
-    expect(html).toContain("rai-modal");
-    expect(html).toContain(">New agent<");
-    expect(html).toContain("Set up with AI instead");
-    expect(html).toContain('aria-label="Answer length"');
-    expect(html).toContain('aria-label="Default model"');
-    expect(html).toContain("Advanced settings");
-    expect(html).toContain(">Cancel<");
-    expect(html).toContain(">Create<");
+    expect(html).toContain('aria-label="Create agent"');
+    expect(html).toContain(">Build with AI<");
+    expect(html).not.toContain("rai-modal");
   });
 
   test("Connect MCP server and New pipeline open inside centered Modal dialogs", () => {
