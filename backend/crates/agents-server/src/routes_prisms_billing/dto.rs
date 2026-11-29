@@ -129,9 +129,47 @@ pub struct AgentDto {
     pub kb_ids: Vec<Uuid>,
     pub tool_ids: Vec<Uuid>,
     pub version: i32,
+    #[serde(default)]
+    pub published_version_id: Option<Uuid>,
+    #[serde(default)]
+    pub draft_revision: i32,
+    #[serde(default)]
+    pub has_unpublished_changes: bool,
     pub created_at: String,
     #[serde(default)]
     pub owned_by_me: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentVersionDto {
+    pub id: Uuid,
+    pub agent_id: Uuid,
+    pub version: i32,
+    pub published_by: Uuid,
+    pub published_by_name: String,
+    pub change_summary: String,
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub model_id: String,
+    pub opening_questions: Vec<String>,
+    pub cite_sources: bool,
+    pub only_from_sources: bool,
+    pub memory_enabled: bool,
+    pub answer_length: String,
+    pub refused_topics: String,
+    pub kb_ids: Vec<Uuid>,
+    pub tool_ids: Vec<Uuid>,
+    pub is_live: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentVersionsResponse {
+    pub data: Vec<AgentVersionDto>,
+    pub published_version_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -206,6 +244,10 @@ pub struct UpdateAgentRequest {
     pub tool_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub publish: Option<bool>,
+    #[serde(default)]
+    pub expected_draft_revision: Option<i32>,
+    #[serde(default)]
+    pub change_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

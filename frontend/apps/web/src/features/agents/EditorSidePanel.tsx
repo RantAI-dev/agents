@@ -52,7 +52,7 @@ export function EditorSidePanel({
       {tab === "build" ? (
         <BuildPanel api={api} draft={draft} onDraftChange={onDraftChange} />
       ) : (
-        <TestPanel api={api} agent={agent} hasUnsaved={hasUnsaved} />
+        <TestPanel api={api} agent={agent} draft={draft} hasUnsaved={hasUnsaved} />
       )}
     </aside>
   );

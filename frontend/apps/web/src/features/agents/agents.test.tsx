@@ -330,17 +330,24 @@ describe("agent editor", () => {
       />,
     );
 
-  test("has the six tabs, version, status and publish label", () => {
+  test("has the seven tabs, live version, status and publish label", () => {
     const html = editor("general");
     const tabs = [...html.matchAll(/role="tab" id="ag-tab-(\w+)"/g)].map((m) => m[1]);
-    expect(tabs).toEqual(["general", "knowledge", "tools", "pipeline", "access", "advanced"]);
+    expect(tabs).toEqual([
+      "general",
+      "knowledge",
+      "tools",
+      "pipeline",
+      "access",
+      "history",
+      "advanced",
+    ]);
     expect(html).toContain("rai-tile");
-    expect(html).toContain(">v3<");
-    expect(html).toContain("Published");
+    expect(html).toContain("Published · v3");
     expect(html).toContain("Publish v4");
     expect(html).toContain("Save draft");
     expect(html).toContain("{{user_name}}");
-    expect(html).not.toContain("Draft changes");
+    expect(html).not.toContain("Unpublished edits");
   });
 
   test("knowledge and tools tabs bind live KBs and MCP tools", () => {
@@ -384,8 +391,9 @@ describe("agent editor", () => {
       status: "published",
       publish: true,
     });
-    expect(seen[1]?.body).toMatchObject({ status: "draft" });
-    expect(seen[1]?.body).not.toHaveProperty("publish");
+    // A draft save leaves status alone so the server keeps the live version published.
+    expect(seen[1]?.body).toMatchObject({ publish: false });
+    expect(seen[1]?.body).not.toHaveProperty("status");
   });
 
   test("Build panel turns a plain request into field edits and a diff", () => {
@@ -409,27 +417,30 @@ describe("agent editor", () => {
     expect(insertVariable("Hi", "{{user_name}}")).toBe("Hi {{user_name}}");
   });
 
-  test("Test runs a real incognito turn against the agent, skipping the user echo", async () => {
-    const { api, seen } = mockApi((req) => {
-      if (req.path === "/v1/chats") return json({ id: "chat-1", title: "t" }, 201);
-      return sse([
-        'event: delta\ndata: {"kind":"message_delta","text":"hello"}\n\n',
+  test("Test streams the live draft to /v1/agents/{id}/test, keeping the first token", async () => {
+    const { api, seen } = mockApi(() =>
+      sse([
+        'event: start\ndata: {"kind":"run_started"}\n\n',
         'event: delta\ndata: {"kind":"message_delta","text":"Hi "}\n\n',
         'event: delta\ndata: {"kind":"message_delta","text":"there"}\n\n',
         'event: done\ndata: {"kind":"run_completed"}\n\n',
-      ]);
-    });
+      ]),
+    );
+    const unsaved = { ...draftFromAgent(agent()), systemPrompt: "Be terse." };
     const partials: string[] = [];
-    const result = await runTestTurn(api, agent(), "hello", (r) => partials.push(r));
-    expect(result).toEqual({ reply: "Hi there", failed: false, chatId: "chat-1" });
+    const result = await runTestTurn(api, agent().id, unsaved, "hello", [], (u) =>
+      partials.push(u.reply),
+    );
+    expect(result).toEqual({ reply: "Hi there", citations: [], failed: false, reason: null });
     expect(partials).toEqual(["Hi ", "Hi there"]);
-    expect(seen[0]?.body).toEqual({
-      title: "Test: Contract reviewer",
-      isIncognito: true,
-      agentId: agent().id,
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+      `POST /v1/agents/${agent().id}/test`,
+    ]);
+    expect(seen[0]?.body).toMatchObject({
+      content: "hello",
+      history: [],
+      draftOverride: { systemPrompt: "Be terse.", kbIds: ["kb-1"], citeSources: true },
     });
-    expect(seen[1]?.path).toBe("/v1/chats/chat-1/messages");
-    expect(seen[1]?.body).toEqual({ content: "hello", agentId: agent().id });
   });
 
   test("built-in default agents show Default badge, remain editable, and hide Delete controls", () => {

@@ -741,7 +741,7 @@ async fn default_agents_are_editable_non_deletable_and_ground_knowledge_chat() -
         .expect(
             Method::GET,
             "/v1/agents",
-            Some(&f.member_token),
+            Some(&f.peer_token),
             None,
             StatusCode::OK,
         )

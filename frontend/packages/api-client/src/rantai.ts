@@ -61,6 +61,11 @@ export type AgentDto = Schemas["AgentDto"];
 export type AgentsPage = Schemas["AgentsPage"];
 export type CreateAgentRequest = Schemas["CreateAgentRequest"];
 export type UpdateAgentRequest = Schemas["UpdateAgentRequest"];
+export type AgentVersionDto = Schemas["AgentVersionDto"];
+export type AgentVersionsResponse = Schemas["AgentVersionsResponse"];
+export type TestAgentRequest = Schemas["TestAgentRequest"];
+export type TestHistoryTurn = Schemas["TestHistoryTurn"];
+export type AgentDraftOverride = Schemas["AgentDraftOverride"];
 export type RiskTier = Schemas["RiskTier"];
 export type PrismDto = Schemas["PrismDto"];
 export type PrismDetailDto = Schemas["PrismDetailDto"];
@@ -296,6 +301,29 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.PATCH("/v1/agents/{id}", { params: { path: { id } }, body })),
     deleteAgent: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/agents/{id}", { params: { path: { id } } })),
+    listAgentVersions: (id: string) =>
+      unwrap(client.GET("/v1/agents/{id}/versions", { params: { path: { id } } })),
+    rollbackAgentVersion: (id: string, versionId: string) =>
+      unwrap(
+        client.POST("/v1/agents/{id}/versions/{versionId}/rollback", {
+          params: { path: { id, versionId } },
+        }),
+      ),
+    testAgentStream: (
+      agentId: string,
+      body: TestAgentRequest,
+      onEvent: (event: ChatStreamEvent) => void,
+      signal?: AbortSignal,
+    ) =>
+      streamRun(
+        new Request(joinUrl(config.baseUrl, `/v1/agents/${encodeURIComponent(agentId)}/test`), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+          body: JSON.stringify(body),
+          ...(signal ? { signal } : {}),
+        }),
+        onEvent,
+      ),
     draftAgent: (body: DraftAgentRequest) => unwrap(client.POST("/v1/agents/draft", { body })),
     listAgentGrants: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/grants", { params: { path: { id } } })),

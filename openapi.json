@@ -941,6 +941,167 @@
         ]
       }
     },
+    "/v1/agents/{id}/test": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "test_agent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Ephemeral SSE preview stream (delta, citations, done)",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty message or invalid override"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Agent not found or caller lacks edit access"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/versions": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "list_agent_versions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Immutable published version snapshots, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentVersionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Agent not found or not granted"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/versions/{versionId}/rollback": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "rollback_agent_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "description": "Target immutable version UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent rolled back and published as a new immutable revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Agent or version not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/auth/login": {
       "post": {
         "tags": [
@@ -3868,6 +4029,74 @@
         },
         "additionalProperties": false
       },
+      "AgentDraftOverride": {
+        "type": "object",
+        "properties": {
+          "answerLength": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "citeSources": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kbIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "memoryEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "onlyFromSources": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "refusedTopics": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "systemPrompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "toolIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "AgentDraftPayload": {
         "type": "object",
         "required": [
@@ -3946,6 +4175,13 @@
           "description": {
             "type": "string"
           },
+          "draftRevision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "hasUnpublishedChanges": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -3980,6 +4216,13 @@
           },
           "ownedByMe": {
             "type": "boolean"
+          },
+          "publishedVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "refusedTopics": {
             "type": "string"
@@ -4043,6 +4286,131 @@
             "items": {
               "$ref": "#/components/schemas/AgentGrantDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentVersionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "agentId",
+          "version",
+          "publishedBy",
+          "publishedByName",
+          "changeSummary",
+          "name",
+          "description",
+          "systemPrompt",
+          "modelId",
+          "openingQuestions",
+          "citeSources",
+          "onlyFromSources",
+          "memoryEnabled",
+          "answerLength",
+          "refusedTopics",
+          "kbIds",
+          "toolIds",
+          "isLive",
+          "createdAt"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "answerLength": {
+            "type": "string"
+          },
+          "changeSummary": {
+            "type": "string"
+          },
+          "citeSources": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "isLive": {
+            "type": "boolean"
+          },
+          "kbIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "memoryEnabled": {
+            "type": "boolean"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "onlyFromSources": {
+            "type": "boolean"
+          },
+          "openingQuestions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "publishedBy": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publishedByName": {
+            "type": "string"
+          },
+          "refusedTopics": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "type": "string"
+          },
+          "toolIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentVersionsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentVersionDto"
+            }
+          },
+          "publishedVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -7365,6 +7733,60 @@
         "format": "uuid",
         "description": "Unique tenant/workspace identifier (UUID v7)."
       },
+      "TestAgentRequest": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "attachmentIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "content": {
+            "type": "string"
+          },
+          "draftOverride": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDraftOverride"
+              }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TestHistoryTurn"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestHistoryTurn": {
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "TokenPair": {
         "type": "object",
         "description": "The short-lived access token plus the rotating refresh token returned to a client.",
@@ -7400,6 +7822,12 @@
               "null"
             ]
           },
+          "changeSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "citeSources": {
             "type": [
               "boolean",
@@ -7411,6 +7839,13 @@
               "string",
               "null"
             ]
+          },
+          "expectedDraftRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           },
           "intendedPurpose": {
             "type": [

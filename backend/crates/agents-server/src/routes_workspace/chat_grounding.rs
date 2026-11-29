@@ -244,10 +244,11 @@ pub(super) async fn load_chat_tools(
 }
 
 #[derive(Default)]
-pub(super) struct LoadedAttachments {
+pub(super) struct LoadedAttachmentMeta {
     pub dtos: Vec<ChatAttachmentDto>,
     pub text_block: Option<String>,
-    pub vision_parts: Vec<Value>,
+    /// `(object_key, mime_type)` pairs fetched from object storage AFTER the DB tx commits.
+    pub visual_refs: Vec<(String, String)>,
 }
 
 type AttachmentRow = (
@@ -263,23 +264,22 @@ type AttachmentRow = (
     DateTime<Utc>,
 );
 
-/// Loads caller-owned non-expired attachments for a chat turn: extracts reference text for
-/// documents/PDFs/code and fetches S3 bytes for images and rendered scanned PDF pages as
-/// OpenAI-compatible `image_url` multimodal parts.
-pub(super) async fn load_chat_attachments(
+/// Loads caller-owned non-expired attachment metadata & extracted text inside a short DB
+/// transaction. Visual object keys are returned for fetching AFTER the transaction commits so
+/// external object storage I/O never holds a PostgreSQL connection.
+pub(super) async fn load_attachment_metadata(
     tx: &mut TenantTx<'_>,
-    storage: &ObjectStore,
     user: UserId,
     ids: &[Uuid],
-) -> Result<LoadedAttachments, ApiError> {
+) -> Result<LoadedAttachmentMeta, ApiError> {
     if ids.is_empty() {
-        return Ok(LoadedAttachments::default());
+        return Ok(LoadedAttachmentMeta::default());
     }
     let mut seen = Vec::new();
     let mut dtos = Vec::new();
     let mut text_out = String::new();
     let mut remaining_chars = MAX_ATTACHED_TEXT_CHARS;
-    let mut vision_parts = Vec::new();
+    let mut visual_refs = Vec::new();
 
     for &file_id in ids.iter().take(MAX_ATTACHMENTS_PER_TURN) {
         if seen.contains(&file_id) {
@@ -349,31 +349,39 @@ pub(super) async fn load_chat_attachments(
             }
         }
 
-        if kind == "image" && vision_parts.len() < MAX_VISION_PARTS {
-            let bytes = storage.get(&object_key).await?;
-            let data_url = format!("data:{mime_type};base64,{}", STANDARD.encode(&bytes));
-            vision_parts.push(json!({
-                "type": "image_url",
-                "image_url": { "url": data_url }
-            }));
+        if kind == "image" && visual_refs.len() < MAX_VISION_PARTS {
+            visual_refs.push((object_key, mime_type));
         } else if !visual_keys.0.is_empty() {
-            for key in &visual_keys.0 {
-                if vision_parts.len() >= MAX_VISION_PARTS {
+            for key in visual_keys.0 {
+                if visual_refs.len() >= MAX_VISION_PARTS {
                     break;
                 }
-                let bytes = storage.get(key).await?;
-                let data_url = format!("data:image/jpeg;base64,{}", STANDARD.encode(&bytes));
-                vision_parts.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": data_url }
-                }));
+                visual_refs.push((key, "image/jpeg".to_owned()));
             }
         }
     }
 
-    Ok(LoadedAttachments {
+    Ok(LoadedAttachmentMeta {
         dtos,
         text_block: (!text_out.is_empty()).then_some(text_out),
-        vision_parts,
+        visual_refs,
     })
+}
+
+/// Fetches S3/local bytes for visual attachments outside any DB transaction and encodes them as
+/// OpenAI-compatible `image_url` multimodal parts.
+pub(super) async fn fetch_attachment_vision_parts(
+    storage: &ObjectStore,
+    visual_refs: &[(String, String)],
+) -> Result<Vec<Value>, ApiError> {
+    let mut parts = Vec::with_capacity(visual_refs.len());
+    for (object_key, mime_type) in visual_refs.iter().take(MAX_VISION_PARTS) {
+        let bytes = storage.get(object_key).await?;
+        let data_url = format!("data:{mime_type};base64,{}", STANDARD.encode(&bytes));
+        parts.push(json!({
+            "type": "image_url",
+            "image_url": { "url": data_url }
+        }));
+    }
+    Ok(parts)
 }

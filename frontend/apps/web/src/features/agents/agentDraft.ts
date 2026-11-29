@@ -110,12 +110,43 @@ export function draftToCreate(draft: AgentDraft): CreateAgentRequest {
   return { name: draft.name.trim() || "Untitled agent", ...fields(draft), status: "draft" };
 }
 
-export function draftToUpdate(draft: AgentDraft, publish: boolean): UpdateAgentRequest {
+export interface SaveOptions {
+  /** The `draftRevision` this edit started from; the server answers 409 if someone saved since. */
+  expectedDraftRevision?: number | null | undefined;
+  /** Short release note stored on the published version; ignored for draft saves. */
+  changeSummary?: string | null | undefined;
+}
+
+// A draft save sends no `status`: the server keeps a published agent published and only moves
+// its draft columns, so live users stay on the published version.
+export function draftToUpdate(
+  draft: AgentDraft,
+  publish: boolean,
+  options: SaveOptions = {},
+): UpdateAgentRequest {
+  const summary = options.changeSummary?.trim();
   return {
     name: draft.name.trim() || "Untitled agent",
     ...fields(draft),
-    status: publish ? "published" : "draft",
-    ...(publish ? { publish: true } : {}),
+    ...(publish ? { status: "published", publish: true } : { publish: false }),
+    ...(typeof options.expectedDraftRevision === "number"
+      ? { expectedDraftRevision: options.expectedDraftRevision }
+      : {}),
+    ...(publish && summary ? { changeSummary: summary } : {}),
+  };
+}
+
+export type PublishState =
+  | { kind: "draft" }
+  | { kind: "published"; version: number; pendingEdits: boolean };
+
+/** Topbar status: never-published drafts vs the live version, plus whether edits await publish. */
+export function publishState(agent: AgentDto, dirty: boolean): PublishState {
+  if (!agent.publishedVersionId && agent.status === "draft") return { kind: "draft" };
+  return {
+    kind: "published",
+    version: agent.version,
+    pendingEdits: dirty || agent.hasUnpublishedChanges === true,
   };
 }
 

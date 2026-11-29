@@ -135,16 +135,84 @@ pub(crate) async fn ensure_default_agents(
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
 
         if inserted.rows_affected() > 0 {
+            let version_id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO agent_versions (
+                   id, tenant_id, agent_id, version, published_by, change_summary,
+                   name, description, intended_purpose, risk_tier, system_prompt, model_id,
+                   opening_questions, cite_sources, only_from_sources, memory_enabled,
+                   answer_length, refused_topics, kb_ids, tool_ids
+                 )
+                 VALUES (
+                   $1, $2, $3, 1, $4, 'Built-in default',
+                   $5, $6, $7, 'low', $8, $9,
+                   $10, $11, false, true, 'balanced', '', '{}', '{}'
+                 )
+                 ON CONFLICT (tenant_id, agent_id, version) DO NOTHING",
+            )
+            .bind(version_id)
+            .bind(tenant_id)
+            .bind(id)
+            .bind(actor_user_id)
+            .bind(spec.name)
+            .bind(spec.description)
+            .bind(spec.purpose)
+            .bind(spec.system_prompt)
+            .bind(spec.model_id)
+            .bind(Jsonb(
+                spec.opening_questions
+                    .iter()
+                    .map(|q| (*q).to_owned())
+                    .collect::<Vec<_>>(),
+            ))
+            .bind(spec.cite_sources)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+            sqlx::query(
+                "UPDATE agents SET published_version_id = $2, has_unpublished_changes = false \
+                 WHERE id = $1 AND published_version_id IS NULL",
+            )
+            .bind(id)
+            .bind(version_id)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+            // Tenant-wide members get View (use only); active tenant admins get Admin so only
+            // admins can customize shared workspace defaults.
             RbacStore::upsert_resource_grant(
                 tx,
                 "agent",
                 id,
                 PrincipalKind::Tenant,
                 tenant_id,
-                AccessLevel::Edit,
+                AccessLevel::View,
             )
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+            let admins: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM tenant_memberships \
+                 WHERE tenant_id = $1 AND role_slug = 'admin' AND status = 'active'",
+            )
+            .bind(tenant_id)
+            .fetch_all(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            for admin_id in admins {
+                RbacStore::upsert_resource_grant(
+                    tx,
+                    "agent",
+                    id,
+                    PrincipalKind::User,
+                    admin_id,
+                    AccessLevel::Admin,
+                )
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            }
         }
     }
     Ok(())

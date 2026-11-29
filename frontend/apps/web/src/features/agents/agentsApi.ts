@@ -1,15 +1,20 @@
 // Server calls behind the Agents screens, kept out of the components so tests can drive them
 // against a scripted fetch.
 
-import type {
-  AgentDto,
-  AgentGrantDto,
-  KbDto,
-  McpServerDto,
-  RantaiApi,
-  UpsertAgentGrantRequest,
+import {
+  type AgentDraftOverride,
+  type AgentDto,
+  type AgentGrantDto,
+  type AgentVersionDto,
+  ApiRequestError,
+  type ChatCitationDto,
+  type KbDto,
+  type McpServerDto,
+  type RantaiApi,
+  type TestHistoryTurn,
+  type UpsertAgentGrantRequest,
 } from "@rantai/api-client";
-import { type AgentDraft, draftToCreate, draftToUpdate } from "./agentDraft";
+import { type AgentDraft, type SaveOptions, draftToCreate, draftToUpdate } from "./agentDraft";
 
 /** Follows `nextCursor` a bounded number of pages so a long list never spins forever. */
 async function allPages<T>(
@@ -60,60 +65,90 @@ export function saveAgentDraft(
   id: string,
   draft: AgentDraft,
   publish: boolean,
+  options: SaveOptions = {},
 ): Promise<AgentDto> {
-  return api.updateAgent(id, draftToUpdate(draft, publish));
+  return api.updateAgent(id, draftToUpdate(draft, publish, options));
 }
 
-export interface TestTurnResult {
+/** True when a save lost the optimistic-lock race: another editor saved a newer draft. */
+export function isDraftConflict(err: unknown): boolean {
+  return err instanceof ApiRequestError && err.status === 409;
+}
+
+// ---- Versions ----
+
+export async function loadVersions(api: RantaiApi, agentId: string): Promise<AgentVersionDto[]> {
+  const res = await api.listAgentVersions(agentId);
+  return [...res.data].sort((a, b) => b.version - a.version);
+}
+
+/** Restores `versionId`'s config and publishes it as a new version; returns the updated agent. */
+export function rollbackToVersion(
+  api: RantaiApi,
+  agentId: string,
+  versionId: string,
+): Promise<AgentDto> {
+  return api.rollbackAgentVersion(agentId, versionId);
+}
+
+// ---- Test sandbox ----
+
+/** The editor's live settings, so a test runs unsaved edits without a save. */
+export function draftOverride(draft: AgentDraft): AgentDraftOverride {
+  return {
+    systemPrompt: draft.systemPrompt,
+    modelId: draft.modelId,
+    kbIds: draft.kbIds,
+    toolIds: draft.toolIds,
+    citeSources: draft.citeSources,
+    onlyFromSources: draft.onlyFromSources,
+    memoryEnabled: draft.memoryEnabled,
+    answerLength: draft.answerLength,
+    refusedTopics: draft.refusedTopics,
+  };
+}
+
+export interface TestTurnUpdate {
   reply: string;
+  citations: ChatCitationDto[];
+}
+
+export interface TestTurnResult extends TestTurnUpdate {
   failed: boolean;
-  /** The incognito chat the turn ran in; pass it back so the next turn sees this one. */
-  chatId: string;
+  /** The server's reason when the run failed, if it gave one. */
+  reason: string | null;
 }
 
 /**
- * One sandbox turn against the saved agent in an incognito chat, so tests never land in the
- * builder's recents. The chat is created on the first turn and reused after, which is what makes
- * the conversation multi-turn. `onText` gets the reply as it grows.
+ * One ephemeral sandbox turn: `POST /v1/agents/{id}/test` with the live draft and the earlier
+ * turns. Nothing is written to chats or memory. Unlike chat, the stream has no user-echo delta,
+ * so every delta is reply text.
  */
 export async function runTestTurn(
   api: RantaiApi,
-  agent: AgentDto,
-  text: string,
-  onText: (reply: string) => void,
+  agentId: string,
+  draft: AgentDraft,
+  content: string,
+  history: readonly TestHistoryTurn[],
+  onUpdate: (update: TestTurnUpdate) => void,
   signal?: AbortSignal,
-  chatId?: string | null,
 ): Promise<TestTurnResult> {
-  const id =
-    chatId ??
-    (
-      await api.createChat({
-        title: `Test: ${agent.name}`,
-        isIncognito: true,
-        agentId: agent.id,
-      })
-    ).id;
   let reply = "";
-  let echoed = false;
-  let failed = false;
-  const result = await api.sendChatMessageStream(
-    id,
-    { content: text, agentId: agent.id },
+  let citations: ChatCitationDto[] = [];
+  let reason: string | null = null;
+  const result = await api.testAgentStream(
+    agentId,
+    { content, history: [...history], draftOverride: draftOverride(draft) },
     (event) => {
-      if (event.type === "delta") {
-        // The run's first delta is the server's persisted copy of the user turn.
-        if (!echoed) {
-          echoed = true;
-          return;
-        }
-        reply += event.text;
-        onText(reply);
-      }
-      if (event.type === "failed") failed = true;
+      if (event.type === "delta") reply += event.text;
+      else if (event.type === "citations") citations = event.citations;
+      else if (event.type === "failed") reason = event.reason || null;
+      else return;
+      onUpdate({ reply, citations });
     },
     signal,
   );
-  return { reply, failed: failed || result.outcome === "failed", chatId: id };
+  return { reply, citations, failed: result.outcome === "failed", reason };
 }
 
 // ---- Access grants ----

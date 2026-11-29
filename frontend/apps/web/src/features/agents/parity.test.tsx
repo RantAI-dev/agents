@@ -88,24 +88,33 @@ describe("AI builder", () => {
 });
 
 describe("test chat", () => {
-  test("the second turn reuses the first turn's chat", async () => {
-    const { api, seen } = mockApi((req) =>
-      req.path === "/v1/chats"
-        ? json({ id: "chat-7", title: "t" }, 201)
-        : sse([
-            'event: delta\ndata: {"kind":"message_delta","text":"echo"}\n\n',
-            'event: delta\ndata: {"kind":"message_delta","text":"ok"}\n\n',
-            'event: done\ndata: {"kind":"run_completed"}\n\n',
-          ]),
+  test("turns replay earlier history and never create a chat", async () => {
+    const { api, seen } = mockApi(() =>
+      sse([
+        'event: delta\ndata: {"kind":"message_delta","text":"ok"}\n\n',
+        'event: done\ndata: {"kind":"run_completed"}\n\n',
+      ]),
     );
-    const first = await runTestTurn(api, AGENT, "hi", () => undefined);
-    const second = await runTestTurn(api, AGENT, "again", () => undefined, undefined, first.chatId);
-    expect(second.chatId).toBe("chat-7");
+    const draft = draftFromAgent(AGENT);
+    const first = await runTestTurn(api, AGENT_ID, draft, "hi", [], () => undefined);
+    const history = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: first.reply },
+    ];
+    await runTestTurn(api, AGENT_ID, draft, "again", history, () => undefined);
     expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
-      "POST /v1/chats",
-      "POST /v1/chats/chat-7/messages",
-      "POST /v1/chats/chat-7/messages",
+      `POST /v1/agents/${AGENT_ID}/test`,
+      `POST /v1/agents/${AGENT_ID}/test`,
     ]);
+    expect(seen[1]?.body).toMatchObject({ content: "again", history });
+  });
+
+  test("a failed run reports the server's reason", async () => {
+    const { api } = mockApi(() =>
+      sse(['event: failed\ndata: {"kind":"run_failed","reason":"model unavailable"}\n\n']),
+    );
+    const r = await runTestTurn(api, AGENT_ID, draftFromAgent(AGENT), "hi", [], () => undefined);
+    expect(r).toMatchObject({ failed: true, reason: "model unavailable" });
   });
 });
 

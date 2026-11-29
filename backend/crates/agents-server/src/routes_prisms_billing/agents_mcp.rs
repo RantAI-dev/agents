@@ -1,6 +1,6 @@
 //! Agent CRUD and authenticated H8-hardened MCP approval verification.
 
-use agents_db::rbac::{AccessLevel, AuthzRequest, OrgUnitStore, PrincipalKind, RbacStore};
+use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use agents_mcp::verify_approval_binding;
 use axum::Json;
@@ -13,6 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::agent_versions::insert_version_snapshot;
 use super::default_agents;
 use super::dto::{
     AgentDto, AgentsPage, ApprovalDto, CreateAgentRequest, CreateApprovalRequest, ListQuery,
@@ -21,35 +22,40 @@ use super::dto::{
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::visible_resource_ids;
 
-const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, risk_tier, \
-    system_prompt, model_id, opening_questions, cite_sources, only_from_sources, memory_enabled, \
-    answer_length, refused_topics, status, kb_ids, tool_ids, version, created_at";
+pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
+    risk_tier, system_prompt, model_id, opening_questions, cite_sources, only_from_sources, \
+    memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, version, \
+    published_version_id, draft_revision, has_unpublished_changes, created_at";
 
 #[derive(sqlx::FromRow)]
-struct AgentRow {
-    id: Uuid,
-    owner_user_id: Uuid,
-    name: String,
-    description: String,
-    intended_purpose: String,
-    risk_tier: String,
-    system_prompt: String,
-    model_id: String,
-    opening_questions: Jsonb<Vec<String>>,
-    cite_sources: bool,
-    only_from_sources: bool,
-    memory_enabled: bool,
-    answer_length: String,
-    refused_topics: String,
-    status: String,
-    kb_ids: Vec<Uuid>,
-    tool_ids: Vec<Uuid>,
-    version: i32,
-    created_at: DateTime<Utc>,
+pub(super) struct AgentRow {
+    pub(super) id: Uuid,
+    pub(super) owner_user_id: Uuid,
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) intended_purpose: String,
+    pub(super) risk_tier: String,
+    pub(super) system_prompt: String,
+    pub(super) model_id: String,
+    pub(super) opening_questions: Jsonb<Vec<String>>,
+    pub(super) cite_sources: bool,
+    pub(super) only_from_sources: bool,
+    pub(super) memory_enabled: bool,
+    pub(super) answer_length: String,
+    pub(super) refused_topics: String,
+    pub(super) status: String,
+    pub(super) kb_ids: Vec<Uuid>,
+    pub(super) tool_ids: Vec<Uuid>,
+    pub(super) version: i32,
+    pub(super) published_version_id: Option<Uuid>,
+    pub(super) draft_revision: i32,
+    pub(super) has_unpublished_changes: bool,
+    pub(super) created_at: DateTime<Utc>,
 }
 
-fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> AgentDto {
+pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> AgentDto {
     let owned_by_me =
         row.owner_user_id == viewer_id && !default_agents::is_default_agent(tenant_id, row.id);
     AgentDto {
@@ -70,6 +76,9 @@ fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> AgentDto {
         kb_ids: row.kb_ids,
         tool_ids: row.tool_ids,
         version: row.version,
+        published_version_id: row.published_version_id,
+        draft_revision: row.draft_revision,
+        has_unpublished_changes: row.has_unpublished_changes,
         created_at: format_iso_utc(row.created_at),
         owned_by_me,
     }
@@ -121,40 +130,40 @@ async fn list_agents(
     {
         return err.into_response(&req_id);
     }
-    let units = match OrgUnitStore::user_org_unit_ancestors(&mut tx, principal.user_id).await {
-        Ok(value) => value,
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-    };
-    let rows: Vec<AgentRow> = match sqlx::query_as(&format!(
-        "SELECT {AGENT_COLUMNS} \
-         FROM agents a \
-         WHERE a.tenant_id = $1 AND a.deleted_at IS NULL \
-           AND ($2::uuid IS NULL OR ( \
-             a.intended_purpose NOT IN ('default:just-chat', 'default:knowledge-chat') \
-             AND a.id < $2::uuid \
-           )) \
-           AND EXISTS ( \
-             SELECT 1 FROM resource_grants g \
-             WHERE g.tenant_id = $1 AND g.resource_kind = 'agent' AND g.resource_id = a.id \
-               AND ((g.principal_kind = 'user' AND g.principal_id = $3) \
-                    OR g.principal_kind = 'tenant' \
-                    OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4))) \
-           ) \
-         ORDER BY CASE a.intended_purpose \
-           WHEN 'default:just-chat' THEN 0 \
-           WHEN 'default:knowledge-chat' THEN 1 \
-           ELSE 2 END, a.id DESC LIMIT $5",
-    ))
-    .bind(principal.tenant_id.as_uuid())
-    .bind(query.cursor)
-    .bind(principal.user_id.as_uuid())
-    .bind(units)
-    .bind(limit)
-    .fetch_all(tx.conn())
-    .await
-    {
-        Ok(value) => value,
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    // Enforce exact L1-L5 RBAC parity with `get_agent` so listing never leaks agents that
+    // direct access would deny.
+    let visible_ids =
+        match visible_resource_ids(&mut tx, principal.user_id, "agents", "agent", &[]).await {
+            Ok(ids) => ids,
+            Err(err) => return err.into_response(&req_id),
+        };
+    let rows: Vec<AgentRow> = if visible_ids.is_empty() {
+        Vec::new()
+    } else {
+        match sqlx::query_as(&format!(
+            "SELECT {AGENT_COLUMNS} \
+             FROM agents a \
+             WHERE a.tenant_id = $1 AND a.deleted_at IS NULL \
+               AND a.id = ANY($3) \
+               AND ($2::uuid IS NULL OR ( \
+                 a.intended_purpose NOT IN ('default:just-chat', 'default:knowledge-chat') \
+                 AND a.id < $2::uuid \
+               )) \
+             ORDER BY CASE a.intended_purpose \
+               WHEN 'default:just-chat' THEN 0 \
+               WHEN 'default:knowledge-chat' THEN 1 \
+               ELSE 2 END, a.id DESC LIMIT $4",
+        ))
+        .bind(principal.tenant_id.as_uuid())
+        .bind(query.cursor)
+        .bind(&visible_ids)
+        .bind(limit)
+        .fetch_all(tx.conn())
+        .await
+        {
+            Ok(value) => value,
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+        }
     };
     let next_cursor = if i64::try_from(rows.len()).unwrap_or_default() == limit {
         rows.last().map(|row| row.id)
@@ -213,15 +222,17 @@ async fn create_agent(
         Err(err) => return err.into_response(&req_id),
     };
     let agent_uuid = Uuid::now_v7();
-    let row: AgentRow = match sqlx::query_as(&format!(
+    let is_draft = body.status.as_deref() == Some("draft");
+    let mut row: AgentRow = match sqlx::query_as(&format!(
         "INSERT INTO agents
            (id, tenant_id, owner_user_id, name, description, intended_purpose, risk_tier,
             system_prompt, model_id, opening_questions, cite_sources, only_from_sources,
-            memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids)
+            memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids,
+            has_unpublished_changes)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, 'auto'),
                  COALESCE($10, '[]'::jsonb), COALESCE($11, true), COALESCE($12, false),
                  COALESCE($13, true), COALESCE($14, 'balanced'), COALESCE($15, ''),
-                 COALESCE($16, 'published'), COALESCE($17, '{{}}'), COALESCE($18, '{{}}'))
+                 COALESCE($16, 'published'), COALESCE($17, '{{}}'), COALESCE($18, '{{}}'), $19)
          RETURNING {AGENT_COLUMNS}"
     ))
     .bind(agent_uuid)
@@ -242,12 +253,37 @@ async fn create_agent(
     .bind(body.status)
     .bind(body.kb_ids)
     .bind(body.tool_ids)
+    .bind(is_draft)
     .fetch_one(tx.conn())
     .await
     {
         Ok(row) => row,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
+    if !is_draft {
+        let ver_id = match insert_version_snapshot(
+            &mut tx,
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+            &row,
+            "Initial version",
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(err) => return err.into_response(&req_id),
+        };
+        if sqlx::query("UPDATE agents SET published_version_id = $2 WHERE id = $1")
+            .bind(agent_uuid)
+            .bind(ver_id)
+            .execute(tx.conn())
+            .await
+            .is_err()
+        {
+            return ApiError::new(ErrorCode::Internal).into_response(&req_id);
+        }
+        row.published_version_id = Some(ver_id);
+    }
     if RbacStore::upsert_resource_grant(
         &mut tx,
         "agent",
@@ -368,6 +404,24 @@ async fn update_agent(
         let mut tx = tenant_tx(&state, &principal).await?;
         let req = resource_request(principal.user_id, "agents", "agent", id, "edit", AccessLevel::Edit);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+
+        // Lock row to serialize concurrent draft saves/publishes and enforce optimistic concurrency.
+        let current: (Option<Uuid>, i32) = sqlx::query_as(
+            "SELECT published_version_id, draft_revision FROM agents \
+             WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        let (existing_published_id, current_draft_rev) = current;
+        if let Some(expected) = body.expected_draft_revision
+            && expected != current_draft_rev
+        {
+            return Err(ApiError::new(ErrorCode::Conflict));
+        }
+
         let publish = body.publish == Some(true) || body.status.as_deref() == Some("published");
         // Preserve the built-in default marker (`default:just-chat` / `default:knowledge-chat`).
         let intended_purpose = if default_agents::is_default_agent(principal.tenant_id.as_uuid(), id) {
@@ -375,16 +429,26 @@ async fn update_agent(
         } else {
             body.intended_purpose
         };
-        let row: AgentRow = sqlx::query_as(&format!(
+        // Saving a draft on an already-published agent keeps `status = 'published'` and preserves
+        // `published_version_id` untouched so live chats continue running the published snapshot.
+        let next_status = if publish || existing_published_id.is_some() {
+            "published"
+        } else {
+            "draft"
+        };
+        let mut row: AgentRow = sqlx::query_as(&format!(
             "UPDATE agents SET name = COALESCE($2, name), description = COALESCE($3, description),
               intended_purpose = COALESCE($4, intended_purpose), risk_tier = COALESCE($5, risk_tier),
               system_prompt = COALESCE($6, system_prompt), model_id = COALESCE($7, model_id),
               opening_questions = COALESCE($8, opening_questions), cite_sources = COALESCE($9, cite_sources),
               only_from_sources = COALESCE($10, only_from_sources), memory_enabled = COALESCE($11, memory_enabled),
               answer_length = COALESCE($12, answer_length), refused_topics = COALESCE($13, refused_topics),
-              status = CASE WHEN $14 THEN 'published' ELSE COALESCE($15, status) END,
+              status = $15,
               kb_ids = COALESCE($16, kb_ids), tool_ids = COALESCE($17, tool_ids),
-              version = version + CASE WHEN $14 THEN 1 ELSE 0 END, updated_at = now()
+              version = version + CASE WHEN $14 THEN 1 ELSE 0 END,
+              draft_revision = draft_revision + 1,
+              has_unpublished_changes = CASE WHEN $14 THEN false ELSE true END,
+              updated_at = now()
              WHERE id = $1 AND deleted_at IS NULL RETURNING {AGENT_COLUMNS}"
         ))
         .bind(id)
@@ -401,13 +465,36 @@ async fn update_agent(
         .bind(body.answer_length)
         .bind(body.refused_topics)
         .bind(publish)
-        .bind(body.status)
+        .bind(next_status)
         .bind(body.kb_ids)
         .bind(body.tool_ids)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+
+        if publish {
+            let summary = body
+                .change_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Published update");
+            let new_ver_id = insert_version_snapshot(
+                &mut tx,
+                principal.tenant_id.as_uuid(),
+                principal.user_id.as_uuid(),
+                &row,
+                summary,
+            )
+            .await?;
+            sqlx::query("UPDATE agents SET published_version_id = $2 WHERE id = $1")
+                .bind(id)
+                .bind(new_ver_id)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            row.published_version_id = Some(new_ver_id);
+        }
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(agent_dto(
             row,

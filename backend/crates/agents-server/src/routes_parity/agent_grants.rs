@@ -51,18 +51,27 @@ async fn grant_label(
     kind: &str,
     principal_id: Uuid,
 ) -> Result<String, ApiError> {
-    let sql = match kind {
-        "user" => "SELECT display_name FROM users WHERE id = $1",
-        "org_unit" => "SELECT name FROM org_units WHERE id = $1 AND tenant_id = $2",
-        "tenant" => "SELECT name FROM tenants WHERE id = $1",
+    let label: Option<String> = match kind {
+        "user" => sqlx::query_scalar("SELECT display_name FROM users WHERE id = $1")
+            .bind(principal_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?,
+        "org_unit" => {
+            sqlx::query_scalar("SELECT name FROM org_units WHERE id = $1 AND tenant_id = $2")
+                .bind(principal_id)
+                .bind(tenant)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| internal())?
+        }
+        "tenant" => sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
+            .bind(principal_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?,
         _ => return Ok(principal_id.to_string()),
     };
-    let label: Option<String> = sqlx::query_scalar(sql)
-        .bind(principal_id)
-        .bind(tenant)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
     Ok(label.unwrap_or_else(|| principal_id.to_string()))
 }
 

@@ -11,7 +11,14 @@ import {
   toggleId,
 } from "./agentDraft";
 
-export type EditorTab = "general" | "knowledge" | "tools" | "pipeline" | "access" | "advanced";
+export type EditorTab =
+  | "general"
+  | "knowledge"
+  | "tools"
+  | "pipeline"
+  | "access"
+  | "history"
+  | "advanced";
 
 export const EDITOR_TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
   { id: "general", label: "General" },
@@ -19,6 +26,7 @@ export const EDITOR_TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
   { id: "tools", label: "Tools" },
   { id: "pipeline", label: "Pipeline" },
   { id: "access", label: "Access" },
+  { id: "history", label: "History" },
   { id: "advanced", label: "Advanced" },
 ];
 

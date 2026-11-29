@@ -1,28 +1,65 @@
-import type { AgentDto, RantaiApi } from "@rantai/api-client";
-import { Button, Icon } from "@rantai/ui";
+import type { AgentDto, ChatCitationDto, RantaiApi, TestHistoryTurn } from "@rantai/api-client";
+import { Button, Icon, cx } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { MarkdownBody } from "../workspace/MarkdownBody";
+import { type AgentDraft, publishState } from "./agentDraft";
 import { runTestTurn } from "./agentsApi";
+import "./agentTest.css";
 
-interface TestEntry {
+export interface TestEntry {
   id: number;
   role: "user" | "agent";
   text: string;
+  citations?: ChatCitationDto[];
   failed?: boolean;
+  stopped?: boolean;
+  /** True while the reply is still streaming. */
+  pending?: boolean;
 }
 
 export interface TestPanelProps {
   api: RantaiApi;
   agent: AgentDto;
+  /** The editor's live settings; every turn runs these, saved or not. */
+  draft: AgentDraft;
   hasUnsaved: boolean;
 }
 
-/** A multi-turn sandbox chat with the saved agent; Reset drops the chat and starts a new one. */
-export function TestPanel({ api, agent, hasUnsaved }: TestPanelProps) {
+/** What the sandbox is running: the published version only when nothing differs from it. */
+export function testTarget(
+  agent: AgentDto,
+  hasUnsaved: boolean,
+): { label: string; edited: boolean } {
+  const edited = hasUnsaved || agent.hasUnpublishedChanges === true;
+  if (publishState(agent, false).kind === "published" && !edited) {
+    return { label: `Testing published v${agent.version}`, edited: false };
+  }
+  return { label: "Testing live draft", edited };
+}
+
+/** Earlier exchanges that got a reply, in the shape the test route replays as context. */
+export function testHistory(log: readonly TestEntry[]): TestHistoryTurn[] {
+  const out: TestHistoryTurn[] = [];
+  log.forEach((m, i) => {
+    const reply = log[i + 1];
+    if (m.role !== "user" || reply?.role !== "agent") return;
+    if (!reply.text || reply.failed || reply.pending) return;
+    out.push({ role: "user", content: m.text }, { role: "assistant", content: reply.text });
+  });
+  return out;
+}
+
+const isAbort = (err: unknown) => err instanceof Error && err.name === "AbortError";
+
+/**
+ * An ephemeral multi-turn sandbox over `POST /v1/agents/{id}/test`, running the live draft with
+ * real retrieval and citations. Nothing lands in Recents; Reset starts over.
+ */
+export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<TestEntry[]>([]);
   const [busy, setBusy] = useState(false);
-  const chatId = useRef<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   // A turn still streaming when Reset is pressed must not write into the new conversation.
   const generation = useRef(0);
@@ -31,22 +68,21 @@ export function TestPanel({ api, agent, hasUnsaved }: TestPanelProps) {
   const reset = () => {
     abort.current?.abort();
     generation.current += 1;
-    chatId.current = null;
     setLog([]);
     setBusy(false);
   };
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const text = input.trim();
+  const send = (raw: string) => {
+    const text = raw.trim();
     if (!text || busy) return;
+    const history = testHistory(log);
     const base = log.length;
     const replyId = base + 1;
     const gen = generation.current;
     setLog((l) => [
       ...l,
       { id: base, role: "user", text },
-      { id: replyId, role: "agent", text: "" },
+      { id: replyId, role: "agent", text: "", pending: true },
     ]);
     setInput("");
     setBusy(true);
@@ -58,30 +94,43 @@ export function TestPanel({ api, agent, hasUnsaved }: TestPanelProps) {
     };
     runTestTurn(
       api,
-      agent,
+      agent.id,
+      draft,
       text,
-      (reply) => patch({ text: reply }),
+      history,
+      ({ reply, citations }) => patch({ text: reply, citations }),
       controller.signal,
-      chatId.current,
     )
       .then((r) => {
-        if (gen === generation.current) chatId.current = r.chatId;
-        if (r.failed) patch({ failed: true, text: r.reply || "The test run failed." });
+        if (r.failed) patch({ failed: true, text: r.reason || r.reply || "The test run failed." });
       })
-      .catch(() => patch({ failed: true, text: "Couldn't reach the agent. Try again." }))
+      .catch((err) =>
+        patch(
+          isAbort(err)
+            ? { stopped: true }
+            : { failed: true, text: "Couldn't reach the agent. Try again." },
+        ),
+      )
       .finally(() => {
+        patch({ pending: false });
         if (gen === generation.current) setBusy(false);
       });
   };
 
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    send(input);
+  };
+
+  const target = testTarget(agent, hasUnsaved);
+  const starters = draft.openingQuestions.map((q) => q.trim()).filter(Boolean);
   return (
     <div className="ag-side__body">
       <div className="ag-test__bar">
-        {hasUnsaved ? (
-          <p className="ag-note">Tests run the saved version. Save draft to test your changes.</p>
-        ) : (
-          <span className="ag-muted">Testing the saved version</span>
-        )}
+        <span className="ag-test__target">
+          <span className={cx("ag-test__dot", target.edited && "is-edited")} aria-hidden="true" />
+          {target.label}
+        </span>
         <Button
           variant="ghost"
           size="sm"
@@ -94,27 +143,28 @@ export function TestPanel({ api, agent, hasUnsaved }: TestPanelProps) {
       </div>
       <ol className="ag-chat" aria-label="Test conversation" aria-live="polite">
         {log.length === 0 ? (
-          <li className="ag-msg">
-            <span>Send a message to try {agent.name}.</span>
+          <li className="ag-test__empty">
+            <span className="ag-muted">
+              Try {agent.name} with your current edits. Nothing is saved to chats.
+            </span>
+            {starters.length > 0 ? (
+              <span className="ag-test__starters" aria-label="Opening questions">
+                {starters.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="ag-test__starter"
+                    onClick={() => send(q)}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </span>
+            ) : null}
           </li>
         ) : null}
         {log.map((m) => (
-          <li
-            key={m.id}
-            className={
-              m.role === "user"
-                ? "ag-msg ag-msg--user"
-                : m.failed
-                  ? "ag-msg ag-msg--failed"
-                  : "ag-msg ag-msg--agent"
-            }
-          >
-            {m.role === "agent" && m.text && !m.failed ? (
-              <MarkdownBody source={m.text} className="ag-md" />
-            ) : (
-              <span>{m.text || "…"}</span>
-            )}
-          </li>
+          <TestMessage key={m.id} entry={m} />
         ))}
       </ol>
       <form className="ag-ask" onSubmit={submit}>
@@ -124,16 +174,80 @@ export function TestPanel({ api, agent, hasUnsaved }: TestPanelProps) {
           placeholder={`Message ${agent.name}`}
           aria-label="Test message"
         />
-        <Button
-          type="submit"
-          variant="primary"
-          size="sm"
-          iconOnly
-          aria-label="Send test message"
-          disabled={!input.trim() || busy}
-          icon={<Icon name="arrow-up" size={15} />}
-        />
+        {busy ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
+            aria-label="Stop"
+            icon={<span className="ag-test__stop" aria-hidden="true" />}
+            onClick={() => abort.current?.abort()}
+          />
+        ) : (
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            iconOnly
+            aria-label="Send test message"
+            disabled={!input.trim()}
+            icon={<Icon name="arrow-up" size={15} />}
+          />
+        )}
       </form>
     </div>
+  );
+}
+
+/** One sandbox turn; agent replies carry inline citation pills and a sources list. */
+export function TestMessage({ entry: m }: { entry: TestEntry }) {
+  const [active, setActive] = useState<number | null>(null);
+  if (m.role === "user") return <li className="ag-msg ag-msg--user">{m.text}</li>;
+  if (m.failed) return <li className="ag-msg ag-msg--failed">{m.text}</li>;
+  if (!m.text) {
+    return (
+      <li className="ag-msg ag-msg--thinking">
+        {m.pending ? (
+          <output className="ag-test__thinking">
+            <span className="ag-test__pulse" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            Thinking…
+          </output>
+        ) : (
+          <span>{m.stopped ? "Stopped." : "No reply."}</span>
+        )}
+      </li>
+    );
+  }
+  const citations = m.citations ?? [];
+  return (
+    <li className="ag-msg ag-msg--agent">
+      <div className="ag-msg__body">
+        {citations.length > 0 ? (
+          <>
+            <div className="ag-md">
+              <CitedMarkdown
+                source={m.text}
+                citations={citations}
+                activeSource={active}
+                onOpenSource={setActive}
+              />
+            </div>
+            <SourcesCard
+              text={m.text}
+              citations={citations}
+              activeSource={active}
+              onOpenSource={setActive}
+            />
+          </>
+        ) : (
+          <MarkdownBody source={m.text} className="ag-md" />
+        )}
+        {m.stopped ? <span className="ag-muted">Stopped.</span> : null}
+      </div>
+    </li>
   );
 }

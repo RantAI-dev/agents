@@ -9,14 +9,15 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::chat_grounding::{
-    LoadedAttachments, UserPromptContext, interpolate_prompt, load_attached_prisms_block,
-    load_chat_attachments, load_chat_tools, load_design_system_block, load_user_context,
+    LoadedAttachmentMeta, UserPromptContext, interpolate_prompt, load_attached_prisms_block,
+    load_attachment_metadata, load_chat_tools, load_design_system_block, load_user_context,
 };
 use super::common::{ChatAttachmentDto, ChatCitationDto, PostMessageRequest, internal};
 use crate::routes_kb_mcp::retrieval::search_documents;
-use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
+use crate::routes_prisms_billing::default_agents::{
+    DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
+};
 use crate::routes_prisms_billing::shared::{authorize, resource_request};
-use crate::storage::ObjectStore;
 
 pub(super) async fn project_instructions(
     tx: &mut TenantTx<'_>,
@@ -40,18 +41,26 @@ pub(super) async fn project_instructions(
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentConfig {
-    intended_purpose: String,
-    system_prompt: String,
-    model_id: String,
-    kb_ids: Vec<Uuid>,
-    tool_ids: Vec<Uuid>,
-    cite_sources: bool,
-    only_from_sources: bool,
-    memory_enabled: bool,
-    answer_length: String,
-    refused_topics: String,
+    pub agent_id: Uuid,
+    pub agent_version_id: Uuid,
+    pub intended_purpose: String,
+    pub system_prompt: String,
+    pub model_id: String,
+    pub kb_ids: Vec<Uuid>,
+    pub tool_ids: Vec<Uuid>,
+    pub cite_sources: bool,
+    pub only_from_sources: bool,
+    pub memory_enabled: bool,
+    pub answer_length: String,
+    pub refused_topics: String,
 }
 
+fn is_default_purpose(purpose: &str) -> bool {
+    purpose == DEFAULT_JUST_CHAT_PURPOSE || purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE
+}
+
+/// Loads the immutable **published** revision of an agent for normal chat execution.
+/// Unpublished draft-only agents return `NotFound` here (editors test drafts via `/v1/agents/{id}/test`).
 pub(super) async fn load_agent(
     tx: &mut TenantTx<'_>,
     user: UserId,
@@ -60,9 +69,13 @@ pub(super) async fn load_agent(
     let req = resource_request(user, "agents", "agent", id, "view", AccessLevel::View);
     authorize(tx, &req, ErrorCode::NotFound).await?;
     sqlx::query_as(
-        "SELECT intended_purpose, system_prompt, model_id, kb_ids, tool_ids, cite_sources, \
-                only_from_sources, memory_enabled, answer_length, refused_topics \
-         FROM agents WHERE id = $1 AND deleted_at IS NULL",
+        "SELECT a.id AS agent_id, v.id AS agent_version_id, v.intended_purpose, \
+                v.system_prompt, v.model_id, v.kb_ids, v.tool_ids, v.cite_sources, \
+                v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics \
+         FROM agents a \
+         JOIN agent_versions v \
+           ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
+         WHERE a.id = $1 AND a.deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(tx.conn())
@@ -73,11 +86,15 @@ pub(super) async fn load_agent(
 
 pub(super) struct ChatContext {
     pub project_id: Option<Uuid>,
+    pub agent_id: Option<Uuid>,
+    pub agent_version_id: Option<Uuid>,
     pub is_incognito: bool,
     pub model: Option<String>,
     pub system_prompt: String,
     pub citations: Vec<ChatCitationDto>,
     pub attachments: Vec<ChatAttachmentDto>,
+    /// Object-storage `(key, mime_type)` refs fetched AFTER `read_tx.commit()`.
+    pub visual_refs: Vec<(String, String)>,
     pub vision_parts: Vec<Value>,
     pub tools: Vec<Value>,
     /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most.
@@ -87,7 +104,6 @@ pub(super) struct ChatContext {
 impl ChatContext {
     pub async fn load(
         tx: &mut TenantTx<'_>,
-        storage: &ObjectStore,
         user: UserId,
         id: Uuid,
         body: &PostMessageRequest,
@@ -123,14 +139,10 @@ impl ChatContext {
             },
             None => (String::new(), String::new()),
         };
-        // Once a chat session is bound to an agent at creation time, later turns stay locked to
-        // that agent boundary so sensitive KB context cannot leak across agents or tools.
+        // Fail closed if a bound agent was revoked, unpublished, or deleted: never silently
+        // degrade a bound session into an unguarded generic chat.
         let agent = match (bound_agent, body.agent_id) {
-            (Some(bound_id), _) => match load_agent(tx, user, bound_id).await {
-                Ok(agent) => Some(agent),
-                Err(err) if err.code == ErrorCode::NotFound => None,
-                Err(err) => return Err(err),
-            },
+            (Some(bound_id), _) => Some(load_agent(tx, user, bound_id).await?),
             (None, Some(explicit_id)) => Some(load_agent(tx, user, explicit_id).await?),
             (None, None) => None,
         };
@@ -139,6 +151,9 @@ impl ChatContext {
         let is_default_knowledge_agent = agent
             .as_ref()
             .is_some_and(|a| a.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE);
+        let is_custom_agent = agent
+            .as_ref()
+            .is_some_and(|a| !is_default_purpose(&a.intended_purpose));
         let is_knowledge_chat = requested_mode == Some("knowledge-chat")
             || requested_model == Some("knowledge-chat")
             || is_default_knowledge_agent;
@@ -146,18 +161,29 @@ impl ChatContext {
             None | Some("" | "auto") => agent.as_ref().map(|agent| agent.model_id.clone()),
             Some(explicit) => Some(explicit.to_owned()),
         };
-        let ids = body
-            .kb_ids
-            .as_deref()
-            .filter(|list| !list.is_empty())
-            .or_else(|| agent.as_ref().map(|agent| agent.kb_ids.as_slice()))
-            .unwrap_or_default();
+        // Enforce scope ceiling: when a custom agent configures explicit KBs, per-turn `kb_ids`
+        // can only narrow within the agent's configured KBs (never widen outside them).
+        let effective_kb_ids: Vec<Uuid> = match (agent.as_ref(), body.kb_ids.as_deref()) {
+            (Some(a), Some(req_kbs))
+                if is_custom_agent && !a.kb_ids.is_empty() && !req_kbs.is_empty() =>
+            {
+                req_kbs
+                    .iter()
+                    .copied()
+                    .filter(|kid| a.kb_ids.contains(kid))
+                    .collect()
+            }
+            (Some(a), _) if is_custom_agent && !a.kb_ids.is_empty() => a.kb_ids.clone(),
+            (_, Some(req_kbs)) if !req_kbs.is_empty() => req_kbs.to_vec(),
+            (Some(a), _) => a.kb_ids.clone(),
+            (None, _) => Vec::new(),
+        };
         // Knowledge Chat automatically searches all authorized KBs in the tenant when no subset
         // is pinned; Incognito always disables retrieval unconditionally.
-        let should_search = !is_incognito && (is_knowledge_chat || !ids.is_empty());
+        let should_search = !is_incognito && (is_knowledge_chat || !effective_kb_ids.is_empty());
         let sources = if should_search {
             let query: String = body.content.trim().chars().take(1000).collect();
-            search_documents(tx, user, &query, ids, 5).await?
+            search_documents(tx, user, &query, &effective_kb_ids, 5).await?
         } else {
             Vec::new()
         };
@@ -177,24 +203,38 @@ impl ChatContext {
         };
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
-                load_chat_attachments(tx, storage, user, file_ids).await?
+                load_attachment_metadata(tx, user, file_ids).await?
             }
-            _ => LoadedAttachments::default(),
+            _ => LoadedAttachmentMeta::default(),
         };
-        let mut combined_tools = Vec::new();
-        if let Some(a) = agent.as_ref() {
-            combined_tools.extend(a.tool_ids.iter().copied());
-        }
-        if let Some(extra) = body.tool_ids.as_deref() {
-            for &tid in extra {
-                if !combined_tools.contains(&tid) {
-                    combined_tools.push(tid);
+        // Enforce tool scope ceiling: custom agents never gain extra tools from per-turn requests.
+        let combined_tools: Vec<Uuid> = if is_custom_agent {
+            let agent_tools = agent.as_ref().map_or(&[][..], |a| a.tool_ids.as_slice());
+            match body.tool_ids.as_deref() {
+                Some(extra) if !extra.is_empty() => extra
+                    .iter()
+                    .copied()
+                    .filter(|tid| agent_tools.contains(tid))
+                    .collect(),
+                _ => agent_tools.to_vec(),
+            }
+        } else {
+            let mut merged = Vec::new();
+            if let Some(a) = agent.as_ref() {
+                merged.extend(a.tool_ids.iter().copied());
+            }
+            if let Some(extra) = body.tool_ids.as_deref() {
+                for &tid in extra {
+                    if !merged.contains(&tid) {
+                        merged.push(tid);
+                    }
                 }
             }
-        }
+            merged
+        };
         let tools = load_chat_tools(tx, user, &combined_tools).await?;
         let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
-        let system_prompt = system_prompt(&PromptInputs {
+        let system_prompt = build_system_prompt(&PromptInputs {
             agent: agent.as_ref(),
             user_ctx: &user_ctx,
             project_name: &project_name,
@@ -208,32 +248,35 @@ impl ChatContext {
         });
         Ok(Self {
             project_id,
+            agent_id: agent.as_ref().map(|a| a.agent_id),
+            agent_version_id: agent.as_ref().map(|a| a.agent_version_id),
             is_incognito,
             model,
             system_prompt,
             citations: if cite_sources { sources } else { Vec::new() },
             attachments: loaded_attachments.dtos,
-            vision_parts: loaded_attachments.vision_parts,
+            visual_refs: loaded_attachments.visual_refs,
+            vision_parts: Vec::new(),
             tools,
             history,
         })
     }
 }
 
-struct PromptInputs<'a> {
-    agent: Option<&'a AgentConfig>,
-    user_ctx: &'a UserPromptContext,
-    project_name: &'a str,
-    instructions: &'a str,
-    design_system: Option<&'a str>,
-    attached_prisms: Option<&'a str>,
-    attached_files: Option<&'a str>,
-    sources: &'a [ChatCitationDto],
-    cite_sources: bool,
-    is_knowledge_chat: bool,
+pub(super) struct PromptInputs<'a> {
+    pub agent: Option<&'a AgentConfig>,
+    pub user_ctx: &'a UserPromptContext,
+    pub project_name: &'a str,
+    pub instructions: &'a str,
+    pub design_system: Option<&'a str>,
+    pub attached_prisms: Option<&'a str>,
+    pub attached_files: Option<&'a str>,
+    pub sources: &'a [ChatCitationDto],
+    pub cite_sources: bool,
+    pub is_knowledge_chat: bool,
 }
 
-fn system_prompt(inputs: &PromptInputs<'_>) -> String {
+pub(super) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     let PromptInputs {
         agent,
         user_ctx,

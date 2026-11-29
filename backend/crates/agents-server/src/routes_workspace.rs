@@ -4,6 +4,7 @@
 //! short `TenantTx` pinned to both the tenant and the user (0006 user-level `FORCE ROW LEVEL
 //! SECURITY`). No tenant query is made on the raw pool.
 
+mod agent_test;
 mod chat_context;
 mod chat_grounding;
 mod chat_replay;
@@ -24,6 +25,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(projects::router())
         .merge(chats::router())
+        .merge(agent_test::router())
         .merge(files::router())
         .merge(memory::router())
 }

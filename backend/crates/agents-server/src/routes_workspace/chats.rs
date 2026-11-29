@@ -19,6 +19,7 @@ use uuid::Uuid;
 mod chat_stream;
 
 use super::chat_context::{ChatContext, load_agent, project_instructions};
+use super::chat_grounding::fetch_attachment_vision_parts;
 use super::chat_replies::resolve_model_for_turn;
 use super::common::{
     ApiResult, ChatAttachmentDto, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto,
@@ -363,11 +364,9 @@ async fn post_chat_message(
         if (body.content.trim().is_empty() && !has_attachment_ids) || body.content.contains('\0') {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        let chat = {
+        let mut chat = {
             let mut read_tx = tenant_tx(&state, &principal).await?;
-            let chat =
-                ChatContext::load(&mut read_tx, &state.storage, principal.user_id, id, &body)
-                    .await?;
+            let chat = ChatContext::load(&mut read_tx, principal.user_id, id, &body).await?;
             read_tx
                 .commit()
                 .await
@@ -376,6 +375,11 @@ async fn post_chat_message(
         };
         if body.content.trim().is_empty() && chat.attachments.is_empty() {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        // Fetch S3/local bytes for visual attachments strictly AFTER releasing the DB transaction.
+        if !chat.visual_refs.is_empty() {
+            chat.vision_parts =
+                fetch_attachment_vision_parts(&state.storage, &chat.visual_refs).await?;
         }
         let is_incognito = chat.is_incognito;
         let scope = memory_scope(chat.project_id);

@@ -90,8 +90,7 @@ pub(super) async fn run(request: RunRequest) {
     let mut output_tokens = 0_u64;
     let mut provider_family = "local";
     let mut failed = false;
-    let mut started_tools: Vec<(usize, String)> = Vec::new();
-    let mut finished_tools: Vec<usize> = Vec::new();
+    let mut started_tools: Vec<usize> = Vec::new();
 
     match build_llm_request(
         &state,
@@ -118,23 +117,22 @@ pub(super) async fn run(request: RunRequest) {
                             .await;
                     }
                     Ok(LlmDelta::ToolCallDelta(call)) => {
-                        let call_id = call
-                            .id
-                            .clone()
-                            .unwrap_or_else(|| format!("tool-{}", call.index));
-                        if let Some(name) = call.name.as_deref().filter(|name| !name.is_empty()) {
-                            if !started_tools.iter().any(|(index, _)| *index == call.index) {
-                                started_tools.push((call.index, call_id.clone()));
-                                emitter
-                                    .emit(StreamEventKind::ToolCallStarted {
-                                        call_id,
-                                        name: name.to_owned(),
-                                    })
-                                    .await;
-                            }
-                        } else if !finished_tools.contains(&call.index) {
-                            finished_tools.push(call.index);
-                            emitter.emit(StreamEventKind::ToolResult { call_id }).await;
+                        // Report observed tool-call starts only; never fabricate `ToolResult`
+                        // when live MCP dispatch has not run.
+                        if let Some(name) = call.name.as_deref().filter(|name| !name.is_empty())
+                            && !started_tools.contains(&call.index)
+                        {
+                            let call_id = call
+                                .id
+                                .clone()
+                                .unwrap_or_else(|| format!("tool-{}", call.index));
+                            started_tools.push(call.index);
+                            emitter
+                                .emit(StreamEventKind::ToolCallStarted {
+                                    call_id,
+                                    name: name.to_owned(),
+                                })
+                                .await;
                         }
                     }
                     Ok(LlmDelta::Usage(usage)) => {
@@ -146,15 +144,6 @@ pub(super) async fn run(request: RunRequest) {
                         failed = true;
                         break;
                     }
-                }
-            }
-            for (index, call_id) in &started_tools {
-                if !finished_tools.contains(index) {
-                    emitter
-                        .emit(StreamEventKind::ToolResult {
-                            call_id: call_id.clone(),
-                        })
-                        .await;
                 }
             }
         }
@@ -189,6 +178,7 @@ pub(super) async fn run(request: RunRequest) {
         input_tokens,
         output_tokens,
         run_id,
+        failed,
     )
     .await
     .is_err()
@@ -238,6 +228,7 @@ async fn persist(
     input_tokens: u64,
     output_tokens: u64,
     run_id: RunId,
+    run_failed: bool,
 ) -> Result<(), ()> {
     let mut tx = tenant_tx(state, &principal).await.map_err(|_| ())?;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
@@ -263,14 +254,17 @@ async fn persist(
     .map_err(|_| ())?;
 
     sqlx::query(
-        "INSERT INTO chat_runs (id, tenant_id, session_id, user_id, status, last_seq) \
-         VALUES ($1, $2, $3, $4, 'running', $5)",
+        "INSERT INTO chat_runs \
+         (id, tenant_id, session_id, user_id, status, last_seq, agent_id, agent_version_id) \
+         VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)",
     )
     .bind(run_id.as_uuid())
     .bind(principal.tenant_id.as_uuid())
     .bind(session_id)
     .bind(principal.user_id.as_uuid())
     .bind(next_seq.saturating_add(1))
+    .bind(chat.agent_id)
+    .bind(chat.agent_version_id)
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;
@@ -343,8 +337,8 @@ async fn persist(
         sqlx::query(
             "INSERT INTO usage_events \
              (id, tenant_id, user_id, run_id, provider_family, catalog_model, \
-              input_tokens, output_tokens, occurred_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())",
+              input_tokens, output_tokens, agent_id, agent_version_id, occurred_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())",
         )
         .bind(Uuid::now_v7())
         .bind(principal.tenant_id.as_uuid())
@@ -354,15 +348,19 @@ async fn persist(
         .bind(model)
         .bind(i64::try_from(input_tokens).unwrap_or(0))
         .bind(i64::try_from(output_tokens).unwrap_or(0))
+        .bind(chat.agent_id)
+        .bind(chat.agent_version_id)
         .execute(tx.conn())
         .await
         .map_err(|_| ())?;
     }
+    let terminal_status = if run_failed { "failed" } else { "completed" };
     sqlx::query(
-        "UPDATE chat_runs SET status = 'completed', last_seq = $2, updated_at = now() WHERE id = $1",
+        "UPDATE chat_runs SET status = $3, last_seq = $2, updated_at = now() WHERE id = $1",
     )
     .bind(run_id.as_uuid())
     .bind(next_seq.saturating_add(1))
+    .bind(terminal_status)
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;

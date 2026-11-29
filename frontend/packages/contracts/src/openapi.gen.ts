@@ -228,6 +228,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_agent_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/versions/{versionId}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rollback_agent_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/login": {
         parameters: {
             query?: never;
@@ -1025,6 +1073,17 @@ export interface components {
             status: string;
             userId: components["schemas"]["UserId"];
         };
+        AgentDraftOverride: {
+            answerLength?: string | null;
+            citeSources?: boolean | null;
+            kbIds?: string[] | null;
+            memoryEnabled?: boolean | null;
+            modelId?: string | null;
+            onlyFromSources?: boolean | null;
+            refusedTopics?: string | null;
+            systemPrompt?: string | null;
+            toolIds?: string[] | null;
+        };
         AgentDraftPayload: {
             answerLength: string;
             citeSources: boolean;
@@ -1040,6 +1099,9 @@ export interface components {
             citeSources: boolean;
             createdAt: string;
             description: string;
+            /** Format: int32 */
+            draftRevision?: number;
+            hasUnpublishedChanges?: boolean;
             /** Format: uuid */
             id: string;
             intendedPurpose: string;
@@ -1050,6 +1112,8 @@ export interface components {
             onlyFromSources: boolean;
             openingQuestions: string[];
             ownedByMe?: boolean;
+            /** Format: uuid */
+            publishedVersionId?: string | null;
             refusedTopics: string;
             riskTier: string;
             status: string;
@@ -1067,6 +1131,37 @@ export interface components {
         };
         AgentGrantsResponse: {
             data: components["schemas"]["AgentGrantDto"][];
+        };
+        AgentVersionDto: {
+            /** Format: uuid */
+            agentId: string;
+            answerLength: string;
+            changeSummary: string;
+            citeSources: boolean;
+            createdAt: string;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            isLive: boolean;
+            kbIds: string[];
+            memoryEnabled: boolean;
+            modelId: string;
+            name: string;
+            onlyFromSources: boolean;
+            openingQuestions: string[];
+            /** Format: uuid */
+            publishedBy: string;
+            publishedByName: string;
+            refusedTopics: string;
+            systemPrompt: string;
+            toolIds: string[];
+            /** Format: int32 */
+            version: number;
+        };
+        AgentVersionsResponse: {
+            data: components["schemas"]["AgentVersionDto"][];
+            /** Format: uuid */
+            publishedVersionId?: string | null;
         };
         AgentsPage: {
             data: components["schemas"]["AgentDto"][];
@@ -1918,6 +2013,16 @@ export interface components {
          * @description Unique tenant/workspace identifier (UUID v7).
          */
         TenantId: string;
+        TestAgentRequest: {
+            attachmentIds?: string[] | null;
+            content: string;
+            draftOverride?: null | components["schemas"]["AgentDraftOverride"];
+            history?: components["schemas"]["TestHistoryTurn"][];
+        };
+        TestHistoryTurn: {
+            content: string;
+            role: string;
+        };
         /** @description The short-lived access token plus the rotating refresh token returned to a client. */
         TokenPair: {
             accessToken: string;
@@ -1928,8 +2033,11 @@ export interface components {
         };
         UpdateAgentRequest: {
             answerLength?: string | null;
+            changeSummary?: string | null;
             citeSources?: boolean | null;
             description?: string | null;
+            /** Format: int32 */
+            expectedDraftRevision?: number | null;
             intendedPurpose?: string | null;
             kbIds?: string[] | null;
             memoryEnabled?: boolean | null;
@@ -2845,6 +2953,130 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description Ephemeral SSE preview stream (delta, citations, done) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Empty message or invalid override */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or caller lacks edit access */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_agent_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable published version snapshots, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or not granted */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rollback_agent_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+                /** @description Target immutable version UUID */
+                versionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent rolled back and published as a new immutable revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent or version not found */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -1,5 +1,7 @@
 //! AI-assisted agent draft builder with a deterministic local-echo fallback.
 
+use std::fmt::Write as _;
+
 use agents_egress::EgressPolicy;
 use agents_kernel::{ApiError, ErrorCode};
 use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
@@ -9,10 +11,12 @@ use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 use super::dto::{AgentDraftPayload, DraftAgentRequest, DraftAgentResponse};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::ApiResult;
 
@@ -157,13 +161,24 @@ fn parse_draft(text: &str, fallback: &AgentDraftPayload) -> Option<(AgentDraftPa
     Some((draft, summary))
 }
 
+fn detect_provider_family(base_url: &str) -> &'static str {
+    let lower = base_url.to_ascii_lowercase();
+    if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
+        "tokenhub"
+    } else {
+        "openai-compatible"
+    }
+}
+
 async fn llm_draft(
     state: &AppState,
     prompt: &str,
     current: Option<&AgentDraftPayload>,
     fallback: &AgentDraftPayload,
+    workspace_context: &str,
 ) -> Option<(AgentDraftPayload, String)> {
     let base_url = state.llm_base_url.as_deref()?;
+    let provider_family = detect_provider_family(base_url);
     let mut builder = LlmClient::builder().deadlines(state.llm_deadlines);
     builder = if is_loopback(base_url) {
         builder.allow_loopback_for_tests()
@@ -172,7 +187,7 @@ async fn llm_draft(
     };
     let client = builder.build();
     let mut request = LlmRequest::new(
-        "openai-compatible",
+        provider_family,
         state.llm_default_model.as_ref(),
         base_url,
         state.llm_api_key.as_deref().unwrap_or(""),
@@ -181,9 +196,16 @@ async fn llm_draft(
     request
         .messages
         .push(json!({"role": "system", "content": SYSTEM_PROMPT}));
+    let user_content = if workspace_context.is_empty() {
+        format!("Brief: {prompt}\nCurrent draft (or null): {existing}")
+    } else {
+        format!(
+            "Brief: {prompt}\nCurrent draft (or null): {existing}\n\nAvailable workspace resources:\n{workspace_context}"
+        )
+    };
     request.messages.push(json!({
         "role": "user",
-        "content": format!("Brief: {prompt}\nCurrent draft (or null): {existing}")
+        "content": user_content
     }));
     let mut stream = client.stream(request, Cancel::never());
     let mut text = String::new();
@@ -220,24 +242,85 @@ async fn draft_agent(
         if body.prompt.trim().is_empty() || body.prompt.chars().count() > 10_000 {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        let tx = tenant_tx(&state, &principal).await?;
+        // Short read-only transaction to verify tenant access and gather authorized workspace
+        // KBs/tools, committed strictly BEFORE outbound LLM I/O so no DB connection is held.
+        let workspace_context = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let kb_ids: Vec<Uuid> =
+                visible_resource_ids(&mut tx, principal.user_id, "kb", "kb", &[])
+                    .await
+                    .unwrap_or_default();
+            let kbs: Vec<(String, String)> = if kb_ids.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query_as(
+                    "SELECT name, description FROM knowledge_base_refs \
+                     WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id DESC LIMIT 12",
+                )
+                .bind(&kb_ids)
+                .fetch_all(tx.conn())
+                .await
+                .unwrap_or_default()
+            };
+            let server_ids: Vec<Uuid> =
+                visible_resource_ids(&mut tx, principal.user_id, "mcp", "mcp_server", &[])
+                    .await
+                    .unwrap_or_default();
+            let tools: Vec<(String, String)> = if server_ids.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query_as(
+                    "SELECT t.tool_name, t.description FROM mcp_tools t \
+                     JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
+                     WHERE s.id = ANY($1) AND s.is_enabled = true AND t.approval_policy <> 'disabled' \
+                     ORDER BY t.tool_name LIMIT 16",
+                )
+                .bind(&server_ids)
+                .fetch_all(tx.conn())
+                .await
+                .unwrap_or_default()
+            };
+            tx.commit()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+            let mut ctx = String::new();
+            if !kbs.is_empty() {
+                ctx.push_str("Knowledge bases:\n");
+                for (name, desc) in kbs {
+                    let _ = writeln!(ctx, "- {name}: {}", desc.trim());
+                }
+            }
+            if !tools.is_empty() {
+                ctx.push_str("MCP tools:\n");
+                for (name, desc) in tools {
+                    let _ = writeln!(ctx, "- {name}: {}", desc.trim());
+                }
+            }
+            ctx
+        };
+
         let fallback = local_draft(
             &body.prompt,
             body.current_draft.as_ref(),
             &state.llm_default_model,
         );
-        let (draft, summary, used_llm) =
-            match llm_draft(&state, &body.prompt, body.current_draft.as_ref(), &fallback).await {
-                Some((draft, summary)) => (draft, summary, true),
-                None => (
-                    fallback,
-                    "Generated a structured draft locally from the prompt.".to_owned(),
-                    false,
-                ),
-            };
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let (draft, summary, used_llm) = match llm_draft(
+            &state,
+            &body.prompt,
+            body.current_draft.as_ref(),
+            &fallback,
+            &workspace_context,
+        )
+        .await
+        {
+            Some((draft, summary)) => (draft, summary, true),
+            None => (
+                fallback,
+                "Generated a structured draft locally from the prompt.".to_owned(),
+                false,
+            ),
+        };
         Ok(Json(DraftAgentResponse {
             draft,
             summary,

@@ -1,4 +1,4 @@
-import type { AgentDto, PipelineDto, RantaiApi } from "@rantai/api-client";
+import type { AgentDto, AgentVersionDto, PipelineDto, RantaiApi } from "@rantai/api-client";
 import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { AccessPane } from "./AccessPane";
@@ -11,11 +11,20 @@ import {
   ToolsPane,
 } from "./EditorPanes";
 import { EditorSidePanel } from "./EditorSidePanel";
+import { HistoryPane } from "./HistoryPane";
 import { PipelinePane } from "./PipelinePane";
-import { type AgentDraft, draftFromAgent, isBuiltInDefaultAgent, isDirty } from "./agentDraft";
+import { ConflictBanner, PublishButton, PublishStatus } from "./PublishControls";
+import {
+  type AgentDraft,
+  draftFromAgent,
+  isBuiltInDefaultAgent,
+  isDirty,
+  publishState,
+} from "./agentDraft";
 import {
   type AccessData,
   type EditorSources,
+  isDraftConflict,
   loadEditorSources,
   saveAgentDraft,
 } from "./agentsApi";
@@ -33,6 +42,9 @@ export interface AgentEditorViewProps {
   /** Preloaded grants and pipelines (tests); otherwise each pane fetches its own. */
   initialAccess?: AccessData;
   initialPipelines?: PipelineDto[];
+  initialVersions?: AgentVersionDto[];
+  /** Starts with the draft-conflict banner shown (tests). */
+  initialConflict?: boolean;
 }
 
 export function AgentEditorView({
@@ -45,6 +57,8 @@ export function AgentEditorView({
   initialSources,
   initialAccess,
   initialPipelines,
+  initialVersions,
+  initialConflict = false,
 }: AgentEditorViewProps) {
   const [agent, setAgent] = useState(initialAgent);
   const [draft, setDraft] = useState<AgentDraft>(() => draftFromAgent(initialAgent));
@@ -53,8 +67,10 @@ export function AgentEditorView({
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(initialConflict);
+  const [reloading, setReloading] = useState(false);
   const dirty = isDirty(draft, agent);
-  const published = agent.status === "published";
+  const status = publishState(agent, dirty);
   const builtIn = isBuiltInDefaultAgent(agent);
 
   useEffect(() => {
@@ -68,17 +84,42 @@ export function AgentEditorView({
     };
   }, [api, initialSources]);
 
-  const save = (publish: boolean) => {
+  const adopt = (next: AgentDto) => {
+    setAgent(next);
+    setDraft(draftFromAgent(next));
+    onSaved(next);
+  };
+
+  const save = (publish: boolean, changeSummary?: string) => {
     setSaving(publish ? "publish" : "draft");
     setError(null);
-    saveAgentDraft(api, agent.id, draft, publish)
+    saveAgentDraft(api, agent.id, draft, publish, {
+      expectedDraftRevision: agent.draftRevision,
+      changeSummary,
+    })
       .then((saved) => {
-        setAgent(saved);
-        setDraft(draftFromAgent(saved));
-        onSaved(saved);
+        setConflict(false);
+        adopt(saved);
       })
-      .catch(() => setError(publish ? "Couldn't publish. Try again." : "Couldn't save. Try again."))
+      .catch((err) => {
+        if (isDraftConflict(err)) setConflict(true);
+        else setError(publish ? "Couldn't publish. Try again." : "Couldn't save. Try again.");
+      })
       .finally(() => setSaving(null));
+  };
+
+  // Takes the other editor's draft; local unsaved edits are dropped, which is the point.
+  const reload = () => {
+    setReloading(true);
+    api
+      .getAgent(agent.id)
+      .then((fresh) => {
+        setConflict(false);
+        setError(null);
+        adopt(fresh);
+      })
+      .catch(() => setError("Couldn't reload. Try again."))
+      .finally(() => setReloading(false));
   };
 
   const remove = () => {
@@ -115,24 +156,26 @@ export function AgentEditorView({
         <PixelAgentTile glyph={agentGlyph(agent)} size="sm" />
         <span className="ag-topbar__title">{agent.name}</span>
         {builtIn ? <Badge tone="accent">Default</Badge> : null}
-        <span className="ag-version">v{agent.version}</span>
-        <Badge tone={published ? "success" : "warning"} dot>
-          {published ? "Published" : "Draft"}
-        </Badge>
-        {dirty ? <span className="ag-unsaved">Draft changes</span> : null}
+        <PublishStatus state={status} dirty={dirty} />
         <span className="ag-spacer" />
         {error ? (
           <span className="ag-error" role="alert">
             {error}
           </span>
         ) : null}
-        <Button size="sm" disabled={saving !== null} onClick={() => save(false)}>
+        <Button size="sm" disabled={saving !== null || conflict} onClick={() => save(false)}>
           {saving === "draft" ? "Saving…" : "Save draft"}
         </Button>
-        <Button variant="primary" size="sm" disabled={saving !== null} onClick={() => save(true)}>
-          {saving === "publish" ? "Publishing…" : `Publish v${agent.version + 1}`}
-        </Button>
+        <PublishButton
+          nextVersion={agent.version + 1}
+          publishing={saving === "publish"}
+          disabled={
+            saving !== null || conflict || (status.kind === "published" && !status.pendingEdits)
+          }
+          onPublish={(note) => save(true, note)}
+        />
       </header>
+      {conflict ? <ConflictBanner reloading={reloading} onReload={reload} /> : null}
 
       <div className="ag-split ag-split--editor">
         <div className="ag-cfg">
@@ -181,6 +224,16 @@ export function AgentEditorView({
                 deleting={deleting}
                 canDelete={!builtIn}
                 {...(initialAccess ? { initialAccess } : {})}
+              />
+            ) : null}
+            {tab === "history" ? (
+              <HistoryPane
+                api={api}
+                agent={agent}
+                draft={draft}
+                hasUnsaved={dirty}
+                onRolledBack={adopt}
+                {...(initialVersions ? { initialVersions } : {})}
               />
             ) : null}
             {tab === "advanced" ? <AdvancedPane draft={draft} onChange={setDraft} /> : null}
