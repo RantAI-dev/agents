@@ -192,16 +192,15 @@ describe("recents rename and delete", () => {
 describe("home composer parity", () => {
   const project = (id: string, name: string) => ({ id, name }) as ProjectDto;
 
-  test("suggestions sit between the greeting and the composer, with the backdrop switch", () => {
+  test("greeting sits directly above the composer without suggestion chips, with the backdrop switch", () => {
     const html = renderToStaticMarkup(
       <Composer incognito={false} firstName="Ana" model="just-chat" onModelChange={() => 0} />,
     );
     const greeting = html.indexOf("home__greeting");
-    const sugg = html.indexOf('class="sugg"');
     const form = html.indexOf("<form");
     expect(greeting).toBeGreaterThan(-1);
-    expect(sugg).toBeGreaterThan(greeting);
-    expect(form).toBeGreaterThan(sugg);
+    expect(form).toBeGreaterThan(greeting);
+    expect(html).not.toContain('class="sugg"');
     expect(html).toContain('aria-label="Backdrop"');
     expect(html).toMatch(/checked="" value="dither"\/>Dither<\/label>/);
     expect(html).toMatch(/value="off"\/>Off<\/label>/);

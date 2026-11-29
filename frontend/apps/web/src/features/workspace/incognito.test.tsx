@@ -155,13 +155,13 @@ describe("incognito toggle", () => {
     const off = composer(false);
     expect(off).not.toContain(INCOGNITO_NOTE.replace("'", "&#x27;"));
     expect(off).toContain("Good to see you, Shiro");
-    expect(off).toContain("Start a task");
+    expect(off).not.toContain('class="sugg"');
 
     const on = composer(true);
     expect(on).toContain("This chat won&#x27;t appear in history or update memory.");
     expect(on).toContain("home--incognito");
     expect(on).toContain("You&#x27;re incognito");
-    expect(on).not.toContain("Start a task");
+    expect(on).not.toContain('class="sugg"');
   });
 
   test("copy matches the requested note exactly", () => {

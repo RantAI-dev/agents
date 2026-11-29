@@ -84,12 +84,6 @@ function useLocalContext(): ComposerContextProps {
   };
 }
 
-const SUGGESTIONS = [
-  { icon: "zap", label: "Start a task" },
-  { icon: "doc", label: "Summarize content" },
-  { icon: "sparkle", label: "Brainstorm ideas" },
-] as const;
-
 type Backdrop = "dither" | "off";
 const BACKDROP_KEY = "rantai.home.backdrop";
 
@@ -224,16 +218,6 @@ export function Composer({
     void addFiles(event.clipboardData.files);
   };
 
-  const fillStarter = (prompt: string) => {
-    setText(prompt);
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(prompt.length, prompt.length);
-    });
-  };
-
   const chooseBackdrop = (value: Backdrop) => {
     setBackdrop(value);
     try {
@@ -244,38 +228,6 @@ export function Composer({
   };
 
   const showBand = !docked;
-  const starters = (effectiveAgent?.openingQuestions ?? [])
-    .map((q) => q.trim())
-    .filter(Boolean)
-    .slice(0, 4);
-  const suggestions =
-    incognito || docked ? null : (
-      <div className="sugg">
-        {starters.length > 0
-          ? starters.map((q) => (
-              <button
-                key={q}
-                type="button"
-                className="sugg__chip sugg__chip--starter"
-                onClick={() => fillStarter(q)}
-              >
-                <Icon name="sparkle" size={14} />
-                <span>{q}</span>
-              </button>
-            ))
-          : SUGGESTIONS.map((s) => (
-              <button
-                key={s.label}
-                type="button"
-                className="sugg__chip"
-                onClick={() => fillStarter(`${s.label}: `)}
-              >
-                <Icon name={s.icon} size={14} />
-                {s.label}
-              </button>
-            ))}
-      </div>
-    );
 
   return (
     <div className={cx("home", incognito && "home--incognito", docked && "home--docked")}>
@@ -299,7 +251,6 @@ export function Composer({
           {copy.greeting}
         </h1>
       )}
-      {suggestions}
 
       <div className="composer-wrap">
         <form

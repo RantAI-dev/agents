@@ -483,17 +483,11 @@ describe("opening questions", () => {
       />,
     );
 
-  test("the active agent's opening questions replace the generic starters", () => {
+  test("home composer stays clean without suggestion chips even when an agent defines opening questions", () => {
     const html = home(agent(["Review this NDA", "Flag risky clauses"]));
-    expect(html).toContain("<span>Review this NDA</span>");
-    expect(html).toContain("<span>Flag risky clauses</span>");
+    expect(html).not.toContain('class="sugg"');
     expect(html).not.toContain("Start a task");
-  });
-
-  test("agents without opening questions fall back to the generic chips", () => {
-    const html = home(agent(["  "]));
-    expect(html).toContain("Start a task");
-    expect(html).toContain("Brainstorm ideas");
+    expect(html).not.toContain("Review this NDA");
   });
 });
 
