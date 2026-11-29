@@ -731,3 +731,153 @@ async fn admin_invite_access_check_and_sso_require_admin() -> TestResult {
     .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn default_agents_are_editable_non_deletable_and_ground_knowledge_chat() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let page = f
+        .expect(
+            Method::GET,
+            "/v1/agents",
+            Some(&f.member_token),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    let items = at(&page, "/data")?.as_array().ok_or("missing data")?;
+    let [just_row, knowledge_row, ..] = items.as_slice() else {
+        return Err("missing default agents".into());
+    };
+    assert_eq!(
+        just_row.get("intendedPurpose"),
+        Some(&json!("default:just-chat"))
+    );
+    assert_eq!(just_row.get("name"), Some(&json!("Just Chat")));
+    assert_eq!(
+        knowledge_row.get("intendedPurpose"),
+        Some(&json!("default:knowledge-chat"))
+    );
+    assert_eq!(knowledge_row.get("name"), Some(&json!("Knowledge Chat")));
+
+    let just_id = id(just_row)?;
+    let knowledge_id = id(knowledge_row)?;
+
+    let patched = f
+        .expect(
+            Method::PATCH,
+            &format!("/v1/agents/{just_id}"),
+            Some(&f.peer_token),
+            Some(json!({
+                "description": "Customized workspace chat assistant",
+                "systemPrompt": "Always reply concisely in bullet points.",
+                "intendedPurpose": "should-not-overwrite-marker"
+            })),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        at(&patched, "/description")?,
+        &json!("Customized workspace chat assistant")
+    );
+    assert_eq!(
+        at(&patched, "/systemPrompt")?,
+        &json!("Always reply concisely in bullet points.")
+    );
+    assert_eq!(
+        at(&patched, "/intendedPurpose")?,
+        &json!("default:just-chat")
+    );
+
+    f.expect(
+        Method::DELETE,
+        &format!("/v1/agents/{just_id}"),
+        Some(&f.admin_token),
+        None,
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+    f.expect(
+        Method::DELETE,
+        &format!("/v1/agents/{knowledge_id}"),
+        Some(&f.admin_token),
+        None,
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+
+    let kb = f
+        .expect(
+            Method::POST,
+            "/v1/kb",
+            Some(&f.admin_token),
+            Some(json!({"name": "Default Knowledge KB", "description": "Company handbook"})),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let kb_id = id(&kb)?;
+    f.expect(
+        Method::POST,
+        &format!("/v1/kb/{kb_id}/documents"),
+        Some(&f.admin_token),
+        Some(json!({
+            "title": "Onboarding Handbook",
+            "sourceType": "markdown",
+            "filename": "handbook.md",
+            "contentText": "Every new engineer receives a stipend of 4200 credits on day one."
+        })),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let chat = f
+        .expect(
+            Method::POST,
+            "/v1/chats",
+            Some(&f.admin_token),
+            Some(json!({"title": "Default KC test", "agentId": knowledge_id})),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let chat_id = id(&chat)?;
+    let res = f
+        .call(
+            Method::POST,
+            &format!("/v1/chats/{chat_id}/messages"),
+            Some(&f.admin_token),
+            Some(json!({"content": "stipend"})),
+        )
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let sse = String::from_utf8(res.into_body().collect().await?.to_bytes().to_vec())?;
+    assert!(
+        sse.contains("event: citations") && sse.contains("Onboarding Handbook"),
+        "expected default Knowledge Chat agent to ground and cite tenant KB, got: {sse}"
+    );
+
+    let just_chat = f
+        .expect(
+            Method::POST,
+            "/v1/chats",
+            Some(&f.admin_token),
+            Some(json!({"title": "Default JC test", "agentId": just_id})),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let just_chat_id = id(&just_chat)?;
+    let just_res = f
+        .call(
+            Method::POST,
+            &format!("/v1/chats/{just_chat_id}/messages"),
+            Some(&f.admin_token),
+            Some(json!({"content": "stipend"})),
+        )
+        .await?;
+    assert_eq!(just_res.status(), StatusCode::OK);
+    let just_sse = String::from_utf8(just_res.into_body().collect().await?.to_bytes().to_vec())?;
+    assert!(
+        !just_sse.contains("event: citations"),
+        "expected default Just Chat agent with no KBs not to retrieve KB citations, got: {just_sse}"
+    );
+    Ok(())
+}

@@ -357,4 +357,62 @@ describe("agent editor", () => {
     expect(seen[1]?.path).toBe("/v1/chats/chat-1/messages");
     expect(seen[1]?.body).toEqual({ content: "hello", agentId: agent().id });
   });
+
+  test("built-in default agents show Default badge, remain editable, and hide Delete controls", () => {
+    const justChat = agent({
+      id: "0193b5c2-0000-5000-8000-000000000001",
+      name: "Just Chat",
+      intendedPurpose: "default:just-chat",
+    });
+    const knowledgeChat = agent({
+      id: "0193b5c2-0000-5000-8000-000000000002",
+      name: "Knowledge Chat",
+      intendedPurpose: "default:knowledge-chat",
+    });
+    const custom = agent({ id: "0193b5c2-0000-7000-8000-000000000003", name: "Custom Helper" });
+    const listHtml = renderToStaticMarkup(
+      <AgentsList
+        agents={{ kind: "ready", data: [justChat, knowledgeChat, custom] }}
+        onRetry={noop}
+        onCreate={noop}
+        onChat={noop}
+        onEdit={noop}
+        onDelete={noopAsync}
+      />,
+    );
+    expect(listHtml).toContain("Just Chat");
+    expect(listHtml).toContain("Knowledge Chat");
+    expect(listHtml).toContain(">Default<");
+    expect(listHtml).not.toContain('aria-label="Delete Just Chat"');
+    expect(listHtml).not.toContain('aria-label="Delete Knowledge Chat"');
+    expect(listHtml).toContain('aria-label="Delete Custom Helper"');
+
+    const generalHtml = renderToStaticMarkup(
+      <AgentEditorView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        agent={justChat}
+        onBack={noop}
+        onSaved={noop}
+        onDelete={noopAsync}
+        initialTab="general"
+        initialSources={{ kbs: [KB], servers: [SERVER] }}
+      />,
+    );
+    expect(generalHtml).toContain(">Default<");
+    expect(generalHtml).not.toContain("Intended purpose");
+
+    const accessHtml = renderToStaticMarkup(
+      <AgentEditorView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        agent={knowledgeChat}
+        onBack={noop}
+        onSaved={noop}
+        onDelete={noopAsync}
+        initialTab="access"
+        initialSources={{ kbs: [KB], servers: [SERVER] }}
+      />,
+    );
+    expect(accessHtml).toContain("Workspace default");
+    expect(accessHtml).not.toContain("Delete agent");
+  });
 });

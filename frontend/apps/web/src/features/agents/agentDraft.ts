@@ -31,6 +31,17 @@ export const RISK_TIERS: readonly RiskTier[] = ["low", "medium", "high"];
 export const ANSWER_LENGTHS: readonly AnswerLength[] = ["short", "balanced", "thorough"];
 export const PROMPT_VARIABLES = ["{{user_name}}", "{{today}}", "{{project}}"] as const;
 
+export const DEFAULT_JUST_CHAT_PURPOSE = "default:just-chat";
+export const DEFAULT_KNOWLEDGE_CHAT_PURPOSE = "default:knowledge-chat";
+
+/** True for the two workspace defaults (`Just Chat` and `Knowledge Chat`) provisioned per tenant. */
+export function isBuiltInDefaultAgent(agent: Pick<AgentDto, "intendedPurpose">): boolean {
+  return (
+    agent.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE ||
+    agent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE
+  );
+}
+
 export function emptyDraft(): AgentDraft {
   return {
     name: "",

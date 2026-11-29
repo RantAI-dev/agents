@@ -15,6 +15,8 @@ export type AgentsScreen =
 export interface AgentsViewProps {
   api: RantaiApi;
   onStartChatWithAgent: (agent: AgentDto) => void;
+  /** Notifies the shell so the composer picks up edits to default or custom agents immediately. */
+  onAgentsChanged?: () => void;
   /** Starting sub-view (tests, deep links); the list by default. */
   initialScreen?: AgentsScreen;
 }
@@ -22,6 +24,7 @@ export interface AgentsViewProps {
 export function AgentsView({
   api,
   onStartChatWithAgent,
+  onAgentsChanged,
   initialScreen = { kind: "list" },
 }: AgentsViewProps) {
   const [screen, setScreen] = useState<AgentsScreen>(initialScreen);
@@ -33,12 +36,14 @@ export function AgentsView({
   const create = async (draft: AgentDraft, publish: boolean) => {
     const agent = await createAgentFromDraft(api, draft, publish);
     reload();
+    onAgentsChanged?.();
     setScreen({ kind: "edit", agent });
   };
 
   const remove = async (agent: AgentDto) => {
     await api.deleteAgent(agent.id);
     reload();
+    onAgentsChanged?.();
     setScreen({ kind: "list" });
   };
 
@@ -59,7 +64,10 @@ export function AgentsView({
         api={api}
         agent={screen.agent}
         onBack={toList}
-        onSaved={() => reload()}
+        onSaved={() => {
+          reload();
+          onAgentsChanged?.();
+        }}
         onDelete={remove}
       />
     );

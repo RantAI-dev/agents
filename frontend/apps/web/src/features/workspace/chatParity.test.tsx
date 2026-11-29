@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { ApiRequestError, type ChatCitationDto, type ProjectDto } from "@rantai/api-client";
+import {
+  type AgentDto,
+  ApiRequestError,
+  type ChatCitationDto,
+  type ProjectDto,
+} from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatThreadView, promptBefore } from "./ChatThreadView";
 import { Composer } from "./Composer";
-import { filterProjects } from "./ComposerContext";
+import { ModePicker, filterProjects } from "./ComposerContext";
 import { RecentRow, renamedTitle } from "./RecentRow";
 import { UserMenu } from "./UserMenu";
 import { type ChatThread, type ThreadMessage, emptyThread } from "./chatThread";
@@ -260,5 +265,65 @@ describe("home composer parity", () => {
     expect(html).not.toContain("Q3 launch");
     expect(html).not.toContain('aria-label="Select chat mode or agent"');
     expect(html).toContain('aria-label="Model: RantAI Prime"');
+  });
+
+  test("ModePicker renders real editable default agents without duplicating hardcoded modes", () => {
+    const defaults: AgentDto[] = [
+      {
+        id: "def-jc",
+        name: "My Everyday Chat",
+        description: "Customized default assistant",
+        intendedPurpose: "default:just-chat",
+        riskTier: "low",
+        systemPrompt: "",
+        modelId: "auto",
+        openingQuestions: [],
+        citeSources: false,
+        onlyFromSources: false,
+        memoryEnabled: true,
+        answerLength: "balanced",
+        refusedTopics: "",
+        status: "published",
+        kbIds: [],
+        toolIds: [],
+        version: 2,
+        createdAt: "2026-04-10T00:00:00Z",
+      },
+      {
+        id: "def-kc",
+        name: "Knowledge Chat",
+        description: "Workspace KB grounding",
+        intendedPurpose: "default:knowledge-chat",
+        riskTier: "low",
+        systemPrompt: "",
+        modelId: "auto",
+        openingQuestions: [],
+        citeSources: true,
+        onlyFromSources: false,
+        memoryEnabled: true,
+        answerLength: "balanced",
+        refusedTopics: "",
+        status: "published",
+        kbIds: [],
+        toolIds: [],
+        version: 1,
+        createdAt: "2026-04-10T00:00:00Z",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <ModePicker
+        agents={defaults}
+        selectedAgentId={null}
+        chatMode="just-chat"
+        open
+        onOpenChange={() => 0}
+        onPickMode={() => 0}
+        onPickAgent={() => 0}
+      />,
+    );
+    expect(html).toContain("My Everyday Chat");
+    expect(html).toContain("Customized default assistant");
+    expect(html.match(/Knowledge Chat/g)?.length).toBe(1);
+    expect(html).not.toContain("General assistant without knowledge base grounding");
   });
 });

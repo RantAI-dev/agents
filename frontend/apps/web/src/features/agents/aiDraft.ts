@@ -4,7 +4,12 @@
 
 import type { AgentDraftPayload, RantaiApi } from "@rantai/api-client";
 import type { PixelGlyph } from "@rantai/ui";
-import { type AgentDraft, asAnswerLength } from "./agentDraft";
+import {
+  type AgentDraft,
+  DEFAULT_JUST_CHAT_PURPOSE,
+  DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
+  asAnswerLength,
+} from "./agentDraft";
 import { type DraftChange, applyBuildRequest } from "./buildRequest";
 
 export function toDraftPayload(draft: AgentDraft): AgentDraftPayload {
@@ -112,7 +117,13 @@ const GLYPH_RULES: ReadonlyArray<[RegExp, PixelGlyph]> = [
 ];
 
 /** A stable pixel glyph from the agent's own words, so the same agent always wears the same tile. */
-export function agentGlyph(agent: { name: string; description: string }): PixelGlyph {
+export function agentGlyph(agent: {
+  name: string;
+  description: string;
+  intendedPurpose?: string;
+}): PixelGlyph {
+  if (agent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) return "globe";
+  if (agent.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) return "mascot";
   const text = `${agent.name} ${agent.description}`;
   return GLYPH_RULES.find(([re]) => re.test(text))?.[1] ?? "mascot";
 }

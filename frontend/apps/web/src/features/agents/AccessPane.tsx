@@ -27,6 +27,7 @@ export interface AccessPaneProps {
   onChange: (draft: AgentDraft) => void;
   onDelete: () => void;
   deleting: boolean;
+  canDelete?: boolean;
   /** Preloaded grants (tests); otherwise fetched on mount. */
   initialAccess?: AccessData;
 }
@@ -38,6 +39,7 @@ export function AccessPane({
   onChange,
   onDelete,
   deleting,
+  canDelete = true,
   initialAccess,
 }: AccessPaneProps) {
   const [access, setAccess] = useState<AccessData | null>(initialAccess ?? null);
@@ -158,15 +160,29 @@ export function AccessPane({
         ) : null}
       </div>
 
-      <div className="ag-danger">
-        <span className="ag-switch-row__text">
-          <b>Delete agent</b>
-          <span>Removes every version. Chats that used it stay.</span>
-        </span>
-        <Button variant="danger" size="sm" disabled={deleting} onClick={onDelete}>
-          {deleting ? "Deleting…" : "Delete"}
-        </Button>
-      </div>
+      {canDelete ? (
+        <div className="ag-danger">
+          <span className="ag-switch-row__text">
+            <b>Delete agent</b>
+            <span>Removes every version. Chats that used it stay.</span>
+          </span>
+          <Button variant="danger" size="sm" disabled={deleting} onClick={onDelete}>
+            {deleting ? "Deleting…" : "Delete"}
+          </Button>
+        </div>
+      ) : (
+        <div className="ag-group">
+          <div className="ag-switch-row">
+            <span className="ag-switch-row__text">
+              <b>Workspace default</b>
+              <span>
+                You can customize this agent&apos;s instructions, model, knowledge bases, and tools,
+                but it cannot be deleted.
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

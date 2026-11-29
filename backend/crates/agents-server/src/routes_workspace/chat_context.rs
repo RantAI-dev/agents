@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::common::{ChatCitationDto, PostMessageRequest, internal};
 use crate::routes_kb_mcp::retrieval::search_documents;
+use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
 use crate::routes_prisms_billing::shared::{authorize, resource_request};
 
 pub(super) async fn project_instructions(
@@ -33,6 +34,7 @@ pub(super) async fn project_instructions(
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentConfig {
+    intended_purpose: String,
     system_prompt: String,
     model_id: String,
     kb_ids: Vec<Uuid>,
@@ -50,8 +52,9 @@ pub(super) async fn load_agent(
     let req = resource_request(user, "agents", "agent", id, "view", AccessLevel::View);
     authorize(tx, &req, ErrorCode::NotFound).await?;
     sqlx::query_as(
-        "SELECT system_prompt, model_id, kb_ids, cite_sources, only_from_sources, answer_length,
-                refused_topics FROM agents WHERE id = $1 AND deleted_at IS NULL",
+        "SELECT intended_purpose, system_prompt, model_id, kb_ids, cite_sources, \
+                only_from_sources, answer_length, refused_topics \
+         FROM agents WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(tx.conn())
@@ -121,8 +124,12 @@ impl ChatContext {
         };
         let requested_model = body.model.as_deref().map(str::trim);
         let requested_mode = body.mode.as_deref().map(str::trim);
-        let is_knowledge_chat =
-            requested_mode == Some("knowledge-chat") || requested_model == Some("knowledge-chat");
+        let is_default_knowledge_agent = agent
+            .as_ref()
+            .is_some_and(|a| a.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE);
+        let is_knowledge_chat = requested_mode == Some("knowledge-chat")
+            || requested_model == Some("knowledge-chat")
+            || is_default_knowledge_agent;
         let model = match requested_model {
             None | Some("" | "auto") => agent.as_ref().map(|agent| agent.model_id.clone()),
             Some(explicit) => Some(explicit.to_owned()),
@@ -141,8 +148,7 @@ impl ChatContext {
         } else {
             Vec::new()
         };
-        let cite_sources =
-            is_knowledge_chat || agent.as_ref().is_none_or(|agent| agent.cite_sources);
+        let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
         let system_prompt = system_prompt(
             agent.as_ref(),
             &instructions,

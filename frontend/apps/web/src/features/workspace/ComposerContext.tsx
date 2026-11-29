@@ -1,6 +1,12 @@
 import type { AgentDto, ProjectDto } from "@rantai/api-client";
 import { Icon, PixelAgentTile, cx } from "@rantai/ui";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import {
+  DEFAULT_JUST_CHAT_PURPOSE,
+  DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
+  isBuiltInDefaultAgent,
+} from "../agents/agentDraft";
+import { agentGlyph } from "../agents/aiDraft";
 import { type ChatMode, DEFAULT_CHAT_MODELS } from "./data";
 
 /** Closes a popover on an outside press or Escape. */
@@ -47,18 +53,34 @@ export function ModePicker({
 }: ModePickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   useDismiss(rootRef, open && !locked, () => onOpenChange(false));
-  const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
-  const isKnowledgeMode = !activeAgent && chatMode === "knowledge-chat";
-  const label = activeAgent ? activeAgent.name : isKnowledgeMode ? "Knowledge Chat" : "Just Chat";
-  const modeChecked = (id: ChatMode) => !activeAgent && chatMode === id;
+  const builtInDefaults = agents.filter(isBuiltInDefaultAgent);
+  const customAgents = agents.filter((a) => !isBuiltInDefaultAgent(a));
+  const defaultJustChat =
+    builtInDefaults.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
+  const defaultKnowledge =
+    builtInDefaults.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
+  const explicitAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+  const effectiveAgent =
+    explicitAgent ?? (chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat);
+  const isKnowledgeMode = effectiveAgent
+    ? effectiveAgent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE
+    : chatMode === "knowledge-chat";
+  const isCustomAgent = effectiveAgent !== null && !isBuiltInDefaultAgent(effectiveAgent);
+  const label = effectiveAgent
+    ? effectiveAgent.name
+    : isKnowledgeMode
+      ? "Knowledge Chat"
+      : "Just Chat";
+  const glyph = effectiveAgent ? agentGlyph(effectiveAgent) : isKnowledgeMode ? "globe" : "mascot";
+  const modeChecked = (id: ChatMode) => !explicitAgent && chatMode === id;
 
   if (locked) {
     return (
       <span
-        className={cx("ctx-locked", (activeAgent || isKnowledgeMode) && "ctx-locked--active")}
+        className={cx("ctx-locked", (isCustomAgent || isKnowledgeMode) && "ctx-locked--active")}
         aria-label={`Chat mode: ${label} (locked for this conversation)`}
       >
-        <PixelAgentTile glyph={isKnowledgeMode ? "globe" : "mascot"} size="sm" />
+        <PixelAgentTile glyph={glyph} size="sm" />
         <span>{label}</span>
       </span>
     );
@@ -68,48 +90,68 @@ export function ModePicker({
     <div className="ctx-pick" ref={rootRef}>
       <button
         type="button"
-        className={cx("ctx-pick__btn", (activeAgent || isKnowledgeMode) && "ctx-pick__btn--active")}
+        className={cx(
+          "ctx-pick__btn",
+          (isCustomAgent || isKnowledgeMode) && "ctx-pick__btn--active",
+        )}
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={() => onOpenChange(!open)}
       >
-        <PixelAgentTile glyph={isKnowledgeMode ? "globe" : "mascot"} size="sm" />
+        <PixelAgentTile glyph={glyph} size="sm" />
         <span>{label}</span>
         <Icon name="chevron-down" size={12} />
       </button>
       {open ? (
         <div className="ctx-pick__menu" role="menu" aria-label="Select chat mode or agent">
-          {DEFAULT_CHAT_MODELS.map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              role="menuitemradio"
-              className="ctx-pick__opt"
-              aria-checked={modeChecked(mode.id)}
-              onClick={() => onPickMode(mode.id)}
-            >
-              <PixelAgentTile
-                glyph={mode.id === "knowledge-chat" ? "globe" : "mascot"}
-                size="sm"
-                variant="neutral"
-              />
-              <span className="ctx-pick__opt-text">
-                <span>{mode.label}</span>
-                <small>{mode.hint}</small>
-              </span>
-            </button>
-          ))}
-          {agents.length > 0 ? <hr className="ctx-pick__sep" /> : null}
-          {agents.map((a) => (
+          {builtInDefaults.length > 0
+            ? builtInDefaults.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="menuitemradio"
+                  className="ctx-pick__opt"
+                  aria-checked={effectiveAgent?.id === a.id}
+                  onClick={() => onPickAgent(a.id)}
+                >
+                  <PixelAgentTile glyph={agentGlyph(a)} size="sm" variant="neutral" />
+                  <span className="ctx-pick__opt-text">
+                    <span>{a.name}</span>
+                    <small>{a.description || "Workspace default"}</small>
+                  </span>
+                </button>
+              ))
+            : DEFAULT_CHAT_MODELS.map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  role="menuitemradio"
+                  className="ctx-pick__opt"
+                  aria-checked={modeChecked(mode.id)}
+                  onClick={() => onPickMode(mode.id)}
+                >
+                  <PixelAgentTile
+                    glyph={mode.id === "knowledge-chat" ? "globe" : "mascot"}
+                    size="sm"
+                    variant="neutral"
+                  />
+                  <span className="ctx-pick__opt-text">
+                    <span>{mode.label}</span>
+                    <small>{mode.hint}</small>
+                  </span>
+                </button>
+              ))}
+          {customAgents.length > 0 ? <hr className="ctx-pick__sep" /> : null}
+          {customAgents.map((a) => (
             <button
               key={a.id}
               type="button"
               role="menuitemradio"
               className="ctx-pick__opt"
-              aria-checked={selectedAgentId === a.id}
+              aria-checked={effectiveAgent?.id === a.id}
               onClick={() => onPickAgent(a.id)}
             >
-              <PixelAgentTile size="sm" />
+              <PixelAgentTile glyph={agentGlyph(a)} size="sm" />
               <span>{a.name}</span>
             </button>
           ))}

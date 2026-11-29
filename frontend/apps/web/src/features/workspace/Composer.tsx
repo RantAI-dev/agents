@@ -1,6 +1,7 @@
 import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
 import { useRef, useState } from "react";
+import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { ModePicker, ProjectPicker } from "./ComposerContext";
 import { ModelPicker } from "./ModelPicker";
 import {
@@ -109,10 +110,19 @@ export function Composer({
   const fileRef = useRef<HTMLInputElement>(null);
   const copy = incognitoCopy(incognito, firstName);
   const canSend = (text.trim().length > 0 || attachment !== null) && !busy;
-  const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const effectiveMode: ChatMode = chatMode ?? (isDefaultMode(model) ? model : "just-chat");
-  const isKnowledgeMode = !activeAgent && effectiveMode === "knowledge-chat";
+  const explicitAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
+  const defaultJust = agents.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
+  const defaultKnowledge =
+    agents.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
+  const effectiveAgent =
+    explicitAgent ?? (effectiveMode === "knowledge-chat" ? defaultKnowledge : defaultJust);
+  const isKnowledgeMode = effectiveAgent
+    ? effectiveAgent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE
+    : effectiveMode === "knowledge-chat";
+  const showsAllKbsChip =
+    isKnowledgeMode && activeKbs.length === 0 && (effectiveAgent?.kbIds.length ?? 0) === 0;
   const effectiveModel = isDefaultMode(model) ? "auto" : model;
 
   const pickMode = (modeId: ChatMode) => {
@@ -230,7 +240,7 @@ export function Composer({
                     in {activeProject ? activeProject.name : "No project"}
                   </span>
                 )}
-                {isKnowledgeMode && activeKbs.length === 0 ? (
+                {showsAllKbsChip ? (
                   <span className="ctx-kb-chip">
                     <Icon name="doc" size={11} />
                     <span>All knowledge bases</span>

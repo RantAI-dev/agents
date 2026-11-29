@@ -29,7 +29,11 @@ export interface PaneProps {
   onChange: (draft: AgentDraft) => void;
 }
 
-export function GeneralPane({ draft, onChange }: PaneProps) {
+export function GeneralPane({
+  draft,
+  onChange,
+  isDefault = false,
+}: PaneProps & { isDefault?: boolean }) {
   const [question, setQuestion] = useState("");
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
@@ -49,13 +53,15 @@ export function GeneralPane({ draft, onChange }: PaneProps) {
         <span>Description</span>
         <input value={draft.description} onChange={(e) => set("description", e.target.value)} />
       </label>
-      <label className="ag-field">
-        <span>Intended purpose</span>
-        <input
-          value={draft.intendedPurpose}
-          onChange={(e) => set("intendedPurpose", e.target.value)}
-        />
-      </label>
+      {isDefault ? null : (
+        <label className="ag-field">
+          <span>Intended purpose</span>
+          <input
+            value={draft.intendedPurpose}
+            onChange={(e) => set("intendedPurpose", e.target.value)}
+          />
+        </label>
+      )}
       <label className="ag-field">
         <span>Model</span>
         <select value={draft.modelId} onChange={(e) => set("modelId", e.target.value)}>

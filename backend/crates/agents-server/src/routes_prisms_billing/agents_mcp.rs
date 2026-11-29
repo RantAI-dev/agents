@@ -13,6 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::default_agents;
 use super::dto::{
     AgentDto, AgentsPage, ApprovalDto, CreateAgentRequest, CreateApprovalRequest, ListQuery,
     RiskTier, UpdateAgentRequest, VerifyApprovalRequest, VerifyApprovalResponse,
@@ -106,6 +107,16 @@ async fn list_agents(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
+    if query.cursor.is_none()
+        && let Err(err) = default_agents::ensure_default_agents(
+            &mut tx,
+            principal.tenant_id.as_uuid(),
+            principal.user_id.as_uuid(),
+        )
+        .await
+    {
+        return err.into_response(&req_id);
+    }
     let units = match OrgUnitStore::user_org_unit_ancestors(&mut tx, principal.user_id).await {
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
@@ -114,7 +125,10 @@ async fn list_agents(
         "SELECT {AGENT_COLUMNS} \
          FROM agents a \
          WHERE a.tenant_id = $1 AND a.deleted_at IS NULL \
-           AND ($2::uuid IS NULL OR a.id < $2::uuid) \
+           AND ($2::uuid IS NULL OR ( \
+             a.intended_purpose NOT IN ('default:just-chat', 'default:knowledge-chat') \
+             AND a.id < $2::uuid \
+           )) \
            AND EXISTS ( \
              SELECT 1 FROM resource_grants g \
              WHERE g.tenant_id = $1 AND g.resource_kind = 'agent' AND g.resource_id = a.id \
@@ -122,7 +136,10 @@ async fn list_agents(
                     OR g.principal_kind = 'tenant' \
                     OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4))) \
            ) \
-         ORDER BY a.id DESC LIMIT $5",
+         ORDER BY CASE a.intended_purpose \
+           WHEN 'default:just-chat' THEN 0 \
+           WHEN 'default:knowledge-chat' THEN 1 \
+           ELSE 2 END, a.id DESC LIMIT $5",
     ))
     .bind(principal.tenant_id.as_uuid())
     .bind(query.cursor)
@@ -333,6 +350,12 @@ async fn update_agent(
         let req = resource_request(principal.user_id, "agents", "agent", id, "edit", AccessLevel::Edit);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
         let publish = body.publish == Some(true) || body.status.as_deref() == Some("published");
+        // Preserve the built-in default marker (`default:just-chat` / `default:knowledge-chat`).
+        let intended_purpose = if default_agents::is_default_agent(principal.tenant_id.as_uuid(), id) {
+            None
+        } else {
+            body.intended_purpose
+        };
         let row: AgentRow = sqlx::query_as(&format!(
             "UPDATE agents SET name = COALESCE($2, name), description = COALESCE($3, description),
               intended_purpose = COALESCE($4, intended_purpose), risk_tier = COALESCE($5, risk_tier),
@@ -348,7 +371,7 @@ async fn update_agent(
         .bind(id)
         .bind(name)
         .bind(body.description)
-        .bind(body.intended_purpose)
+        .bind(intended_purpose)
         .bind(body.risk_tier.map(RiskTier::as_str))
         .bind(body.system_prompt)
         .bind(body.model_id)
@@ -387,6 +410,9 @@ async fn delete_agent(
 ) -> Response {
     let result: Result<_, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        if default_agents::is_default_agent(principal.tenant_id.as_uuid(), id) {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
         let mut tx = tenant_tx(&state, &principal).await?;
         let req = resource_request(principal.user_id, "agents", "agent", id, "delete", AccessLevel::Admin);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;

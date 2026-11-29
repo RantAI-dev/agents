@@ -12,7 +12,7 @@ import {
 } from "./EditorPanes";
 import { EditorSidePanel } from "./EditorSidePanel";
 import { PipelinePane } from "./PipelinePane";
-import { type AgentDraft, draftFromAgent, isDirty } from "./agentDraft";
+import { type AgentDraft, draftFromAgent, isBuiltInDefaultAgent, isDirty } from "./agentDraft";
 import {
   type AccessData,
   type EditorSources,
@@ -55,6 +55,7 @@ export function AgentEditorView({
   const [error, setError] = useState<string | null>(null);
   const dirty = isDirty(draft, agent);
   const published = agent.status === "published";
+  const builtIn = isBuiltInDefaultAgent(agent);
 
   useEffect(() => {
     if (initialSources) return;
@@ -113,6 +114,7 @@ export function AgentEditorView({
         />
         <PixelAgentTile glyph={agentGlyph(agent)} size="sm" />
         <span className="ag-topbar__title">{agent.name}</span>
+        {builtIn ? <Badge tone="accent">Default</Badge> : null}
         <span className="ag-version">v{agent.version}</span>
         <Badge tone={published ? "success" : "warning"} dot>
           {published ? "Published" : "Draft"}
@@ -157,7 +159,9 @@ export function AgentEditorView({
             id="ag-tabpanel"
             aria-labelledby={`ag-tab-${tab}`}
           >
-            {tab === "general" ? <GeneralPane draft={draft} onChange={setDraft} /> : null}
+            {tab === "general" ? (
+              <GeneralPane draft={draft} onChange={setDraft} isDefault={builtIn} />
+            ) : null}
             {tab === "knowledge" ? (
               <KnowledgePane draft={draft} onChange={setDraft} kbs={sources.kbs} />
             ) : null}
@@ -175,6 +179,7 @@ export function AgentEditorView({
                 onChange={setDraft}
                 onDelete={remove}
                 deleting={deleting}
+                canDelete={!builtIn}
                 {...(initialAccess ? { initialAccess } : {})}
               />
             ) : null}

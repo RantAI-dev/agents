@@ -6,6 +6,7 @@
 
 mod agents_mcp;
 mod billing;
+pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
 mod prism_links;

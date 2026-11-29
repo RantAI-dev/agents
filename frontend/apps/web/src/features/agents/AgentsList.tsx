@@ -8,6 +8,7 @@ import {
   type StarterTemplate,
   agentMeta,
   filterAgents,
+  isBuiltInDefaultAgent,
 } from "./agentDraft";
 import { agentGlyph } from "./aiDraft";
 
@@ -192,9 +193,15 @@ function AgentCard({
 }) {
   const draft = agent.status === "draft";
   const high = agent.riskTier === "high";
+  const builtIn = isBuiltInDefaultAgent(agent);
   return (
     <li className="ag-card" data-agent-id={agent.id}>
-      <div className={draft || high ? "ag-card__banner ag-card__banner--flag" : "ag-card__banner"}>
+      <div
+        className={
+          builtIn || draft || high ? "ag-card__banner ag-card__banner--flag" : "ag-card__banner"
+        }
+      >
+        {builtIn ? <Badge tone="accent">Default</Badge> : null}
         {draft ? (
           <Badge tone="warning" dot>
             Draft
@@ -220,14 +227,16 @@ function AgentCard({
         </p>
       </div>
       <div className="ag-card__foot">
-        <Button
-          variant="ghost"
-          size="sm"
-          iconOnly
-          aria-label={`Delete ${agent.name}`}
-          icon={<Icon name="x" size={15} />}
-          onClick={onDelete}
-        />
+        {builtIn ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            aria-label={`Delete ${agent.name}`}
+            icon={<Icon name="x" size={15} />}
+            onClick={onDelete}
+          />
+        )}
         <span className="ag-spacer" />
         <Button variant="ghost" size="sm" onClick={onEdit}>
           Edit

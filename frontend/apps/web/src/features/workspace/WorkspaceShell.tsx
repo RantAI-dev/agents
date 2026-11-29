@@ -3,6 +3,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { settle, useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
+import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismsView } from "../prisms/PrismsView";
 import { SearchView } from "../search/SearchView";
@@ -83,7 +84,7 @@ export function WorkspaceShell({
   });
   const [thread, threadDispatch] = useReducer(threadReducer, emptyThread());
   const [sidebar] = useResource(() => loadSidebar(api), api);
-  const [extras] = useResource(() => loadExtras(api), api);
+  const [extras, reloadExtras] = useResource(() => loadExtras(api), api);
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
   const streamRef = useRef<AbortController | null>(null);
@@ -101,6 +102,10 @@ export function WorkspaceShell({
   const activeItem = PRIMARY_NAV.find((n) => n.id === activeView);
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
   const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
+  const defaultJustChat =
+    liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
+  const defaultKnowledge =
+    liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
   const projects = projectsOverride ?? live.projects;
   const recents = [...created, ...live.recents.filter((r) => !created.some((c) => c.id === r.id))]
     .filter((r) => !deleted.has(r.id))
@@ -158,14 +163,18 @@ export function WorkspaceShell({
     if (thread.streaming) return;
     const controller = new AbortController();
     streamRef.current = controller;
+    const resolvedAgentId =
+      selectedAgentId ??
+      (chatMode === "knowledge-chat" ? defaultKnowledge?.id : defaultJustChat?.id) ??
+      null;
     const input = {
       chatId: thread.chatId,
       incognito,
       text,
       model,
-      mode: selectedAgentId ? null : chatMode,
+      mode: resolvedAgentId ? null : chatMode,
       projectId: incognito ? null : selectedProjectId,
-      agentId: selectedAgentId,
+      agentId: resolvedAgentId,
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
     };
     void runChatTurn(api, input, threadDispatch, controller.signal).then((chat) => {
@@ -204,7 +213,7 @@ export function WorkspaceShell({
 
   const askKnowledge = (kb: KbDto) => {
     go({ type: "new-chat" });
-    setSelectedAgentId(null);
+    setSelectedAgentId(defaultKnowledge?.id ?? null);
     setChatMode("knowledge-chat");
     setActiveKbs((prev) => (prev.some((x) => x.id === kb.id) ? prev : [...prev, kb]));
   };
@@ -248,7 +257,10 @@ export function WorkspaceShell({
   const retry = (prompt: string) => send(prompt);
 
   const hasThread = thread.messages.length > 0;
-  const activeAgent = liveExtras.agents.find((a) => a.id === selectedAgentId) ?? null;
+  const activeAgent =
+    liveExtras.agents.find((a) => a.id === selectedAgentId) ??
+    (chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat) ??
+    null;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const activeModeName =
     activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
@@ -297,7 +309,13 @@ export function WorkspaceShell({
           />
         );
       case "agents":
-        return <AgentsView api={api} onStartChatWithAgent={startChatWithAgent} />;
+        return (
+          <AgentsView
+            api={api}
+            onStartChatWithAgent={startChatWithAgent}
+            onAgentsChanged={reloadExtras}
+          />
+        );
       case "prisms":
         return <PrismsView api={api} />;
       case "tools":
