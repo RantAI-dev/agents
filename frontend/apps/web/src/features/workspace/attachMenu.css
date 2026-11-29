@@ -1,0 +1,244 @@
+/* Composer `+` menu, context chips, Stop button and the file drop veil. */
+
+/* ---- `+` menu ---- */
+.plus {
+  position: relative;
+  display: inline-flex;
+}
+.composer__tool.is-on {
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent-subtle-text);
+}
+.plus__menu,
+.plus__sub {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: calc(var(--rai-radius-lg) + 2px);
+  /* Near-opaque: a submenu stacks over its parent on phones, and text must not show through. */
+  background: color-mix(in srgb, var(--rai-bg-elevated) 95%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: var(--rai-shadow-float), inset 0 1px 0 color-mix(in srgb, #fff 6%, transparent);
+  animation: plus-in 140ms var(--rai-ease);
+}
+.plus__menu {
+  bottom: calc(100% + 8px);
+  left: -6px;
+  width: 260px;
+}
+.plus__sub {
+  bottom: -1px;
+  left: calc(100% + 6px);
+  width: 260px;
+  max-height: 320px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+@keyframes plus-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plus__menu,
+  .plus__sub {
+    animation: none;
+  }
+}
+.plus__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--rai-radius-md);
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.plus__item:hover,
+.plus__item:focus-visible,
+.plus__item.is-open {
+  outline: none;
+  background: var(--rai-hover);
+}
+.plus__item:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--rai-accent-ring);
+}
+.plus__item[aria-disabled="true"] {
+  cursor: default;
+  color: var(--rai-text-muted);
+}
+.plus__item[aria-disabled="true"]:hover {
+  background: transparent;
+}
+.plus__ico {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  color: var(--rai-text-secondary);
+}
+.plus__item[aria-checked="true"] .plus__ico {
+  color: var(--rai-accent-subtle-text);
+}
+.plus__label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.plus__label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plus__label small {
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  color: var(--rai-text-muted);
+}
+.plus__kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-sm);
+  background: var(--rai-well);
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  color: var(--rai-text-muted);
+}
+.plus__chev {
+  color: var(--rai-text-muted);
+}
+.plus__tick {
+  color: var(--rai-accent);
+}
+.plus__count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-accent-subtle);
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--rai-accent-subtle-text);
+}
+.plus__count.is-quiet {
+  background: var(--rai-hover);
+  color: var(--rai-text-muted);
+}
+.plus__sep {
+  flex: none;
+  height: 1px;
+  margin: 4px 6px;
+  border: 0;
+  background: var(--rai-hair);
+}
+.plus__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  padding: 7px 9px 3px;
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rai-text-muted);
+}
+.plus__off {
+  padding: 0 5px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-sm);
+  text-transform: none;
+}
+.plus__group + .plus__group {
+  margin-top: 2px;
+  border-top: 1px solid var(--rai-hair);
+}
+.plus__empty {
+  margin: 0;
+  padding: 10px 10px 12px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+/* Narrow screens: the submenu covers the menu instead of opening beside it. */
+@media (max-width: 640px) {
+  .plus__sub {
+    left: -1px;
+    bottom: -1px;
+    width: calc(100% + 2px);
+  }
+}
+
+/* ---- Context chips (files, prisms, design system, tools) ---- */
+.file-chip .rai-icon {
+  color: var(--rai-text-muted);
+}
+.file-chip--prism .rai-icon,
+.file-chip--design .rai-icon,
+.file-chip--tools .rai-icon {
+  color: var(--rai-accent-subtle-text);
+}
+.file-chip--design,
+.file-chip--tools {
+  border-color: color-mix(in srgb, var(--rai-accent) 30%, transparent);
+  background: var(--rai-accent-subtle);
+}
+.file-chip .ctx-kb-chip__x {
+  color: var(--rai-text-muted);
+}
+.file-chip .ctx-kb-chip__x:hover {
+  color: var(--rai-text-primary);
+}
+
+/* ---- Stop + drop ---- */
+.composer {
+  position: relative;
+}
+.composer__stop {
+  background: var(--rai-text-primary);
+  color: var(--rai-bg-base);
+}
+.composer__stop:hover {
+  background: var(--rai-text-secondary);
+}
+.composer__stop-ico {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.composer--drop {
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-ring);
+}
+.composer__dropveil {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background-color: color-mix(in srgb, var(--rai-bg-elevated) 82%, transparent);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--rai-accent) 30%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 8px 8px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--rai-accent-subtle-text);
+  pointer-events: none;
+}

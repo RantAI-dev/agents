@@ -1,20 +1,37 @@
 import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
-import { useRef, useState } from "react";
+import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";
+import type { RantaiApi } from "../../lib/api";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
+import { AttachModal, type AttachTab } from "./AttachModal";
 import { ModePicker, ProjectPicker } from "./ComposerContext";
+import { ContextChips } from "./ContextChips";
 import { ModelPicker } from "./ModelPicker";
+import { PlusMenu, type PlusSub } from "./PlusMenu";
+import { type Attachment, addAttachments, withAttachments } from "./attachments";
 import {
-  ATTACH_ACCEPT,
-  type Attachment,
-  formatBytes,
-  readAttachment,
-  withAttachment,
-} from "./attachments";
+  type ChatContextControls,
+  type DesignPick,
+  INITIAL_CHAT_CONTEXT,
+  type PrismPick,
+  useCatalog,
+} from "./chatContext";
+import { dragHasFiles, isUploadShortcut, useAutoGrow } from "./composerInput";
 import { type ChatMode, isDefaultMode } from "./data";
-import { Glyph } from "./glyphs";
 import { incognitoCopy } from "./incognito";
 import { AgentBand } from "./scene/AgentBand";
+import "./attachMenu.css";
+
+/** Per-turn context that travels with the text; per-chat context lives in the shell. */
+export interface SendExtras {
+  prismIds: string[];
+}
+
+/** Per-chat context the shell owns, so it survives the composer remounting once docked. */
+export type ComposerContextProps = Pick<
+  ChatContextControls,
+  "designSystem" | "toolIds" | "useMemory" | "setDesignSystem" | "toggleTool" | "setUseMemory"
+> & { clearTools: () => void };
 
 export interface ComposerProps {
   incognito: boolean;
@@ -24,7 +41,12 @@ export interface ComposerProps {
   /** Default chat mode (`just-chat` | `knowledge-chat`), separate from the LLM model. */
   chatMode?: ChatMode;
   onChatModeChange?: (mode: ChatMode) => void;
-  onSend?: (text: string) => void;
+  onSend?: (text: string, extras: SendExtras) => void;
+  /** Aborts the streaming answer; the Send button becomes Stop while `busy`. */
+  onStop?: () => void;
+  /** Loads knowledge, design systems, tools and prisms for the `+` menu. */
+  api?: RantaiApi;
+  context?: ComposerContextProps;
   /** Docked under a live thread: locks mode/agent and hides project picker, while model stays switchable. */
   docked?: boolean;
   /** Blocks sending while a response is still streaming. */
@@ -39,6 +61,27 @@ export interface ComposerProps {
   onNewProject?: () => void;
   activeKbs?: readonly KbDto[];
   onRemoveKb?: (id: string) => void;
+  onToggleKb?: (kb: KbDto) => void;
+  /** Opens the `+` menu (and a submenu) on first render: tests and screenshots. */
+  defaultPlus?: PlusSub | "menu" | null;
+  defaultAttach?: AttachTab | null;
+}
+
+/** Local stand-in when no shell owns the per-chat context (tests, previews). */
+function useLocalContext(): ComposerContextProps {
+  const [designSystem, setDesignSystem] = useState<DesignPick | null>(null);
+  const [toolIds, setToolIds] = useState<string[]>([]);
+  const [useMemory, setUseMemory] = useState(INITIAL_CHAT_CONTEXT.useMemory);
+  return {
+    designSystem,
+    toolIds,
+    useMemory,
+    setDesignSystem,
+    setUseMemory,
+    toggleTool: (id) =>
+      setToolIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])),
+    clearTools: () => setToolIds([]),
+  };
 }
 
 const SUGGESTIONS = [
@@ -90,6 +133,9 @@ export function Composer({
   chatMode,
   onChatModeChange,
   onSend,
+  onStop,
+  api,
+  context: sharedContext,
   docked = false,
   busy = false,
   agents = [],
@@ -101,15 +147,27 @@ export function Composer({
   onNewProject,
   activeKbs = [],
   onRemoveKb,
+  onToggleKb,
+  defaultPlus = null,
+  defaultAttach = null,
 }: ComposerProps) {
   const [text, setText] = useState("");
-  const [openMenu, setOpenMenu] = useState<"agent" | "project" | null>(null);
-  const [attachment, setAttachment] = useState<Attachment | null>(null);
-  const [attachError, setAttachError] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<"agent" | "project" | "plus" | null>(
+    defaultPlus ? "plus" : null,
+  );
+  const [attachTab, setAttachTab] = useState<AttachTab | null>(defaultAttach);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [prisms, setPrisms] = useState<PrismPick[]>([]);
+  const [attachErrors, setAttachErrors] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [backdrop, setBackdrop] = useState<Backdrop>(readBackdrop);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const localContext = useLocalContext();
+  const ctx = sharedContext ?? localContext;
+  const { catalog, loading } = useCatalog(api, openMenu === "plus" || attachTab !== null);
+  useAutoGrow(inputRef, text);
   const copy = incognitoCopy(incognito, firstName);
-  const canSend = (text.trim().length > 0 || attachment !== null) && !busy;
+  const canSend = (text.trim().length > 0 || files.length > 0) && !busy;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const effectiveMode: ChatMode = chatMode ?? (isDefaultMode(model) ? model : "just-chat");
   const explicitAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
@@ -134,10 +192,46 @@ export function Composer({
   const send = () => {
     if (!canSend) return;
     setOpenMenu(null);
-    onSend?.(withAttachment(text.trim(), attachment));
+    onSend?.(withAttachments(text.trim(), files), { prismIds: prisms.map((p) => p.id) });
     setText("");
-    setAttachment(null);
-    setAttachError(null);
+    setFiles([]);
+    setPrisms([]);
+    setAttachErrors([]);
+  };
+
+  const addFiles = async (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const result = await addAttachments(files, [...list]);
+    setFiles(result.files);
+    setAttachErrors(result.errors);
+  };
+
+  const openAttach = (tab: AttachTab = "all") => {
+    setOpenMenu(null);
+    setAttachTab(tab);
+  };
+
+  const onDrop = (event: DragEvent<HTMLFormElement>) => {
+    if (!dragHasFiles(event.dataTransfer?.types)) return;
+    event.preventDefault();
+    setDragging(false);
+    void addFiles(event.dataTransfer.files);
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (event.clipboardData.files.length === 0) return;
+    event.preventDefault();
+    void addFiles(event.clipboardData.files);
+  };
+
+  const fillStarter = (prompt: string) => {
+    setText(prompt);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(prompt.length, prompt.length);
+    });
   };
 
   const chooseBackdrop = (value: Backdrop) => {
@@ -149,32 +243,37 @@ export function Composer({
     }
   };
 
-  const attach = async (file: File | undefined) => {
-    if (!file) return;
-    const result = await readAttachment(file);
-    if (result.ok) {
-      setAttachment(result.attachment);
-      setAttachError(null);
-    } else {
-      setAttachError(result.error);
-    }
-  };
-
   const showBand = !docked;
+  const starters = (effectiveAgent?.openingQuestions ?? [])
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .slice(0, 4);
   const suggestions =
     incognito || docked ? null : (
       <div className="sugg">
-        {SUGGESTIONS.map((s) => (
-          <button
-            key={s.label}
-            type="button"
-            className="sugg__chip"
-            onClick={() => setText(`${s.label}: `)}
-          >
-            <Icon name={s.icon} size={14} />
-            {s.label}
-          </button>
-        ))}
+        {starters.length > 0
+          ? starters.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="sugg__chip sugg__chip--starter"
+                onClick={() => fillStarter(q)}
+              >
+                <Icon name="sparkle" size={14} />
+                <span>{q}</span>
+              </button>
+            ))
+          : SUGGESTIONS.map((s) => (
+              <button
+                key={s.label}
+                type="button"
+                className="sugg__chip"
+                onClick={() => fillStarter(`${s.label}: `)}
+              >
+                <Icon name={s.icon} size={14} />
+                {s.label}
+              </button>
+            ))}
       </div>
     );
 
@@ -204,12 +303,27 @@ export function Composer({
 
       <div className="composer-wrap">
         <form
-          className="composer"
+          className={cx("composer", dragging && "composer--drop")}
           aria-label={incognito ? "Incognito message" : "Message"}
           onSubmit={(event) => {
             event.preventDefault();
             send();
           }}
+          onKeyDown={(event) => {
+            if (!isUploadShortcut(event)) return;
+            event.preventDefault();
+            openAttach("all");
+          }}
+          onDragOver={(event) => {
+            if (!dragHasFiles(event.dataTransfer?.types)) return;
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+              setDragging(false);
+          }}
+          onDrop={onDrop}
         >
           <div className="composer__ctx">
             <ModePicker
@@ -258,7 +372,7 @@ export function Composer({
                   <span key={kb.id} className="ctx-kb-chip">
                     <Icon name="doc" size={11} />
                     <span>{kb.name}</span>
-                    {onRemoveKb && !docked ? (
+                    {onRemoveKb ? (
                       <button
                         type="button"
                         className="ctx-kb-chip__x"
@@ -274,35 +388,30 @@ export function Composer({
             )}
           </div>
           <div className="composer__body">
-            {attachment ? (
-              <div className="composer__files">
-                <span className="file-chip">
-                  <Glyph name="paperclip" size={13} />
-                  <span className="file-chip__name">{attachment.name}</span>
-                  <span className="file-chip__size">{formatBytes(attachment.size)}</span>
-                  <button
-                    type="button"
-                    className="ctx-kb-chip__x"
-                    aria-label={`Remove ${attachment.name}`}
-                    onClick={() => setAttachment(null)}
-                  >
-                    <Icon name="x" size={10} />
-                  </button>
-                </span>
-              </div>
-            ) : null}
-            {attachError ? (
+            <ContextChips
+              files={files}
+              onRemoveFile={(name) => setFiles((list) => list.filter((f) => f.name !== name))}
+              prisms={prisms}
+              onRemovePrism={(id) => setPrisms((list) => list.filter((p) => p.id !== id))}
+              designSystem={ctx.designSystem}
+              onClearDesignSystem={() => ctx.setDesignSystem(null)}
+              toolCount={ctx.toolIds.length}
+              onClearTools={ctx.clearTools}
+            />
+            {attachErrors.length > 0 ? (
               <p className="composer__file-error" role="alert">
-                {attachError}
+                {attachErrors.join(" ")}
               </p>
             ) : null}
             <textarea
+              ref={inputRef}
               className="composer__input"
               aria-label="Message"
               placeholder={copy.placeholder}
               rows={2}
               value={text}
               onChange={(event) => setText(event.target.value)}
+              onPaste={onPaste}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
@@ -311,40 +420,79 @@ export function Composer({
               }}
             />
             <div className="composer__bar">
-              <input
-                ref={fileRef}
-                type="file"
-                accept={ATTACH_ACCEPT}
-                className="sr-only"
-                tabIndex={-1}
-                aria-hidden="true"
-                onChange={(event) => {
-                  void attach(event.target.files?.[0]);
-                  event.target.value = "";
-                }}
+              <PlusMenu
+                incognito={incognito}
+                catalog={catalog}
+                loading={loading}
+                open={openMenu === "plus"}
+                onOpenChange={(open) => setOpenMenu(open ? "plus" : null)}
+                defaultSub={defaultPlus === "menu" ? null : defaultPlus}
+                onUpload={() => openAttach("all")}
+                kbIds={activeKbs.map((kb) => kb.id)}
+                onToggleKb={(kb) => onToggleKb?.(kb)}
+                designSystemId={ctx.designSystem?.id ?? null}
+                onPickDesignSystem={ctx.setDesignSystem}
+                toolIds={ctx.toolIds}
+                onToggleTool={ctx.toggleTool}
+                useMemory={ctx.useMemory}
+                onToggleMemory={() => ctx.setUseMemory(!ctx.useMemory)}
               />
-              <button
-                type="button"
-                className="composer__tool"
-                aria-label="Attach file"
-                title="Attach a .txt, .md, .json or .csv file"
-                onClick={() => fileRef.current?.click()}
-              >
-                <Icon name="plus" size={16} />
-              </button>
               <span className="composer__spacer" />
               <ModelPicker value={effectiveModel} onChange={onModelChange} />
-              <button
-                type="submit"
-                className="composer__send"
-                aria-label="Send"
-                disabled={!canSend}
-              >
-                <Icon name="arrow-up" size={16} />
-              </button>
+              {busy && onStop ? (
+                <button
+                  type="button"
+                  className="composer__send composer__stop"
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  onClick={onStop}
+                >
+                  <span className="composer__stop-ico" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="composer__send"
+                  aria-label="Send"
+                  disabled={!canSend}
+                >
+                  <Icon name="arrow-up" size={16} />
+                </button>
+              )}
             </div>
           </div>
+          {dragging ? (
+            <div className="composer__dropveil" aria-hidden="true">
+              Drop to attach
+            </div>
+          ) : null}
         </form>
+        <AttachModal
+          open={attachTab !== null}
+          onClose={() => {
+            setAttachTab(null);
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }}
+          initialTab={attachTab ?? "all"}
+          incognito={incognito}
+          catalog={catalog}
+          loading={loading}
+          files={files}
+          prismIds={prisms.map((p) => p.id)}
+          kbIds={activeKbs.map((kb) => kb.id)}
+          onAttach={(selection) => {
+            setFiles(selection.files);
+            setPrisms(selection.prisms);
+            setAttachErrors([]);
+            if (!incognito && onToggleKb) {
+              const want = new Set(selection.kbs.map((kb) => kb.id));
+              for (const kb of activeKbs) if (!want.has(kb.id)) onToggleKb(kb);
+              for (const kb of selection.kbs) {
+                if (!activeKbs.some((a) => a.id === kb.id)) onToggleKb(kb);
+              }
+            }
+          }}
+        />
         <p className="hints">
           <kbd>Enter</kbd> send <span aria-hidden="true">·</span> <kbd>Shift+Enter</kbd> new line
         </p>

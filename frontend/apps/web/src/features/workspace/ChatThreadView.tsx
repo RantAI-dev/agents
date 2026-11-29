@@ -1,10 +1,18 @@
-import { Icon, PixelAgentTile, cx } from "@rantai/ui";
-import { type ReactNode, useState } from "react";
+import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
+import { type ReactNode, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageActions } from "./MessageActions";
+import { UserMessage } from "./UserMessage";
 import type { ChatThread, ThreadMessage } from "./chatThread";
+import { Glyph } from "./glyphs";
+import type { PrismBlock } from "./openInPrism";
+import { useStickToBottom } from "./useStickToBottom";
+import "./chatUx.css";
+
+/** Product name used where no agent name is known. */
+export const BRAND_NAME = "Agents";
 
 interface OpenSource {
   messageId: string;
@@ -22,6 +30,14 @@ export interface ChatThreadViewProps {
   projectName?: string | null | undefined;
   /** Shown as "Answered by …" on assistant turns. */
   agentName?: string | null | undefined;
+  /** The answering agent's pixel glyph; Incognito always shows the spy. */
+  agentGlyph?: PixelGlyph | undefined;
+  /** Knowledge grounding is on, so the wait before the first token reads "Searching knowledge…". */
+  knowledgeActive?: boolean | undefined;
+  /** Resends an edited user prompt as a new turn. */
+  onEdit?: ((text: string) => void) | undefined;
+  /** Saves a fenced html/svg/mermaid block from an answer as a prism. */
+  onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
   /** The docked composer, kept in the conversation pane so the source viewer sits beside both. */
   footer?: ReactNode;
 }
@@ -64,6 +80,20 @@ export function promptBefore(messages: readonly ThreadMessage[], index: number):
   return null;
 }
 
+/** Calm "Thinking…" shown before the first token, in place of a lone caret. */
+export function StreamStatus({ knowledge }: { knowledge: boolean }) {
+  return (
+    <output className="msg__status">
+      <span className="msg__pulse" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      {knowledge ? "Searching knowledge…" : "Thinking…"}
+    </output>
+  );
+}
+
 function lastAssistantIndex(messages: readonly ThreadMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === "assistant") return i;
   return -1;
@@ -77,9 +107,22 @@ export function ChatThreadView({
   chatTitle,
   projectName,
   agentName,
+  agentGlyph,
+  knowledgeActive = false,
+  onEdit,
+  onSaveAsPrism,
   footer,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const last = thread.messages[thread.messages.length - 1];
+  const { away, jump } = useStickToBottom(
+    endRef,
+    `${thread.messages.length}:${last?.content.length ?? 0}:${last?.status ?? ""}`,
+  );
+  const glyph: PixelGlyph = thread.incognito ? "spy" : (agentGlyph ?? "mascot");
+  const hasHead =
+    Boolean(chatTitle) || Boolean(projectName && !thread.incognito) || thread.incognito;
   const viewing = open ? thread.messages.find((m) => m.id === open.messageId) : undefined;
   const viewerCitations = viewing?.citations ?? [];
   const lastAssistant = lastAssistantIndex(thread.messages);
@@ -93,18 +136,22 @@ export function ChatThreadView({
           aria-label={thread.incognito ? "Incognito conversation" : "Conversation"}
           aria-busy={thread.streaming}
         >
-          {chatTitle ? <h2 className="sr-only">{chatTitle}</h2> : null}
-          {projectName && !thread.incognito ? (
-            <span className="thread__project-pill" aria-label={`Project: ${projectName}`}>
-              <Icon name="folder" size={12} />
-              <span>{projectName}</span>
-            </span>
-          ) : null}
-          {thread.incognito ? (
-            <span className="incog-banner thread__banner">
-              <Icon name="ghost" size={14} />
-              Incognito · not saved to history or memory
-            </span>
+          {hasHead ? (
+            <header className="thread__head">
+              {chatTitle ? <h2 className="thread__title">{chatTitle}</h2> : null}
+              {projectName && !thread.incognito ? (
+                <span className="thread__project-pill" aria-label={`Project: ${projectName}`}>
+                  <Icon name="folder" size={12} />
+                  <span>{projectName}</span>
+                </span>
+              ) : null}
+              {thread.incognito ? (
+                <span className="thread__incog" title="Not saved to history or memory">
+                  <Icon name="ghost" size={13} />
+                  Incognito · not saved
+                </span>
+              ) : null}
+            </header>
           ) : null}
           <ol className="thread__list">
             {thread.messages.map((m, i) => {
@@ -119,18 +166,22 @@ export function ChatThreadView({
                   {m.role === "assistant" ? (
                     <div className="msg__body">
                       <span className="msg__by">
-                        <PixelAgentTile size="sm" />
+                        <PixelAgentTile glyph={glyph} size="sm" />
                         <span>
-                          Answered by <b>{agentName || "RantAI"}</b>
+                          Answered by <b>{agentName || BRAND_NAME}</b>
                         </span>
                       </span>
-                      <AssistantBody
-                        message={m}
-                        activeSource={open?.messageId === m.id ? open.index : null}
-                        onOpenSource={(index) => setOpen({ messageId: m.id, index })}
-                      />
-                      {m.status === "streaming" ? (
-                        <span className="msg__caret" aria-label="RantAI is responding" />
+                      {m.status === "streaming" && !m.content ? (
+                        <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
+                      ) : (
+                        <AssistantBody
+                          message={m}
+                          activeSource={open?.messageId === m.id ? open.index : null}
+                          onOpenSource={(index) => setOpen({ messageId: m.id, index })}
+                        />
+                      )}
+                      {m.status === "streaming" && m.content ? (
+                        <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
                       ) : null}
                       {settled && (m.content || prompt) ? (
                         <MessageActions
@@ -138,11 +189,15 @@ export function ChatThreadView({
                           onRetry={
                             prompt && !thread.streaming ? () => onRetry?.(prompt) : undefined
                           }
+                          onSaveAsPrism={thread.incognito ? undefined : onSaveAsPrism}
                         />
                       ) : null}
                     </div>
                   ) : (
-                    <div className="msg__body">{m.content}</div>
+                    <UserMessage
+                      content={m.content}
+                      onEdit={onEdit && !thread.streaming ? onEdit : undefined}
+                    />
                   )}
                 </li>
               );
@@ -153,8 +208,22 @@ export function ChatThreadView({
               {thread.error}
             </p>
           ) : null}
+          <div ref={endRef} className="thread__end" aria-hidden="true" />
         </section>
-        {footer}
+        <div className="thread__dock">
+          {away ? (
+            <button
+              type="button"
+              className="thread__jump"
+              aria-label="Scroll to bottom"
+              title="Scroll to bottom"
+              onClick={jump}
+            >
+              <Glyph name="arrow-down" size={16} />
+            </button>
+          ) : null}
+          {footer}
+        </div>
       </div>
       {viewerOpen ? (
         <CitationViewer

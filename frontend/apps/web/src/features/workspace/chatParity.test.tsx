@@ -85,7 +85,8 @@ describe("markdown chat thread", () => {
     );
     expect(withRetry.match(/aria-label="Copy message"/g)).toHaveLength(2);
     expect(withRetry.match(/aria-label="Retry"/g)).toHaveLength(1);
-    expect(withRetry).toContain("Answered by <b>RantAI</b>");
+    expect(withRetry).toContain("Answered by <b>Agents</b>");
+    expect(withRetry).not.toContain("RantAI");
 
     const noRetry = renderToStaticMarkup(<ChatThreadView thread={thread(two)} />);
     expect(noRetry).not.toContain('aria-label="Retry"');
@@ -99,7 +100,7 @@ describe("markdown chat thread", () => {
         onRetry={() => undefined}
       />,
     );
-    expect(html).toContain('aria-label="RantAI is responding"');
+    expect(html).toContain('aria-label="Agents is responding"');
     expect(html).not.toContain("Copy message");
     expect(html).not.toContain('aria-label="Retry"');
   });
@@ -206,7 +207,7 @@ describe("home composer parity", () => {
     expect(html).toMatch(/value="off"\/>Off<\/label>/);
   });
 
-  test("mode pill uses the pixel tile, attach works, and no dead buttons remain", () => {
+  test("mode pill uses the pixel tile, + opens the context menu, and no dead buttons remain", () => {
     const html = renderToStaticMarkup(
       <Composer
         incognito={false}
@@ -220,8 +221,8 @@ describe("home composer parity", () => {
     );
     expect(html).toContain("rai-tile rai-tile--sm rai-tile--agent");
     expect(html).toContain("Knowledge Chat");
-    expect(html).toContain('accept=".txt,.md,.json,.csv"');
-    expect(html).toContain('aria-label="Attach file"');
+    expect(html).toContain('aria-label="Add context"');
+    expect(html).toContain('aria-haspopup="menu"');
     expect(html).not.toContain("Search the web");
     expect(html).toContain('class="ctx-project__in">in</span>');
     expect(html).toContain("Q3 launch");

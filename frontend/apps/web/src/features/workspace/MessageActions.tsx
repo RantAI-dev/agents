@@ -2,17 +2,21 @@ import { Icon } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { copyText } from "./MarkdownBody";
 import { Glyph } from "./glyphs";
+import { type PrismBlock, findPrismBlock } from "./openInPrism";
 
 export interface MessageActionsProps {
   /** The assistant's raw Markdown, copied verbatim. */
   markdown: string;
   /** Re-runs the prompt that produced this answer; hidden when absent. */
   onRetry?: (() => void) | undefined;
+  /** Saves the answer's first html/svg/mermaid block as a prism; shown only when one exists. */
+  onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
 }
 
-/** Copy / Retry under a finished assistant turn. */
-export function MessageActions({ markdown, onRetry }: MessageActionsProps) {
+/** Copy / Retry / Open in Prism under a finished assistant turn. */
+export function MessageActions({ markdown, onRetry, onSaveAsPrism }: MessageActionsProps) {
   const [copied, setCopied] = useState(false);
+  const block = onSaveAsPrism ? findPrismBlock(markdown) : null;
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1600);
@@ -34,6 +38,17 @@ export function MessageActions({ markdown, onRetry }: MessageActionsProps) {
         <button type="button" className="msg__action" aria-label="Retry" onClick={onRetry}>
           <Glyph name="refresh" size={14} />
           <span>Retry</span>
+        </button>
+      ) : null}
+      {block && onSaveAsPrism ? (
+        <button
+          type="button"
+          className="msg__action"
+          aria-label="Open in Prism"
+          onClick={() => onSaveAsPrism(block)}
+        >
+          <Icon name="prism" size={14} />
+          <span>Open in Prism</span>
         </button>
       ) : null}
     </div>

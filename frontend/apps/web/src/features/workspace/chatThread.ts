@@ -4,6 +4,7 @@ import type {
   ChatSessionDto,
   ChatStreamEvent,
   ChatStreamResult,
+  PostMessageRequest,
   ProjectDto,
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
@@ -43,7 +44,9 @@ export type ThreadAction =
   | { type: "chat-created"; chat: ChatSessionDto }
   | { type: "stream-event"; turn: Turn; event: ChatStreamEvent }
   | { type: "stream-ended"; turn: Turn; result: ChatStreamResult }
-  | { type: "turn-failed"; turn: Turn; message: string };
+  | { type: "turn-failed"; turn: Turn; message: string }
+  /** The user pressed Stop: keep whatever streamed so far, with no error banner. */
+  | { type: "stopped"; turn: Turn };
 
 export function emptyThread(incognito = false): ChatThread {
   return {
@@ -57,7 +60,7 @@ export function emptyThread(incognito = false): ChatThread {
   };
 }
 
-export const STREAM_FAILED = "RantAI couldn't finish this response. Try sending it again.";
+export const STREAM_FAILED = "Agents couldn't finish this response. Try sending it again.";
 
 function patch(
   messages: ThreadMessage[],
@@ -166,6 +169,19 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
       }
       return state.streaming ? finish(next, action.turn, state.lastEventId) : next;
     }
+    case "stopped": {
+      // A stale or repeated stop (thread reset, turn already settled) must not end a newer turn.
+      const answer = state.messages.find((m) => m.id === action.turn.assistantId);
+      if (answer?.status !== "streaming") return state;
+      const stopped = finish(state, action.turn, state.lastEventId);
+      // An answer stopped before its first token leaves nothing worth keeping.
+      return {
+        ...stopped,
+        messages: stopped.messages.filter(
+          (m) => !(m.id === action.turn.assistantId && m.content === ""),
+        ),
+      };
+    }
     case "turn-failed":
       return {
         ...state,
@@ -202,6 +218,29 @@ export interface TurnInput {
   agentId?: string | null;
   /** Optional explicit KB IDs to ground this turn (ignored in Incognito). */
   kbIds?: readonly string[];
+  /** Prisms attached from the workspace as context for this turn. */
+  prismIds?: readonly string[];
+  /** MCP tools explicitly enabled for this turn. */
+  toolIds?: readonly string[];
+  /** Design system the answer should follow. */
+  designSystemId?: string | null;
+  /** Whether saved memories may inform this turn; always off in Incognito. */
+  useMemory?: boolean;
+}
+
+/** The optional context fields of `PostMessageRequest`, omitted when empty. */
+export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
+  const list = (ids: readonly string[] | undefined) => (ids && ids.length > 0 ? [...ids] : null);
+  const kbIds = input.incognito ? null : list(input.kbIds);
+  const prismIds = list(input.prismIds);
+  const toolIds = list(input.toolIds);
+  return {
+    ...(kbIds ? { kbIds } : {}),
+    ...(prismIds ? { prismIds } : {}),
+    ...(toolIds ? { toolIds } : {}),
+    ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
+    ...(input.useMemory !== undefined ? { useMemory: input.useMemory && !input.incognito } : {}),
+  };
 }
 
 /**
@@ -213,9 +252,14 @@ export async function runChatTurn(
   input: TurnInput,
   dispatch: (action: ThreadAction) => void,
   signal?: AbortSignal,
+  /** Called as soon as a new chat exists, before its answer streams, so the URL can follow. */
+  onChatCreated?: (chat: ChatSessionDto) => void,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
   dispatch({ type: "user-sent", turn, text: input.text });
+  // Stop lands at once, even if the stream body is slow to notice the abort.
+  const onAbort = () => dispatch({ type: "stopped", turn });
+  signal?.addEventListener("abort", onAbort, { once: true });
   let created: ChatSessionDto | null = null;
   try {
     let chatId = input.chatId;
@@ -227,6 +271,7 @@ export async function runChatTurn(
         ...(input.agentId ? { agentId: input.agentId } : {}),
       });
       dispatch({ type: "chat-created", chat: created });
+      onChatCreated?.(created);
       chatId = created.id;
     }
     const result = await api.sendChatMessageStream(
@@ -236,18 +281,23 @@ export async function runChatTurn(
         model: input.model === "auto" ? null : input.model,
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
-        ...(!input.incognito && input.kbIds && input.kbIds.length > 0
-          ? { kbIds: [...input.kbIds] }
-          : {}),
+        ...contextFields(input),
       },
-      (event) => dispatch({ type: "stream-event", turn, event }),
+      (event) => {
+        if (!signal?.aborted) dispatch({ type: "stream-event", turn, event });
+      },
       signal,
     );
-    dispatch({ type: "stream-ended", turn, result });
+    // An abort can surface as a cut-short stream rather than a thrown AbortError.
+    dispatch(signal?.aborted ? { type: "stopped", turn } : { type: "stream-ended", turn, result });
   } catch (err) {
-    if (!(err instanceof Error && err.name === "AbortError")) {
+    if ((err instanceof Error && err.name === "AbortError") || signal?.aborted) {
+      dispatch({ type: "stopped", turn });
+    } else {
       dispatch({ type: "turn-failed", turn, message: failureOf(err).message });
     }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
   return created;
 }

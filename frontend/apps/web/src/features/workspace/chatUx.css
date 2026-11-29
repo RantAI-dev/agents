@@ -1,0 +1,269 @@
+/* Thread header, streaming status, user prompt cards and actions, and the jump-to-bottom button. */
+
+/* ---- Header bar ---- */
+.thread__head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -28px -32px 4px;
+  padding: 12px 32px 10px;
+  border-bottom: 1px solid var(--rai-hair);
+  background: color-mix(in srgb, var(--rai-bg-base) 82%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+}
+.thread__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 4px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--rai-font-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+.thread__head .thread__project-pill {
+  margin: 0;
+  padding: 2px 9px;
+  font-size: 11.5px;
+}
+.thread__incog {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: 1px dashed color-mix(in srgb, var(--rai-text-primary) 34%, transparent);
+  border-radius: var(--rai-radius-pill);
+  font-size: 11.5px;
+  color: var(--rai-text-secondary);
+}
+@media (max-width: 760px) {
+  .thread__head {
+    margin: -20px -16px 4px;
+    padding: 10px 16px 8px;
+  }
+}
+
+/* ---- Streaming status before the first token ---- */
+.msg__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 26px;
+  font-size: 13.5px;
+  color: var(--rai-text-muted);
+}
+.msg__pulse {
+  display: inline-flex;
+  gap: 3px;
+}
+.msg__pulse i {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--rai-accent);
+  animation: msg-pulse 1.1s var(--rai-ease) infinite;
+}
+.msg__pulse i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.msg__pulse i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes msg-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg__pulse i {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+/* ---- User turns: attached files as cards above the prompt, quiet actions on hover ---- */
+.msg__stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 78%;
+  min-width: 0;
+}
+.msg--user .msg__stack .msg__body {
+  max-width: 100%;
+}
+.msg__files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.msg-file {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 240px;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-lg);
+  background: var(--rai-bg-elevated);
+}
+.msg-file__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent-subtle-text);
+}
+.msg-file__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.msg-file__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.msg-file__meta {
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  color: var(--rai-text-muted);
+}
+.msg__actions--user {
+  margin: 0 -6px 0 0;
+  opacity: 0;
+  transition: opacity 120ms var(--rai-ease);
+}
+.msg--user:hover .msg__actions--user,
+.msg__actions--user:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .msg__actions--user {
+    opacity: 1;
+  }
+}
+.msg__edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, 100%);
+  padding: 10px 12px;
+  border: 1px solid var(--rai-accent-ring);
+  border-radius: 16px;
+  background: var(--rai-bg-elevated);
+}
+.msg__edit-input {
+  width: 100%;
+  min-height: 72px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 15px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.msg__edit-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.msg__edit-send {
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-accent);
+  color: var(--rai-on-accent);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.msg__edit-send:hover {
+  background: var(--rai-accent-hover);
+}
+@media (max-width: 760px) {
+  .msg__stack {
+    max-width: 88%;
+  }
+}
+
+/* ---- Composer dock and the jump-to-bottom button that floats above it ---- */
+.thread__end {
+  height: 1px;
+}
+.thread__dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 8;
+  flex: none;
+}
+.thread__jump {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 50%;
+  background: var(--rai-glass-strong);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  backdrop-filter: blur(12px) saturate(150%);
+  box-shadow: var(--rai-shadow-float);
+  color: var(--rai-text-primary);
+  cursor: pointer;
+  transform: translateX(-50%);
+  animation: jump-in 160ms var(--rai-ease);
+}
+.thread__jump:hover {
+  border-color: color-mix(in srgb, var(--rai-accent) 45%, transparent);
+  color: var(--rai-accent-subtle-text);
+}
+@keyframes jump-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread__jump {
+    animation: none;
+  }
+}
+
+/* Opening-question starters can be full sentences; keep them to one tidy line each. */
+.sugg__chip--starter {
+  max-width: min(320px, 100%);
+}
+.sugg__chip--starter span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

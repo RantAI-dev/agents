@@ -4,6 +4,7 @@ import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/
 import { settle, useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
+import { agentGlyph } from "../agents/aiDraft";
 import { KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismsView } from "../prisms/PrismsView";
 import { SearchView } from "../search/SearchView";
@@ -11,11 +12,12 @@ import { SettingsModal } from "../settings/SettingsModal";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { ChatThreadView } from "./ChatThreadView";
-import { Composer } from "./Composer";
+import { Composer, type SendExtras } from "./Composer";
 import { ProjectsView } from "./ProjectsView";
 import { Sidebar } from "./Sidebar";
 import { ViewStage } from "./ViewStage";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
   emptyThread,
@@ -34,6 +36,7 @@ import {
   offersIncognito,
   workspaceReducer,
 } from "./incognito";
+import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
 import { pathForChat, pathForView } from "./workspaceUrl";
 
 /** Phones start with the sidebar folded so the composer is visible. */
@@ -95,6 +98,8 @@ export function WorkspaceShell({
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
+  const chatCtx = useChatContext();
+  const [openPrismId, setOpenPrismId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("account");
   const [renamed, setRenamed] = useState<Record<string, string>>({});
@@ -157,11 +162,13 @@ export function WorkspaceShell({
       setActiveKbs([]);
     }
     threadDispatch({ type: "reset", incognito: next.incognito });
+    chatCtx.reset();
+    setOpenPrismId(null);
     dispatch(action);
     onNavigatePath?.(pathForView(next.view));
   };
 
-  const send = (text: string) => {
+  const send = (text: string, extras: SendExtras = { prismIds: [] }) => {
     if (thread.streaming) return;
     const controller = new AbortController();
     streamRef.current = controller;
@@ -178,12 +185,16 @@ export function WorkspaceShell({
       projectId: incognito ? null : selectedProjectId,
       agentId: resolvedAgentId,
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
+      prismIds: extras.prismIds,
+      toolIds: chatCtx.toolIds,
+      designSystemId: chatCtx.designSystem?.id ?? null,
+      useMemory: chatCtx.useMemory && !incognito,
     };
-    void runChatTurn(api, input, threadDispatch, controller.signal).then((chat) => {
-      if (chat) {
-        setCreated((list) => withCreatedChat(list, chat));
-        if (!chat.isIncognito) onNavigatePath?.(pathForChat(chat.id), true);
-      }
+    // The URL follows the chat as soon as it exists: a Stop before the answer ends must not
+    // leave a URL-less thread that the route effect would reset.
+    void runChatTurn(api, input, threadDispatch, controller.signal, (chat) => {
+      setCreated((list) => withCreatedChat(list, chat));
+      if (!chat.isIncognito) onNavigatePath?.(pathForChat(chat.id), true);
     });
   };
 
@@ -258,6 +269,24 @@ export function WorkspaceShell({
   /** Retry re-sends the prompt as a new turn; the earlier answer stays in the history. */
   const retry = (prompt: string) => send(prompt);
 
+  /** Stop keeps the partial answer; the reducer turns the abort into a quiet stop. */
+  const stop = () => streamRef.current?.abort();
+
+  const toggleKb = (kb: KbDto) =>
+    setActiveKbs((list) =>
+      list.some((x) => x.id === kb.id) ? list.filter((x) => x.id !== kb.id) : [...list, kb],
+    );
+
+  const openInPrism = async (block: PrismBlock, title: string | null) => {
+    try {
+      const created = await createPrismFromBlock(api, block, title);
+      go({ type: "navigate", view: "prisms" });
+      setOpenPrismId(created.id);
+    } catch {
+      // The answer stays put; the Prisms gallery shows its own errors on the next visit.
+    }
+  };
+
   const hasThread = thread.messages.length > 0;
   const activeAgent =
     liveExtras.agents.find((a) => a.id === selectedAgentId) ??
@@ -266,6 +295,13 @@ export function WorkspaceShell({
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const activeModeName =
     activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
+  const knowledgeActive =
+    activeKbs.length > 0 ||
+    (activeAgent
+      ? activeAgent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE ||
+        activeAgent.kbIds.length > 0
+      : chatMode === "knowledge-chat");
+  const chatTitle = recents.find((r) => r.id === thread.chatId)?.title ?? null;
   const composer = (
     <Composer
       incognito={incognito}
@@ -275,6 +311,10 @@ export function WorkspaceShell({
       model={model}
       onModelChange={setModel}
       onSend={send}
+      onStop={stop}
+      api={api}
+      context={chatCtx}
+      onToggleKb={toggleKb}
       docked={hasThread}
       busy={thread.streaming}
       agents={liveExtras.agents}
@@ -319,7 +359,7 @@ export function WorkspaceShell({
           />
         );
       case "prisms":
-        return <PrismsView api={api} />;
+        return <PrismsView api={api} {...(openPrismId ? { initialPrismId: openPrismId } : {})} />;
       case "tools":
         return <ToolsView api={api} />;
       case "knowledge":
@@ -330,9 +370,13 @@ export function WorkspaceShell({
             thread={thread}
             api={api}
             onRetry={retry}
-            chatTitle={recents.find((r) => r.id === thread.chatId)?.title ?? null}
+            onEdit={retry}
+            onSaveAsPrism={(block) => void openInPrism(block, chatTitle)}
+            chatTitle={chatTitle}
             projectName={activeProject?.name ?? null}
             agentName={activeModeName}
+            agentGlyph={activeAgent ? agentGlyph(activeAgent) : undefined}
+            knowledgeActive={knowledgeActive}
             footer={composer}
           />
         ) : (

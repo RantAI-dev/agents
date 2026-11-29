@@ -14,7 +14,11 @@ function file(name: string, text: string, size = text.length) {
 
 describe("composer file attachment", () => {
   test("accepts only the plain-text types the picker offers", () => {
-    expect(ATTACH_ACCEPT).toBe(".txt,.md,.json,.csv");
+    expect(ATTACH_ACCEPT).toBe(
+      ".txt,.md,.json,.csv,.ts,.tsx,.js,.py,.html,.css,.sql,.yaml,.yml,.xml",
+    );
+    expect(isAcceptedFile("schema.SQL")).toBe(true);
+    expect(isAcceptedFile("app.tsx")).toBe(true);
     expect(isAcceptedFile("notes.MD")).toBe(true);
     expect(isAcceptedFile("data.csv")).toBe(true);
     expect(isAcceptedFile("contract.pdf")).toBe(false);
