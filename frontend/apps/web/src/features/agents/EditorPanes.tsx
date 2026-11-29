@@ -1,8 +1,8 @@
 import type { KbDto, McpServerDto } from "@rantai/api-client";
-import { Badge, Button, EmptyState, Icon, Segmented, Switch } from "@rantai/ui";
+import { Badge, Button, EmptyState, Icon, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { useState } from "react";
 import { policyInfo } from "../tools/tools";
-import { MODEL_OPTIONS } from "../workspace/data";
+import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import {
   ANSWER_LENGTHS,
   type AgentDraft,
@@ -62,16 +62,15 @@ export function GeneralPane({
           />
         </label>
       )}
-      <label className="ag-field">
+      <div className="ag-field">
         <span>Model</span>
-        <select value={draft.modelId} onChange={(e) => set("modelId", e.target.value)}>
-          {MODEL_OPTIONS.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
-      </label>
+        <SelectMenu
+          ariaLabel="Model"
+          value={draft.modelId}
+          options={MODEL_MENU_OPTIONS}
+          onChange={(v) => set("modelId", v)}
+        />
+      </div>
       <div className="ag-field">
         <label htmlFor="ag-instructions">Instructions</label>
         <div className="ag-prompt">

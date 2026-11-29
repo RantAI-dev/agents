@@ -1,5 +1,16 @@
 /* Centered settings modal: left tab rail + scrollable pane (docs/design/mockups/screens/settings.html). */
+/* The shared modal body is a padded column; Settings is a full-bleed rail + pane row. */
+.settings .rai-modal__head {
+  padding: 14px 16px 14px 22px;
+  border-bottom: 1px solid var(--rai-hair);
+}
+.settings .rai-modal__title {
+  font-size: 19px;
+}
 .settings .rai-modal__body {
+  flex-direction: row;
+  gap: 0;
+  padding: 0;
   overflow: hidden;
 }
 .s-rail {

@@ -1,7 +1,7 @@
 import type { RantaiApi } from "@rantai/api-client";
-import { Badge, Button, Eyebrow, Icon, PixelAgentTile } from "@rantai/ui";
+import { Badge, Button, Eyebrow, Icon, PixelAgentTile, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useState } from "react";
-import { MODEL_OPTIONS } from "../workspace/data";
+import { MODEL_MENU_OPTIONS, MODEL_OPTIONS } from "../workspace/data";
 import { ChangeList } from "./EditorSidePanel";
 import { type AgentDraft, BUILDER_STEPS, applyBuilderAnswer } from "./agentDraft";
 import { agentGlyph, diffDrafts, draftWithAi } from "./aiDraft";
@@ -160,16 +160,15 @@ export function CreateAgentView({
                   onChange={(e) => set("description", e.target.value)}
                 />
               </label>
-              <label className="ag-field">
+              <div className="ag-field">
                 <span>Model</span>
-                <select value={draft.modelId} onChange={(e) => set("modelId", e.target.value)}>
-                  {MODEL_OPTIONS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <SelectMenu
+                  ariaLabel="Model"
+                  value={draft.modelId}
+                  options={MODEL_MENU_OPTIONS}
+                  onChange={(v) => set("modelId", v)}
+                />
+              </div>
               <label className="ag-field">
                 <span>Instructions</span>
                 <textarea

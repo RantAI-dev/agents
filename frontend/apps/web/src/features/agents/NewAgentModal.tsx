@@ -1,9 +1,14 @@
-import { Button, Icon, Modal, Segmented, Switch } from "@rantai/ui";
+import { Button, Icon, Modal, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
-import { MODEL_OPTIONS } from "../workspace/data";
+import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { ANSWER_LENGTHS, type AgentDraft, RISK_TIERS } from "./agentDraft";
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+const ANSWER_LENGTH_OPTIONS = ANSWER_LENGTHS.map((len) => ({
+  value: len,
+  label: `${cap(len)} answers`,
+}));
 
 export interface NewAgentModalProps {
   open: boolean;
@@ -96,37 +101,21 @@ export function NewAgentModal({
               onChange={(e) => set("systemPrompt", e.target.value)}
             />
             <div className="cmodal__box-foot">
-              <select
-                aria-label="Answer length"
-                className="cmodal__inline-select"
+              <SelectMenu
+                variant="inline"
+                ariaLabel="Answer length"
                 value={draft.answerLength}
-                onChange={(e) =>
-                  set(
-                    "answerLength",
-                    e.target.value === "short" || e.target.value === "thorough"
-                      ? e.target.value
-                      : "balanced",
-                  )
-                }
-              >
-                {ANSWER_LENGTHS.map((len) => (
-                  <option key={len} value={len}>
-                    {cap(len)} answers
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Default model"
-                className="cmodal__inline-select"
+                options={ANSWER_LENGTH_OPTIONS}
+                onChange={(v) => set("answerLength", v)}
+              />
+              <SelectMenu
+                variant="inline"
+                align="end"
+                ariaLabel="Default model"
                 value={draft.modelId}
-                onChange={(e) => set("modelId", e.target.value)}
-              >
-                {MODEL_OPTIONS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+                options={MODEL_MENU_OPTIONS}
+                onChange={(v) => set("modelId", v)}
+              />
             </div>
           </div>
         </div>

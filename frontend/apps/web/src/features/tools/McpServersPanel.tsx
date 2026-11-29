@@ -1,5 +1,5 @@
 import type { McpServerDto, McpToolDto } from "@rantai/api-client";
-import { Badge, Button, Icon, Modal, Segmented, Switch } from "@rantai/ui";
+import { Badge, Button, Icon, Modal, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { type OwnershipScope, filterByOwnership } from "../../components/OwnershipTabs";
 import type { RantaiApi } from "../../lib/api";
@@ -8,7 +8,6 @@ import {
   APPROVAL_POLICIES,
   type ApprovalPolicy,
   CREDENTIAL_MODES,
-  type CredentialMode,
   EMPTY_SERVER_DRAFT,
   type ServerDraft,
   asApprovalPolicy,
@@ -64,23 +63,15 @@ export function ConnectServerForm({
             onChange={(e) => set({ endpointUrl: e.target.value })}
           />
         </label>
-        <label className="cmodal__field">
+        <div className="cmodal__field">
           <span>Credentials</span>
-          <select
-            className="cmodal__select"
+          <SelectMenu
+            ariaLabel="Credentials"
             value={draft.credentialMode}
-            onChange={(e) => {
-              const mode = CREDENTIAL_MODES.find((m) => m.value === e.target.value);
-              if (mode) set({ credentialMode: mode.value as CredentialMode });
-            }}
-          >
-            {CREDENTIAL_MODES.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            options={CREDENTIAL_MODES}
+            onChange={(credentialMode) => set({ credentialMode })}
+          />
+        </div>
         <label className="cmodal__field">
           <span>Tool name (optional)</span>
           <input

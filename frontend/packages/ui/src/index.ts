@@ -15,6 +15,12 @@ export {
   type PixelGlyph,
   type PixelTileSize,
 } from "./PixelAgentTile";
+export {
+  SelectMenu,
+  type SelectMenuOption,
+  type SelectMenuProps,
+} from "./SelectMenu";
+export { placeMenu, moveActive, typeahead } from "./selectMenuLogic";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
 export { Switch, type SwitchProps } from "./Switch";
 export {

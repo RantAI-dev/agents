@@ -6,26 +6,28 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  min-height: 34px;
+  margin-bottom: 20px;
 }
 
 .own-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .own-tab {
-  height: 32px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 11px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--rai-radius-md);
   background: transparent;
-  color: var(--rai-text-muted);
-  font-size: 13.5px;
+  color: var(--rai-text-secondary);
+  font-size: 14px;
   font-weight: 500;
+  letter-spacing: -0.005em;
   cursor: pointer;
-  transition: background 120ms var(--rai-ease), color 120ms var(--rai-ease);
+  transition: background-color 120ms var(--rai-ease), color 120ms var(--rai-ease);
 }
 
 .own-tab:hover {
@@ -33,10 +35,10 @@
   background: var(--rai-hover);
 }
 
+/* Neutral filled pill: a tint of the text colour reads the same on both themes. */
 .own-tab[aria-selected="true"] {
-  background: var(--rai-bg-surface);
+  background: color-mix(in srgb, var(--rai-text-primary) 10%, transparent);
   color: var(--rai-text-primary);
-  box-shadow: inset 0 0 0 1px var(--rai-hair);
 }
 
 .own-bar__right {
@@ -52,10 +54,20 @@
   gap: 7px;
   height: 32px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--rai-radius-md);
   border: 1px solid var(--rai-hair);
-  background: var(--rai-bg-elev);
+  background: transparent;
   color: var(--rai-text-muted);
+  transition: border-color 120ms var(--rai-ease), box-shadow 120ms var(--rai-ease);
+}
+
+.own-search:hover {
+  border-color: var(--rai-hair-strong);
+}
+
+.own-search:focus-within {
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
 }
 
 .own-search input {
@@ -67,25 +79,25 @@
   outline: none;
 }
 
-/* Centered creation modal form layout */
+/* Centered creation modal form. The modal body owns padding and scrolling. */
 .cmodal {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
   width: 100%;
-  padding: 18px 22px 20px;
-  overflow-y: auto;
+  margin: 0;
 }
 
 .cmodal__sublink {
   align-self: flex-start;
-  margin: -6px 0 2px;
+  margin: -8px 0 0;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--rai-text-muted);
   font-size: 13px;
   text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 3px;
   cursor: pointer;
 }
@@ -97,7 +109,8 @@
 .cmodal__field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
+  min-width: 0;
 }
 
 .cmodal__field > span,
@@ -107,23 +120,27 @@
   color: var(--rai-text-primary);
 }
 
-.cmodal__input,
-.cmodal__select {
+.cmodal__input {
   width: 100%;
   min-height: 38px;
   padding: 8px 12px;
   border-radius: 10px;
   border: 1px solid var(--rai-hair-strong);
-  background: var(--rai-bg-base);
+  background: var(--rai-well);
   color: var(--rai-text-primary);
   font-size: 13.5px;
   outline: none;
+  transition: border-color 120ms var(--rai-ease), box-shadow 120ms var(--rai-ease);
 }
 
-.cmodal__input:focus,
-.cmodal__select:focus {
+.cmodal__input::placeholder,
+.cmodal__textarea::placeholder {
+  color: var(--rai-text-muted);
+}
+
+.cmodal__input:focus {
   border-color: var(--rai-accent);
-  box-shadow: 0 0 0 2px var(--rai-accent-tint);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
 }
 
 /* Instructions composite card: textarea + inline option footer bar */
@@ -132,23 +149,25 @@
   flex-direction: column;
   border-radius: 12px;
   border: 1px solid var(--rai-hair-strong);
-  background: var(--rai-bg-base);
+  background: var(--rai-well);
   overflow: hidden;
+  transition: border-color 120ms var(--rai-ease), box-shadow 120ms var(--rai-ease);
 }
 
 .cmodal__box:focus-within {
   border-color: var(--rai-accent);
-  box-shadow: 0 0 0 2px var(--rai-accent-tint);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
 }
 
 .cmodal__textarea {
   width: 100%;
+  min-height: 112px;
   padding: 11px 12px;
   border: 0;
   background: transparent;
   color: var(--rai-text-primary);
   font-size: 13.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   resize: vertical;
   outline: none;
   font-family: inherit;
@@ -159,33 +178,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 5px 6px;
   border-top: 1px solid var(--rai-hair);
-  background: color-mix(in srgb, var(--rai-bg-surface) 45%, transparent);
-}
-
-.cmodal__inline-select {
-  border: 0;
-  background: transparent;
-  color: var(--rai-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  outline: none;
-}
-
-.cmodal__inline-select:hover {
-  color: var(--rai-text-primary);
+  background: color-mix(in srgb, var(--rai-text-primary) 3%, transparent);
 }
 
 .cmodal__callout {
-  padding: 11px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--rai-hair);
-  background: color-mix(in srgb, var(--rai-bg-surface) 55%, transparent);
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--rai-hair-strong);
+  background: transparent;
   color: var(--rai-text-secondary);
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .cmodal__disclosure {
@@ -193,8 +198,10 @@
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 6px 0;
+  margin: -4px 0;
+  padding: 8px 2px;
   border: 0;
+  border-radius: var(--rai-radius-sm);
   background: transparent;
   color: var(--rai-text-primary);
   font-size: 13.5px;
@@ -202,14 +209,18 @@
   cursor: pointer;
 }
 
+.cmodal__disclosure .rai-icon {
+  color: var(--rai-text-muted);
+}
+
 .cmodal__disclosure-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-  border-radius: 10px;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 12px;
   border: 1px solid var(--rai-hair);
-  background: color-mix(in srgb, var(--rai-bg-surface) 40%, transparent);
+  background: color-mix(in srgb, var(--rai-text-primary) 2.5%, transparent);
 }
 
 .cmodal__grid2 {
@@ -235,9 +246,25 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 6px;
 }
 
 .cmodal__spacer {
   flex: 1;
+}
+
+/* Legacy form/action rows rendered straight in a modal body (design systems, confirms). */
+.rai-modal__body :is(.pz-form__actions, .ag-confirm__actions, .tl-form__actions) {
+  padding-top: 4px;
+}
+
+.rai-modal__body .pz-field :is(input:not([type="radio"]), textarea) {
+  border-radius: 10px;
+  background: var(--rai-well);
+}
+
+.rai-modal__body .pz-field > span,
+.rai-modal__body .pz-field > legend {
+  font-size: 13px;
+  color: var(--rai-text-primary);
 }

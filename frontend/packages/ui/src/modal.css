@@ -1,0 +1,129 @@
+/* Modal: a frosted-glass <dialog> centred in the top layer. */
+.rai-modal {
+  margin: auto;
+  width: 560px;
+  max-width: calc(100vw - 32px);
+  max-height: min(88vh, 880px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: calc(var(--rai-radius-lg) + 4px);
+  border: 1px solid var(--rai-hair-strong);
+  background: var(--rai-glass);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+  color: var(--rai-text-primary);
+  box-shadow: var(--rai-shadow-modal), inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
+  animation: rai-rise 180ms var(--rai-ease);
+}
+/* The dialog takes initial focus itself when it has no field to focus; it needs no ring. */
+.rai-modal:focus-visible {
+  outline: none;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .rai-modal {
+    background: var(--rai-bg-elevated);
+  }
+}
+/* ::backdrop does not reliably inherit custom properties, so its colours are literal. */
+.rai-modal::backdrop {
+  background: color-mix(in srgb, #000 55%, transparent);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: rai-fade 160ms var(--rai-ease);
+}
+:root[data-theme="light"] .rai-modal::backdrop {
+  background: color-mix(in srgb, #0a0c0e 28%, transparent);
+}
+.rai-modal--lg {
+  width: 980px;
+  height: 760px;
+}
+.rai-modal__frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: inherit;
+}
+.rai-modal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 16px 4px 24px;
+}
+.rai-modal__title {
+  margin: 0;
+  font-family: var(--rai-font-display);
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.rai-modal__close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-right: -2px;
+  border: 0;
+  border-radius: var(--rai-radius-md);
+  background: transparent;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+  transition: background-color 120ms var(--rai-ease), color 120ms var(--rai-ease);
+}
+.rai-modal__close:hover {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.rai-modal__close:focus {
+  outline: none;
+}
+.rai-modal__close:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 1px;
+}
+
+/* Body: one full-width column; content scrolls here, never inside a squeezed child. */
+.rai-modal__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 24px 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.rai-modal__body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+/* Confirm copy ("X will be removed…") placed straight in the body. */
+.rai-modal__body > p {
+  margin: 0;
+  padding: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--rai-text-secondary);
+}
+.rai-modal__body > p b {
+  font-weight: 600;
+  color: var(--rai-text-primary);
+}
+
+.rai-modal :is(.rai-modal__body, textarea) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rai-hair-strong) transparent;
+}
+.rai-modal :is(.rai-modal__body, textarea)::-webkit-scrollbar {
+  width: 10px;
+}
+.rai-modal :is(.rai-modal__body, textarea)::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--rai-hair-strong) padding-box;
+}
+.rai-modal :is(.rai-modal__body, textarea)::-webkit-scrollbar-track {
+  background: transparent;
+}

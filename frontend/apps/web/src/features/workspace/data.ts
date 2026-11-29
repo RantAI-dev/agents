@@ -97,6 +97,13 @@ export const MODEL_OPTIONS: readonly ModelOption[] = [
   { id: "minimax-m3", label: "MiniMax-M3", hint: "Native multimodal · 1M output" },
 ];
 
+/** MODEL_OPTIONS shaped for `SelectMenu` (agent model fields). */
+export const MODEL_MENU_OPTIONS = MODEL_OPTIONS.map((m) => ({
+  value: m.id,
+  label: m.label,
+  hint: m.hint,
+}));
+
 export function isDefaultMode(id: string): id is ChatMode {
   return DEFAULT_CHAT_MODELS.some((m) => m.id === id);
 }

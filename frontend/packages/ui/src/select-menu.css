@@ -1,0 +1,167 @@
+/* SelectMenu: themed trigger + top-layer listbox popover. */
+.rai-select {
+  display: inline-flex;
+  min-width: 0;
+}
+.rai-select--field {
+  display: flex;
+  width: 100%;
+}
+.rai-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms var(--rai-ease), border-color 120ms var(--rai-ease), color
+    120ms var(--rai-ease);
+}
+.rai-select__trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.rai-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rai-select__chev {
+  color: var(--rai-text-muted);
+  transition: transform 160ms var(--rai-ease);
+}
+.rai-select__trigger[aria-expanded="true"] .rai-select__chev {
+  transform: rotate(180deg);
+}
+
+/* Inline: quiet ghost trigger for toolbars and composite footers. */
+.rai-select--inline .rai-select__trigger {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--rai-radius-md);
+}
+.rai-select--inline .rai-select__trigger:hover,
+.rai-select--inline .rai-select__trigger[aria-expanded="true"] {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+
+/* Field: reads as a bordered input. */
+.rai-select--field .rai-select__trigger {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+.rai-modal .rai-select--field .rai-select__trigger {
+  border-radius: 10px;
+  background: var(--rai-well);
+}
+.rai-select--field .rai-select__trigger:hover {
+  border-color: color-mix(in srgb, var(--rai-text-primary) 24%, transparent);
+}
+.rai-select--field .rai-select__trigger[aria-expanded="true"],
+.rai-select--field .rai-select__trigger:focus-visible {
+  outline: none;
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
+}
+
+/* Menu. `inset`/`margin` reset the UA [popover] centring; top/left come from placeMenu. */
+.rai-select__menu {
+  position: fixed;
+  inset: auto;
+  z-index: 60;
+  box-sizing: border-box;
+  min-width: 180px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: min(320px, 60vh);
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 10px;
+  background: var(--rai-glass-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  color: var(--rai-text-primary);
+  box-shadow: var(--rai-shadow-float);
+  outline: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rai-hair-strong) transparent;
+  animation: rai-menu-in 120ms var(--rai-ease);
+}
+/* The listbox holds focus while open; the active option shows where the cursor is. */
+.rai-select__menu:focus-visible {
+  outline: none;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .rai-select__menu {
+    background: var(--rai-bg-elevated);
+  }
+}
+.rai-select__opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 10px;
+  border-radius: var(--rai-radius-sm);
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.rai-select__opt[data-active] {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.rai-select__opt[aria-selected="true"] {
+  color: var(--rai-text-primary);
+  font-weight: 500;
+}
+.rai-select__opt-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.rai-select__opt-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--rai-text-muted);
+}
+.rai-select__check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--rai-accent);
+}
+
+@keyframes rai-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+.rai-select__menu[data-side="above"] {
+  animation-name: rai-menu-in-up;
+}
+@keyframes rai-menu-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}

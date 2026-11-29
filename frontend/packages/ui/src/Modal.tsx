@@ -11,6 +11,9 @@ export interface ModalProps {
   className?: string;
 }
 
+const INITIAL_FOCUS =
+  ".rai-modal__body :is(input:not([type=hidden], [type=radio], [type=checkbox]), textarea):not(:disabled, [readonly])";
+
 /** Native modal `<dialog>`: top layer, focus containment, and Escape come from the browser. */
 export function Modal({ open, onClose, title, children, size = "md", className }: ModalProps) {
   const titleId = useId();
@@ -21,6 +24,10 @@ export function Modal({ open, onClose, title, children, size = "md", className }
     if (!open || !dialog || dialog.open) return;
     if (typeof dialog.showModal === "function") dialog.showModal();
     else dialog.setAttribute("open", "");
+    // showModal() focuses the first focusable, which is the × button, and Chrome rings it.
+    // Start on the first field instead, or on the dialog itself when there is none.
+    const field = dialog.querySelector<HTMLElement>(INITIAL_FOCUS);
+    (field ?? dialog).focus({ preventScroll: true });
     return () => dialog.close();
   }, [open]);
 
@@ -29,6 +36,7 @@ export function Modal({ open, onClose, title, children, size = "md", className }
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      tabIndex={-1}
       className={cx("rai-modal", `rai-modal--${size}`, className)}
       onCancel={(event) => {
         // Escape is handled in onKeyDown so the parent decides when the dialog unmounts.
