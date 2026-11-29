@@ -286,6 +286,33 @@ describe("create agent (chat-first)", () => {
     const only = capabilities({ ...loud, onlyFromSources: true }, "x").map((c) => c.label);
     expect(only).toContain("Only from sources");
     expect(only).not.toContain("Cites sources");
+
+    const attached = capabilities(
+      { ...base, kbIds: ["kb-1"], toolIds: ["t-1", "t-2"] },
+      "Auto",
+    ).map((c) => c.label);
+    expect(attached).toContain("1 KB");
+    expect(attached).toContain("2 tools");
+  });
+
+  test("manual mode allows attaching knowledge bases and MCP tools during creation", () => {
+    const draft = { ...emptyDraft(), kbIds: [KB.id], toolIds: ["tool-1"] };
+    const html = renderToStaticMarkup(
+      <CreateAgentView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        initialDraft={draft}
+        onBack={noop}
+        onCreate={noopAsync}
+        initialManual
+        initialSources={{ kbs: [KB], servers: [SERVER] }}
+      />,
+    );
+    expect(html).toContain("Knowledge bases");
+    expect(html).toContain("Clause library");
+    expect(html).toContain("search_tickets");
+    expect(html).toContain("1 attached");
+    expect(html).toContain(">1 KB<");
+    expect(html).toContain(">1 tool<");
   });
 });
 

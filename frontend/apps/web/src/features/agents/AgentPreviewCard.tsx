@@ -16,6 +16,18 @@ export function capabilities(draft: AgentDraft, modelLabel: string): Capability[
     { label: modelLabel, tone: "accent" },
     { label: `${cap(draft.answerLength)} answers`, tone: "neutral" },
   ];
+  if (draft.kbIds.length > 0) {
+    out.push({
+      label: `${draft.kbIds.length} ${draft.kbIds.length === 1 ? "KB" : "KBs"}`,
+      tone: "neutral",
+    });
+  }
+  if (draft.toolIds.length > 0) {
+    out.push({
+      label: `${draft.toolIds.length} ${draft.toolIds.length === 1 ? "tool" : "tools"}`,
+      tone: "neutral",
+    });
+  }
   if (draft.onlyFromSources) out.push({ label: "Only from sources", tone: "neutral" });
   else if (draft.citeSources) out.push({ label: "Cites sources", tone: "neutral" });
   if (draft.memoryEnabled) out.push({ label: "Memory on", tone: "neutral" });

@@ -1,5 +1,6 @@
-import { Icon, Segmented, SelectMenu } from "@rantai/ui";
+import { Badge, Icon, Segmented, SelectMenu } from "@rantai/ui";
 import { useState } from "react";
+import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { SwitchRow } from "./EditorPanes";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
@@ -9,7 +10,9 @@ import {
   PROMPT_VARIABLES,
   RISK_TIERS,
   insertVariable,
+  toggleId,
 } from "./agentDraft";
+import type { EditorSources } from "./agentsApi";
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -30,20 +33,43 @@ function Keyed({ k, v }: { k: string; v: string }) {
 export interface CreateManualFormProps {
   draft: AgentDraft;
   modelLabel: string;
+  sources?: EditorSources;
   onChange: (draft: AgentDraft) => void;
 }
 
-/** The "Configure manually" workspace: every field the builder chat would otherwise fill. */
-export function CreateManualForm({ draft, modelLabel, onChange }: CreateManualFormProps) {
+/** The "Configure manually" workspace: identity, prompt, knowledge, tools, and advanced options. */
+export function CreateManualForm({
+  draft,
+  modelLabel,
+  sources = { kbs: [], servers: [] },
+  onChange,
+}: CreateManualFormProps) {
+  const [kbOpen, setKbOpen] = useState(sources.kbs.length > 0 || draft.kbIds.length > 0);
+  const [toolsOpen, setToolsOpen] = useState(
+    sources.servers.some((s) => s.tools.length > 0) || draft.toolIds.length > 0,
+  );
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
+  const totalTools = sources.servers.reduce((n, s) => n + s.tools.length, 0);
+
+  const toggleKb = (kbId: string) => {
+    const nextIds = toggleId(draft.kbIds, kbId);
+    onChange({
+      ...draft,
+      kbIds: nextIds,
+      citeSources: nextIds.length > 0 && draft.kbIds.length === 0 ? true : draft.citeSources,
+    });
+  };
 
   return (
     <div className="acr-form" aria-label="Agent details">
       <div className="acr-form__intro">
         <h2>Agent details</h2>
-        <p>Knowledge, tools and sharing open in the editor once the agent is saved.</p>
+        <p>
+          Configure identity, instructions, knowledge bases, and tools. Workspace sharing opens in
+          the editor once saved.
+        </p>
       </div>
 
       <div className="acr-form__pair">
@@ -115,6 +141,112 @@ export function CreateManualForm({ draft, modelLabel, onChange }: CreateManualFo
         questions={draft.openingQuestions}
         onChange={(qs) => set("openingQuestions", qs)}
       />
+
+      <div className="acr-advanced">
+        <button
+          type="button"
+          className="acr-advanced__toggle"
+          aria-expanded={kbOpen}
+          aria-controls="acr-kb-body"
+          onClick={() => setKbOpen((v) => !v)}
+        >
+          <span className="acr-advanced__title">
+            <Icon name="doc" size={15} />
+            Knowledge bases
+            {draft.kbIds.length > 0 ? (
+              <Badge tone="accent">{draft.kbIds.length} attached</Badge>
+            ) : null}
+          </span>
+          <Icon name={kbOpen ? "chevron-down" : "chevron-right"} size={15} />
+        </button>
+        {kbOpen ? (
+          <div className="acr-advanced__body" id="acr-kb-body">
+            {sources.kbs.length === 0 ? (
+              <p className="ag-muted">No knowledge bases yet. Add one under Knowledge.</p>
+            ) : (
+              <ul className="ag-list" aria-label="Knowledge bases">
+                {sources.kbs.map((kb) => (
+                  <li key={kb.id} className="ag-list__row">
+                    <label className="ag-check">
+                      <input
+                        type="checkbox"
+                        checked={draft.kbIds.includes(kb.id)}
+                        onChange={() => toggleKb(kb.id)}
+                      />
+                      <span className="ag-list__text">
+                        <b>{kb.name}</b>
+                        <span>
+                          {kb.documentCount} {kb.documentCount === 1 ? "doc" : "docs"}
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="acr-advanced">
+        <button
+          type="button"
+          className="acr-advanced__toggle"
+          aria-expanded={toolsOpen}
+          aria-controls="acr-tools-body"
+          onClick={() => setToolsOpen((v) => !v)}
+        >
+          <span className="acr-advanced__title">
+            <Icon name="plug" size={15} />
+            Tools
+            {draft.toolIds.length > 0 ? (
+              <Badge tone="accent">{draft.toolIds.length} attached</Badge>
+            ) : null}
+          </span>
+          <Icon name={toolsOpen ? "chevron-down" : "chevron-right"} size={15} />
+        </button>
+        {toolsOpen ? (
+          <div className="acr-advanced__body" id="acr-tools-body">
+            {totalTools === 0 ? (
+              <p className="ag-muted">No tools connected yet. Connect a server under Tools.</p>
+            ) : (
+              sources.servers.map((server) =>
+                server.tools.length === 0 ? null : (
+                  <div key={server.id} className="ag-field">
+                    <span>
+                      {server.name}
+                      {server.isEnabled ? null : <span className="ag-muted"> · disabled</span>}
+                    </span>
+                    <ul className="ag-list" aria-label={`${server.name} tools`}>
+                      {server.tools.map((tool) => {
+                        const policy = policyInfo(tool.approvalPolicy);
+                        return (
+                          <li key={tool.id} className="ag-list__row">
+                            <label className="ag-check">
+                              <input
+                                type="checkbox"
+                                checked={draft.toolIds.includes(tool.id)}
+                                onChange={() => set("toolIds", toggleId(draft.toolIds, tool.id))}
+                              />
+                              <span className="ag-list__text">
+                                <b className="ag-mono">{tool.toolName}</b>
+                                {tool.description ? <span>{tool.description}</span> : null}
+                              </span>
+                            </label>
+                            <Badge tone={policy.tone} data-policy={tool.approvalPolicy}>
+                              {policy.label}
+                            </Badge>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ),
+              )
+            )}
+          </div>
+        ) : null}
+      </div>
 
       <div className="acr-advanced">
         <button

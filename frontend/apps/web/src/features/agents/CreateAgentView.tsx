@@ -1,11 +1,12 @@
 import type { RantaiApi } from "@rantai/api-client";
 import { Badge, Button, Icon, PixelAgentTile, Segmented } from "@rantai/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MODEL_OPTIONS } from "../workspace/data";
 import { AgentPreviewCard } from "./AgentPreviewCard";
 import { type BuilderLine, BuilderStudio } from "./BuilderStudio";
 import { CreateManualForm } from "./CreateManualForm";
 import { type AgentDraft, BUILDER_STEPS, applyBuilderAnswer } from "./agentDraft";
+import { type EditorSources, loadEditorSources } from "./agentsApi";
 import { agentGlyph, diffDrafts, draftWithAi } from "./aiDraft";
 import type { DraftChange } from "./buildRequest";
 import "./agentCreate.css";
@@ -24,6 +25,8 @@ export interface CreateAgentViewProps {
   /** Persists the draft (published when `publish`); nothing is saved before this. */
   onCreate: (draft: AgentDraft, publish: boolean) => Promise<void>;
   initialManual?: boolean;
+  /** Preloaded knowledge bases and MCP servers (tests); otherwise fetched on mount. */
+  initialSources?: EditorSources;
 }
 
 function opening(draft: AgentDraft): BuilderLine[] {
@@ -51,16 +54,29 @@ export function CreateAgentView({
   onBack,
   onCreate,
   initialManual = false,
+  initialSources,
 }: CreateAgentViewProps) {
   const [draft, setDraft] = useState<AgentDraft>(initialDraft);
   const [lines, setLines] = useState<BuilderLine[]>(() => opening(initialDraft));
   const [step, setStep] = useState(0);
   const [mode, setMode] = useState<CreateMode>(initialManual ? "manual" : "ai");
+  const [sources, setSources] = useState<EditorSources>(initialSources ?? { kbs: [], servers: [] });
   const [thinking, setThinking] = useState(false);
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const current = BUILDER_STEPS[step];
   const modelName = modelLabel(draft.modelId);
+
+  useEffect(() => {
+    if (initialSources) return;
+    let active = true;
+    void loadEditorSources(api).then((loaded) => {
+      if (active) setSources(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [api, initialSources]);
 
   const say = (said: string, reply: string, changes: DraftChange[] = []) =>
     setLines((l) => [
@@ -174,7 +190,12 @@ export function CreateAgentView({
       <div className="acr-split">
         <div className="acr-work">
           {mode === "manual" ? (
-            <CreateManualForm draft={draft} modelLabel={modelName} onChange={setDraft} />
+            <CreateManualForm
+              draft={draft}
+              modelLabel={modelName}
+              sources={sources}
+              onChange={setDraft}
+            />
           ) : (
             <BuilderStudio
               lines={lines}
