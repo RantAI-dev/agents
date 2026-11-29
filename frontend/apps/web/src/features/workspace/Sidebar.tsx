@@ -65,7 +65,7 @@ export function Sidebar({
         {collapsed ? null : (
           <Link to="/" className="side__brand">
             <BrandMark />
-            <span>RantAI</span>
+            <span>Agents</span>
           </Link>
         )}
       </div>

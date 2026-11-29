@@ -77,7 +77,7 @@ export function LoginPage({ api = liveApi }: { api?: RantaiApi }) {
         </h1>
         <p className="login__sub">
           {step.kind === "password"
-            ? "Sign in to your RantAI workspace."
+            ? "Sign in to your Agents workspace."
             : "Use your company account to continue."}
         </p>
 
