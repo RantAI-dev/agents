@@ -96,6 +96,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
     let storage = agents_server::storage::ObjectStore::from_env()?;
+    let rantai_kb = match (
+        std::env::var("RANTAI_KB_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+        std::env::var("RANTAI_KB_API_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+    ) {
+        (Some(url), Some(api_key)) => {
+            let allow_private = std::env::var("RANTAI_KB_ALLOW_PRIVATE")
+                .ok()
+                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            let svc = if allow_private {
+                agents_kb::RantaiKbService::with_pinned_origin(&url, api_key)?
+            } else {
+                agents_kb::RantaiKbService::new(
+                    &url,
+                    api_key,
+                    agents_egress::EgressPolicy::default(),
+                )
+                .await?
+            };
+            tracing::info!(origin = %svc.origin(), allow_private, "rantai-kb service wired");
+            Some(std::sync::Arc::new(svc))
+        }
+        _ => None,
+    };
 
     let (router, _) = build_router_and_openapi(AppState {
         edition,
@@ -110,6 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         redis_url,
         dev_insecure_cookie,
         storage,
+        rantai_kb,
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;

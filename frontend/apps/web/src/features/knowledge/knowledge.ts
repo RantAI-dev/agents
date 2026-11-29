@@ -6,6 +6,8 @@ import type {
 } from "@rantai/api-client";
 import type { BadgeTone } from "@rantai/ui";
 import type { RantaiApi } from "../../lib/api";
+import { searchKnowledge } from "./kbSearch";
+import { type VersionDraft, versionFields } from "./kbUpload";
 
 export interface KbDraft {
   name: string;
@@ -24,14 +26,13 @@ export const EMPTY_KB_DRAFT: KbDraft = { name: "", description: "" };
 export const EMPTY_DOC_DRAFT: DocDraft = {
   title: "",
   filename: "",
-  sourceType: "text",
+  sourceType: "document",
   pageCount: "1",
   contentText: "",
 };
 
-export const SOURCE_TYPES = ["text", "markdown", "json", "csv"] as const;
-/** Plain-text formats read in the browser; binary formats need server-side parsing. */
-export const UPLOAD_ACCEPT = ".txt,.md,.markdown,.json,.csv,text/plain,text/markdown";
+/** The pasted-text source types the server accepts; anything else is a 400. */
+export const SOURCE_TYPES = ["document", "markdown", "web", "note"] as const;
 
 export function statusOf(status: string): { label: string; tone: BadgeTone } {
   switch (status) {
@@ -53,10 +54,7 @@ export function snippetOf(text: string, max = 160): string {
 
 export function sourceTypeFor(filename: string): string {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
-  if (ext === "md" || ext === "markdown") return "markdown";
-  if (ext === "json") return "json";
-  if (ext === "csv") return "csv";
-  return "text";
+  return ext === "md" || ext === "markdown" ? "markdown" : "document";
 }
 
 function titleFromFilename(filename: string): string {
@@ -83,7 +81,10 @@ export async function draftFromFile(file: {
 }
 
 /** The create body, or null when the draft is not ingestible yet. */
-export function documentRequest(draft: DocDraft): CreateKbDocumentRequest | null {
+export function documentRequest(
+  draft: DocDraft,
+  version?: VersionDraft,
+): CreateKbDocumentRequest | null {
   const title = draft.title.trim();
   const contentText = draft.contentText.trim();
   if (!title || !contentText) return null;
@@ -92,9 +93,10 @@ export function documentRequest(draft: DocDraft): CreateKbDocumentRequest | null
   return {
     title,
     contentText,
-    sourceType: draft.sourceType || "text",
+    sourceType: draft.sourceType || "document",
     pageCount: Number.isFinite(pages) && pages > 0 ? pages : 1,
     ...(filename ? { filename } : {}),
+    ...(version ? versionFields(version, "docVersion") : {}),
   };
 }
 
@@ -125,8 +127,9 @@ export async function addDocument(
   kb: KbDto,
   docs: readonly KbDocumentDto[],
   draft: DocDraft,
+  version?: VersionDraft,
 ): Promise<{ docs: KbDocumentDto[]; kb: KbDto } | null> {
-  const body = documentRequest(draft);
+  const body = documentRequest(draft, version);
   if (!body) return null;
   const doc = await api.createKbDocument(kb.id, body);
   return { docs: [doc, ...docs], kb: { ...kb, documentCount: kb.documentCount + 1 } };
@@ -151,13 +154,7 @@ export async function searchPassages(
   query: string,
   kbIds?: readonly string[],
 ): Promise<ChatCitationDto[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const res = await api.searchKb({
-    query: q,
-    ...(kbIds && kbIds.length > 0 ? { kbIds: [...kbIds] } : {}),
-  });
-  return [...res.hits].sort((a, b) => b.score - a.score);
+  return (await searchKnowledge(api, query, kbIds)).hits;
 }
 
 export function replaceKb(list: readonly KbDto[], kb: KbDto): KbDto[] {

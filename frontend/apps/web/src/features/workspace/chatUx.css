@@ -267,3 +267,147 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- Tool trace: the agent's tool steps folded into a pill above its answer ---- */
+.tool-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+.tool-trace__pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 10px 3px 9px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-surface);
+  font-size: 12px;
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s var(--rai-ease), color 0.15s var(--rai-ease);
+}
+.tool-trace__pill:hover {
+  border-color: var(--rai-hair-strong);
+  color: var(--rai-text-primary);
+}
+.tool-trace__beacon {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rai-accent);
+}
+.tool-trace.is-running .tool-trace__beacon {
+  animation: tool-beacon 1.2s var(--rai-ease) infinite;
+}
+@keyframes tool-beacon {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--rai-accent) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--rai-accent) 0%, transparent);
+  }
+}
+.tool-trace__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-trace__failed {
+  color: var(--rai-danger);
+}
+.tool-trace__chev {
+  flex: none;
+  color: var(--rai-text-muted);
+  transition: transform 0.18s var(--rai-ease);
+}
+.tool-trace.is-open .tool-trace__chev {
+  transform: rotate(180deg);
+}
+.tool-trace__steps {
+  margin: 0;
+  padding: 4px 0 2px 12px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-left: 1px solid var(--rai-hair);
+  margin-left: 11px;
+}
+.tool-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.tool-step__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1px solid var(--rai-hair-strong);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-muted);
+}
+.tool-step--ok .tool-step__mark {
+  border-color: color-mix(in srgb, var(--rai-success) 50%, transparent);
+  color: var(--rai-success);
+}
+.tool-step--error .tool-step__mark {
+  border-color: color-mix(in srgb, var(--rai-danger) 50%, transparent);
+  color: var(--rai-danger);
+}
+.tool-step--running .tool-step__mark {
+  border-color: var(--rai-accent);
+  border-right-color: transparent;
+  animation: tool-spin 0.9s linear infinite;
+}
+@keyframes tool-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.tool-step__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tool-step__line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.tool-step__name {
+  font-weight: 500;
+  color: var(--rai-text-primary);
+}
+.tool-step__status,
+.tool-step__ms {
+  font-size: 11px;
+  color: var(--rai-text-muted);
+}
+.tool-step--error .tool-step__status {
+  color: var(--rai-danger);
+}
+.tool-step__summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--rai-text-secondary);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-trace.is-running .tool-trace__beacon,
+  .tool-step--running .tool-step__mark {
+    animation: none;
+  }
+}

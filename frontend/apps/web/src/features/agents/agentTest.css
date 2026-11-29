@@ -106,3 +106,12 @@
 .ag-side .srcs {
   margin-top: 4px;
 }
+
+/* A reply with tool steps stacks the trace pill above its text or status. */
+.ag-msg--thinking,
+.ag-msg--failed {
+  flex-direction: column;
+}
+.ag-msg .tool-trace {
+  margin: 0;
+}

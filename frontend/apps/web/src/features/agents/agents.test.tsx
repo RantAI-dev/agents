@@ -431,7 +431,13 @@ describe("agent editor", () => {
     const result = await runTestTurn(api, agent().id, unsaved, "hello", [], (u) =>
       partials.push(u.reply),
     );
-    expect(result).toEqual({ reply: "Hi there", citations: [], failed: false, reason: null });
+    expect(result).toEqual({
+      reply: "Hi there",
+      citations: [],
+      toolCalls: [],
+      failed: false,
+      reason: null,
+    });
     expect(partials).toEqual(["Hi ", "Hi there"]);
     expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
       `POST /v1/agents/${agent().id}/test`,
@@ -441,6 +447,32 @@ describe("agent editor", () => {
       history: [],
       draftOverride: { systemPrompt: "Be terse.", kbIds: ["kb-1"], citeSources: true },
     });
+  });
+
+  test("Test tracks tool steps from tool_call/tool_result and settles any left running", async () => {
+    const { api } = mockApi(() =>
+      sse([
+        'event: tool_call\ndata: {"call_id":"c1","name":"kb_search"}\n\n',
+        'event: tool_result\ndata: {"call_id":"c1","name":"kb_search","summary":"3 hits","ok":true,"elapsed_ms":120}\n\n',
+        'event: tool_call\ndata: {"call_id":"c2","name":"kb_read"}\n\n',
+        'event: delta\ndata: {"text":"Net 30."}\n\n',
+        "event: done\ndata: {}\n\n",
+      ]),
+    );
+    const live: string[] = [];
+    const result = await runTestTurn(api, agent().id, draftFromAgent(agent()), "terms?", [], (u) =>
+      live.push(u.toolCalls.map((c) => `${c.name}:${c.status}`).join(",")),
+    );
+    expect(live).toEqual([
+      "kb_search:running",
+      "kb_search:ok",
+      "kb_search:ok,kb_read:running",
+      "kb_search:ok,kb_read:running",
+    ]);
+    expect(result.toolCalls).toEqual([
+      { callId: "c1", name: "kb_search", status: "ok", summary: "3 hits", elapsedMs: 120 },
+      { callId: "c2", name: "kb_read", status: "stopped" },
+    ]);
   });
 
   test("built-in default agents show Default badge, remain editable, and hide Delete controls", () => {

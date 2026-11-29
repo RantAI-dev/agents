@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 mod chat_stream;
 
-use super::chat_context::{ChatContext, load_agent, project_instructions};
+use super::chat_context::{
+    ChatContext, append_sources_to_prompt, load_agent, project_instructions,
+};
 use super::chat_grounding::fetch_attachment_vision_parts;
 use super::chat_replies::resolve_model_for_turn;
 use super::common::{
@@ -28,6 +30,7 @@ use super::common::{
 };
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -376,10 +379,29 @@ async fn post_chat_message(
         if body.content.trim().is_empty() && chat.attachments.is_empty() {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        // Fetch S3/local bytes for visual attachments strictly AFTER releasing the DB transaction.
+        // Fetch S3/local bytes for visual attachments and run hybrid KB pre-search strictly AFTER
+        // releasing the DB transaction so no outbound network call holds a Postgres connection.
         if !chat.visual_refs.is_empty() {
             chat.vision_parts =
                 fetch_attachment_vision_parts(&state.storage, &chat.visual_refs).await?;
+        }
+        if !chat.is_incognito && !chat.kb_scope.is_empty() && !body.content.trim().is_empty() {
+            let query: String = body.content.trim().chars().take(1000).collect();
+            let search = hybrid_kb_search(
+                &state,
+                &principal,
+                &chat.kb_scope,
+                &HybridSearchOptions {
+                    query,
+                    limit: 5,
+                    ..HybridSearchOptions::default()
+                },
+            )
+            .await?;
+            append_sources_to_prompt(&mut chat.system_prompt, &search.hits, chat.cite_sources);
+            if chat.cite_sources {
+                chat.citations = search.hits;
+            }
         }
         let is_incognito = chat.is_incognito;
         let scope = memory_scope(chat.project_id);

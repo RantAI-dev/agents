@@ -7,7 +7,6 @@ use std::convert::Infallible;
 
 use agents_auth::sessions::Principal;
 use agents_kernel::RunId;
-use agents_llm::client::{Cancel, LlmDelta};
 use agents_memory::sanitize_markdown_images;
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use tokio::sync::mpsc;
@@ -16,7 +15,8 @@ use uuid::Uuid;
 
 use super::super::chat_context::ChatContext;
 use super::super::chat_replies::build_llm_request;
-use super::super::common::{append_stream, envelope_for, frame};
+use super::super::common::append_stream;
+use super::super::kb_tools::{SseEmitter, run_agentic_llm_loop};
 use super::super::stream_store::{ReplayFrame, publish_frames};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
@@ -32,50 +32,18 @@ pub(super) struct RunRequest {
     pub tx: mpsc::Sender<Result<String, Infallible>>,
 }
 
-/// Assigns durable `{run_id}:{seq}` cursors while forwarding each frame immediately.
-struct Emitter {
-    seq: u64,
-    frames: Vec<StreamEventEnvelope>,
-    tx: mpsc::Sender<Result<String, Infallible>>,
-    run_id: RunId,
-    open: bool,
-}
-
-impl Emitter {
-    fn new(run_id: RunId, tx: mpsc::Sender<Result<String, Infallible>>) -> Self {
-        Self {
-            seq: 0,
-            frames: Vec::new(),
-            tx,
-            run_id,
-            open: true,
-        }
-    }
-
-    async fn emit(&mut self, kind: StreamEventKind) {
-        let envelope = envelope_for(self.run_id, self.seq, kind);
-        self.seq = self.seq.saturating_add(1);
-        let text = frame(&envelope);
-        if self.open && self.tx.send(Ok(text)).await.is_err() {
-            // A disconnected client must not abort persistence or replay publication.
-            self.open = false;
-        }
-        self.frames.push(envelope);
-    }
-}
-
 pub(super) async fn run(request: RunRequest) {
     let RunRequest {
         state,
         principal,
         session_id,
         content,
-        chat,
+        mut chat,
         model,
         run_id,
         tx,
     } = request;
-    let mut emitter = Emitter::new(run_id, tx);
+    let mut emitter = SseEmitter::new(run_id, tx);
 
     emitter.emit(StreamEventKind::RunStarted).await;
     let safe_user_text = sanitize_markdown_images(&content, &state.image_proxy_prefix);
@@ -85,14 +53,12 @@ pub(super) async fn run(request: RunRequest) {
         })
         .await;
 
-    let mut reply = String::new();
     let mut input_tokens = 0_u64;
     let mut output_tokens = 0_u64;
     let mut provider_family = "local";
     let mut failed = false;
-    let mut started_tools: Vec<usize> = Vec::new();
 
-    match build_llm_request(
+    let reply = match build_llm_request(
         &state,
         &content,
         &model,
@@ -103,49 +69,22 @@ pub(super) async fn run(request: RunRequest) {
     ) {
         Some((client, llm_request, family)) => {
             provider_family = family;
-            let mut stream = client.stream(llm_request, Cancel::never());
-            while let Some(delta) = stream.next_delta().await {
-                match delta {
-                    Ok(LlmDelta::Text(part)) => {
-                        let safe = sanitize_markdown_images(&part, &state.image_proxy_prefix);
-                        if safe.is_empty() {
-                            continue;
-                        }
-                        reply.push_str(&safe);
-                        emitter
-                            .emit(StreamEventKind::MessageDelta { text: safe })
-                            .await;
-                    }
-                    Ok(LlmDelta::ToolCallDelta(call)) => {
-                        // Report observed tool-call starts only; never fabricate `ToolResult`
-                        // when live MCP dispatch has not run.
-                        if let Some(name) = call.name.as_deref().filter(|name| !name.is_empty())
-                            && !started_tools.contains(&call.index)
-                        {
-                            let call_id = call
-                                .id
-                                .clone()
-                                .unwrap_or_else(|| format!("tool-{}", call.index));
-                            started_tools.push(call.index);
-                            emitter
-                                .emit(StreamEventKind::ToolCallStarted {
-                                    call_id,
-                                    name: name.to_owned(),
-                                })
-                                .await;
-                        }
-                    }
-                    Ok(LlmDelta::Usage(usage)) => {
-                        input_tokens = usage.input_tokens;
-                        output_tokens = usage.output_tokens;
-                    }
-                    Ok(LlmDelta::Done) => break,
-                    Err(_) => {
-                        failed = true;
-                        break;
-                    }
-                }
-            }
+            let turn = run_agentic_llm_loop(
+                &state,
+                &principal,
+                &client,
+                llm_request,
+                &chat.kb_scope,
+                chat.cite_sources,
+                chat.citations.clone(),
+                &mut emitter,
+            )
+            .await;
+            chat.citations = turn.citations;
+            input_tokens = turn.input_tokens;
+            output_tokens = turn.output_tokens;
+            failed = turn.failed;
+            turn.reply
         }
         None => {
             // Deterministic local echo keeps every existing contract test byte-for-byte stable.
@@ -154,17 +93,16 @@ pub(super) async fn run(request: RunRequest) {
             } else {
                 " [1]"
             };
-            reply = sanitize_markdown_images(
+            let echo = sanitize_markdown_images(
                 &format!("Echo: {content}{marker}"),
                 &state.image_proxy_prefix,
             );
             emitter
-                .emit(StreamEventKind::MessageDelta {
-                    text: reply.clone(),
-                })
+                .emit(StreamEventKind::MessageDelta { text: echo.clone() })
                 .await;
+            echo
         }
-    }
+    };
 
     if persist(
         &state,

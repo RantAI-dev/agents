@@ -167,8 +167,9 @@ describe("documents", () => {
       pageCount: "1",
       contentText: "# MSA\nNet 30.",
     });
+    // Only the server's pasted-text types are offered; anything not markdown is a document.
     expect((await draftFromFile({ name: "rows.csv", text: async () => "a,b" })).sourceType).toBe(
-      "csv",
+      "document",
     );
   });
 

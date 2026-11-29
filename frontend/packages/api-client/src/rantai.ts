@@ -81,9 +81,22 @@ export type PreviewUrlResponse = Schemas["PreviewUrlResponse"];
 export type KbDto = Schemas["KbDto"];
 export type KbPage = Schemas["KbPage"];
 export type CreateKbRequest = Schemas["CreateKbRequest"];
+export type KbCapabilitiesDto = Schemas["KbCapabilitiesDto"];
 export type KbDocumentDto = Schemas["KbDocumentDto"];
 export type KbDocumentsPage = Schemas["KbDocumentsPage"];
 export type CreateKbDocumentRequest = Schemas["CreateKbDocumentRequest"];
+export type UploadKbFileRequest = Schemas["UploadKbFileRequest"];
+export type KbJobDto = Schemas["KbJobDto"];
+export type KbRetryJobResponse = Schemas["KbRetryJobResponse"];
+export type RemoteStructureResponse = Schemas["RemoteStructureResponse"];
+export type RemoteSectionDto = Schemas["RemoteSectionDto"];
+export type RemoteContentResponse = Schemas["RemoteContentResponse"];
+export type RemoteTableDto = Schemas["RemoteTableDto"];
+export type KbTablesResponse = Schemas["KbTablesResponse"];
+export type KbTableQueryRequest = Schemas["KbTableQueryRequest"];
+export type RemoteTableQueryResult = Schemas["RemoteTableQueryResult"];
+export type RemoteConfidenceDto = Schemas["RemoteConfidenceDto"];
+export type RemoteMultiVersionWarningDto = Schemas["RemoteMultiVersionWarningDto"];
 export type KbSearchRequest = Schemas["KbSearchRequest"];
 export type KbSearchResponse = Schemas["KbSearchResponse"];
 export type McpServerDto = Schemas["McpServerDto"];
@@ -344,6 +357,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrapEmpty(client.DELETE("/v1/design-systems/{id}", { params: { path: { id } } })),
 
     // Knowledge Base & RAG
+    getKbCapabilities: () => unwrap(client.GET("/v1/kb/capabilities")),
     listKbs: (cursor?: string) =>
       unwrap(client.GET("/v1/kb", { params: { query: pageQuery(cursor) } })),
     createKb: (body: CreateKbRequest) => unwrap(client.POST("/v1/kb", { body })),
@@ -359,6 +373,49 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.GET("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } })),
     createKbDocument: (id: string, body: CreateKbDocumentRequest) =>
       unwrap(client.POST("/v1/kb/{id}/documents", { params: { path: { id } }, body })),
+    uploadKbFile: (id: string, body: UploadKbFileRequest) =>
+      unwrap(client.POST("/v1/kb/{id}/upload", { params: { path: { id } }, body })),
+    getKbJob: (id: string, jobId: string) =>
+      unwrap(client.GET("/v1/kb/{id}/jobs/{jobId}", { params: { path: { id, jobId } } })),
+    retryKbJob: (id: string, jobId: string) =>
+      unwrap(client.POST("/v1/kb/{id}/jobs/{jobId}/retry", { params: { path: { id, jobId } } })),
+    getKbDocumentStructure: (id: string, docId: string) =>
+      unwrap(
+        client.GET("/v1/kb/{id}/documents/{docId}/structure", {
+          params: { path: { id, docId } },
+        }),
+      ),
+    getKbDocumentContent: (
+      id: string,
+      docId: string,
+      query?: {
+        section?: string;
+        pageStart?: number;
+        pageEnd?: number;
+        chunkStart?: number;
+        chunkEnd?: number;
+        cursor?: string;
+        maxChars?: number;
+      },
+    ) =>
+      unwrap(
+        client.GET("/v1/kb/{id}/documents/{docId}/content", {
+          params: { path: { id, docId }, query: query ?? {} },
+        }),
+      ),
+    listKbDocumentTables: (id: string, docId: string) =>
+      unwrap(
+        client.GET("/v1/kb/{id}/documents/{docId}/tables", {
+          params: { path: { id, docId } },
+        }),
+      ),
+    queryKbTable: (id: string, tableId: string, body: KbTableQueryRequest) =>
+      unwrap(
+        client.POST("/v1/kb/{id}/tables/{tableId}/query", {
+          params: { path: { id, tableId } },
+          body,
+        }),
+      ),
     deleteKbDocument: (id: string, docId: string) =>
       unwrapEmpty(
         client.DELETE("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } }),

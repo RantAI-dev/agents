@@ -2063,6 +2063,34 @@
         ]
       }
     },
+    "/v1/kb/capabilities": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_kb_capabilities",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbCapabilitiesDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/kb/search": {
       "post": {
         "tags": [
@@ -2329,6 +2357,488 @@
         ],
         "responses": {
           "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/documents/{docId}/content": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_document_content",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageStart",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "pageEnd",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "chunkStart",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "chunkEnd",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxChars",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteContentResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/documents/{docId}/intelligence": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_document_intelligence",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/documents/{docId}/structure": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_document_structure",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteStructureResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/documents/{docId}/tables": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "list_document_tables",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbTablesResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/jobs/{jobId}": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_kb_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbJobDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/jobs/{jobId}/retry": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "retry_kb_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbRetryJobResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/tables/{tableId}/query": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "query_kb_table",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tableId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KbTableQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteTableQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/upload": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "upload_kb_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadKbFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbDocumentDto"
+                }
+              }
+            }
+          },
+          "400": {
             "description": ""
           },
           "404": {
@@ -5264,6 +5774,30 @@
           "contentText": {
             "type": "string"
           },
+          "docKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "filename": {
             "type": [
               "string",
@@ -6036,6 +6570,69 @@
         },
         "additionalProperties": false
       },
+      "KbCapabilitiesDto": {
+        "type": "object",
+        "required": [
+          "backend",
+          "healthy",
+          "version",
+          "tier",
+          "extensions",
+          "maxFileBytes",
+          "supportsOutline",
+          "supportsTables",
+          "supportsTemporalSearch",
+          "supportsOcr"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "backends": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteBackendHealth"
+              }
+            ]
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "maxFileBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "supportsOcr": {
+            "type": "boolean"
+          },
+          "supportsOutline": {
+            "type": "boolean"
+          },
+          "supportsTables": {
+            "type": "boolean"
+          },
+          "supportsTemporalSearch": {
+            "type": "boolean"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "KbDocumentDetailDto": {
         "type": "object",
         "required": [
@@ -6057,7 +6654,37 @@
           "createdAt": {
             "type": "string"
           },
+          "docKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "externalDocId": {
             "type": [
               "string",
               "null"
@@ -6069,6 +6696,12 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "ingestJobId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kbId": {
             "type": "string",
@@ -6117,7 +6750,37 @@
           "createdAt": {
             "type": "string"
           },
+          "docKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "externalDocId": {
             "type": [
               "string",
               "null"
@@ -6129,6 +6792,12 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "ingestJobId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kbId": {
             "type": "string",
@@ -6183,6 +6852,9 @@
           "createdAt"
         ],
         "properties": {
+          "backendKind": {
+            "type": "string"
+          },
           "createdAt": {
             "type": "string"
           },
@@ -6202,6 +6874,22 @@
           },
           "name": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbJobDto": {
+        "type": "object",
+        "required": [
+          "job",
+          "documentStatus"
+        ],
+        "properties": {
+          "documentStatus": {
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/RemoteJobView"
           }
         },
         "additionalProperties": false
@@ -6228,12 +6916,40 @@
         },
         "additionalProperties": false
       },
+      "KbRetryJobResponse": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "status"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "KbSearchRequest": {
         "type": "object",
         "required": [
           "query"
         ],
         "properties": {
+          "asOf": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "includeHistory": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "kbIds": {
             "type": [
               "array",
@@ -6251,6 +6967,14 @@
             ],
             "minimum": 0
           },
+          "maxPerDocument": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
           "query": {
             "type": "string"
           }
@@ -6263,10 +6987,64 @@
           "hits"
         ],
         "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "confidence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteConfidenceDto"
+              }
+            ]
+          },
+          "degrades": {
+            "type": "array",
+            "items": {}
+          },
           "hits": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ChatCitationDto"
+            }
+          },
+          "multiVersionWarning": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteMultiVersionWarningDto"
+            }
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteTableRefDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbTableQueryRequest": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {}
+        },
+        "additionalProperties": false
+      },
+      "KbTablesResponse": {
+        "type": "object",
+        "required": [
+          "tables"
+        ],
+        "properties": {
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteTableDto"
             }
           }
         },
@@ -7593,6 +8371,478 @@
         },
         "additionalProperties": false
       },
+      "RemoteBackendHealth": {
+        "type": "object",
+        "properties": {
+          "embedder": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteBackendStatus"
+              }
+            ]
+          },
+          "ocr": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteBackendStatus"
+              }
+            ]
+          },
+          "reranker": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteBackendStatus"
+              }
+            ]
+          }
+        }
+      },
+      "RemoteBackendStatus": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
+      "RemoteConfidenceDto": {
+        "type": "object",
+        "properties": {
+          "band": {
+            "type": "string"
+          },
+          "calibrated": {
+            "type": "boolean"
+          },
+          "margin": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "scoreKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "topScore": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "RemoteContentRange": {
+        "type": "object",
+        "properties": {
+          "chunkEnd": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "chunkStart": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pageEnd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "pageStart": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "RemoteContentResponse": {
+        "type": "object",
+        "properties": {
+          "degrades": {
+            "type": "array",
+            "items": {}
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RemoteContentRange"
+              }
+            ]
+          },
+          "refs": {
+            "type": "array",
+            "items": {}
+          },
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RemoteFigureDto": {
+        "type": "object",
+        "properties": {
+          "assetKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "caption": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "RemoteJobView": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "documentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "etaSeconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "id": {
+            "type": "string"
+          },
+          "progress": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stepCurrent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "stepTotal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RemoteMultiVersionWarningDto": {
+        "type": "object",
+        "required": [
+          "docKey"
+        ],
+        "properties": {
+          "docKey": {
+            "type": "string"
+          },
+          "documentIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RemoteSectionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "chunkEnd": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "chunkStart": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "estimatedChars": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "marker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pageEnd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "pageStart": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "RemoteStructureResponse": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "estimatedChars": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "figures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteFigureDto"
+            }
+          },
+          "outlineVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "pages": {
+            "type": "array",
+            "items": {}
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemoteSectionDto"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RemoteTableDto": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "caption": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "header": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "manifest": {},
+          "sheet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RemoteTableQueryResult": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excluded_derived_rows": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "rows_matched": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "suppressed_groups": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RemoteTableRefDto": {
+        "type": "object",
+        "required": [
+          "documentId",
+          "tableId"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "tableId": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RidPatchOp": {
         "type": "object",
         "description": "One structured edit produced by a *Send to agent* comment annotation.",
@@ -8075,6 +9325,67 @@
             ]
           },
           "mimeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UploadKbFileRequest": {
+        "type": "object",
+        "required": [
+          "filename",
+          "dataBase64"
+        ],
+        "properties": {
+          "aclPrincipals": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "dataBase64": {
+            "type": "string"
+          },
+          "docKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "tablePrivacy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
             "type": [
               "string",
               "null"

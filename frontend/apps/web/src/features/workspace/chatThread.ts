@@ -11,6 +11,7 @@ import type {
 import type { RantaiApi } from "../../lib/api";
 import { failureOf, settle } from "../../lib/resource";
 import type { RecentChat } from "./data";
+import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "./toolCalls";
 
 export interface ThreadMessage {
   id: string;
@@ -22,6 +23,8 @@ export interface ThreadMessage {
   citations?: readonly ChatCitationDto[];
   /** Files uploaded with a user turn (`POST /v1/files`), rendered above the prompt. */
   attachments?: readonly ChatAttachmentDto[];
+  /** Tool steps the agent took for this answer, live while it streams. */
+  toolCalls?: readonly ToolCallTrace[];
 }
 
 export interface ChatThread {
@@ -113,19 +116,36 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
           citations: event.citations,
         })),
       };
+    case "tool_call":
+    case "tool_result":
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => ({
+          ...m,
+          toolCalls: applyToolEvent(m.toolCalls ?? [], event),
+        })),
+      };
     case "failed":
       return {
         ...state,
         lastEventId,
         streaming: false,
         error: STREAM_FAILED,
-        messages: patch(state.messages, turn.assistantId, (m) => ({ ...m, status: "failed" })),
+        messages: patch(state.messages, turn.assistantId, (m) =>
+          settled({ ...m, status: "failed" }),
+        ),
       };
     case "done":
       return finish(state, turn, lastEventId);
     default:
       return { ...state, lastEventId };
   }
+}
+
+/** No tool step keeps spinning once its answer has ended. */
+function settled(m: ThreadMessage): ThreadMessage {
+  return m.toolCalls ? { ...m, toolCalls: settleToolCalls(m.toolCalls) } : m;
 }
 
 function finish(state: ChatThread, turn: Turn, lastEventId: string | null): ChatThread {
@@ -135,7 +155,7 @@ function finish(state: ChatThread, turn: Turn, lastEventId: string | null): Chat
     streaming: false,
     messages: state.messages.map((m) =>
       m.id === turn.userId || m.id === turn.assistantId
-        ? { ...m, status: m.status === "failed" ? "failed" : "done" }
+        ? settled({ ...m, status: m.status === "failed" ? "failed" : "done" })
         : m,
     ),
   };
@@ -177,10 +197,9 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
           ...next,
           streaming: false,
           error: STREAM_FAILED,
-          messages: patch(next.messages, action.turn.assistantId, (m) => ({
-            ...m,
-            status: "failed",
-          })),
+          messages: patch(next.messages, action.turn.assistantId, (m) =>
+            settled({ ...m, status: "failed" }),
+          ),
         };
       }
       return state.streaming ? finish(next, action.turn, state.lastEventId) : next;

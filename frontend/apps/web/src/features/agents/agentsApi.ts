@@ -14,6 +14,7 @@ import {
   type TestHistoryTurn,
   type UpsertAgentGrantRequest,
 } from "@rantai/api-client";
+import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "../workspace/toolCalls";
 import { type AgentDraft, type SaveOptions, draftToCreate, draftToUpdate } from "./agentDraft";
 
 /** Follows `nextCursor` a bounded number of pages so a long list never spins forever. */
@@ -111,6 +112,8 @@ export function draftOverride(draft: AgentDraft): AgentDraftOverride {
 export interface TestTurnUpdate {
   reply: string;
   citations: ChatCitationDto[];
+  /** The agent's tool steps so far, in call order. */
+  toolCalls: readonly ToolCallTrace[];
 }
 
 export interface TestTurnResult extends TestTurnUpdate {
@@ -135,6 +138,7 @@ export async function runTestTurn(
 ): Promise<TestTurnResult> {
   let reply = "";
   let citations: ChatCitationDto[] = [];
+  let toolCalls: readonly ToolCallTrace[] = [];
   let reason: string | null = null;
   const result = await api.testAgentStream(
     agentId,
@@ -143,12 +147,15 @@ export async function runTestTurn(
       if (event.type === "delta") reply += event.text;
       else if (event.type === "citations") citations = event.citations;
       else if (event.type === "failed") reason = event.reason || null;
-      else return;
-      onUpdate({ reply, citations });
+      else if (event.type === "tool_call" || event.type === "tool_result") {
+        toolCalls = applyToolEvent(toolCalls, event);
+      } else return;
+      onUpdate({ reply, citations, toolCalls });
     },
     signal,
   );
-  return { reply, citations, failed: result.outcome === "failed", reason };
+  toolCalls = settleToolCalls(toolCalls);
+  return { reply, citations, toolCalls, failed: result.outcome === "failed", reason };
 }
 
 // ---- Access grants ----

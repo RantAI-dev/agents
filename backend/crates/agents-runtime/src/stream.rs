@@ -19,13 +19,32 @@ pub const DEFAULT_DISCONNECT_GRACE_SECS: u64 = 90;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEventKind {
     RunStarted,
-    MessageDelta { text: String },
-    ToolCallStarted { call_id: String, name: String },
-    ToolResult { call_id: String },
+    MessageDelta {
+        text: String,
+    },
+    ToolCallStarted {
+        call_id: String,
+        name: String,
+    },
+    ToolResult {
+        call_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ok: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
+    },
     Heartbeat,
-    Citations { citations: Vec<serde_json::Value> },
+    Citations {
+        citations: Vec<serde_json::Value>,
+    },
     RunCompleted,
-    RunFailed { reason: String },
+    RunFailed {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

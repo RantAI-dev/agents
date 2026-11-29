@@ -1,5 +1,9 @@
 //! Strict camelCase request and response types for Phase 4 routes.
 
+use agents_kb::{
+    RemoteBackendHealth, RemoteConfidenceDto, RemoteJobView, RemoteMultiVersionWarningDto,
+    RemoteTableDto, RemoteTableRefDto,
+};
 use agents_sandbox::{DeckDocument, LayoutAuditReport, LayoutViolation};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +20,13 @@ pub(super) struct KbDto {
     pub name: String,
     pub description: String,
     pub document_count: i64,
+    #[serde(default = "default_local_backend")]
+    pub backend_kind: String,
     pub created_at: String,
+}
+
+fn default_local_backend() -> String {
+    "local".to_owned()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -48,6 +58,18 @@ pub(super) struct KbDocumentDto {
     pub page_count: i32,
     pub status: String,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub external_doc_id: Option<String>,
+    #[serde(default)]
+    pub ingest_job_id: Option<String>,
+    #[serde(default)]
+    pub doc_key: Option<String>,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    #[serde(default)]
+    pub effective_to: Option<String>,
     pub created_at: String,
 }
 
@@ -65,6 +87,18 @@ pub(super) struct KbDocumentDetailDto {
     pub pages: Vec<String>,
     pub status: String,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub external_doc_id: Option<String>,
+    #[serde(default)]
+    pub ingest_job_id: Option<String>,
+    #[serde(default)]
+    pub doc_key: Option<String>,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    #[serde(default)]
+    pub effective_to: Option<String>,
     pub created_at: String,
 }
 
@@ -86,6 +120,97 @@ pub(super) struct CreateKbDocumentRequest {
     pub content_text: String,
     #[serde(default)]
     pub page_count: Option<i32>,
+    #[serde(default)]
+    pub doc_key: Option<String>,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    #[serde(default)]
+    pub effective_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UploadKbFileRequest {
+    pub filename: String,
+    pub data_base64: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub doc_key: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    #[serde(default)]
+    pub effective_to: Option<String>,
+    #[serde(default)]
+    pub acl_principals: Option<Vec<String>>,
+    #[serde(default)]
+    pub table_privacy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbCapabilitiesDto {
+    pub backend: String,
+    pub healthy: bool,
+    pub version: String,
+    pub tier: String,
+    pub extensions: Vec<String>,
+    pub max_file_bytes: u64,
+    pub supports_outline: bool,
+    pub supports_tables: bool,
+    pub supports_temporal_search: bool,
+    pub supports_ocr: bool,
+    #[serde(default)]
+    pub backends: Option<RemoteBackendHealth>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbJobDto {
+    pub job: RemoteJobView,
+    pub document_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbRetryJobResponse {
+    pub job_id: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct KbContentQuery {
+    #[serde(default)]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub page_start: Option<i32>,
+    #[serde(default)]
+    pub page_end: Option<i32>,
+    #[serde(default)]
+    pub chunk_start: Option<i32>,
+    #[serde(default)]
+    pub chunk_end: Option<i32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub max_chars: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbTablesResponse {
+    pub tables: Vec<RemoteTableDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbTableQueryRequest {
+    pub query: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -96,12 +221,28 @@ pub(super) struct KbSearchRequest {
     pub kb_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub as_of: Option<String>,
+    #[serde(default)]
+    pub include_history: Option<bool>,
+    #[serde(default)]
+    pub max_per_document: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct KbSearchResponse {
     pub hits: Vec<ChatCitationDto>,
+    #[serde(default)]
+    pub confidence: Option<RemoteConfidenceDto>,
+    #[serde(default)]
+    pub degrades: Vec<Value>,
+    #[serde(default)]
+    pub multi_version_warning: Vec<RemoteMultiVersionWarningDto>,
+    #[serde(default)]
+    pub tables: Vec<RemoteTableRefDto>,
+    #[serde(default = "default_local_backend")]
+    pub backend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

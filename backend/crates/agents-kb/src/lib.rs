@@ -5,6 +5,8 @@
 
 pub mod rantai_kb;
 pub mod rrf;
+pub mod service;
+pub mod types;
 
 pub use rantai_kb::{
     CitationHit, InMemoryKnowledgeStub, KnowledgeError, KnowledgePort, KnowledgeSearchRequest,
@@ -13,4 +15,13 @@ pub use rantai_kb::{
 pub use rrf::{
     DEFAULT_RRF_K, PGVECTOR_HNSW_ITERATIVE_SCAN_SQL, PGVECTOR_HNSW_MAX_SCAN_TUPLES, RankedHit,
     rrf_merge,
+};
+pub use service::RantaiKbService;
+pub use types::{
+    ContentSelector, KbScope, RemoteBackendHealth, RemoteBackendStatus, RemoteChunkDto,
+    RemoteConfidenceDto, RemoteContentRange, RemoteContentResponse, RemoteFigureDto,
+    RemoteFormatsResponse, RemoteHealthResponse, RemoteIngestResponse, RemoteJobView, RemoteKbView,
+    RemoteMultiVersionWarningDto, RemotePageRangeDto, RemoteSearchRequest, RemoteSearchResponse,
+    RemoteSectionDto, RemoteStructureResponse, RemoteTableDto, RemoteTableQueryResult,
+    RemoteTableRefDto, RemoteUploadOptions,
 };

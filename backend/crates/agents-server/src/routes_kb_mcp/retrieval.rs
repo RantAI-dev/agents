@@ -1,12 +1,62 @@
-//! Shared hybrid ranking and citation construction for search and grounded chat.
+//! Shared hybrid ranking, explicit KB scope resolution, and citation construction.
 
 use agents_db::TenantTx;
-use agents_kb::{DEFAULT_RRF_K, rrf_merge};
+use agents_db::rbac::OrgUnitStore;
+use agents_kb::{DEFAULT_RRF_K, KbScope, rrf_merge};
 use agents_kernel::{ApiError, UserId};
 use uuid::Uuid;
 
 use super::visible_resource_ids;
 use crate::routes_workspace::common::{ChatCitationDto, internal};
+
+/// One authorized knowledge base visible to the current caller inside this tenant.
+#[derive(Debug, Clone)]
+pub(crate) struct AuthorizedKb {
+    pub id: Uuid,
+    pub external_kb_id: String,
+    pub backend_kind: String,
+}
+
+/// Server-computed KB authorization scope + caller principals (`user:<id>`, `group:<org_unit>`).
+///
+/// Built once inside a short `TenantTx` and passed to both remote `rantai-kb` calls and
+/// local PG18 FTS fallback so no outbound HTTP call ever holds a DB connection and no
+/// caller-supplied header or tool argument can ever widen access.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AuthorizedKbScope {
+    pub kbs: Vec<AuthorizedKb>,
+    pub principals: Vec<String>,
+}
+
+impl AuthorizedKbScope {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.kbs.is_empty()
+    }
+
+    #[must_use]
+    pub fn local_kb_ids(&self) -> Vec<Uuid> {
+        self.kbs
+            .iter()
+            .filter(|kb| kb.backend_kind == "local")
+            .map(|kb| kb.id)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn all_local_ids(&self) -> Vec<Uuid> {
+        self.kbs.iter().map(|kb| kb.id).collect()
+    }
+
+    #[must_use]
+    pub fn remote_kb_ids(&self) -> Vec<String> {
+        self.kbs
+            .iter()
+            .filter(|kb| kb.backend_kind == "rantai_kb")
+            .map(|kb| kb.external_kb_id.clone())
+            .collect()
+    }
+}
 
 pub(super) async fn visible_kbs(
     tx: &mut TenantTx<'_>,
@@ -14,6 +64,67 @@ pub(super) async fn visible_kbs(
     ids: &[Uuid],
 ) -> Result<Vec<Uuid>, ApiError> {
     visible_resource_ids(tx, user, "kb", "kb", ids).await
+}
+
+/// Resolves an explicit `KbScope` into visible KB UUIDs.
+/// `Disabled` and `Only([])` ALWAYS return empty locally with ZERO SQL queries.
+pub(crate) async fn visible_kbs_in_scope(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    scope: &KbScope,
+) -> Result<Vec<Uuid>, ApiError> {
+    match scope {
+        KbScope::Disabled => Ok(Vec::new()),
+        KbScope::AllVisible => visible_resource_ids(tx, user, "kb", "kb", &[]).await,
+        KbScope::Only(ids) if ids.is_empty() => Ok(Vec::new()),
+        KbScope::Only(ids) => visible_resource_ids(tx, user, "kb", "kb", ids).await,
+    }
+}
+
+/// Computes canonical server-derived `X-KB-Principals` (`user:<id>` + `group:<org_unit>`).
+pub(crate) async fn caller_kb_principals(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+) -> Result<Vec<String>, ApiError> {
+    let units = OrgUnitStore::user_org_unit_ancestors(tx, user)
+        .await
+        .map_err(|_| internal())?;
+    let mut principals = Vec::with_capacity(units.len().saturating_add(1));
+    principals.push(format!("user:{}", user.as_uuid()));
+    for unit in units {
+        principals.push(format!("group:{unit}"));
+    }
+    Ok(principals)
+}
+
+/// Resolves an explicit `KbScope` into an `AuthorizedKbScope` with KB metadata & caller principals.
+pub(crate) async fn resolve_authorized_kb_scope(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    scope: &KbScope,
+) -> Result<AuthorizedKbScope, ApiError> {
+    let visible = visible_kbs_in_scope(tx, user, scope).await?;
+    if visible.is_empty() {
+        return Ok(AuthorizedKbScope::default());
+    }
+    let principals = caller_kb_principals(tx, user).await?;
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, external_kb_id, backend_kind \
+         FROM knowledge_base_refs WHERE id = ANY($1) ORDER BY id DESC",
+    )
+    .bind(&visible)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let kbs = rows
+        .into_iter()
+        .map(|(id, external_kb_id, backend_kind)| AuthorizedKb {
+            id,
+            external_kb_id,
+            backend_kind,
+        })
+        .collect();
+    Ok(AuthorizedKbScope { kbs, principals })
 }
 
 #[derive(sqlx::FromRow)]
@@ -93,15 +204,13 @@ fn relaxed_or_tsquery(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" | "))
 }
 
-pub(crate) async fn search_documents(
+pub(crate) async fn search_local_visible_kbs(
     tx: &mut TenantTx<'_>,
-    user: UserId,
+    visible: &[Uuid],
     query: &str,
-    ids: &[Uuid],
     limit: usize,
 ) -> Result<Vec<ChatCitationDto>, ApiError> {
-    let visible = visible_kbs(tx, user, ids).await?;
-    if visible.is_empty() {
+    if visible.is_empty() || query.trim().is_empty() {
         return Ok(Vec::new());
     }
     let tenant = tx.tenant_id().as_uuid();
@@ -127,7 +236,7 @@ pub(crate) async fn search_documents(
          )",
     )
     .bind(tenant)
-    .bind(&visible)
+    .bind(visible)
     .bind(query)
     .bind(pattern)
     .bind(probe_limit)
@@ -145,7 +254,7 @@ pub(crate) async fn search_documents(
              LIMIT $4",
         )
         .bind(tenant)
-        .bind(&visible)
+        .bind(visible)
         .bind(&or_query)
         .bind(probe_limit)
         .fetch_all(tx.conn())

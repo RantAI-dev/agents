@@ -3,6 +3,8 @@ import { Button, Icon, cx } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { MarkdownBody } from "../workspace/MarkdownBody";
+import { ToolTrace } from "../workspace/ToolTrace";
+import type { ToolCallTrace } from "../workspace/toolCalls";
 import { type AgentDraft, publishState } from "./agentDraft";
 import { runTestTurn } from "./agentsApi";
 import "./agentTest.css";
@@ -12,6 +14,7 @@ export interface TestEntry {
   role: "user" | "agent";
   text: string;
   citations?: ChatCitationDto[];
+  toolCalls?: readonly ToolCallTrace[];
   failed?: boolean;
   stopped?: boolean;
   /** True while the reply is still streaming. */
@@ -98,10 +101,11 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
       draft,
       text,
       history,
-      ({ reply, citations }) => patch({ text: reply, citations }),
+      ({ reply, citations, toolCalls }) => patch({ text: reply, citations, toolCalls }),
       controller.signal,
     )
       .then((r) => {
+        patch({ toolCalls: r.toolCalls });
         if (r.failed) patch({ failed: true, text: r.reason || r.reply || "The test run failed." });
       })
       .catch((err) =>
@@ -203,10 +207,19 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
 export function TestMessage({ entry: m }: { entry: TestEntry }) {
   const [active, setActive] = useState<number | null>(null);
   if (m.role === "user") return <li className="ag-msg ag-msg--user">{m.text}</li>;
-  if (m.failed) return <li className="ag-msg ag-msg--failed">{m.text}</li>;
+  const trace = m.toolCalls && m.toolCalls.length > 0 ? <ToolTrace calls={m.toolCalls} /> : null;
+  if (m.failed) {
+    return (
+      <li className="ag-msg ag-msg--failed">
+        {trace}
+        {m.text}
+      </li>
+    );
+  }
   if (!m.text) {
     return (
       <li className="ag-msg ag-msg--thinking">
+        {trace}
         {m.pending ? (
           <output className="ag-test__thinking">
             <span className="ag-test__pulse" aria-hidden="true">
@@ -226,6 +239,7 @@ export function TestMessage({ entry: m }: { entry: TestEntry }) {
   return (
     <li className="ag-msg ag-msg--agent">
       <div className="ag-msg__body">
+        {trace}
         {citations.length > 0 ? (
           <>
             <div className="ag-md">

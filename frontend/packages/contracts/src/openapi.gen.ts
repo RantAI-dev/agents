@@ -580,6 +580,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/kb/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_kb_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/kb/search": {
         parameters: {
             query?: never;
@@ -639,6 +655,134 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["delete_document"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents/{docId}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_document_content"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents/{docId}/intelligence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_document_intelligence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents/{docId}/structure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_document_structure"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents/{docId}/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_document_tables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_kb_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/jobs/{jobId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retry_kb_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/tables/{tableId}/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["query_kb_table"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["upload_kb_file"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1388,6 +1532,10 @@ export interface components {
         };
         CreateKbDocumentRequest: {
             contentText: string;
+            docKey?: string | null;
+            docVersion?: string | null;
+            effectiveFrom?: string | null;
+            effectiveTo?: string | null;
             filename?: string | null;
             /** Format: int32 */
             pageCount?: number | null;
@@ -1577,13 +1725,33 @@ export interface components {
             /** Format: uuid */
             userId: string;
         };
+        KbCapabilitiesDto: {
+            backend: string;
+            backends?: null | components["schemas"]["RemoteBackendHealth"];
+            extensions: string[];
+            healthy: boolean;
+            /** Format: int64 */
+            maxFileBytes: number;
+            supportsOcr: boolean;
+            supportsOutline: boolean;
+            supportsTables: boolean;
+            supportsTemporalSearch: boolean;
+            tier: string;
+            version: string;
+        };
         KbDocumentDetailDto: {
             contentText: string;
             createdAt: string;
+            docKey?: string | null;
+            docVersion?: string | null;
+            effectiveFrom?: string | null;
+            effectiveTo?: string | null;
             errorMessage?: string | null;
+            externalDocId?: string | null;
             filename: string;
             /** Format: uuid */
             id: string;
+            ingestJobId?: string | null;
             /** Format: uuid */
             kbId: string;
             /** Format: int32 */
@@ -1597,10 +1765,16 @@ export interface components {
         KbDocumentDto: {
             contentText: string;
             createdAt: string;
+            docKey?: string | null;
+            docVersion?: string | null;
+            effectiveFrom?: string | null;
+            effectiveTo?: string | null;
             errorMessage?: string | null;
+            externalDocId?: string | null;
             filename: string;
             /** Format: uuid */
             id: string;
+            ingestJobId?: string | null;
             /** Format: uuid */
             kbId: string;
             /** Format: int32 */
@@ -1615,6 +1789,7 @@ export interface components {
             nextCursor?: string | null;
         };
         KbDto: {
+            backendKind?: string;
             createdAt: string;
             description: string;
             /** Format: int64 */
@@ -1624,18 +1799,41 @@ export interface components {
             id: string;
             name: string;
         };
+        KbJobDto: {
+            documentStatus: string;
+            job: components["schemas"]["RemoteJobView"];
+        };
         KbPage: {
             data: components["schemas"]["KbDto"][];
             /** Format: uuid */
             nextCursor?: string | null;
         };
+        KbRetryJobResponse: {
+            jobId: string;
+            status: string;
+        };
         KbSearchRequest: {
+            asOf?: string | null;
+            includeHistory?: boolean | null;
             kbIds?: string[] | null;
             limit?: number | null;
+            /** Format: int32 */
+            maxPerDocument?: number | null;
             query: string;
         };
         KbSearchResponse: {
+            backend?: string;
+            confidence?: null | components["schemas"]["RemoteConfidenceDto"];
+            degrades?: unknown[];
             hits: components["schemas"]["ChatCitationDto"][];
+            multiVersionWarning?: components["schemas"]["RemoteMultiVersionWarningDto"][];
+            tables?: components["schemas"]["RemoteTableRefDto"][];
+        };
+        KbTableQueryRequest: {
+            query: unknown;
+        };
+        KbTablesResponse: {
+            tables: components["schemas"]["RemoteTableDto"][];
         };
         /** @description Browser-side audit collected after `document.fonts.ready`. */
         LayoutAuditReport: {
@@ -1972,6 +2170,129 @@ export interface components {
         RefreshTokenRequest: {
             refreshToken: string;
         };
+        RemoteBackendHealth: {
+            embedder?: null | components["schemas"]["RemoteBackendStatus"];
+            ocr?: null | components["schemas"]["RemoteBackendStatus"];
+            reranker?: null | components["schemas"]["RemoteBackendStatus"];
+        };
+        RemoteBackendStatus: {
+            detail?: string | null;
+            state?: string;
+        };
+        RemoteConfidenceDto: {
+            band?: string;
+            calibrated?: boolean;
+            /** Format: double */
+            margin?: number | null;
+            scoreKind?: string | null;
+            /** Format: double */
+            topScore?: number | null;
+        };
+        RemoteContentRange: {
+            /** Format: int32 */
+            chunkEnd?: number;
+            /** Format: int32 */
+            chunkStart?: number;
+            /** Format: int32 */
+            pageEnd?: number | null;
+            /** Format: int32 */
+            pageStart?: number | null;
+        };
+        RemoteContentResponse: {
+            degrades?: unknown[];
+            documentId?: string;
+            nextCursor?: string | null;
+            range?: null | components["schemas"]["RemoteContentRange"];
+            refs?: unknown[];
+            text?: string;
+            truncated?: boolean;
+        };
+        RemoteFigureDto: {
+            assetKey?: string | null;
+            caption?: string | null;
+            key?: string;
+            kind?: string | null;
+            /** Format: int32 */
+            page?: number | null;
+        };
+        RemoteJobView: {
+            /** Format: int32 */
+            attempt?: number | null;
+            documentId?: string | null;
+            error?: string | null;
+            /** Format: double */
+            etaSeconds?: number | null;
+            id: string;
+            /** Format: double */
+            progress?: number | null;
+            status: string;
+            step?: string | null;
+            /** Format: int32 */
+            stepCurrent?: number | null;
+            /** Format: int32 */
+            stepTotal?: number | null;
+        };
+        RemoteMultiVersionWarningDto: {
+            docKey: string;
+            documentIds?: string[];
+            versions?: string[];
+        };
+        RemoteSectionDto: {
+            /** Format: int32 */
+            chunkEnd?: number;
+            /** Format: int32 */
+            chunkStart?: number;
+            /** Format: int64 */
+            estimatedChars?: number;
+            id: string;
+            /** Format: int32 */
+            level?: number;
+            marker?: string | null;
+            /** Format: int32 */
+            pageEnd?: number | null;
+            /** Format: int32 */
+            pageStart?: number | null;
+            path?: string[];
+            title: string;
+        };
+        RemoteStructureResponse: {
+            documentId?: string;
+            /** Format: int64 */
+            estimatedChars?: number | null;
+            figures?: components["schemas"]["RemoteFigureDto"][];
+            /** Format: int32 */
+            outlineVersion?: number | null;
+            pages?: unknown[];
+            sections?: components["schemas"]["RemoteSectionDto"][];
+            title?: string;
+            truncated?: boolean;
+        };
+        RemoteTableDto: {
+            caption?: string | null;
+            documentId?: string;
+            header?: string[];
+            id: string;
+            manifest?: unknown;
+            sheet?: string | null;
+            title?: string | null;
+        };
+        RemoteTableQueryResult: {
+            columns?: string[];
+            /** Format: int64 */
+            excluded_derived_rows?: number;
+            rows?: unknown[][];
+            /** Format: int64 */
+            rows_matched?: number;
+            /** Format: int64 */
+            suppressed_groups?: number;
+            truncated?: boolean;
+            warnings?: string[];
+        };
+        RemoteTableRefDto: {
+            documentId: string;
+            tableId: string;
+            title?: string | null;
+        };
         /** @description One structured edit produced by a *Send to agent* comment annotation. */
         RidPatchOp: {
             replaceInnerHtml: string;
@@ -2081,6 +2402,17 @@ export interface components {
             filename: string;
             isIncognito?: boolean | null;
             mimeType?: string | null;
+        };
+        UploadKbFileRequest: {
+            aclPrincipals?: string[] | null;
+            dataBase64: string;
+            docKey?: string | null;
+            effectiveFrom?: string | null;
+            effectiveTo?: string | null;
+            filename: string;
+            tablePrivacy?: string | null;
+            title?: string | null;
+            version?: string | null;
         };
         UpsertAgentGrantRequest: {
             accessLevel: string;
@@ -3877,6 +4209,25 @@ export interface operations {
             };
         };
     };
+    get_kb_capabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbCapabilitiesDto"];
+                };
+            };
+        };
+    };
     search_kbs: {
         parameters: {
             query?: never;
@@ -4039,6 +4390,257 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_document_content: {
+        parameters: {
+            query?: {
+                section?: string;
+                pageStart?: number;
+                pageEnd?: number;
+                chunkStart?: number;
+                chunkEnd?: number;
+                cursor?: string;
+                maxChars?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteContentResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_document_intelligence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_document_structure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteStructureResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_document_tables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbTablesResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_kb_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbJobDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retry_kb_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbRetryJobResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    query_kb_table: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                tableId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KbTableQueryRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteTableQueryResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upload_kb_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadKbFileRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDocumentDto"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

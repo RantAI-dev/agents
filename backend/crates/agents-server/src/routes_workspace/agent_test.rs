@@ -7,8 +7,8 @@
 use std::convert::Infallible;
 
 use agents_db::rbac::AccessLevel;
+use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, RunId};
-use agents_llm::client::{Cancel, LlmDelta};
 use agents_memory::sanitize_markdown_images;
 use agents_runtime::stream::StreamEventKind;
 use axum::Json;
@@ -22,16 +22,20 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::chat_context::{AgentConfig, PromptInputs, build_system_prompt};
+use super::chat_context::{
+    AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt,
+};
 use super::chat_grounding::{
     LoadedAttachmentMeta, fetch_attachment_vision_parts, load_attachment_metadata, load_chat_tools,
     load_user_context,
 };
 use super::chat_replies::{build_llm_request, resolve_model_for_turn};
-use super::common::{ApiResult, envelope_for, frame, internal, sse_stream_response};
+use super::common::{ApiResult, internal, sse_stream_response};
+use super::kb_tools::{SseEmitter, kb_tool_definitions, run_agentic_llm_loop};
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_kb_mcp::retrieval::search_documents;
+use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
 use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
 use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
 
@@ -136,9 +140,9 @@ async fn test_agent(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
 
-        // Short read-only transaction: authorize Edit access, load draft + overrides, run KB
-        // retrieval & attachment metadata lookup, then commit BEFORE S3 / LLM I/O.
-        let (system_prompt, citations, tools, visual_refs, model_req, attachments_empty) = {
+        // Short read-only transaction: authorize Edit access, load draft + overrides, resolve
+        // authorized KB scope & attachment metadata, then commit BEFORE S3 / rantai-kb / LLM I/O.
+        let (mut system_prompt, kb_scope, cite_sources, tools, visual_refs, model_req, attachments_empty) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             let auth_req = resource_request(
                 principal.user_id,
@@ -188,12 +192,8 @@ async fn test_agent(
             };
 
             let is_knowledge_chat = agent.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
-            let sources = if is_knowledge_chat || !agent.kb_ids.is_empty() {
-                let query: String = body.content.trim().chars().take(1000).collect();
-                search_documents(&mut tx, principal.user_id, &query, &agent.kb_ids, 5).await?
-            } else {
-                Vec::new()
-            };
+            let kb_scope_req = KbScope::narrow(&agent.kb_ids, None, is_knowledge_chat);
+            let kb_scope = resolve_authorized_kb_scope(&mut tx, principal.user_id, &kb_scope_req).await?;
             let user_ctx =
                 load_user_context(&mut tx, principal.user_id, None, agent.memory_enabled).await?;
             let meta = match body.attachment_ids.as_deref() {
@@ -202,7 +202,11 @@ async fn test_agent(
                 }
                 _ => LoadedAttachmentMeta::default(),
             };
-            let tools = load_chat_tools(&mut tx, principal.user_id, &agent.tool_ids).await?;
+            let mut tools = load_chat_tools(&mut tx, principal.user_id, &agent.tool_ids).await?;
+            let has_kb_tools = !kb_scope.is_empty();
+            if has_kb_tools {
+                tools.extend(kb_tool_definitions());
+            }
             let cite_sources = agent.cite_sources;
             let prompt = build_system_prompt(&PromptInputs {
                 agent: Some(&agent),
@@ -212,14 +216,16 @@ async fn test_agent(
                 design_system: None,
                 attached_prisms: None,
                 attached_files: meta.text_block.as_deref(),
-                sources: &sources,
+                sources: &[],
                 cite_sources,
                 is_knowledge_chat,
+                has_kb_tools,
             });
             tx.commit().await.map_err(|_| internal())?;
             (
                 prompt,
-                if cite_sources { sources } else { Vec::new() },
+                kb_scope,
+                cite_sources,
                 tools,
                 meta.visual_refs,
                 agent.model_id,
@@ -230,6 +236,26 @@ async fn test_agent(
         if body.content.trim().is_empty() && attachments_empty {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
+
+        // Run hybrid KB pre-search and attachment vision fetch strictly OUTSIDE TenantTx.
+        let initial_citations = if !kb_scope.is_empty() && !body.content.trim().is_empty() {
+            let query: String = body.content.trim().chars().take(1000).collect();
+            let search = hybrid_kb_search(
+                &state,
+                &principal,
+                &kb_scope,
+                &HybridSearchOptions {
+                    query,
+                    limit: 5,
+                    ..HybridSearchOptions::default()
+                },
+            )
+            .await?;
+            append_sources_to_prompt(&mut system_prompt, &search.hits, cite_sources);
+            if cite_sources { search.hits } else { Vec::new() }
+        } else {
+            Vec::new()
+        };
 
         let vision_parts = if visual_refs.is_empty() {
             Vec::new()
@@ -254,15 +280,11 @@ async fn test_agent(
         let content = body.content;
         let state_clone = state.clone();
         tokio::spawn(async move {
-            let mut seq = 0_u64;
-            let emit = |seq: &mut u64, kind: StreamEventKind| {
-                let env = envelope_for(run_id, *seq, kind);
-                *seq = seq.saturating_add(1);
-                frame(&env)
-            };
-            let _ = tx.send(Ok(emit(&mut seq, StreamEventKind::RunStarted))).await;
+            let mut emitter = SseEmitter::new(run_id, tx);
+            emitter.emit(StreamEventKind::RunStarted).await;
 
             let mut failed = false;
+            let mut final_citations = initial_citations;
             match build_llm_request(
                 &state_clone,
                 &content,
@@ -273,58 +295,40 @@ async fn test_agent(
                 &vision_parts,
             ) {
                 Some((client, llm_request, _)) => {
-                    let mut stream = client.stream(llm_request, Cancel::never());
-                    while let Some(delta) = stream.next_delta().await {
-                        match delta {
-                            Ok(LlmDelta::Text(part)) => {
-                                let safe = sanitize_markdown_images(
-                                    &part,
-                                    &state_clone.image_proxy_prefix,
-                                );
-                                if !safe.is_empty()
-                                    && tx
-                                        .send(Ok(emit(
-                                            &mut seq,
-                                            StreamEventKind::MessageDelta { text: safe },
-                                        )))
-                                        .await
-                                        .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            Ok(LlmDelta::Done) => break,
-                            Ok(LlmDelta::Usage(_) | LlmDelta::ToolCallDelta(_)) => {}
-                            Err(_) => {
-                                failed = true;
-                                break;
-                            }
-                        }
-                    }
+                    let turn = run_agentic_llm_loop(
+                        &state_clone,
+                        &principal,
+                        &client,
+                        llm_request,
+                        &kb_scope,
+                        cite_sources,
+                        final_citations,
+                        &mut emitter,
+                    )
+                    .await;
+                    final_citations = turn.citations;
+                    failed = turn.failed;
                 }
                 None => {
-                    let marker = if citations.is_empty() { "" } else { " [1]" };
+                    let marker = if final_citations.is_empty() { "" } else { " [1]" };
                     let reply = sanitize_markdown_images(
                         &format!("Echo: {content}{marker}"),
                         &state_clone.image_proxy_prefix,
                     );
-                    let _ = tx
-                        .send(Ok(emit(&mut seq, StreamEventKind::MessageDelta { text: reply })))
+                    emitter
+                        .emit(StreamEventKind::MessageDelta { text: reply })
                         .await;
                 }
             }
 
-            if !citations.is_empty()
-                && let Ok(values) = citations
+            if !final_citations.is_empty()
+                && let Ok(values) = final_citations
                     .iter()
                     .map(serde_json::to_value)
                     .collect::<Result<Vec<_>, _>>()
             {
-                let _ = tx
-                    .send(Ok(emit(
-                        &mut seq,
-                        StreamEventKind::Citations { citations: values },
-                    )))
+                emitter
+                    .emit(StreamEventKind::Citations { citations: values })
                     .await;
             }
             let terminal = if failed {
@@ -334,7 +338,7 @@ async fn test_agent(
             } else {
                 StreamEventKind::RunCompleted
             };
-            let _ = tx.send(Ok(emit(&mut seq, terminal))).await;
+            emitter.emit(terminal).await;
         });
 
         Ok(sse_stream_response(rx, run_id))

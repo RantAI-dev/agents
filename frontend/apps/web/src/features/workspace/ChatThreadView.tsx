@@ -6,6 +6,7 @@ import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageActions } from "./MessageActions";
 import type { FileUrl } from "./MessageAttachments";
+import { ToolTrace } from "./ToolTrace";
 import { UserMessage } from "./UserMessage";
 import type { ChatThread, ThreadMessage } from "./chatThread";
 import { Glyph } from "./glyphs";
@@ -185,6 +186,9 @@ export function ChatThreadView({
                           Answered by <b>{agentName || BRAND_NAME}</b>
                         </span>
                       </span>
+                      {m.toolCalls && m.toolCalls.length > 0 ? (
+                        <ToolTrace calls={m.toolCalls} />
+                      ) : null}
                       {m.status === "streaming" && !m.content ? (
                         <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
                       ) : (

@@ -11,7 +11,15 @@ export type ChatStreamEvent =
   | { type: "delta"; id: string | null; text: string }
   | { type: "citations"; id: string | null; citations: ChatCitation[] }
   | { type: "tool_call"; id: string | null; callId: string; name: string }
-  | { type: "tool_result"; id: string | null; callId: string }
+  | {
+      type: "tool_result";
+      id: string | null;
+      callId: string;
+      name?: string;
+      summary?: string;
+      ok?: boolean;
+      elapsedMs?: number;
+    }
   | { type: "heartbeat"; id: string | null }
   | { type: "done"; id: string | null }
   | { type: "failed"; id: string | null; reason: string };
@@ -72,7 +80,15 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
     case "tool_call":
       return { type: "tool_call", id, callId: str(data.call_id), name: str(data.name) };
     case "tool_result":
-      return { type: "tool_result", id, callId: str(data.call_id) };
+      return {
+        type: "tool_result",
+        id,
+        callId: str(data.call_id),
+        ...(typeof data.name === "string" ? { name: data.name } : {}),
+        ...(typeof data.summary === "string" ? { summary: data.summary } : {}),
+        ...(typeof data.ok === "boolean" ? { ok: data.ok } : {}),
+        ...(typeof data.elapsed_ms === "number" ? { elapsedMs: data.elapsed_ms } : {}),
+      };
     case "heartbeat":
       return { type: "heartbeat", id };
     case "done":

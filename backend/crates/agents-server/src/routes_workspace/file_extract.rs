@@ -23,7 +23,7 @@ const MAX_EXTRACTED_CHARS: usize = 120_000;
 const CMD_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AttachmentKind {
+pub(crate) enum AttachmentKind {
     Image,
     Pdf,
     Document,
@@ -41,7 +41,7 @@ impl AttachmentKind {
     }
 }
 
-pub(super) struct ExtractedFile {
+pub(crate) struct ExtractedFile {
     pub mime_type: String,
     pub kind: AttachmentKind,
     pub extracted_text: String,
@@ -114,7 +114,7 @@ pub(super) fn detect_file_type(filename: &str, bytes: &[u8]) -> Option<(String, 
     None
 }
 
-pub(super) async fn extract_file(filename: &str, bytes: &[u8]) -> Option<ExtractedFile> {
+pub(crate) async fn extract_file(filename: &str, bytes: &[u8]) -> Option<ExtractedFile> {
     let (mime_type, kind) = detect_file_type(filename, bytes)?;
     match kind {
         AttachmentKind::Image => Some(ExtractedFile {

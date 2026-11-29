@@ -1,30 +1,88 @@
-import type { ChatCitationDto, KbDocumentDto, KbDto } from "@rantai/api-client";
-import { Button, EmptyState, Icon } from "@rantai/ui";
+import type { ChatCitationDto, KbCapabilitiesDto, KbDocumentDto, KbDto } from "@rantai/api-client";
+import { Button, EmptyState, Icon, cx } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../lib/resource";
 import "../../styles/knowledge.css";
+import "../../styles/kbStatus.css";
 import { CitationViewer } from "./CitationViewer";
+import { DocumentInspector } from "./DocumentInspector";
 import { KbCollections } from "./KbCollections";
-import { AddDocumentPanel, DocumentRows } from "./KbDocuments";
-import { PassageHits } from "./PassageHits";
+import { AddDocumentPanel, type DocSubmission, DocumentRows } from "./KbDocuments";
+import { KbEnginePill } from "./KbEngine";
+import { PassageHits, SearchInsightsStrip } from "./PassageHits";
+import { NO_FILTERS, type SearchFilters, type SearchInsights, searchKnowledge } from "./kbSearch";
+import { acceptFor, patchDoc, retryDocument, uploadDocument } from "./kbUpload";
 import {
   addDocument,
   createKnowledgeBase,
   removeDocument,
   removeKnowledgeBase,
   replaceKb,
-  searchPassages,
 } from "./knowledge";
+import { useKbJobs } from "./useKbJobs";
 
 export interface KbSearchState {
   query: string;
   status: "idle" | "searching" | "done" | "error";
   hits: ChatCitationDto[];
   message: string | null;
+  /** Confidence, degrades and version warnings from the last search. */
+  insights?: SearchInsights;
+  filters?: SearchFilters;
 }
 
 const IDLE_SEARCH: KbSearchState = { query: "", status: "idle", hits: [], message: null };
+
+/** As-of date and version history, shown only when the engine supports temporal search. */
+export function TemporalFilters({
+  filters,
+  onChange,
+  defaultOpen = false,
+}: {
+  filters: SearchFilters;
+  onChange: (filters: SearchFilters) => void;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen || Boolean(filters.asOf) || filters.includeHistory);
+  return (
+    <div className={cx("kb-filters", open && "is-open")}>
+      <button
+        type="button"
+        className="kb-ver__toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name="history" size={13} />
+        Point in time
+        {!open && (filters.asOf || filters.includeHistory) ? (
+          <span className="kb-ver__count">on</span>
+        ) : null}
+      </button>
+      {open ? (
+        <div className="kb-filters__row">
+          <label className="kb-filters__field">
+            <span>As of</span>
+            <input
+              className="field__input"
+              type="date"
+              value={filters.asOf}
+              onChange={(e) => onChange({ ...filters, asOf: e.target.value })}
+            />
+          </label>
+          <label className="kb-filters__check">
+            <input
+              type="checkbox"
+              checked={filters.includeHistory}
+              onChange={(e) => onChange({ ...filters, includeHistory: e.target.checked })}
+            />
+            Include version history
+          </label>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /** Search & citation test bar: what chat would retrieve and cite for a question. */
 export function KbSearchBar({
@@ -32,11 +90,16 @@ export function KbSearchBar({
   onQueryChange,
   onSearch,
   onOpen,
+  temporal = false,
+  onFiltersChange,
 }: {
   state: KbSearchState;
   onQueryChange: (query: string) => void;
   onSearch: () => void;
   onOpen?: (hit: ChatCitationDto) => void;
+  /** The engine supports `asOf` / `includeHistory`. */
+  temporal?: boolean;
+  onFiltersChange?: (filters: SearchFilters) => void;
 }) {
   return (
     <section className="kb-search" aria-label="Search and citation test">
@@ -64,10 +127,16 @@ export function KbSearchBar({
           {state.status === "searching" ? "Searching…" : "Search"}
         </Button>
       </form>
+      {temporal && onFiltersChange ? (
+        <TemporalFilters filters={state.filters ?? NO_FILTERS} onChange={onFiltersChange} />
+      ) : null}
       {state.status === "error" && state.message ? (
         <p className="kb-doc__error" role="alert">
           {state.message}
         </p>
+      ) : null}
+      {state.status === "done" && state.insights ? (
+        <SearchInsightsStrip insights={state.insights} />
       ) : null}
       {state.status === "done" && state.hits.length === 0 ? (
         <p className="kb-note">No passages matched. Try different words.</p>
@@ -82,10 +151,12 @@ export function KbSearchBar({
 function DocumentsPanel({
   api,
   kb,
+  caps,
   onKbChange,
 }: {
   api: RantaiApi;
   kb: KbDto;
+  caps: KbCapabilitiesDto | null;
   onKbChange: (kb: KbDto) => void;
 }) {
   const [resource] = useResource((id: string) => api.listKbDocuments(id), kb.id);
@@ -94,6 +165,10 @@ function DocumentsPanel({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState<KbSearchState>(IDLE_SEARCH);
   const [viewer, setViewer] = useState<number | null>(null);
+  const [inspecting, setInspecting] = useState<KbDocumentDto | null>(null);
+  const jobs = useKbJobs(api, kb, docs, (settled) =>
+    setDocs((cur) => (cur ? patchDoc(cur, settled.id, settled) : cur)),
+  );
 
   useEffect(() => {
     setDocs(resource.kind === "ready" ? resource.data.data : null);
@@ -117,8 +192,13 @@ function DocumentsPanel({
     const query = search.query;
     setSearch((s) => ({ ...s, status: "searching", message: null }));
     try {
-      const hits = await searchPassages(api, query, [kb.id]);
-      setSearch((s) => ({ ...s, status: "done", hits }));
+      const { hits, ...insights } = await searchKnowledge(
+        api,
+        query,
+        [kb.id],
+        caps?.supportsTemporalSearch ? (search.filters ?? NO_FILTERS) : NO_FILTERS,
+      );
+      setSearch((s) => ({ ...s, status: "done", hits, insights }));
     } catch (err) {
       setSearch((s) => ({ ...s, status: "error", hits: [], message: failureOf(err).message }));
     }
@@ -141,6 +221,8 @@ function DocumentsPanel({
         onQueryChange={(query) => setSearch((s) => ({ ...s, query }))}
         onSearch={() => void runSearch()}
         onOpen={(hit) => setViewer(hit.index)}
+        temporal={caps?.supportsTemporalSearch === true}
+        onFiltersChange={(filters) => setSearch((s) => ({ ...s, filters }))}
       />
       {resource.kind === "loading" ? <p className="kb-note">Loading documents…</p> : null}
       {resource.kind === "error" ? <p className="kb-note">{failureCopy(resource.reason)}</p> : null}
@@ -148,6 +230,13 @@ function DocumentsPanel({
         <DocumentRows
           docs={list}
           busy={busy}
+          jobs={jobs}
+          onInspect={setInspecting}
+          onRetry={(doc) =>
+            void mutate(() => retryDocument(api, kb, list, doc)).then((out) => {
+              if (out) setDocs(out);
+            })
+          }
           onDelete={(doc) =>
             void mutate(() => removeDocument(api, kb, list, doc.id)).then((out) => {
               if (!out) return;
@@ -164,8 +253,23 @@ function DocumentsPanel({
       ) : null}
       <AddDocumentPanel
         busy={busy}
-        onAdd={async (draft) => {
-          const out = await mutate(() => addDocument(api, kb, list, draft));
+        accept={acceptFor(caps)}
+        {...(caps ? { formatCount: caps.extensions.length } : {})}
+        {...(caps?.maxFileBytes ? { maxFileBytes: caps.maxFileBytes } : {})}
+        onAdd={async (submission: DocSubmission) => {
+          const out = await mutate(() =>
+            submission.kind === "upload"
+              ? uploadDocument(
+                  api,
+                  kb,
+                  list,
+                  submission.file,
+                  submission.title,
+                  submission.version,
+                  caps?.maxFileBytes,
+                )
+              : addDocument(api, kb, list, submission.draft, submission.version),
+          );
           if (!out) return false;
           setDocs(out.docs);
           onKbChange(out.kb);
@@ -178,6 +282,14 @@ function DocumentsPanel({
           activeIndex={viewer}
           onSelect={setViewer}
           onClose={() => setViewer(null)}
+        />
+      ) : null}
+      {inspecting ? (
+        <DocumentInspector
+          api={api}
+          kbId={kb.id}
+          doc={inspecting}
+          onClose={() => setInspecting(null)}
         />
       ) : null}
     </div>
@@ -193,6 +305,8 @@ export function KnowledgeView({
   onAskKnowledge?: (kb: KbDto) => void;
 }) {
   const [resource] = useResource(() => api.listKbs(), api);
+  const [capsResource] = useResource(() => api.getKbCapabilities(), api);
+  const caps = capsResource.kind === "ready" ? capsResource.data : null;
   const [kbs, setKbs] = useState<KbDto[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -226,6 +340,7 @@ export function KnowledgeView({
         <span className="kb-page__meta">
           {list.length} {list.length === 1 ? "collection" : "collections"}
         </span>
+        {caps ? <KbEnginePill caps={caps} /> : null}
       </header>
       {resource.kind === "loading" ? <p className="kb-note">Loading knowledge bases…</p> : null}
       {resource.kind === "error" ? <p className="kb-note">{failureCopy(resource.reason)}</p> : null}
@@ -268,6 +383,7 @@ export function KnowledgeView({
               key={selected.id}
               api={api}
               kb={selected}
+              caps={caps}
               onKbChange={(kb) => setKbs((cur) => replaceKb(cur ?? [], kb))}
             />
           ) : (

@@ -75,6 +75,9 @@ pub struct AppState {
     pub dev_insecure_cookie: bool,
     /// S3-compatible object store (RustFS / MinIO / R2 / AWS S3) or local fallback for chat attachments.
     pub storage: storage::ObjectStore,
+    /// Optional external `rantai-kb` v1.0.2 service client (`RANTAI_KB_URL` + `RANTAI_KB_API_KEY`).
+    /// When `None`, KB endpoints transparently use the built-in PG18 FTS fallback.
+    pub rantai_kb: Option<Arc<agents_kb::RantaiKbService>>,
 }
 
 impl Default for AppState {
@@ -95,6 +98,7 @@ impl Default for AppState {
             redis_url: None,
             dev_insecure_cookie: false,
             storage: storage::ObjectStore::default(),
+            rantai_kb: None,
         }
     }
 }
