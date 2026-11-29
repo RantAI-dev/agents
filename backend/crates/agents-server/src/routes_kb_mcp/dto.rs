@@ -423,6 +423,9 @@ pub(super) struct ValidateDeckRequest {
     pub deck: DeckDocument,
     #[serde(default)]
     pub layout_report: Option<LayoutAuditReport>,
+    /// When `true` and `layoutReport` is omitted, runs a real headless Chromium layout audit.
+    #[serde(default)]
+    pub audit_in_browser: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -431,6 +434,8 @@ pub(super) struct ValidateDeckResponse {
     pub valid: bool,
     pub deck_error: Option<Vec<DeckFieldError>>,
     pub layout_ok: bool,
+    /// `"passed"`, `"failed"`, or `"not_run"` so an unmeasured deck never appears verified.
+    pub layout_status: String,
     pub layout_violations: Vec<LayoutViolation>,
 }
 

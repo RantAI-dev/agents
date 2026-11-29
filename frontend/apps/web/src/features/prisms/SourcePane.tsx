@@ -1,7 +1,7 @@
 import type { PrismKind, RantaiApi } from "@rantai/api-client";
 import { Button } from "@rantai/ui";
 import { useState } from "react";
-import { patchVersion, ridsIn, saveVersion } from "./prismModel";
+import { PrismConflictError, patchVersion, ridsIn, saveVersion } from "./prismModel";
 
 export interface SourcePaneProps {
   api: RantaiApi;
@@ -11,24 +11,45 @@ export interface SourcePaneProps {
   body: string;
   nextVersion: number;
   onSaved: () => void;
+  /** Refetches the Prism after a save was refused because it moved on (409). */
+  onReload?: () => void;
 }
 
 /** Edit the full source and save a new version, or patch one `data-rid` element in place. */
-export function SourcePane({ api, prismId, kind, body, nextVersion, onSaved }: SourcePaneProps) {
+export function SourcePane({
+  api,
+  prismId,
+  kind,
+  body,
+  nextVersion,
+  onSaved,
+  onReload,
+}: SourcePaneProps) {
   const [source, setSource] = useState(body);
   const rids = kind === "html" ? ridsIn(body) : [];
   const [rid, setRid] = useState(rids[0] ?? "");
   const [replacement, setReplacement] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const changed = source !== body;
 
   const run = (work: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
+    setConflict(false);
     work()
       .then(onSaved)
-      .catch(() => setError("Couldn't save the new version. Try again."))
+      .catch((err) => {
+        if (err instanceof PrismConflictError) {
+          setConflict(true);
+          setError(
+            `Someone saved a newer version while you were editing, so v${nextVersion} wasn't created. Copy your edit, reload, and apply it again.`,
+          );
+        } else {
+          setError("Couldn't save the new version. Try again.");
+        }
+      })
       .finally(() => setBusy(false));
   };
 
@@ -54,7 +75,11 @@ export function SourcePane({ api, prismId, kind, body, nextVersion, onSaved }: S
           variant="primary"
           size="sm"
           disabled={busy || !changed}
-          onClick={() => run(() => saveVersion(api, prismId, kind, source))}
+          onClick={() =>
+            run(() =>
+              saveVersion(api, prismId, kind, source, { expectedBaseVersion: nextVersion - 1 }),
+            )
+          }
         >
           Save v{nextVersion}
         </Button>
@@ -94,9 +119,14 @@ export function SourcePane({ api, prismId, kind, body, nextVersion, onSaved }: S
       ) : null}
 
       {error ? (
-        <p className="pz-error" role="alert">
-          {error}
-        </p>
+        <div className="pz-error" role="alert">
+          <p>{error}</p>
+          {conflict && onReload ? (
+            <Button size="sm" onClick={onReload}>
+              Reload latest
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

@@ -1,13 +1,15 @@
 // Prism kinds, starter bodies, manifests with real SHA-256 digests, and the server calls behind
 // the gallery and the studio.
 
-import type {
-  PrismDetailDto,
-  PrismDto,
-  PrismKind,
-  PrismVersionDto,
-  RantaiApi,
-  ValidateDeckResponse,
+import {
+  ApiRequestError,
+  type CodeLanguage,
+  type PrismDetailDto,
+  type PrismDto,
+  type PrismKind,
+  type PrismVersionDto,
+  type RantaiApi,
+  type ValidateDeckResponse,
 } from "@rantai/api-client";
 import type { components } from "@rantai/contracts";
 
@@ -50,8 +52,19 @@ const FILES: Record<PrismKind, { path: string; contentType: string }> = {
   code: { path: "main.ts", contentType: "text/plain" },
 };
 
-export function entryFileFor(kind: PrismKind): string {
-  return FILES[kind].path;
+const CODE_FILES: Record<CodeLanguage, { path: string; contentType: string }> = {
+  python: { path: "main.py", contentType: "text/x-python" },
+  javascript: { path: "main.js", contentType: "text/javascript" },
+  typescript: { path: "main.ts", contentType: "text/plain" },
+};
+
+function fileFor(kind: PrismKind, language?: CodeLanguage | null) {
+  return kind === "code" && language ? CODE_FILES[language] : FILES[kind];
+}
+
+/** The entry file; `code` Prisms name theirs after the runtime so the server runs the right one. */
+export function entryFileFor(kind: PrismKind, language?: CodeLanguage | null): string {
+  return fileFor(kind, language).path;
 }
 
 export function starterBody(kind: PrismKind, title: string): string {
@@ -97,8 +110,12 @@ export async function sha256Hex(text: string): Promise<string> {
 }
 
 /** One entry per file; size and digest are over the UTF-8 bytes the server stores. */
-export async function manifestFor(kind: PrismKind, body: string): Promise<ManifestFileEntry[]> {
-  const file = FILES[kind];
+export async function manifestFor(
+  kind: PrismKind,
+  body: string,
+  language?: CodeLanguage | null,
+): Promise<ManifestFileEntry[]> {
+  const file = fileFor(kind, language);
   return [
     {
       path: file.path,
@@ -177,17 +194,41 @@ export async function createPrismFrom(
   });
 }
 
+/** The Prism moved on since the editor's base version; the save was refused, nothing changed. */
+export class PrismConflictError extends Error {
+  constructor(readonly expectedBaseVersion: number) {
+    super(`This Prism changed since v${expectedBaseVersion}. Reload to see the latest version.`);
+    this.name = "PrismConflictError";
+  }
+}
+
+export interface SaveOptions {
+  /** Optimistic lock: the server answers 409 when the Prism is no longer at this version. */
+  expectedBaseVersion?: number | null;
+  language?: CodeLanguage | null;
+}
+
 export async function saveVersion(
   api: RantaiApi,
   id: string,
   kind: PrismKind,
   bodyContent: string,
+  options: SaveOptions = {},
 ): Promise<PrismVersionDto> {
-  return api.createPrismVersion(id, {
-    bodyContent,
-    entryFile: entryFileFor(kind),
-    files: await manifestFor(kind, bodyContent),
-  });
+  const { expectedBaseVersion = null, language = null } = options;
+  try {
+    return await api.createPrismVersion(id, {
+      bodyContent,
+      entryFile: entryFileFor(kind, language),
+      files: await manifestFor(kind, bodyContent, language),
+      ...(expectedBaseVersion !== null ? { expectedBaseVersion } : {}),
+    });
+  } catch (err) {
+    if (err instanceof ApiRequestError && err.status === 409 && expectedBaseVersion !== null) {
+      throw new PrismConflictError(expectedBaseVersion);
+    }
+    throw err;
+  }
 }
 
 export function patchVersion(
@@ -202,26 +243,48 @@ export function patchVersion(
 
 export interface ShareLinks {
   publicUrl: string;
-  previewUrl: string;
+  /** Null when the signed preview could not be minted; the public link still stands. */
+  previewUrl: string | null;
   expiresAt: string | null;
+  /** The exact immutable version the public link serves. */
+  version: number;
 }
 
-export async function sharePrism(api: RantaiApi, id: string, version: number): Promise<ShareLinks> {
-  const [link, preview] = await Promise.all([
-    api.createPrismPublicLink(id, {}),
+/** A public link pinned to `version` (never silently "latest"), plus a signed preview. */
+export async function sharePrism(
+  api: RantaiApi,
+  id: string,
+  version: number,
+  ttlSeconds: number | null = null,
+): Promise<ShareLinks> {
+  const [link, preview] = await Promise.allSettled([
+    api.createPrismPublicLink(id, { version, ...(ttlSeconds ? { ttlSeconds } : {}) }),
     api.createPrismPreviewUrl(id, { version }),
   ]);
-  return { publicUrl: link.url, previewUrl: preview.previewUrl, expiresAt: link.expiresAt ?? null };
+  if (link.status === "rejected") throw link.reason;
+  return {
+    publicUrl: link.value.url,
+    previewUrl: preview.status === "fulfilled" ? preview.value.previewUrl : null,
+    expiresAt: link.value.expiresAt ?? null,
+    version: link.value.version ?? version,
+  };
 }
 
 export type DeckCheck =
   | { kind: "invalid-json" }
   | { kind: "checked"; result: ValidateDeckResponse };
 
-export async function validatePrismDeck(api: RantaiApi, body: string): Promise<DeckCheck> {
+export async function validatePrismDeck(
+  api: RantaiApi,
+  body: string,
+  auditInBrowser = false,
+): Promise<DeckCheck> {
   const deck = parseDeck(body);
   if (!deck) return { kind: "invalid-json" };
-  return { kind: "checked", result: await api.validateDeck({ deck }) };
+  return {
+    kind: "checked",
+    result: await api.validateDeck({ deck, ...(auditInBrowser ? { auditInBrowser } : {}) }),
+  };
 }
 
 export function violationText(v: ValidateDeckResponse["layoutViolations"][number]): string {

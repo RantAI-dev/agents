@@ -1,0 +1,182 @@
+// Persists chat artifacts as Prisms: the first occurrence of a slug in a chat creates the Prism,
+// every later occurrence with a changed body saves the next version under an optimistic lock, so
+// iterating in chat builds v1 → v2 → v3 of one Prism instead of a pile of copies.
+
+import { ApiRequestError } from "@rantai/api-client";
+import type { RantaiApi } from "../../lib/api";
+import {
+  PrismConflictError,
+  entryFileFor,
+  manifestFor,
+  saveVersion,
+  sha256Hex,
+} from "../prisms/prismModel";
+import type { ParsedArtifact } from "./artifacts";
+
+export interface ArtifactBinding {
+  prismId: string;
+  kind: ParsedArtifact["kind"];
+  latestVersion: number;
+  /** SHA-256 of the latest body, so an unchanged repeat does not mint a new version. */
+  sha: string;
+  /** Body digest → the version holding it, so a reopened chat re-links old cards exactly. */
+  shas?: Record<string, number>;
+}
+
+export interface ArtifactOccurrence {
+  prismId: string;
+  version: number;
+}
+
+export interface ArtifactRegistry {
+  /** Binding key (slug, or message-scoped key for raw fences) → its Prism. */
+  slugs: Record<string, ArtifactBinding>;
+  /** `messageId#ordinal` → the exact version that card saved. */
+  seen: Record<string, ArtifactOccurrence>;
+}
+
+export const EMPTY_REGISTRY: ArtifactRegistry = { slugs: {}, seen: {} };
+
+export function occurrenceKey(messageId: string, ordinal: number): string {
+  return `${messageId}#${ordinal}`;
+}
+
+/** Tag slugs are chat-wide; a raw fence only ever versions itself. */
+export function bindingKey(messageId: string, artifact: ParsedArtifact): string {
+  return artifact.origin === "fence" ? `${messageId}:${artifact.slug}` : artifact.slug;
+}
+
+/** The slug a Prism was created from, for "Fix with AI" prompts that must reuse it. */
+export function slugForPrism(registry: ArtifactRegistry, prismId: string): string | null {
+  for (const [key, b] of Object.entries(registry.slugs)) {
+    if (b.prismId === prismId) return key.includes(":") ? null : key;
+  }
+  return null;
+}
+
+async function createArtifactPrism(
+  api: RantaiApi,
+  artifact: ParsedArtifact,
+  sha: string,
+): Promise<ArtifactBinding> {
+  const created = await api.createPrism({
+    title: artifact.title,
+    kind: artifact.kind,
+    bodyContent: artifact.body,
+    entryFile: entryFileFor(artifact.kind, artifact.language),
+    files: await manifestFor(artifact.kind, artifact.body, artifact.language),
+  });
+  const latestVersion = created.latestVersion || 1;
+  return {
+    prismId: created.id,
+    kind: artifact.kind,
+    latestVersion,
+    sha,
+    shas: { [sha]: latestVersion },
+  };
+}
+
+function isGone(err: unknown): boolean {
+  return err instanceof ApiRequestError && (err.status === 404 || err.status === 403);
+}
+
+async function nextVersion(
+  api: RantaiApi,
+  binding: ArtifactBinding,
+  artifact: ParsedArtifact,
+  sha: string,
+): Promise<ArtifactBinding> {
+  const save = (expectedBaseVersion: number) =>
+    saveVersion(api, binding.prismId, artifact.kind, artifact.body, {
+      expectedBaseVersion,
+      language: artifact.language,
+    });
+  try {
+    const v = await save(binding.latestVersion);
+    return withVersion(binding, v.version, sha);
+  } catch (err) {
+    if (!(err instanceof PrismConflictError)) throw err;
+    // Someone saved in the studio meanwhile: the chat's newer answer still lands on top.
+    const detail = await api.getPrism(binding.prismId);
+    const v = await save(detail.prism.latestVersion);
+    return withVersion(binding, v.version, sha);
+  }
+}
+
+function withVersion(binding: ArtifactBinding, version: number, sha: string): ArtifactBinding {
+  return { ...binding, latestVersion: version, sha, shas: { ...binding.shas, [sha]: version } };
+}
+
+export interface PersistResult {
+  registry: ArtifactRegistry;
+  occurrence: ArtifactOccurrence;
+}
+
+/** Saves one completed artifact card; idempotent per `messageId#ordinal`. */
+export async function persistArtifact(
+  api: RantaiApi,
+  registry: ArtifactRegistry,
+  messageId: string,
+  ordinal: number,
+  artifact: ParsedArtifact,
+): Promise<PersistResult> {
+  const occ = occurrenceKey(messageId, ordinal);
+  const known = registry.seen[occ];
+  if (known) return { registry, occurrence: known };
+  const key = bindingKey(messageId, artifact);
+  const sha = await sha256Hex(artifact.body);
+  const bound = registry.slugs[key];
+  let binding: ArtifactBinding;
+  let version: number | null = null;
+  if (!bound || bound.kind !== artifact.kind) {
+    binding = await createArtifactPrism(api, artifact, sha);
+  } else if (bound.shas?.[sha] !== undefined || bound.sha === sha) {
+    binding = bound;
+    version = bound.shas?.[sha] ?? bound.latestVersion;
+  } else {
+    try {
+      binding = await nextVersion(api, bound, artifact, sha);
+    } catch (err) {
+      if (!isGone(err)) throw err;
+      binding = await createArtifactPrism(api, artifact, sha);
+    }
+  }
+  const occurrence = { prismId: binding.prismId, version: version ?? binding.latestVersion };
+  return {
+    occurrence,
+    registry: {
+      slugs: { ...registry.slugs, [key]: binding },
+      seen: { ...registry.seen, [occ]: occurrence },
+    },
+  };
+}
+
+const STORAGE_PREFIX = "rantai.artifacts.";
+
+function storage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Bindings survive a reload, so reopening a chat re-links its cards instead of duplicating. */
+export function loadRegistry(chatId: string): ArtifactRegistry {
+  try {
+    const raw = storage()?.getItem(STORAGE_PREFIX + chatId);
+    if (!raw) return EMPTY_REGISTRY;
+    const value = JSON.parse(raw) as Partial<ArtifactRegistry>;
+    return { slugs: value.slugs ?? {}, seen: value.seen ?? {} };
+  } catch {
+    return EMPTY_REGISTRY;
+  }
+}
+
+export function saveRegistry(chatId: string, registry: ArtifactRegistry): void {
+  try {
+    storage()?.setItem(STORAGE_PREFIX + chatId, JSON.stringify(registry));
+  } catch {
+    // Storage is a convenience: without it cards re-link on the next save instead.
+  }
+}

@@ -380,13 +380,18 @@ async fn multi_turn_chat_receives_history_and_streams_live_deltas() -> Result<()
         .and_then(|request| request.get("messages"))
         .and_then(Value::as_array)
         .ok_or("missing Turn 2 messages")?;
-    assert_eq!(messages.len(), 3, "messages: {messages:?}");
+    // Track 2 always supplies a leading system prompt with the `<rantai-artifact>` protocol.
+    let turns: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m.get("role") != Some(&json!("system")))
+        .collect();
+    assert_eq!(turns.len(), 3, "messages: {messages:?}");
     for (index, role, content) in [
         (0, "user", "first question"),
         (1, "assistant", "Hello world"),
         (2, "user", "second question"),
     ] {
-        let message = messages.get(index).ok_or("missing history message")?;
+        let message = turns.get(index).ok_or("missing history message")?;
         assert_eq!(message.get("role"), Some(&json!(role)));
         assert_eq!(message.get("content"), Some(&json!(content)));
     }

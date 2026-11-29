@@ -424,11 +424,39 @@ async fn create_prism_version(
     let Some(kind) = parse_prism_kind(&kind) else {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     };
-    let entry_file = body.entry_file.unwrap_or_else(|| "index.html".to_owned());
+    if let Some(expected) = body.expected_base_version
+        && expected != latest_version
+    {
+        return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
+    }
+    let entry_file = body.entry_file.unwrap_or_else(|| match kind {
+        PrismKind::Html => "index.html".to_owned(),
+        PrismKind::React => "App.tsx".to_owned(),
+        PrismKind::Svg => "graphic.svg".to_owned(),
+        PrismKind::Mermaid => "diagram.mmd".to_owned(),
+        PrismKind::Deck => "deck.json".to_owned(),
+        PrismKind::Markdown => "document.md".to_owned(),
+        PrismKind::Code => "main.py".to_owned(),
+    });
     let mut files = body.files.unwrap_or_default();
     let mut body_content = body.body_content;
     if let Some(patch) = body.patch.as_ref() {
-        let Some(base_html) = body.base_html.as_deref() else {
+        let stored_base: Option<String> = if body.base_html.is_none() {
+            sqlx::query_scalar(
+                "SELECT body_content FROM prism_versions \
+                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+            )
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(latest_version)
+            .fetch_optional(tx.conn())
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let Some(base_html) = body.base_html.as_deref().or(stored_base.as_deref()) else {
             return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
         };
         let patched = match apply_data_rid_patches(base_html, patch) {
@@ -443,6 +471,25 @@ async fn create_prism_version(
             sha256_hex: sha256_hex(&patched),
         });
         body_content.get_or_insert(patched);
+    }
+    if files.is_empty()
+        && let Some(content) = body_content.as_deref()
+    {
+        let content_type = match kind {
+            PrismKind::Html => "text/html",
+            PrismKind::React => "text/tsx",
+            PrismKind::Svg => "image/svg+xml",
+            PrismKind::Mermaid => "text/plain",
+            PrismKind::Deck => "application/json",
+            PrismKind::Markdown => "text/markdown",
+            PrismKind::Code => "text/plain",
+        };
+        files.push(ManifestFileEntry {
+            path: entry_file.clone(),
+            content_type: content_type.to_owned(),
+            size_bytes: u64::try_from(content.len()).unwrap_or_default(),
+            sha256_hex: sha256_hex(content),
+        });
     }
     if files.is_empty() {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
@@ -553,4 +600,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_prism_version))
         .routes(routes!(delete_prism))
         .merge(super::prism_links::router())
+        .merge(super::prism_runtime::router())
 }

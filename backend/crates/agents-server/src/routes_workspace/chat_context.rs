@@ -339,6 +339,10 @@ pub(super) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
                 .to_owned(),
         );
     }
+    parts.push(
+        "When creating substantial interactive apps, calculators, dashboards, SVG graphics, Mermaid diagrams, 16:9 slide decks, or runnable Python/JS/TS scripts, wrap the deliverable in `<rantai-artifact id=\"kebab-slug\" kind=\"react|html|svg|mermaid|deck|code|markdown\" title=\"Concise Title\">...</rantai-artifact>` (reuse the same `id` when updating an existing artifact). For `react`, export a default component using Tailwind CSS utility classes and only `react`, `lucide-react`, or `recharts` imports (no external CDN URLs). For `deck`, emit valid JSON matching `{title, themeId, aspectRatio: \"16:9\", slides: [{slideNumber, layoutKind: \"title\"|\"bullets\"|\"two_column\"|\"metric\"|\"diagram\", heading, bullets, speakerNotes?}]}`."
+            .to_owned(),
+    );
     if let Some(agent) = agent {
         if !agent.system_prompt.trim().is_empty() {
             parts.push(interpolate_prompt(

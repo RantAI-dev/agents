@@ -1,13 +1,15 @@
 import type { ChatAttachmentDto } from "@rantai/api-client";
 import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { ArtifactCard, type ArtifactCardState } from "./ArtifactCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageActions } from "./MessageActions";
 import type { FileUrl } from "./MessageAttachments";
 import { ToolTrace } from "./ToolTrace";
 import { UserMessage } from "./UserMessage";
+import { type MessagePart, type ParsedArtifact, proseOf, splitArtifacts } from "./artifacts";
 import type { ChatThread, ThreadMessage } from "./chatThread";
 import { Glyph } from "./glyphs";
 import type { PrismBlock } from "./openInPrism";
@@ -45,33 +47,74 @@ export interface ChatThreadViewProps {
   onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
   /** The docked composer, kept in the conversation pane so the source viewer sits beside both. */
   footer?: ReactNode;
+  /** Inline artifact cards: their saved state and what clicking one opens. */
+  artifacts?: ArtifactHandlers | undefined;
+  /** The artifact canvas split pane; while it is open the citation viewer stays closed. */
+  canvas?: ReactNode;
+}
+
+export interface ArtifactHandlers {
+  stateFor: (messageId: string, ordinal: number, artifact: ParsedArtifact) => ArtifactCardState;
+  onOpen?: ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void) | undefined;
+  /** Opening a citation closes the canvas so only one side pane shows. */
+  onCloseCanvas?: (() => void) | undefined;
 }
 
 function AssistantBody({
   message,
+  parts,
   activeSource,
   onOpenSource,
+  artifacts,
 }: {
   message: ThreadMessage;
+  parts: readonly MessagePart[];
   activeSource: number | null;
   onOpenSource: (index: number) => void;
+  artifacts?: ArtifactHandlers | undefined;
 }) {
   const citations = message.citations ?? [];
-  if (citations.length === 0) return <MarkdownBody source={message.content} />;
+  const markdown = (text: string, key?: string) =>
+    citations.length === 0 ? (
+      <MarkdownBody key={key} source={text} />
+    ) : (
+      <CitedMarkdown
+        key={key}
+        source={text}
+        citations={citations}
+        activeSource={activeSource}
+        onOpenSource={onOpenSource}
+      />
+    );
+  const hasArtifacts = parts.some((p) => p.type === "artifact");
   return (
     <>
-      <CitedMarkdown
-        source={message.content}
-        citations={citations}
-        activeSource={activeSource}
-        onOpenSource={onOpenSource}
-      />
-      <SourcesCard
-        text={message.content}
-        citations={citations}
-        activeSource={activeSource}
-        onOpenSource={onOpenSource}
-      />
+      {hasArtifacts
+        ? parts.map((p, i) =>
+            p.type === "markdown" ? (
+              markdown(p.text, `md${i}`)
+            ) : (
+              <ArtifactCard
+                key={`art${p.ordinal}`}
+                artifact={p.artifact}
+                state={artifacts?.stateFor(message.id, p.ordinal, p.artifact)}
+                onOpen={
+                  artifacts?.onOpen
+                    ? () => artifacts.onOpen?.(message.id, p.ordinal, p.artifact)
+                    : undefined
+                }
+              />
+            ),
+          )
+        : markdown(message.status === "streaming" ? proseOf(parts) : message.content)}
+      {citations.length > 0 ? (
+        <SourcesCard
+          text={hasArtifacts ? proseOf(parts) : message.content}
+          citations={citations}
+          activeSource={activeSource}
+          onOpenSource={onOpenSource}
+        />
+      ) : null}
     </>
   );
 }
@@ -125,8 +168,14 @@ export function ChatThreadView({
   onEdit,
   onSaveAsPrism,
   footer,
+  artifacts,
+  canvas,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
+  const canvasOpen = Boolean(canvas);
+  useEffect(() => {
+    if (canvasOpen) setOpen(null);
+  }, [canvasOpen]);
   const endRef = useRef<HTMLDivElement>(null);
   const last = thread.messages[thread.messages.length - 1];
   const { away, jump } = useStickToBottom(
@@ -139,10 +188,16 @@ export function ChatThreadView({
   const viewing = open ? thread.messages.find((m) => m.id === open.messageId) : undefined;
   const viewerCitations = viewing?.citations ?? [];
   const lastAssistant = lastAssistantIndex(thread.messages);
-  const viewerOpen = open !== null && viewerCitations.length > 0;
+  const viewerOpen = !canvasOpen && open !== null && viewerCitations.length > 0;
 
   return (
-    <div className={cx("thread-split", viewerOpen && "thread-split--viewer")}>
+    <div
+      className={cx(
+        "thread-split",
+        viewerOpen && "thread-split--viewer",
+        canvasOpen && "thread-split--canvas",
+      )}
+    >
       <div className="thread-split__main convo">
         <section
           className={cx("thread", thread.incognito && "thread--incognito")}
@@ -173,6 +228,10 @@ export function ChatThreadView({
                 onRetry && i === lastAssistant ? userTurnBefore(thread.messages, i) : null;
               const prompt = asked?.content ?? null;
               const canRetry = asked !== null && (asked.content !== "" || !!asked.attachments);
+              const parts =
+                m.role === "assistant"
+                  ? splitArtifacts(m.content, { live: m.status === "streaming" })
+                  : [];
               return (
                 <li
                   key={m.id}
@@ -194,8 +253,13 @@ export function ChatThreadView({
                       ) : (
                         <AssistantBody
                           message={m}
+                          parts={parts}
+                          artifacts={artifacts}
                           activeSource={open?.messageId === m.id ? open.index : null}
-                          onOpenSource={(index) => setOpen({ messageId: m.id, index })}
+                          onOpenSource={(index) => {
+                            artifacts?.onCloseCanvas?.();
+                            setOpen({ messageId: m.id, index });
+                          }}
                         />
                       )}
                       {m.status === "streaming" && m.content ? (
@@ -204,6 +268,7 @@ export function ChatThreadView({
                       {settled && (m.content || canRetry) ? (
                         <MessageActions
                           markdown={m.content}
+                          prismSource={proseOf(parts)}
                           onRetry={
                             canRetry && !thread.streaming
                               ? () => onRetry?.(prompt ?? "", asked?.attachments)
@@ -247,6 +312,7 @@ export function ChatThreadView({
           {footer}
         </div>
       </div>
+      {canvasOpen ? canvas : null}
       {viewerOpen ? (
         <CitationViewer
           citations={viewerCitations}

@@ -1,0 +1,8 @@
+FROM oven/bun:1-alpine
+WORKDIR /opt/runtime
+RUN printf '{"name":"rantai-sandbox-runtime","private":true,"dependencies":{"react":"19.1.0","react-dom":"19.1.0","lucide-react":"0.475.0","recharts":"2.15.1","mermaid":"11.4.1","tailwindcss":"4.1.4"}}\n' > package.json \
+  && bun install --production \
+  && ln -s /opt/runtime/node_modules /node_modules \
+  && chmod -R a+rX /opt/runtime
+USER 65532:65532
+WORKDIR /work

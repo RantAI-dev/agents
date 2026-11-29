@@ -261,18 +261,48 @@ async fn validate_deck_route(
                 })
                 .collect()
         });
-        let layout_violations = body
-            .layout_report
-            .as_ref()
-            .and_then(|report| evaluate_layout_guard(report).err())
-            .unwrap_or_default();
+        let effective_report = match (body.layout_report, body.audit_in_browser) {
+            (Some(report), _) => Some(report),
+            (None, Some(true)) if deck_error.is_none() => {
+                state.sandbox.audit_deck_in_browser(&body.deck).await.ok()
+            }
+            _ => None,
+        };
+        let (layout_ok, layout_status, layout_violations) = match effective_report.as_ref() {
+            Some(report) => match evaluate_layout_guard(report) {
+                Ok(()) => (true, "passed".to_owned(), Vec::new()),
+                Err(violations) => (false, "failed".to_owned(), violations),
+            },
+            None => (false, "not_run".to_owned(), Vec::new()),
+        };
         Ok(Json(ValidateDeckResponse {
             valid: deck_error.is_none(),
             deck_error,
-            layout_ok: layout_violations.is_empty(),
+            layout_ok,
+            layout_status,
             layout_violations,
         })
         .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    get, path = "/v1/sandbox/status", tag = "sandbox",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses((status = 200, body = agents_sandbox::SandboxRuntimeStatus), (status = 401))
+)]
+async fn sandbox_status_route(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let _principal = authenticate(&state, &method, &uri, &headers).await?;
+        let status = state.sandbox.probe_status().await;
+        Ok(Json(status).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -284,4 +314,5 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_pipeline))
         .routes(routes!(run_pipeline))
         .routes(routes!(validate_deck_route))
+        .routes(routes!(sandbox_status_route))
 }

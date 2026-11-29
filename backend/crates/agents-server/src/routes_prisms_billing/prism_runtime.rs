@@ -1,0 +1,437 @@
+//! Isolated offline preview compilation (`GET /v1/prisms/{id}/versions/{version}/render`) and
+//! hardened Docker sandbox execution (`POST /v1/prisms/{id}/run`).
+//!
+//! All Docker/S3 operations execute strictly OUTSIDE Postgres `TenantTx`. Compiled HTML is
+//! served with strict zero-egress CSP (`connect-src 'none'; base-uri 'none'; form-action 'none';
+//! object-src 'none'`) and cached by content SHA-256.
+
+use agents_db::rbac::{AccessLevel, AuthzRequest};
+use agents_kernel::{ApiError, ErrorCode};
+use agents_mcp::jcs::sha256_hex;
+use agents_sandbox::{CodeLanguage, DeckDocument, render_deck_html, wrap_html_preview};
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{Html, IntoResponse, Response};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use super::dto::{PrismRunOutputDto, RunPrismCodeRequest, RunPrismCodeResponse};
+use super::shared::{authenticate, authorize, tenant_tx};
+use crate::AppState;
+use crate::http::request_id;
+use crate::routes_workspace::common::internal;
+
+const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
+
+/// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox="allow-scripts"`
+/// WITHOUT `allow-same-origin`). Blocks all network fetches, forms, objects, and base-URI tricks.
+pub(crate) const ISOLATED_PREVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; \
+    base-uri 'none'; form-action 'none'; object-src 'none'";
+
+fn cache_get(state: &AppState, key: &str) -> Option<String> {
+    state
+        .prism_bundle_cache
+        .lock()
+        .ok()
+        .and_then(|map| map.get(key).cloned())
+}
+
+fn cache_put(state: &AppState, key: String, html: String) {
+    if let Ok(mut map) = state.prism_bundle_cache.lock() {
+        if map.len() >= MAX_BUNDLE_CACHE_ENTRIES
+            && let Some(evict) = map.keys().next().cloned()
+        {
+            map.remove(&evict);
+        }
+        map.insert(key, html);
+    }
+}
+
+/// Compiles any Prism kind (`react`, `mermaid`, `html`, `svg`, `deck`, `markdown`, `code`) into a
+/// self-contained zero-network HTML document suitable for `<iframe sandbox="allow-scripts">`.
+pub(crate) async fn compile_prism_html(
+    state: &AppState,
+    kind: &str,
+    title: &str,
+    body: &str,
+    content_sha256: &str,
+) -> Result<String, ApiError> {
+    let cache_key = format!("v1:{kind}:{content_sha256}:{}", sha256_hex(body));
+    if let Some(cached) = cache_get(state, &cache_key) {
+        return Ok(cached);
+    }
+
+    let html = match kind {
+        "react" => match state.sandbox.build_react_preview(body, title).await {
+            Ok(built) => built.html,
+            Err(err) => {
+                let escaped = crate::escape_html(&err.to_string());
+                wrap_html_preview(
+                    &format!(
+                        "<div style=\"margin:24px;padding:18px 20px;border-radius:12px;\
+                         border:1px solid #fecaca;background:#fef2f2;color:#991b1b;\
+                         font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap\">\
+                         <strong>React build failed</strong>\n\n{escaped}</div>\
+                         <script>try{{window.parent.postMessage({{source:'rantai-prism',type:'error',\
+                         message:{}}},'*')}}catch(_){{}}</script>",
+                        serde_json::to_string(&err.to_string())
+                            .unwrap_or_else(|_| "\"React build failed\"".to_owned())
+                    ),
+                    title,
+                )
+            }
+        },
+        "mermaid" => match state.sandbox.build_mermaid_preview(body, title).await {
+            Ok(built) => built.html,
+            Err(err) => {
+                let escaped = crate::escape_html(&err.to_string());
+                wrap_html_preview(
+                    &format!(
+                        "<div style=\"margin:24px;padding:18px 20px;border-radius:12px;\
+                         border:1px solid #fecaca;background:#fef2f2;color:#991b1b;\
+                         font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap\">\
+                         <strong>Mermaid build failed</strong>\n\n{escaped}</div>"
+                    ),
+                    title,
+                )
+            }
+        },
+        "html" => wrap_html_preview(body, title),
+        "svg" => wrap_html_preview(
+            &format!(
+                "<div style=\"min-height:100vh;display:flex;align-items:center;\
+                 justify-content:center;padding:24px;background:#ffffff\">{body}</div>"
+            ),
+            title,
+        ),
+        "deck" => match serde_json::from_str::<DeckDocument>(body) {
+            Ok(deck) => render_deck_html(&deck, false),
+            Err(err) => wrap_html_preview(
+                &format!(
+                    "<pre style=\"padding:24px;color:#991b1b\">Invalid deck JSON: {}</pre>",
+                    crate::escape_html(&err.to_string())
+                ),
+                title,
+            ),
+        },
+        _ => wrap_html_preview(
+            &format!(
+                "<pre style=\"margin:0;padding:24px;font:13px/1.6 ui-monospace,monospace;\
+                 white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
+                crate::escape_html(body)
+            ),
+            title,
+        ),
+    };
+
+    cache_put(state, cache_key, html.clone());
+    Ok(html)
+}
+
+pub(crate) fn isolated_html_response(html: String, cache_control: &'static str) -> Response {
+    let mut response = Html(html).into_response();
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(ISOLATED_PREVIEW_CSP),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    response
+}
+
+fn infer_language(source: &str, entry_file: &str) -> CodeLanguage {
+    let lower_file = entry_file.to_ascii_lowercase();
+    if lower_file.ends_with(".ts") || lower_file.ends_with(".tsx") {
+        return CodeLanguage::Typescript;
+    }
+    if lower_file.ends_with(".js") || lower_file.ends_with(".mjs") {
+        return CodeLanguage::Javascript;
+    }
+    if lower_file.ends_with(".py") {
+        return CodeLanguage::Python;
+    }
+    let trimmed = source.trim_start();
+    if trimmed.contains("console.log(")
+        || trimmed.starts_with("const ")
+        || trimmed.starts_with("let ")
+        || trimmed.starts_with("function ")
+        || trimmed.contains("interface ")
+    {
+        if trimmed.contains(": string")
+            || trimmed.contains(": number")
+            || trimmed.contains("interface ")
+        {
+            CodeLanguage::Typescript
+        } else {
+            CodeLanguage::Javascript
+        }
+    } else {
+        CodeLanguage::Python
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/prisms/{id}/versions/{version}/render",
+    tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Prism UUID v7"),
+        ("version" = i32, Path, description = "Immutable version number")
+    ),
+    responses(
+        (status = 200, description = "Compiled zero-egress HTML bundle for sandboxed iframe", body = String),
+        (status = 404, description = "Missing or ungranted prism/version")
+    )
+)]
+async fn render_prism_version(
+    State(state): State<AppState>,
+    Path((id, version)): Path<(Uuid, i32)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let (kind, title, body_content, content_sha256): (String, String, String, String) = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            authorize(
+                &mut tx,
+                &AuthzRequest {
+                    user_id: principal.user_id,
+                    feature_key: "prisms".to_owned(),
+                    permission: "prism.view".to_owned(),
+                    resource_kind: "prism".to_owned(),
+                    resource_id: id,
+                    required_level: AccessLevel::View,
+                    target_org_unit_id: None,
+                },
+                ErrorCode::NotFound,
+            )
+            .await?;
+            let row = sqlx::query_as(
+                "SELECT p.kind, p.title, v.body_content, v.content_sha256 \
+                 FROM prisms p \
+                 JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
+                 WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND v.version = $3",
+            )
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(version)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+            tx.commit().await.map_err(|_| internal())?;
+            row
+        };
+
+        let html =
+            compile_prism_html(&state, &kind, &title, &body_content, &content_sha256).await?;
+        Ok(isolated_html_response(html, "private, max-age=300"))
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/prisms/{id}/run",
+    tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Prism UUID v7")),
+    request_body = RunPrismCodeRequest,
+    responses(
+        (status = 200, description = "Sandboxed code execution output and generated files", body = RunPrismCodeResponse),
+        (status = 400, description = "Empty code source"),
+        (status = 404, description = "Missing or ungranted prism"),
+        (status = 503, description = "Sandbox container runtime unavailable")
+    )
+)]
+async fn run_prism_code(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<RunPrismCodeRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let has_override = body
+            .source_override
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let (source, entry_file): (String, String) = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let (perm, level) = if has_override {
+                ("prism.edit", AccessLevel::Edit)
+            } else {
+                ("prism.view", AccessLevel::View)
+            };
+            authorize(
+                &mut tx,
+                &AuthzRequest {
+                    user_id: principal.user_id,
+                    feature_key: "prisms".to_owned(),
+                    permission: perm.to_owned(),
+                    resource_kind: "prism".to_owned(),
+                    resource_id: id,
+                    required_level: level,
+                    target_org_unit_id: None,
+                },
+                ErrorCode::NotFound,
+            )
+            .await?;
+            let row: (String, String) = match body.version {
+                Some(ver) => sqlx::query_as(
+                    "SELECT v.body_content, v.manifest_object_key \
+                     FROM prisms p \
+                     JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
+                     WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND v.version = $3",
+                )
+                .bind(principal.tenant_id.as_uuid())
+                .bind(id)
+                .bind(ver)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| internal())?
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?,
+                None => sqlx::query_as(
+                    "SELECT v.body_content, v.manifest_object_key \
+                     FROM prisms p \
+                     JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
+                       AND v.version = p.latest_version \
+                     WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
+                )
+                .bind(principal.tenant_id.as_uuid())
+                .bind(id)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| internal())?
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?,
+            };
+            tx.commit().await.map_err(|_| internal())?;
+            (body.source_override.unwrap_or(row.0), row.1)
+        };
+
+        if source.trim().is_empty() || source.chars().count() > 250_000 {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let lang = body
+            .language
+            .unwrap_or_else(|| infer_language(&source, &entry_file));
+
+        // Execute strictly OUTSIDE TenantTx inside hardened --network=none --read-only container.
+        let run = state
+            .sandbox
+            .run_code(lang, &source)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::SandboxUnavailable))?;
+
+        // Persist any generated output files (e.g. PNG charts, CSVs) to S3 + chat_attachments
+        // so downloads stay 100% tenant- and user-authorized via `/v1/files/{id}/content`.
+        let mut outputs = Vec::with_capacity(run.outputs.len());
+        for out_file in run.outputs {
+            let file_id = Uuid::now_v7();
+            let key = format!(
+                "tenants/{}/users/{}/sandbox/{}/{}",
+                principal.tenant_id.as_uuid(),
+                principal.user_id.as_uuid(),
+                file_id,
+                out_file.filename
+            );
+            let size_bytes = i64::try_from(out_file.bytes.len()).unwrap_or(0);
+            if state
+                .storage
+                .put(&key, &out_file.bytes, &out_file.mime_type)
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let kind_str = if out_file.mime_type.starts_with("image/") {
+                "image"
+            } else {
+                "text"
+            };
+            let sha = {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(&out_file.bytes);
+                let mut hex = String::with_capacity(64);
+                for byte in digest {
+                    use std::fmt::Write as _;
+                    let _ = write!(hex, "{byte:02x}");
+                }
+                hex
+            };
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let inserted = sqlx::query(
+                "INSERT INTO chat_attachments \
+                 (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, object_key, \
+                  extracted_text, page_count) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', 1)",
+            )
+            .bind(file_id)
+            .bind(principal.tenant_id.as_uuid())
+            .bind(principal.user_id.as_uuid())
+            .bind(&out_file.filename)
+            .bind(&out_file.mime_type)
+            .bind(kind_str)
+            .bind(size_bytes)
+            .bind(&sha)
+            .bind(&key)
+            .execute(tx.conn())
+            .await;
+            if inserted.is_ok() && tx.commit().await.is_ok() {
+                outputs.push(PrismRunOutputDto {
+                    file_id,
+                    filename: out_file.filename,
+                    mime_type: out_file.mime_type,
+                    size_bytes,
+                    content_url: format!("/v1/files/{file_id}/content"),
+                });
+            }
+        }
+
+        Ok(Json(RunPrismCodeResponse {
+            exit_code: run.exit_code,
+            timed_out: run.timed_out,
+            duration_ms: run.duration_ms,
+            language: lang.as_str().to_owned(),
+            stdout: run.stdout,
+            stderr: run.stderr,
+            outputs,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(render_prism_version))
+        .routes(routes!(run_prism_code))
+}

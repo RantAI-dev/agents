@@ -4033,6 +4033,65 @@
         ]
       }
     },
+    "/v1/prisms/{id}/run": {
+      "post": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "run_prism_code",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Prism UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunPrismCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Sandboxed code execution output and generated files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPrismCodeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty code source"
+          },
+          "404": {
+            "description": "Missing or ungranted prism"
+          },
+          "503": {
+            "description": "Sandbox container runtime unavailable"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/versions": {
       "post": {
         "tags": [
@@ -4077,6 +4136,59 @@
           },
           "404": {
             "description": "Missing, ungranted, or cross-tenant prism"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/prisms/{id}/versions/{version}/render": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "render_prism_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Prism UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "Immutable version number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Compiled zero-egress HTML bundle for sandboxed iframe",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or ungranted prism/version"
           }
         },
         "security": [
@@ -4264,6 +4376,37 @@
           },
           "404": {
             "description": "Project not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/sandbox/status": {
+      "get": {
+        "tags": [
+          "sandbox"
+        ],
+        "operationId": "sandbox_status_route",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxRuntimeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
           }
         },
         "security": [
@@ -5532,6 +5675,14 @@
         },
         "additionalProperties": false
       },
+      "CodeLanguage": {
+        "type": "string",
+        "enum": [
+          "python",
+          "javascript",
+          "typescript"
+        ]
+      },
       "CreateAgentRequest": {
         "type": "object",
         "required": [
@@ -6026,6 +6177,14 @@
               "null"
             ]
           },
+          "expectedBaseVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optimistic lock: if provided and != current `latest_version`, server returns `409 Conflict`."
+          },
           "files": {
             "type": [
               "array",
@@ -6080,6 +6239,14 @@
               "null"
             ],
             "format": "int64"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Specific immutable version to share; defaults to `latest_version` when omitted."
           }
         },
         "additionalProperties": false
@@ -8218,6 +8385,36 @@
           "code"
         ]
       },
+      "PrismRunOutputDto": {
+        "type": "object",
+        "required": [
+          "fileId",
+          "filename",
+          "mimeType",
+          "sizeBytes",
+          "contentUrl"
+        ],
+        "properties": {
+          "contentUrl": {
+            "type": "string"
+          },
+          "fileId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "PrismVersionDto": {
         "type": "object",
         "required": [
@@ -8912,6 +9109,78 @@
         },
         "additionalProperties": false
       },
+      "RunPrismCodeRequest": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodeLanguage"
+              }
+            ]
+          },
+          "sourceOverride": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional unsaved code buffer to execute (requires Edit access on the Prism)."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunPrismCodeResponse": {
+        "type": "object",
+        "required": [
+          "exitCode",
+          "timedOut",
+          "durationMs",
+          "language",
+          "stdout",
+          "stderr",
+          "outputs"
+        ],
+        "properties": {
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "exitCode": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "language": {
+            "type": "string"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismRunOutputDto"
+            }
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "timedOut": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "SandboxDriver": {
         "type": "string",
         "enum": [
@@ -8919,6 +9188,41 @@
           "gvisor_runsc",
           "unavailable"
         ]
+      },
+      "SandboxRuntimeStatus": {
+        "type": "object",
+        "required": [
+          "dockerAvailable",
+          "webImageReady",
+          "pythonImageReady",
+          "playwrightImageReady",
+          "webImage",
+          "pythonImage",
+          "isolation"
+        ],
+        "properties": {
+          "dockerAvailable": {
+            "type": "boolean"
+          },
+          "isolation": {
+            "type": "string"
+          },
+          "playwrightImageReady": {
+            "type": "boolean"
+          },
+          "pythonImage": {
+            "type": "string"
+          },
+          "pythonImageReady": {
+            "type": "boolean"
+          },
+          "webImage": {
+            "type": "string"
+          },
+          "webImageReady": {
+            "type": "boolean"
+          }
+        }
       },
       "SessionId": {
         "type": "string",
@@ -9525,6 +9829,13 @@
           "deck"
         ],
         "properties": {
+          "auditInBrowser": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "When `true` and `layoutReport` is omitted, runs a real headless Chromium layout audit."
+          },
           "deck": {
             "$ref": "#/components/schemas/DeckDocument"
           },
@@ -9546,6 +9857,7 @@
         "required": [
           "valid",
           "layoutOk",
+          "layoutStatus",
           "layoutViolations"
         ],
         "properties": {
@@ -9560,6 +9872,10 @@
           },
           "layoutOk": {
             "type": "boolean"
+          },
+          "layoutStatus": {
+            "type": "string",
+            "description": "`\"passed\"`, `\"failed\"`, or `\"not_run\"` so an unmeasured deck never appears verified."
           },
           "layoutViolations": {
             "type": "array",

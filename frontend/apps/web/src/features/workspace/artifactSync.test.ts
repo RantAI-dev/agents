@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test";
+import { errorEnvelope, json, mockApi } from "../../lib/testing";
+import { PrismConflictError, saveVersion } from "../prisms/prismModel";
+import { EMPTY_REGISTRY, persistArtifact, slugForPrism } from "./artifactSync";
+import type { ParsedArtifact } from "./artifacts";
+
+const PRISM = "0193b5c2-0000-7000-8000-0000000000b1";
+
+function artifact(body: string, over: Partial<ParsedArtifact> = {}): ParsedArtifact {
+  return {
+    slug: "counter",
+    kind: "react",
+    title: "Counter",
+    body,
+    streaming: false,
+    origin: "tag",
+    language: null,
+    ...over,
+  };
+}
+
+function prismServer(opts: { conflictOnce?: boolean } = {}) {
+  let latest = 0;
+  let conflicted = false;
+  return mockApi((req) => {
+    if (req.method === "POST" && req.path === "/v1/prisms") {
+      latest = 1;
+      return json(
+        { id: PRISM, title: "Counter", kind: "react", latestVersion: 1, createdAt: "" },
+        201,
+      );
+    }
+    if (req.method === "POST" && req.path.endsWith("/versions")) {
+      const expected = (req.body as { expectedBaseVersion?: number }).expectedBaseVersion;
+      if (opts.conflictOnce && !conflicted) {
+        conflicted = true;
+        latest += 1; // someone saved in the studio meanwhile
+        return errorEnvelope(409, "conflict", "Version conflict");
+      }
+      if (expected !== undefined && expected !== latest) {
+        return errorEnvelope(409, "conflict", "Version conflict");
+      }
+      latest += 1;
+      return json(
+        {
+          id: `v${latest}`,
+          version: latest,
+          bodyContent: "",
+          contentSha256: "",
+          createdAt: "",
+          manifestObjectKey: "",
+        },
+        201,
+      );
+    }
+    if (req.method === "GET") {
+      return json({
+        prism: { id: PRISM, title: "Counter", kind: "react", latestVersion: latest, createdAt: "" },
+        versions: [],
+      });
+    }
+    return errorEnvelope(404, "not_found", "x");
+  });
+}
+
+describe("artifact → Prism persistence", () => {
+  test("first slug creates the Prism, a repeat versions it v1 → v2 → v3 with a lock", async () => {
+    const { api, seen } = prismServer();
+    let reg = EMPTY_REGISTRY;
+    const r1 = await persistArtifact(api, reg, "a1", 0, artifact("v1 body"));
+    reg = r1.registry;
+    expect(r1.occurrence).toEqual({ prismId: PRISM, version: 1 });
+    expect(seen[0]).toMatchObject({ method: "POST", path: "/v1/prisms" });
+    expect(seen[0]?.body).toMatchObject({ kind: "react", title: "Counter", entryFile: "App.tsx" });
+
+    const r2 = await persistArtifact(api, reg, "a2", 0, artifact("v2 body"));
+    reg = r2.registry;
+    expect(r2.occurrence).toEqual({ prismId: PRISM, version: 2 });
+    const r3 = await persistArtifact(api, reg, "a3", 0, artifact("v3 body"));
+    expect(r3.occurrence.version).toBe(3);
+
+    const versionPosts = seen.filter((r) => r.path.endsWith("/versions"));
+    expect(
+      versionPosts.map((r) => (r.body as { expectedBaseVersion: number }).expectedBaseVersion),
+    ).toEqual([1, 2]);
+    expect(versionPosts[0]?.body).toMatchObject({ bodyContent: "v2 body", entryFile: "App.tsx" });
+    expect(slugForPrism(r3.registry, PRISM)).toBe("counter");
+  });
+
+  test("the same card is saved once, and an unchanged repeat mints no version", async () => {
+    const { api, seen } = prismServer();
+    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("same"));
+    const again = await persistArtifact(api, r1.registry, "a1", 0, artifact("same"));
+    expect(again.occurrence).toEqual(r1.occurrence);
+    const repeat = await persistArtifact(api, r1.registry, "a2", 0, artifact("same"));
+    expect(repeat.occurrence).toEqual({ prismId: PRISM, version: 1 });
+    expect(seen).toHaveLength(1);
+  });
+
+  test("an older body re-links to the exact version that holds it", async () => {
+    const { api, seen } = prismServer();
+    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("one"));
+    const r2 = await persistArtifact(api, r1.registry, "a2", 0, artifact("two"));
+    const reopened = await persistArtifact(api, r2.registry, "server-a1", 0, artifact("one"));
+    expect(reopened.occurrence.version).toBe(1);
+    expect(seen).toHaveLength(2);
+  });
+
+  test("a 409 refreshes the latest version and lands the chat's answer on top", async () => {
+    const { api, seen } = prismServer({ conflictOnce: true });
+    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("one"));
+    const r2 = await persistArtifact(api, r1.registry, "a2", 0, artifact("two"));
+    expect(seen.map((r) => `${r.method} ${r.path.replace(PRISM, ":id")}`)).toEqual([
+      "POST /v1/prisms",
+      "POST /v1/prisms/:id/versions",
+      "GET /v1/prisms/:id",
+      "POST /v1/prisms/:id/versions",
+    ]);
+    expect((seen[3]?.body as { expectedBaseVersion: number }).expectedBaseVersion).toBe(2);
+    expect(r2.occurrence.version).toBe(3);
+  });
+
+  test("a changed kind or a raw fence never versions another Prism", async () => {
+    const { api, seen } = prismServer();
+    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("x"));
+    await persistArtifact(api, r1.registry, "a2", 0, artifact("<svg/>", { kind: "svg" }));
+    await persistArtifact(
+      api,
+      r1.registry,
+      "a3",
+      0,
+      artifact("flowchart LR", { kind: "react", origin: "fence", slug: "counter" }),
+    );
+    expect(seen.filter((r) => r.path === "/v1/prisms")).toHaveLength(3);
+    expect(seen.some((r) => r.path.endsWith("/versions"))).toBe(false);
+  });
+
+  test("python code artifacts are saved as main.py so the sandbox runs Python", async () => {
+    const { api, seen } = prismServer();
+    await persistArtifact(
+      api,
+      EMPTY_REGISTRY,
+      "a1",
+      0,
+      artifact("print(1)", { kind: "code", language: "python", slug: "plot" }),
+    );
+    expect(seen[0]?.body).toMatchObject({
+      kind: "code",
+      entryFile: "main.py",
+      files: [{ path: "main.py", contentType: "text/x-python" }],
+    });
+  });
+});
+
+describe("optimistic lock on saveVersion", () => {
+  test("sends expectedBaseVersion and turns a 409 into PrismConflictError", async () => {
+    const { api, seen } = mockApi(() => errorEnvelope(409, "conflict", "Version conflict"));
+    const err = await saveVersion(api, PRISM, "html", "<p>x</p>", {
+      expectedBaseVersion: 4,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PrismConflictError);
+    expect((err as PrismConflictError).expectedBaseVersion).toBe(4);
+    expect(seen[0]?.body).toMatchObject({ bodyContent: "<p>x</p>", expectedBaseVersion: 4 });
+  });
+
+  test("without a lock the field is omitted, as before", async () => {
+    const { api, seen } = mockApi(() =>
+      json({ id: "v", version: 2, bodyContent: "", contentSha256: "", createdAt: "" }, 201),
+    );
+    await saveVersion(api, PRISM, "html", "<p>x</p>");
+    expect(seen[0]?.body).not.toHaveProperty("expectedBaseVersion");
+  });
+});

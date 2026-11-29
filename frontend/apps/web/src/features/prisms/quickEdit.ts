@@ -3,7 +3,7 @@
 // new source, and that is saved as the next version. Nothing is saved if the reply has no source.
 
 import type { PrismKind, PrismVersionDto, RantaiApi } from "@rantai/api-client";
-import { saveVersion } from "./prismModel";
+import { PrismConflictError, saveVersion } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
   html: "html",
@@ -45,6 +45,8 @@ export async function askAgentToEdit(
   body: string,
   instruction: string,
   signal?: AbortSignal,
+  /** The latest version the editor saw; a newer save meanwhile fails the edit with 409. */
+  expectedBaseVersion?: number,
 ): Promise<QuickEditResult> {
   try {
     const chat = await api.createChat({ title: `Edit: ${prism.title}`, isIncognito: true });
@@ -73,8 +75,16 @@ export async function askAgentToEdit(
     const source = extractSource(reply);
     if (source === null) return { kind: "failed", message: "The agent didn't return a document." };
     if (source === body) return { kind: "unchanged" };
-    return { kind: "saved", version: await saveVersion(api, prism.id, kind, source) };
-  } catch {
+    return {
+      kind: "saved",
+      version: await saveVersion(api, prism.id, kind, source, {
+        ...(expectedBaseVersion !== undefined ? { expectedBaseVersion } : {}),
+      }),
+    };
+  } catch (err) {
+    if (err instanceof PrismConflictError) {
+      return { kind: "failed", message: "This Prism changed meanwhile. Reload and try again." };
+    }
     return { kind: "failed", message: "Couldn't reach the agent. Try again." };
   }
 }

@@ -1076,6 +1076,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["run_prism_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/versions": {
         parameters: {
             query?: never;
@@ -1086,6 +1102,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["create_prism_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/versions/{version}/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["render_prism_version"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1122,6 +1154,22 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_project"];
+        trace?: never;
+    };
+    "/v1/sandbox/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["sandbox_status_route"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/sandbox/validate-deck": {
@@ -1478,6 +1526,8 @@ export interface components {
             orderId: string;
             status: string;
         };
+        /** @enum {string} */
+        CodeLanguage: "python" | "javascript" | "typescript";
         CreateAgentRequest: {
             answerLength?: string | null;
             citeSources?: boolean | null;
@@ -1588,6 +1638,11 @@ export interface components {
             baseHtml?: string | null;
             bodyContent?: string | null;
             entryFile?: string | null;
+            /**
+             * Format: int32
+             * @description Optimistic lock: if provided and != current `latest_version`, server returns `409 Conflict`.
+             */
+            expectedBaseVersion?: number | null;
             files?: components["schemas"]["ManifestFileEntry"][] | null;
             patch?: components["schemas"]["RidPatchOp"][] | null;
         };
@@ -1599,6 +1654,11 @@ export interface components {
         CreatePublicLinkRequest: {
             /** Format: int64 */
             ttlSeconds?: number | null;
+            /**
+             * Format: int32
+             * @description Specific immutable version to share; defaults to `latest_version` when omitted.
+             */
+            version?: number | null;
         };
         CreateRoleRequest: {
             name: string;
@@ -2130,6 +2190,15 @@ export interface components {
         };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
+        PrismRunOutputDto: {
+            contentUrl: string;
+            /** Format: uuid */
+            fileId: string;
+            filename: string;
+            mimeType: string;
+            /** Format: int64 */
+            sizeBytes: number;
+        };
         PrismVersionDto: {
             bodyContent: string;
             contentSha256: string;
@@ -2310,8 +2379,35 @@ export interface components {
         RunPipelineRequest: {
             approvedStepIndices?: number[] | null;
         };
+        RunPrismCodeRequest: {
+            language?: null | components["schemas"]["CodeLanguage"];
+            /** @description Optional unsaved code buffer to execute (requires Edit access on the Prism). */
+            sourceOverride?: string | null;
+            /** Format: int32 */
+            version?: number | null;
+        };
+        RunPrismCodeResponse: {
+            /** Format: int64 */
+            durationMs: number;
+            /** Format: int32 */
+            exitCode: number;
+            language: string;
+            outputs: components["schemas"]["PrismRunOutputDto"][];
+            stderr: string;
+            stdout: string;
+            timedOut: boolean;
+        };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
+        SandboxRuntimeStatus: {
+            dockerAvailable: boolean;
+            isolation: string;
+            playwrightImageReady: boolean;
+            pythonImage: string;
+            pythonImageReady: boolean;
+            webImage: string;
+            webImageReady: boolean;
+        };
         /**
          * Format: uuid
          * @description Unique session or chat session identifier (UUID v7).
@@ -2453,12 +2549,16 @@ export interface components {
             data: components["schemas"]["UserSessionDto"][];
         };
         ValidateDeckRequest: {
+            /** @description When `true` and `layoutReport` is omitted, runs a real headless Chromium layout audit. */
+            auditInBrowser?: boolean | null;
             deck: components["schemas"]["DeckDocument"];
             layoutReport?: null | components["schemas"]["LayoutAuditReport"];
         };
         ValidateDeckResponse: {
             deckError?: components["schemas"]["DeckFieldError"][] | null;
             layoutOk: boolean;
+            /** @description `"passed"`, `"failed"`, or `"not_run"` so an unmeasured deck never appears verified. */
+            layoutStatus: string;
             layoutViolations: components["schemas"]["LayoutViolation"][];
             valid: boolean;
         };
@@ -5554,6 +5654,54 @@ export interface operations {
             };
         };
     };
+    run_prism_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunPrismCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Sandboxed code execution output and generated files */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPrismCodeResponse"];
+                };
+            };
+            /** @description Empty code source */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or ungranted prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sandbox container runtime unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     create_prism_version: {
         parameters: {
             query?: never;
@@ -5587,6 +5735,38 @@ export interface operations {
                 content?: never;
             };
             /** @description Missing, ungranted, or cross-tenant prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    render_prism_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Prism UUID v7 */
+                id: string;
+                /** @description Immutable version number */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Compiled zero-egress HTML bundle for sandboxed iframe */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Missing or ungranted prism/version */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5733,6 +5913,31 @@ export interface operations {
             };
             /** @description Project not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sandbox_status_route: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxRuntimeStatus"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

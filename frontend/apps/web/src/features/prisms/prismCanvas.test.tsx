@@ -1,0 +1,341 @@
+import { describe, expect, test } from "bun:test";
+import type { PrismDetailDto, PrismKind, RunPrismCodeResponse } from "@rantai/api-client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { apiWithFetch } from "../../lib/api";
+import { errorEnvelope, json, mockApi } from "../../lib/testing";
+import { CodeRunner } from "./CodeRunner";
+import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
+import { PrismCanvasPane } from "./PrismCanvasPane";
+import { ConsoleBar, FramePreview } from "./PrismPreview";
+import { SharePopover } from "./SharePopover";
+import { SvgViewer, zoomStep } from "./SvgViewer";
+import { sharePrism } from "./prismModel";
+import {
+  EMPTY_CONSOLE,
+  type ViewportId,
+  codeLanguageOf,
+  consoleReducer,
+  fixPrompt,
+  parseBridgeMessage,
+  runCode,
+  runSummary,
+  svgSize,
+} from "./prismRuntime";
+
+const ID = "0193b5c2-0000-7000-8000-0000000000c1";
+const offline = apiWithFetch(async () => errorEnvelope(500, "x", "x"));
+
+function detail(kind: PrismKind, bodies: string[]): PrismDetailDto {
+  return {
+    prism: { id: ID, title: "Demo", kind, latestVersion: bodies.length, createdAt: "" },
+    versions: bodies.map((bodyContent, i) => ({
+      id: `v${i + 1}`,
+      version: i + 1,
+      bodyContent,
+      contentSha256: "",
+      createdAt: "",
+      manifestObjectKey: "",
+    })),
+  };
+}
+
+function canvas(
+  kind: PrismKind,
+  bodies: string[],
+  opts: { tab?: CanvasTab; viewport?: ViewportId; selected?: number } = {},
+) {
+  return renderToStaticMarkup(
+    <PrismCanvas
+      api={offline}
+      detail={detail(kind, bodies)}
+      selected={opts.selected ?? null}
+      onSelect={() => undefined}
+      mode="pane"
+      initialTab={opts.tab ?? "preview"}
+      initialViewport={opts.viewport ?? "desktop"}
+      onClose={() => undefined}
+      onExpand={() => undefined}
+    />,
+  );
+}
+
+describe("PrismCanvas toolbar and tabs", () => {
+  test("shows kind, title, version stepper, Preview | Code | Diff and pane controls", () => {
+    const html = canvas("react", ["a", "b", "c"], { selected: 2 });
+    expect(html).toContain('data-version="2"');
+    expect(html).toMatch(/<option value="2" selected="">v2<\/option>/);
+    expect(html).toContain('aria-label="Previous version"');
+    for (const t of ["Preview", "Code", "Diff"]) expect(html).toContain(`>${t}</button>`);
+    expect(html).toContain('aria-selected="true" class="pc-tab">Preview');
+    expect(html).toContain('aria-label="Expand to Studio"');
+    expect(html).toContain('aria-label="Close canvas"');
+    expect(html).toContain('aria-label="Download"');
+    expect(html).toContain(">Share</button>");
+  });
+
+  test("the live preview is a script-only sandbox, never same-origin", () => {
+    for (const kind of ["react", "html", "mermaid"] as const) {
+      const html = canvas(kind, ["x"]);
+      expect(html).toContain('sandbox="allow-scripts"');
+      expect(html).not.toContain("allow-same-origin");
+    }
+  });
+
+  test("Code shows the selected version with line numbers, escaped", () => {
+    const html = canvas("html", ["<p>one</p>", "<b>two</b>\n<i>three</i>"], { tab: "code" });
+    expect(html).toContain('data-n="1"');
+    expect(html).toContain('data-n="2"');
+    expect(html).toContain("&lt;b&gt;two&lt;/b&gt;");
+    expect(html).not.toContain("<b>two</b>");
+  });
+
+  test("Diff compares the selected version with the one before it", () => {
+    const html = canvas("markdown", ["alpha\nbeta", "alpha\ngamma"], { tab: "diff" });
+    expect(html).toContain("v1 → v2");
+    expect(html).toContain("pc-diff__row--del");
+    expect(html).toContain("pc-diff__row--add");
+    expect(html).toContain(">beta</span>");
+    expect(html).toContain(">gamma</span>");
+    expect(html).toContain(">+1</span>");
+    const first = canvas("markdown", ["alpha", "beta"], { tab: "diff", selected: 1 });
+    expect(first).toContain("v1 is the first version");
+  });
+
+  test("viewport presets size the device: desktop fills, tablet 768px, mobile 390px", () => {
+    expect(canvas("html", ["x"])).toContain('data-width="full"');
+    expect(canvas("html", ["x"], { viewport: "tablet" })).toContain("width:768px");
+    const mobile = canvas("react", ["x"], { viewport: "mobile" });
+    expect(mobile).toContain("width:390px");
+    expect(mobile).toContain('aria-pressed="true" aria-label="Mobile · 390px"');
+    // Viewports are for page-like kinds only.
+    expect(canvas("deck", ['{"title":"d","slides":[]}'])).not.toContain('aria-label="Viewport"');
+    expect(canvas("code", ["print(1)"])).not.toContain("Mobile · 390px");
+  });
+
+  test("the chat pane shows a skeleton until the Prism loads", () => {
+    const html = renderToStaticMarkup(
+      <PrismCanvasPane
+        api={offline}
+        target={{ type: "prism", prismId: ID, version: 1 }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(html).toContain('aria-label="Artifact canvas"');
+    expect(html).toContain("pc-skeleton");
+  });
+});
+
+describe("iframe bridge → console → Fix with AI", () => {
+  test("only well-formed rantai-prism messages are accepted", () => {
+    expect(parseBridgeMessage({ source: "other", type: "error", message: "x" })).toBeNull();
+    expect(parseBridgeMessage("rantai-prism")).toBeNull();
+    expect(parseBridgeMessage({ source: "rantai-prism", type: "eval", code: "x" })).toBeNull();
+    expect(parseBridgeMessage({ source: "rantai-prism", type: "svg", svg: "<img/>" })).toBeNull();
+    expect(
+      parseBridgeMessage({ source: "rantai-prism", type: "error", message: "boom", line: 3 }),
+    ).toEqual({ type: "error", message: "boom", line: 3 });
+    expect(parseBridgeMessage({ source: "rantai-prism", type: "console", level: "x" })).toEqual({
+      type: "console",
+      level: "log",
+      message: "",
+    });
+  });
+
+  test("errors accumulate and surface Fix with AI with the error text", () => {
+    let state = consoleReducer(EMPTY_CONSOLE, { type: "console", level: "log", message: "hi" });
+    state = consoleReducer(state, { type: "error", message: "x is not defined", line: 12 });
+    state = consoleReducer(state, { type: "ready" });
+    expect(state.errors).toEqual(["x is not defined (line 12)"]);
+    expect(state.entries.map((e) => e.level)).toEqual(["log", "error"]);
+    const html = renderToStaticMarkup(
+      <ConsoleBar state={state} onFix={() => undefined} initialOpen />,
+    );
+    expect(html).toContain("1 error");
+    expect(html).toContain("Fix with AI");
+    expect(html).toContain("x is not defined (line 12)");
+    expect(
+      renderToStaticMarkup(<ConsoleBar state={EMPTY_CONSOLE} onFix={() => undefined} />),
+    ).not.toContain("Fix with AI");
+  });
+
+  test("the fix prompt names the version and reuses the artifact slug", () => {
+    const prompt = fixPrompt(
+      { prismId: ID, title: "Counter", kind: "react", version: 2, error: "boom" },
+      "counter-app",
+    );
+    expect(prompt).toContain('"Counter" (v2) fails with');
+    expect(prompt).toContain("boom");
+    expect(prompt).toContain('<rantai-artifact id="counter-app" kind="react"');
+    expect(prompt).toContain("v3");
+  });
+
+  test("compiled HTML is passed through srcDoc into the sandbox", () => {
+    const html = renderToStaticMarkup(
+      <FramePreview
+        api={offline}
+        prismId={ID}
+        version={1}
+        kind="react"
+        title="Counter"
+        width={null}
+        initialHtml="<!doctype html><button>+1</button>"
+      />,
+    );
+    expect(html).toContain('srcDoc="&lt;!doctype html&gt;&lt;button&gt;+1&lt;/button&gt;"');
+    expect(html).not.toContain("pc-skeleton");
+  });
+});
+
+const RUN: RunPrismCodeResponse = {
+  exitCode: 0,
+  timedOut: false,
+  durationMs: 280,
+  language: "python",
+  stdout: "mean = 4.5\n",
+  stderr: "",
+  outputs: [
+    {
+      fileId: "f1",
+      filename: "plot.png",
+      mimeType: "image/png",
+      sizeBytes: 2048,
+      contentUrl: "/v1/files/f1/content",
+    },
+  ],
+};
+
+describe("Run in Sandbox", () => {
+  test("posts the exact version and chosen language", async () => {
+    const { api, seen } = mockApi(() => json(RUN));
+    await runCode(api, ID, 3, "python");
+    expect(seen[0]).toMatchObject({ method: "POST", path: `/v1/prisms/${ID}/run` });
+    expect(seen[0]?.body).toEqual({ version: 3, language: "python" });
+  });
+
+  test("renders the exit badge, stdout and generated PNG output", () => {
+    const html = renderToStaticMarkup(
+      <CodeRunner
+        api={offline}
+        prismId={ID}
+        version={1}
+        body="print(1)"
+        initialLanguage="python"
+        fileUrl={(u) => `https://api.example${u}`}
+        initialResult={RUN}
+        onFix={() => undefined}
+      />,
+    );
+    expect(html).toContain("Run in Sandbox");
+    expect(html).toContain("Exit 0 · 280ms");
+    expect(html).toContain("mean = 4.5");
+    expect(html).toContain('<img src="https://api.example/v1/files/f1/content" alt="plot.png"');
+    expect(html).toContain('download="plot.png"');
+    expect(html).toContain("2.0 KB");
+    expect(html).toContain('aria-pressed="true" class="pc-seg__btn">Python');
+    expect(html).not.toContain("Fix with AI");
+  });
+
+  test("a failed run offers Fix with AI", () => {
+    const failed = { ...RUN, exitCode: 1, stderr: "NameError: x", outputs: [] };
+    const html = renderToStaticMarkup(
+      <CodeRunner
+        api={offline}
+        prismId={ID}
+        version={1}
+        body="print(x)"
+        initialLanguage="python"
+        fileUrl={(u) => u}
+        initialResult={failed}
+        onFix={() => undefined}
+      />,
+    );
+    expect(html).toContain("Exit 1 · 280ms");
+    expect(html).toContain("NameError: x");
+    expect(html).toContain("Fix with AI");
+  });
+
+  test("summaries and runtime detection", () => {
+    expect(runSummary({ exitCode: 0, timedOut: false, durationMs: 1500 })).toBe("Exit 0 · 1.5s");
+    expect(runSummary({ exitCode: 137, timedOut: true, durationMs: 10000 })).toBe(
+      "Timed out · 10.0s",
+    );
+    expect(codeLanguageOf("x", "main.ts")).toBe("typescript");
+    expect(codeLanguageOf("import os\nprint(os.name)")).toBe("python");
+  });
+});
+
+describe("exact-version sharing", () => {
+  test("the public link is pinned to the version on screen, with the chosen TTL", async () => {
+    const { api, seen } = mockApi((req) =>
+      req.path.endsWith("/public-links")
+        ? json({ url: "https://p.example/s/t", token: "t", version: 1, expiresAt: null }, 201)
+        : errorEnvelope(500, "internal", "signing down"),
+    );
+    const links = await sharePrism(api, ID, 1, 3600);
+    expect(seen.find((r) => r.path.endsWith("/public-links"))?.body).toEqual({
+      version: 1,
+      ttlSeconds: 3600,
+    });
+    // A failed signed preview never takes the public link down with it.
+    expect(links).toEqual({
+      publicUrl: "https://p.example/s/t",
+      previewUrl: null,
+      expiresAt: null,
+      version: 1,
+    });
+  });
+
+  test("the popover shows the exact version badge before and after creating", () => {
+    const before = renderToStaticMarkup(
+      <SharePopover api={offline} prismId={ID} version={1} onClose={() => undefined} />,
+    );
+    expect(before).toContain(">v1</span>");
+    expect(before).toContain("Create v1 link");
+    const after = renderToStaticMarkup(
+      <SharePopover
+        api={offline}
+        prismId={ID}
+        version={1}
+        onClose={() => undefined}
+        initialLinks={{
+          publicUrl: "https://p.example/s/t",
+          previewUrl: null,
+          expiresAt: null,
+          version: 1,
+        }}
+      />,
+    );
+    expect(after).toContain('value="https://p.example/s/t"');
+    expect(after).toContain("Anyone with the link sees v1.");
+    expect(after).not.toContain("Signed preview");
+  });
+});
+
+describe("SVG viewer", () => {
+  const SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><script>alert(1)</script></svg>';
+
+  test("renders inert as an image with zoom, surfaces and exports", () => {
+    const html = renderToStaticMarkup(<SvgViewer svg={SVG} title="Logo" initialSurface="dark" />);
+    expect(html).toContain('<img class="pc-svg__img pc-svg__img--fit" src="data:image/svg+xml');
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("pc-surface--dark");
+    for (const l of ["Zoom out", "Zoom in", "Checkerboard", "Light", "Dark"]) {
+      expect(html).toContain(`aria-label="${l}"`);
+    }
+    expect(html).toContain("200×100");
+    expect(html).toContain(">SVG</button>");
+    expect(html).toContain(">PNG</button>");
+    const zoomed = renderToStaticMarkup(<SvgViewer svg={SVG} title="Logo" initialZoom={2} />);
+    expect(zoomed).toContain("width:400px;height:200px");
+    expect(zoomed).toContain(">200%</button>");
+  });
+
+  test("zoom steps and natural size", () => {
+    expect(zoomStep("fit", 1)).toBe(1.5);
+    expect(zoomStep(1, -1)).toBe(0.75);
+    expect(zoomStep(4, 1)).toBe(4);
+    expect(svgSize('<svg width="64" height="32">')).toEqual({ width: 64, height: 32 });
+    expect(svgSize('<svg width="100%" viewBox="0 0 10 20">')).toEqual({ width: 10, height: 20 });
+  });
+});

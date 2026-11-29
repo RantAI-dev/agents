@@ -52,7 +52,7 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        let row: Option<i32> = match sqlx::query_scalar(
+        let latest_row: Option<i32> = match sqlx::query_scalar(
             "SELECT latest_version FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
@@ -64,8 +64,31 @@ async fn create_public_link(
             Ok(value) => value,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
-        let Some(version) = row else {
+        let Some(latest_version) = latest_row else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+        };
+        let version = match body.version {
+            Some(requested) if requested >= 1 => {
+                let exists: bool = match sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM prism_versions \
+                     WHERE tenant_id = $1 AND prism_id = $2 AND version = $3)",
+                )
+                .bind(principal.tenant_id.as_uuid())
+                .bind(id)
+                .bind(requested)
+                .fetch_one(tx.conn())
+                .await
+                {
+                    Ok(v) => v,
+                    Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+                };
+                if !exists {
+                    return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+                }
+                requested
+            }
+            Some(_) => return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id),
+            None => latest_version,
         };
         // M6: Public internet publishing requires Admin level on the prism + audit trail.
         if authorize(

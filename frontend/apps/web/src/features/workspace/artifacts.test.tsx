@@ -1,0 +1,217 @@
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ArtifactCard } from "./ArtifactCard";
+import { ChatThreadView } from "./ChatThreadView";
+import {
+  artifactSubtitle,
+  artifactsIn,
+  fenceArtifactKind,
+  inferLanguage,
+  proseOf,
+  splitArtifacts,
+  unwrapFence,
+} from "./artifacts";
+import { type ChatThread, emptyThread } from "./chatThread";
+import { completedArtifacts, streamingArtifact } from "./useChatArtifacts";
+
+const APP = "export default function App() {\n  return <button onClick={() => 1}>Hi</button>;\n}";
+const TAGGED = `Here is the counter.\n\n<rantai-artifact id="counter-app" kind="react" title="Counter">\n${APP}\n</rantai-artifact>\n\nClick it!`;
+
+describe("rantai-artifact parsing", () => {
+  test("a completed block becomes one artifact between two Markdown runs", () => {
+    const parts = splitArtifacts(TAGGED);
+    expect(parts.map((p) => p.type)).toEqual(["markdown", "artifact", "markdown"]);
+    const art = parts[1]?.type === "artifact" ? parts[1].artifact : null;
+    expect(art).toEqual({
+      slug: "counter-app",
+      kind: "react",
+      title: "Counter",
+      body: APP,
+      streaming: false,
+      origin: "tag",
+      language: null,
+    });
+    expect(proseOf(parts)).not.toContain("rantai-artifact");
+    expect(proseOf(parts)).toContain("Click it!");
+  });
+
+  test("attributes parse in any order, with single quotes and entities", () => {
+    const [a] = artifactsIn(
+      "<rantai-artifact title='Q3 &amp; Q4' kind=\"MERMAID\" id='Flow Chart!'>flowchart LR\n A-->B</rantai-artifact>",
+    );
+    expect(a?.kind).toBe("mermaid");
+    expect(a?.title).toBe("Q3 & Q4");
+    expect(a?.slug).toBe("flow-chart");
+  });
+
+  test("an unclosed block streams, and its partial closing tag never shows", () => {
+    const live = `Working on it\n<rantai-artifact id="a" kind="html" title="Page">\n<h1>Hel</rantai-arti`;
+    const [a] = artifactsIn(live, { live: true });
+    expect(a?.streaming).toBe(true);
+    expect(a?.body).toBe("<h1>Hel");
+    const parts = splitArtifacts(live, { live: true });
+    expect(proseOf(parts)).toBe("Working on it\n\n");
+  });
+
+  test("a half-typed opening tag is hidden while live, not rendered as text", () => {
+    expect(proseOf(splitArtifacts("Sure. <rantai-arti", { live: true }))).toBe("Sure. ");
+    const partial = splitArtifacts('Sure. <rantai-artifact id="d" kind="deck', { live: true });
+    expect(partial[1]?.type === "artifact" && partial[1].artifact.streaming).toBe(true);
+    expect(partial[1]?.type === "artifact" && partial[1].artifact.slug).toBe("d");
+  });
+
+  test("several artifacts in one answer keep their order and ordinals", () => {
+    const md = [
+      "Two things:",
+      '<rantai-artifact id="chart" kind="svg" title="Chart"><svg></svg></rantai-artifact>',
+      "and",
+      '<rantai-artifact id="script" kind="python" title="Plot">print(1)</rantai-artifact>',
+    ].join("\n");
+    const parts = splitArtifacts(md);
+    const arts = parts.flatMap((p) => (p.type === "artifact" ? [p] : []));
+    expect(arts.map((p) => [p.ordinal, p.artifact.slug, p.artifact.kind])).toEqual([
+      [0, "chart", "svg"],
+      [1, "script", "code"],
+    ]);
+    expect(arts[1]?.artifact.language).toBe("python");
+  });
+
+  test("a fenced body inside the tag is unwrapped and its language kept", () => {
+    const [a] = artifactsIn(
+      '<rantai-artifact id="calc" kind="code" title="Calc">\n```typescript\nconst x: number = 1;\n```\n</rantai-artifact>',
+    );
+    expect(a?.body).toBe("const x: number = 1;");
+    expect(a?.language).toBe("typescript");
+    expect(unwrapFence("\n```py\nprint(1)\n")).toBe("print(1)");
+  });
+
+  test("missing id and title fall back to stable defaults", () => {
+    const [a] = artifactsIn('<rantai-artifact kind="deck">{"title":"x"}</rantai-artifact>');
+    expect(a?.slug).toBe("deck-1");
+    expect(a?.title).toBe("Slide Deck");
+  });
+
+  test("language inference and subtitles", () => {
+    expect(inferLanguage("import numpy as np\nprint(np.pi)")).toBe("python");
+    expect(inferLanguage("const a = 1;\nconsole.log(a)")).toBe("javascript");
+    expect(inferLanguage("interface A { b: string }")).toBe("typescript");
+    expect(artifactSubtitle("react", null)).toBe("Interactive React App");
+    expect(artifactSubtitle("mermaid", null)).toBe("Mermaid Diagram");
+    expect(artifactSubtitle("code", "python")).toBe("Python · Runnable");
+    expect(artifactSubtitle("deck", null)).toBe("Slide Deck");
+  });
+});
+
+describe("raw fence fallback", () => {
+  const py = Array.from({ length: 15 }, (_, i) => `x${i} = ${i}`).join("\n");
+
+  test("substantial fences become artifacts; snippets stay code blocks", () => {
+    expect(fenceArtifactKind("mermaid", "flowchart LR\n A-->B")?.kind).toBe("mermaid");
+    expect(fenceArtifactKind("svg", "<svg/>")?.kind).toBe("svg");
+    expect(fenceArtifactKind("xml", "<svg viewBox='0 0 1 1'></svg>")?.kind).toBe("svg");
+    expect(fenceArtifactKind("html", "<!doctype html><html></html>")?.kind).toBe("html");
+    expect(fenceArtifactKind("html", "<b>bold</b>")).toBeNull();
+    expect(fenceArtifactKind("tsx", APP)?.kind).toBe("react");
+    expect(fenceArtifactKind("tsx", "const a = <b/>;")).toBeNull();
+    expect(fenceArtifactKind("python", py)).toEqual({ kind: "code", language: "python" });
+    expect(fenceArtifactKind("python", "import matplotlib.pyplot as plt")?.kind).toBe("code");
+    expect(fenceArtifactKind("python", "print(1)")).toBeNull();
+    expect(fenceArtifactKind("ts", "const a = 1")).toBeNull();
+  });
+
+  test("a qualifying fence splits the answer; others stay in the Markdown", () => {
+    const md =
+      "Diagram:\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\nSnippet:\n\n```ts\nconst a = 1;\n```";
+    const parts = splitArtifacts(md);
+    expect(parts.map((p) => p.type)).toEqual(["markdown", "artifact", "markdown"]);
+    const art = parts[1]?.type === "artifact" ? parts[1].artifact : null;
+    expect(art?.origin).toBe("fence");
+    expect(art?.slug).toBe("fence-mermaid-1");
+    expect(art?.body).toBe("flowchart LR\n  A-->B");
+    expect(parts[2]?.type === "markdown" && parts[2].text).toContain("```ts");
+  });
+
+  test("fences are ignored when the answer already uses tags", () => {
+    const md = `${TAGGED}\n\n\`\`\`mermaid\nflowchart LR\n A-->B\n\`\`\``;
+    expect(artifactsIn(md).map((a) => a.origin)).toEqual(["tag"]);
+  });
+
+  test("an unclosed qualifying fence streams only while live", () => {
+    const md = "```mermaid\nflowchart LR\n  A-->";
+    expect(artifactsIn(md, { live: true })[0]?.streaming).toBe(true);
+    expect(artifactsIn(md)).toEqual([]);
+  });
+});
+
+describe("chat lifecycle helpers", () => {
+  test("only finished, non-empty tag artifacts are saved; fences wait for a click", () => {
+    const md = `${TAGGED}\n<rantai-artifact id="empty" kind="html"></rantai-artifact>`;
+    expect(completedArtifacts("m1", md).map((p) => [p.ordinal, p.artifact.slug])).toEqual([
+      [0, "counter-app"],
+    ]);
+    expect(completedArtifacts("m1", "```mermaid\nflowchart LR\n A-->B\n```")).toEqual([]);
+  });
+
+  test("the artifact being written is the trailing unclosed one", () => {
+    expect(streamingArtifact(`${TAGGED} and <rantai-artifact id="b" kind="svg">`)?.slug).toBe("b");
+    expect(streamingArtifact(TAGGED)).toBeNull();
+  });
+});
+
+describe("inline artifact cards", () => {
+  function thread(content: string, status: "streaming" | "done"): ChatThread {
+    return {
+      ...emptyThread(),
+      chatId: "c1",
+      streaming: status === "streaming",
+      messages: [
+        { id: "u1", role: "user", content: "Build a counter", status: "done" },
+        { id: "a1", role: "assistant", content, status },
+      ],
+    };
+  }
+
+  test("a finished answer shows a card with title, subtitle and saved version pill", () => {
+    const html = renderToStaticMarkup(
+      <ChatThreadView
+        thread={thread(TAGGED, "done")}
+        artifacts={{
+          stateFor: () => ({ version: 2, saving: false, failed: false, active: true }),
+          onOpen: () => undefined,
+        }}
+      />,
+    );
+    expect(html).toContain('class="art-card is-active"');
+    expect(html).toContain(">Counter</span>");
+    expect(html).toContain("Interactive React App");
+    expect(html).toContain(">v2</span>");
+    expect(html).toContain("Click it!");
+    expect(html).not.toContain("rantai-artifact");
+    expect(html).not.toContain("export default function App");
+  });
+
+  test("a streaming artifact pulses and never leaks its raw tag", () => {
+    const live = 'Building…\n<rantai-artifact id="x" kind="mermaid" title="Flow">\nflowchart';
+    const html = renderToStaticMarkup(<ChatThreadView thread={thread(live, "streaming")} />);
+    expect(html).toContain("is-streaming");
+    expect(html).toContain("Writing…");
+    expect(html).toContain("Mermaid Diagram");
+    expect(html).not.toContain("&lt;rantai-artifact");
+  });
+
+  test("the canvas replaces the citation viewer in the split", () => {
+    const html = renderToStaticMarkup(
+      <ChatThreadView thread={thread(TAGGED, "done")} canvas={<aside className="pc-pane" />} />,
+    );
+    expect(html).toContain("thread-split--canvas");
+    expect(html).toContain('<aside class="pc-pane"></aside>');
+  });
+
+  test("without an opener (Incognito) the card offers its source instead", () => {
+    const [art] = artifactsIn(TAGGED);
+    if (!art) throw new Error("no artifact");
+    const html = renderToStaticMarkup(<ArtifactCard artifact={art} />);
+    expect(html).toContain("Show source");
+    expect(html).toContain("Not saved");
+  });
+});

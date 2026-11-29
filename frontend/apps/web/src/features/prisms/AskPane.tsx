@@ -42,7 +42,15 @@ export function AskPane({ api, prism, kind, body, nextVersion, onSaved }: AskPan
     abort.current = controller;
     const finish = (outcome: string, failed = false) =>
       setLog((l) => l.map((e) => (e.id === id ? { ...e, outcome, failed } : e)));
-    void askAgentToEdit(api, prism, kind, body, instruction, controller.signal).then((r) => {
+    void askAgentToEdit(
+      api,
+      prism,
+      kind,
+      body,
+      instruction,
+      controller.signal,
+      nextVersion - 1,
+    ).then((r) => {
       if (r.kind === "saved") {
         finish(`Saved as v${r.version.version}.`);
         onSaved(r.version.version);

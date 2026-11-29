@@ -1,127 +1,272 @@
-import type { PrismKind } from "@rantai/api-client";
-import type { ReactNode } from "react";
-import { parseDeck } from "./prismModel";
+import type { CodeLanguage, PrismKind, RantaiApi } from "@rantai/api-client";
+import { Badge, Button, Icon, cx } from "@rantai/ui";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { MarkdownBody } from "../workspace/MarkdownBody";
+import { CodeRunner } from "./CodeRunner";
+import { DeckPlayer } from "./DeckPlayer";
+import { CodeView } from "./SourceViews";
+import { SvgViewer } from "./SvgViewer";
+import { CanvasGlyph } from "./canvasGlyphs";
+import {
+  type ConsoleState,
+  EMPTY_CONSOLE,
+  type ViewportId,
+  consoleReducer,
+  loadRenderedHtml,
+  parseBridgeMessage,
+  viewportWidth,
+} from "./prismRuntime";
+import "./prismRenderers.css";
 
-/**
- * Read-only render of one version. HTML and SVG go into a script-less sandboxed iframe; every
- * other kind is shown as text through React, which escapes it.
- */
-export function PrismPreview({
-  kind,
-  title,
-  body,
-}: {
+export interface PrismPreviewProps {
   kind: PrismKind;
   title: string;
   body: string;
-}) {
-  if (kind === "html" || kind === "svg") {
-    return <iframe className="pz-frame" sandbox="" title={`${title} preview`} srcDoc={body} />;
-  }
+  /** Live renderers need the Prism and its exact version; without them the source shows. */
+  api?: RantaiApi | undefined;
+  prismId?: string | undefined;
+  version?: number | undefined;
+  language?: CodeLanguage | undefined;
+  viewport?: ViewportId | undefined;
+  /** Sends diagnostics back to the agent; the button is hidden without it. */
+  onFix?: ((error: string) => void) | undefined;
+  /** The rendered Mermaid SVG, captured from the bridge for SVG/PNG export. */
+  onSvg?: ((svg: string) => void) | undefined;
+  fileUrl?: ((contentUrl: string) => string) | undefined;
+}
+
+/** One live renderer per kind; every untrusted document runs in a script-only sandbox. */
+export function PrismPreview(props: PrismPreviewProps) {
+  const { kind, title, body, api, prismId, version, viewport = "desktop" } = props;
+  const live = api && prismId && version !== undefined;
   if (kind === "markdown") return <MarkdownView body={body} />;
-  if (kind === "deck") return <DeckView body={body} />;
+  if (kind === "svg") return <SvgViewer svg={body} title={title} width={viewportWidth(viewport)} />;
+  if (kind === "deck") {
+    return (
+      <DeckPlayer body={body} title={title} api={api} {...(live ? { prismId, version } : {})} />
+    );
+  }
+  if (!live) {
+    return <CodeView body={body} label={`${title} source`} />;
+  }
+  if (kind === "code") {
+    return (
+      <CodeRunner
+        api={api}
+        prismId={prismId}
+        version={version}
+        body={body}
+        initialLanguage={props.language ?? "python"}
+        fileUrl={props.fileUrl ?? ((u) => api.fileContentUrl(u))}
+        onFix={props.onFix}
+      />
+    );
+  }
   return (
-    <figure className="pz-code">
-      <figcaption className="pz-code__cap">
-        {kind === "mermaid" ? "Mermaid source" : kind === "react" ? "React component" : "Code"}
-      </figcaption>
-      <pre>
-        <code>{body}</code>
-      </pre>
-    </figure>
+    <FramePreview
+      api={api}
+      prismId={prismId}
+      version={version}
+      kind={kind}
+      title={title}
+      width={kind === "mermaid" ? null : viewportWidth(viewport)}
+      onFix={props.onFix}
+      onSvg={props.onSvg}
+    />
   );
 }
 
-function DeckView({ body }: { body: string }) {
-  const deck = parseDeck(body);
-  if (!deck) {
-    return <p className="pz-note">This deck isn't valid JSON yet. Fix it in Source.</p>;
-  }
+interface FramePreviewProps {
+  api: RantaiApi;
+  prismId: string;
+  version: number;
+  kind: PrismKind;
+  title: string;
+  width: number | null;
+  onFix?: ((error: string) => void) | undefined;
+  onSvg?: ((svg: string) => void) | undefined;
+  /** Preloaded compiled HTML (tests); otherwise fetched and cached per version. */
+  initialHtml?: string;
+}
+
+/** React, HTML and Mermaid: the server-compiled, zero-egress bundle in a sandboxed iframe. */
+export function FramePreview({
+  api,
+  prismId,
+  version,
+  kind,
+  title,
+  width,
+  onFix,
+  onSvg,
+  initialHtml,
+}: FramePreviewProps) {
+  const [html, setHtml] = useState<string | null>(initialHtml ?? null);
+  const [failed, setFailed] = useState(false);
+  const [reloads, setReloads] = useState(0);
+  const [log, dispatch] = useReducer(consoleReducer, EMPTY_CONSOLE);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const onSvgRef = useRef(onSvg);
+  onSvgRef.current = onSvg;
+
+  useEffect(() => {
+    if (initialHtml !== undefined) return;
+    let active = true;
+    setHtml(null);
+    setFailed(false);
+    dispatch("reset");
+    loadRenderedHtml(api, prismId, version).then(
+      (doc) => active && setHtml(doc),
+      () => active && setFailed(true),
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, prismId, version, initialHtml]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      // Only our own frame: a sandboxed document posts from an opaque origin, so match the window.
+      if (!frame.current || event.source !== frame.current.contentWindow) return;
+      const msg = parseBridgeMessage(event.data);
+      if (!msg) return;
+      dispatch(msg);
+      if (msg.type === "svg") onSvgRef.current?.(msg.svg);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const reload = () => {
+    dispatch("reset");
+    setReloads((n) => n + 1);
+  };
+  const loading = html === null && !failed;
   return (
-    <ol className="pz-deck" aria-label={`${deck.title} slides`}>
-      {deck.slides.map((s) => (
-        <li key={s.slideNumber} className="pz-slide">
-          <span className="pz-slide__num">{s.slideNumber}</span>
-          <h3>{s.heading}</h3>
-          {s.bullets.length > 0 ? (
-            <ul>
-              {s.bullets.map((b) => (
-                <li key={b}>{b}</li>
-              ))}
-            </ul>
+    <div className="pc-live">
+      <div className={cx("pc-stage", width !== null && "pc-stage--device")}>
+        <div
+          className="pc-device"
+          style={width !== null ? { width: `${width}px` } : undefined}
+          data-width={width ?? "full"}
+        >
+          <iframe
+            key={reloads}
+            ref={frame}
+            className="pc-frame"
+            title={`${title} preview`}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            srcDoc={html ?? ""}
+          />
+          {loading ? (
+            <output className="pc-skeleton">
+              <span className="pc-skeleton__bar" />
+              <span className="pc-skeleton__bar pc-skeleton__bar--short" />
+              <span className="pc-skeleton__block" />
+              <span className="pc-skeleton__label">
+                {kind === "react"
+                  ? "Compiling React…"
+                  : kind === "mermaid"
+                    ? "Drawing…"
+                    : "Loading…"}
+              </span>
+            </output>
           ) : null}
-        </li>
-      ))}
-    </ol>
+          {failed ? (
+            <div className="pc-skeleton pc-skeleton--error" role="alert">
+              <Icon name="alert" size={18} />
+              <span>Couldn't build this preview.</span>
+              <Button size="sm" onClick={() => reload()}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <ConsoleBar state={log} onReload={html !== null ? () => reload() : undefined} onFix={onFix} />
+    </div>
   );
 }
 
-/** A deliberately small Markdown subset: headings, lists, fenced code, paragraphs. */
+export interface ConsoleBarProps {
+  state: ConsoleState;
+  onFix?: ((error: string) => void) | undefined;
+  onReload?: (() => void) | undefined;
+  initialOpen?: boolean;
+}
+
+/** Collapsible console fed by the iframe bridge; an error surfaces a one-click fix. */
+export function ConsoleBar({ state, onFix, onReload, initialOpen = false }: ConsoleBarProps) {
+  const [open, setOpen] = useState(initialOpen);
+  const errorCount = state.errors.length;
+  useEffect(() => {
+    if (errorCount > 0) setOpen(true);
+  }, [errorCount]);
+  return (
+    <section
+      className={cx("pc-console", errorCount > 0 && "pc-console--error")}
+      aria-label="Console"
+    >
+      <header className="pc-console__bar">
+        <button
+          type="button"
+          className="pc-console__toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <CanvasGlyph name={open ? "chevron-up" : "terminal"} size={13} />
+          Console
+          <span className="pc-console__count rai-mono">{state.entries.length}</span>
+        </button>
+        {errorCount > 0 ? (
+          <Badge tone="danger" dot>
+            {errorCount === 1 ? "1 error" : `${errorCount} errors`}
+          </Badge>
+        ) : state.ready ? (
+          <span className="pc-console__ok">Running</span>
+        ) : null}
+        <span className="pc-grow" />
+        {onReload ? (
+          <button type="button" className="pc-console__act" onClick={onReload}>
+            Reload
+          </button>
+        ) : null}
+        {errorCount > 0 && onFix ? (
+          <Button
+            size="sm"
+            variant="primary"
+            className="pc-fix"
+            icon={<Icon name="sparkle" size={13} />}
+            onClick={() => onFix(state.errors.join("\n"))}
+          >
+            Fix with AI
+          </Button>
+        ) : null}
+      </header>
+      {open ? (
+        <ol className="pc-console__log" aria-live="polite">
+          {state.entries.length === 0 ? (
+            <li className="pc-console__empty">No output yet.</li>
+          ) : (
+            state.entries.map((e) => (
+              <li key={e.id} className={cx("pc-console__line", `pc-console__line--${e.level}`)}>
+                <span className="pc-console__lvl">{e.level}</span>
+                <span className="pc-console__msg">{e.message}</span>
+              </li>
+            ))
+          )}
+        </ol>
+      ) : null}
+    </section>
+  );
+}
+
+/** Rich Markdown through the chat renderer: model text never becomes live HTML. */
 export function MarkdownView({ body }: { body: string }) {
-  const blocks: ReactNode[] = [];
-  const lines = body.split("\n");
-  let i = 0;
-  let key = 0;
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (line.startsWith("```")) {
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !(lines[i] ?? "").startsWith("```")) code.push(lines[i++] ?? "");
-      i++;
-      blocks.push(
-        <pre key={key++} className="pz-md__code">
-          <code>{code.join("\n")}</code>
-        </pre>,
-      );
-      continue;
-    }
-    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
-    if (heading) {
-      const text = heading[2] ?? "";
-      const level = heading[1]?.length ?? 1;
-      blocks.push(
-        level === 1 ? (
-          <h1 key={key++}>{text}</h1>
-        ) : level === 2 ? (
-          <h2 key={key++}>{text}</h2>
-        ) : (
-          <h3 key={key++}>{text}</h3>
-        ),
-      );
-      i++;
-      continue;
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? "")) {
-        items.push((lines[i] ?? "").replace(/^\s*[-*]\s+/, ""));
-        i++;
-      }
-      blocks.push(
-        <ul key={key++}>
-          {items.map((it) => (
-            <li key={it}>{it}</li>
-          ))}
-        </ul>,
-      );
-      continue;
-    }
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-    // The first line is always consumed so a stray "#tag" can never stall the loop.
-    const para: string[] = [line];
-    i++;
-    while (
-      i < lines.length &&
-      (lines[i] ?? "").trim() &&
-      !/^(#|```|\s*[-*]\s)/.test(lines[i] ?? "")
-    ) {
-      para.push(lines[i++] ?? "");
-    }
-    blocks.push(<p key={key++}>{para.join(" ")}</p>);
-  }
-  return <article className="pz-md">{blocks}</article>;
+  return (
+    <div className="pc-doc">
+      <MarkdownBody source={body} className="pc-doc__page" />
+    </div>
+  );
 }

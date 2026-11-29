@@ -1,6 +1,6 @@
 import { Badge, Button, Icon } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
-import { type DeckCheck, type ShareLinks, violationText } from "./prismModel";
+import type { ShareLinks } from "./prismModel";
 
 /** Resolves true only when the clipboard actually took the text. */
 export async function copyText(text: string): Promise<boolean> {
@@ -30,9 +30,25 @@ export function SharePanel({ links, onClose }: { links: ShareLinks; onClose: () 
     });
   return (
     <section className="pz-panel pz-share" aria-label="Share links">
+      <span className="pz-share__pin">
+        <Badge tone="accent">v{links.version}</Badge>
+        <span className="pz-muted">This exact version is shared, even after later edits.</span>
+      </span>
       {[
-        { label: "Public link", url: links.publicUrl, hint: "Anyone with the link can view." },
-        { label: "Signed preview", url: links.previewUrl, hint: "Short-lived, for reviewers." },
+        {
+          label: "Public link",
+          url: links.publicUrl,
+          hint: `Anyone with the link sees v${links.version}.`,
+        },
+        ...(links.previewUrl
+          ? [
+              {
+                label: "Signed preview",
+                url: links.previewUrl,
+                hint: "Short-lived, for reviewers.",
+              },
+            ]
+          : []),
       ].map((row) => (
         <div key={row.label} className="pz-link">
           <span className="pz-link__label">{row.label}</span>
@@ -61,33 +77,5 @@ export function SharePanel({ links, onClose }: { links: ShareLinks; onClose: () 
         Done
       </Button>
     </section>
-  );
-}
-
-export function DeckResult({ check, onClose }: { check: DeckCheck; onClose: () => void }) {
-  const lines: string[] =
-    check.kind === "invalid-json"
-      ? ["The source isn't a valid deck JSON document."]
-      : [
-          ...(check.result.deckError ?? []).map((e) => `${e.field}: ${e.message}`),
-          ...check.result.layoutViolations.map(violationText),
-        ];
-  const passed = check.kind === "checked" && check.result.valid && check.result.layoutOk;
-  return (
-    <output className="pz-panel" aria-label="Deck validation">
-      <Badge tone={passed ? "success" : "danger"} dot>
-        {passed ? "Deck passes" : "Deck has problems"}
-      </Badge>
-      {lines.length > 0 ? (
-        <ul className="pz-violations">
-          {lines.map((l) => (
-            <li key={l}>{l}</li>
-          ))}
-        </ul>
-      ) : null}
-      <Button variant="ghost" size="sm" onClick={onClose}>
-        Done
-      </Button>
-    </output>
   );
 }

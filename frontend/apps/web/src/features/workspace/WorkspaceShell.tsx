@@ -6,7 +6,9 @@ import { AgentsView } from "../agents/AgentsView";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { agentGlyph } from "../agents/aiDraft";
 import { KnowledgeView } from "../knowledge/KnowledgeView";
+import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import { PrismsView } from "../prisms/PrismsView";
+import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
 import type { SettingsTabId } from "../settings/tabs";
@@ -37,6 +39,7 @@ import {
   workspaceReducer,
 } from "./incognito";
 import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
+import { useChatArtifacts } from "./useChatArtifacts";
 import { pathForChat, pathForView } from "./workspaceUrl";
 
 /** Phones start with the sidebar folded so the composer is visible. */
@@ -88,6 +91,7 @@ export function WorkspaceShell({
     view: routeView ?? INITIAL_WORKSPACE.view,
   });
   const [thread, threadDispatch] = useReducer(threadReducer, emptyThread());
+  const artifacts = useChatArtifacts(api, thread);
   const [sidebar] = useResource(() => loadSidebar(api), api);
   const [extras, reloadExtras] = useResource(() => loadExtras(api), api);
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
@@ -279,15 +283,24 @@ export function WorkspaceShell({
       list.some((x) => x.id === kb.id) ? list.filter((x) => x.id !== kb.id) : [...list, kb],
     );
 
+  /** Saves the fenced block as a Prism and opens it beside the chat; the thread stays put. */
   const openInPrism = async (block: PrismBlock, title: string | null) => {
     try {
       const created = await createPrismFromBlock(api, block, title);
-      go({ type: "navigate", view: "prisms" });
-      setOpenPrismId(created.id);
+      artifacts.openPrism(created.id, created.latestVersion || 1);
     } catch {
       // The answer stays put; the Prisms gallery shows its own errors on the next visit.
     }
   };
+
+  const openInStudio = (prismId: string) => {
+    go({ type: "navigate", view: "prisms" });
+    setOpenPrismId(prismId);
+  };
+
+  /** "Fix with AI": a targeted turn in this chat, with the Prism attached as context. */
+  const fixWithAi = (req: FixRequest) =>
+    send(fixPrompt(req, artifacts.slugFor(req.prismId)), { prismIds: [req.prismId] });
 
   const hasThread = thread.messages.length > 0;
   const activeAgent =
@@ -381,6 +394,25 @@ export function WorkspaceShell({
             agentGlyph={activeAgent ? agentGlyph(activeAgent) : undefined}
             knowledgeActive={knowledgeActive}
             footer={composer}
+            artifacts={{
+              stateFor: artifacts.stateFor,
+              onOpen: thread.incognito ? undefined : artifacts.open,
+              onCloseCanvas: artifacts.close,
+            }}
+            canvas={
+              artifacts.target ? (
+                <PrismCanvasPane
+                  api={api}
+                  target={artifacts.target}
+                  reloadKey={artifacts.reloadKey}
+                  onClose={artifacts.close}
+                  onExpand={openInStudio}
+                  onFix={thread.incognito ? undefined : fixWithAi}
+                  onSelectVersion={artifacts.selectVersion}
+                  fileUrl={(url) => api.fileContentUrl(url)}
+                />
+              ) : null
+            }
           />
         ) : (
           composer

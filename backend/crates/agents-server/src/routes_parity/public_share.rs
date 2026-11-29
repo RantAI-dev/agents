@@ -14,10 +14,12 @@ use crate::http::request_id;
 
 type LinkRow = (Uuid, String, String, i32, String);
 
-/// No network, no scripts, no external frames; inline styling only, and the viewer cannot be
-/// framed by another origin. Applied to the *outer* document, so the srcdoc iframe is also bound.
-const CSP: &str =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; frame-ancestors 'none'";
+/// Strict zero-egress CSP for public shared Prism viewer: inline scripts/styles for compiled
+/// offline React/Mermaid/Deck/HTML inside `sandbox="allow-scripts"` (NO `allow-same-origin`!),
+/// zero outbound network (`connect-src 'none'`), and cannot be framed (`frame-ancestors 'none'`).
+const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+    img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; \
+    object-src 'none'; frame-ancestors 'none'";
 
 pub(super) async fn render(state: &AppState, token: &str) -> Response {
     let req_id = request_id::current();
@@ -43,24 +45,36 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
 
+    let compiled = crate::routes_prisms_billing::prism_runtime::compile_prism_html(
+        state,
+        &kind,
+        &title,
+        &body,
+        &format!("pub-{prism_id}-v{version}"),
+    )
+    .await
+    .unwrap_or_else(|_| body.clone());
+
     let safe_title = crate::escape_html(&title);
     let safe_kind = crate::escape_html(&kind);
-    let safe_body = crate::escape_html(&body);
+    let safe_body = crate::escape_html(&compiled);
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"robots\" content=\"noindex, nofollow\">\
          <title>{safe_title}</title>\
-         <style>body{{margin:0;background:#0b1021;color:#e7ecff;font:15px/1.5 system-ui,sans-serif}}\
-         header{{padding:14px 20px;border-bottom:1px solid #26304d;display:flex;\
+         <style>body{{margin:0;background:#0b1021;color:#e7ecff;font:15px/1.5 system-ui,sans-serif;\
+         display:flex;flex-direction:column;min-height:100vh}}\
+         header{{padding:12px 20px;border-bottom:1px solid #26304d;display:flex;\
          align-items:center;justify-content:space-between;gap:16px}}\
-         h1{{font-size:18px;margin:0;overflow-wrap:anywhere}}\
+         h1{{font-size:16px;margin:0;overflow-wrap:anywhere}}\
          .badge{{font-size:12px;padding:4px 10px;border-radius:999px;background:#1d2947;\
          color:#a9bcf5;white-space:nowrap}}\
-         main{{padding:16px}}iframe{{width:100%;min-height:70vh;border:0;background:#fff}}\
+         main{{flex:1;display:flex;padding:14px}}iframe{{flex:1;width:100%;min-height:80vh;\
+         border:1px solid #26304d;border-radius:12px;background:#fff}}\
          </style></head><body>\
          <header><h1>{safe_title}</h1><span class=\"badge\">{safe_kind} &middot; v{version}</span></header>\
-         <main><iframe sandbox=\"\" srcdoc=\"{safe_body}\" title=\"Shared Prism content\" \
+         <main><iframe sandbox=\"allow-scripts\" srcdoc=\"{safe_body}\" title=\"Shared Prism content\" \
          data-prism-id=\"{prism_id}\"></iframe></main></body></html>"
     );
 
@@ -74,6 +88,10 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
     headers.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(

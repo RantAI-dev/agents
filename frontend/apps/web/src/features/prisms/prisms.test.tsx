@@ -145,9 +145,11 @@ describe("prism studio", () => {
       />,
     );
 
-  test("renders the latest version in a script-less sandboxed iframe", () => {
+  test("renders the latest version in a script-only sandbox, never same-origin", () => {
     const html = studio("ask");
-    expect(html).toContain('sandbox=""');
+    // The compiled bundle runs scripts, but never with the app's origin.
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).not.toContain("allow-same-origin");
     expect(html).toContain('title="Q3 Pricing Page preview"');
     expect(html).toMatch(/<option value="2" selected="">v2<\/option>/);
     expect(html).toContain(">v1</option>");
@@ -194,9 +196,11 @@ describe("prism studio", () => {
       publicUrl: "https://p.example/s/tok",
       previewUrl: "https://p.example/pv?sig=1",
       expiresAt: null,
+      version: 2,
     });
     const preview = seen.find((r) => r.path.endsWith("/preview-url"));
     expect(preview?.body).toEqual({ version: 2 });
+    expect(seen.find((r) => r.path.endsWith("/public-links"))?.body).toEqual({ version: 2 });
   });
 
   test("deck validation parses the body and reports bad JSON without a call", async () => {
@@ -220,14 +224,17 @@ describe("prism studio", () => {
 
   test("non-HTML kinds render as escaped text, never as markup", () => {
     const md = renderToStaticMarkup(<MarkdownView body={"# Title\n\n- one\n- two\n\n<b>x</b>"} />);
-    expect(md).toContain("<h1>Title</h1>");
-    expect(md).toContain("<li>one</li>");
+    expect(md).toContain("<h1><span>Title</span></h1>");
+    expect(md).toContain("<li><span>one</span></li>");
     expect(md).toContain("&lt;b&gt;x&lt;/b&gt;");
-    expect(renderToStaticMarkup(<MarkdownView body="#tag only" />)).toContain("<p>#tag only</p>");
+    expect(md).not.toContain("<b>x</b>");
+    expect(renderToStaticMarkup(<MarkdownView body="#tag only" />)).toContain(
+      "<p><span>#tag only</span></p>",
+    );
     const deck = renderToStaticMarkup(
       <PrismPreview kind="deck" title="Board" body={starterBody("deck", "Board")} />,
     );
-    expect(deck).toContain("<h3>Board</h3>");
+    expect(deck).toContain('<h2 class="dk-h1">Board</h2>');
     const code = renderToStaticMarkup(<PrismPreview kind="react" title="x" body="<App/>" />);
     expect(code).toContain("&lt;App/&gt;");
     expect(code).not.toContain("<iframe");

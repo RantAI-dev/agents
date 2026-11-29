@@ -1,0 +1,263 @@
+// Pure rules behind the Prism canvas: the iframe bridge protocol, the console it feeds, the
+// "Fix with AI" prompt, viewport presets, deck navigation, file names and the render cache.
+
+import type { CodeLanguage, PrismKind, RantaiApi, RunPrismCodeResponse } from "@rantai/api-client";
+import { inferLanguage } from "../workspace/artifacts";
+
+// ---- iframe bridge ----
+
+/** What the sandboxed preview may tell its parent. Every field is untrusted diagnostics. */
+export type BridgeMessage =
+  | { type: "console"; level: "log" | "warn" | "error"; message: string }
+  | { type: "error"; message: string; line: number | null }
+  | { type: "ready" }
+  | { type: "svg"; svg: string };
+
+const MAX_TEXT = 2000;
+const MAX_SVG = 2_000_000;
+
+function text(value: unknown, max = MAX_TEXT): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+/** Accepts only well-formed `{ source: "rantai-prism" }` messages; anything else is dropped. */
+export function parseBridgeMessage(data: unknown): BridgeMessage | null {
+  if (typeof data !== "object" || data === null) return null;
+  const d = data as Record<string, unknown>;
+  if (d.source !== "rantai-prism") return null;
+  switch (d.type) {
+    case "console": {
+      const level = d.level === "warn" || d.level === "error" ? d.level : "log";
+      return { type: "console", level, message: text(d.message) };
+    }
+    case "error":
+      return {
+        type: "error",
+        message: text(d.message) || "Uncaught error",
+        line: typeof d.line === "number" && Number.isFinite(d.line) ? d.line : null,
+      };
+    case "ready":
+      return { type: "ready" };
+    case "svg": {
+      const svg = text(d.svg, MAX_SVG);
+      return svg.trimStart().startsWith("<svg") ? { type: "svg", svg } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+export interface ConsoleEntry {
+  id: number;
+  level: "log" | "warn" | "error";
+  message: string;
+}
+
+export interface ConsoleState {
+  entries: ConsoleEntry[];
+  /** Uncaught errors and console.error calls; drives the Fix with AI affordance. */
+  errors: string[];
+  ready: boolean;
+  svg: string | null;
+}
+
+export const EMPTY_CONSOLE: ConsoleState = { entries: [], errors: [], ready: false, svg: null };
+const MAX_ENTRIES = 200;
+
+export function consoleReducer(state: ConsoleState, msg: BridgeMessage | "reset"): ConsoleState {
+  if (msg === "reset") return EMPTY_CONSOLE;
+  const push = (level: ConsoleEntry["level"], message: string): ConsoleEntry[] =>
+    [...state.entries, { id: (state.entries.at(-1)?.id ?? 0) + 1, level, message }].slice(
+      -MAX_ENTRIES,
+    );
+  switch (msg.type) {
+    case "console":
+      return {
+        ...state,
+        entries: push(msg.level, msg.message),
+        errors: msg.level === "error" ? [...state.errors, msg.message].slice(-20) : state.errors,
+      };
+    case "error": {
+      const where = msg.line !== null ? ` (line ${msg.line})` : "";
+      const line = `${msg.message}${where}`;
+      return { ...state, entries: push("error", line), errors: [...state.errors, line].slice(-20) };
+    }
+    case "ready":
+      return { ...state, ready: true };
+    case "svg":
+      return { ...state, svg: msg.svg };
+  }
+}
+
+// ---- Fix with AI ----
+
+export interface FixRequest {
+  prismId: string;
+  title: string;
+  kind: PrismKind;
+  version: number;
+  /** The diagnostics to fix: runtime errors, a syntax error or a failed run's stderr. */
+  error: string;
+}
+
+/** A targeted prompt; with a slug the model re-emits the same artifact id, so it versions. */
+export function fixPrompt(req: FixRequest, slug: string | null): string {
+  const tag = slug
+    ? `Reply with the complete corrected artifact as <rantai-artifact id="${slug}" kind="${req.kind}" title="${req.title.replaceAll('"', "'")}">…</rantai-artifact> so it becomes v${req.version + 1}.`
+    : "Reply with the complete corrected source.";
+  return [
+    `The ${req.kind} artifact "${req.title}" (v${req.version}) fails with:`,
+    "```",
+    req.error.trim().slice(0, 4000),
+    "```",
+    `Find the cause and fix it. ${tag}`,
+  ].join("\n");
+}
+
+// ---- Viewports ----
+
+export type ViewportId = "desktop" | "tablet" | "mobile";
+
+export const VIEWPORTS: readonly { id: ViewportId; label: string; width: number | null }[] = [
+  { id: "desktop", label: "Desktop", width: null },
+  { id: "tablet", label: "Tablet · 768px", width: 768 },
+  { id: "mobile", label: "Mobile · 390px", width: 390 },
+];
+
+export function viewportWidth(id: ViewportId): number | null {
+  return VIEWPORTS.find((v) => v.id === id)?.width ?? null;
+}
+
+export function hasViewports(kind: PrismKind): boolean {
+  return kind === "react" || kind === "html" || kind === "svg";
+}
+
+/** Kinds whose preview is the server-compiled bundle in a sandboxed iframe. */
+export function isFrameKind(kind: PrismKind): boolean {
+  return kind === "react" || kind === "html" || kind === "mermaid";
+}
+
+// ---- Deck navigation ----
+
+/** The slide a key moves to, or null when the key is not a deck control. */
+export function deckKeyStep(key: string, index: number, count: number): number | null {
+  const last = Math.max(0, count - 1);
+  switch (key) {
+    case "ArrowRight":
+    case "ArrowDown":
+    case "PageDown":
+    case " ":
+      return Math.min(last, index + 1);
+    case "ArrowLeft":
+    case "ArrowUp":
+    case "PageUp":
+      return Math.max(0, index - 1);
+    case "Home":
+      return 0;
+    case "End":
+      return last;
+    default:
+      return null;
+  }
+}
+
+// ---- Code runs ----
+
+const LANG_FROM_FILE: Record<string, CodeLanguage> = {
+  py: "python",
+  js: "javascript",
+  mjs: "javascript",
+  ts: "typescript",
+};
+
+/** The runtime a code Prism starts on: its manifest entry file first, then the source. */
+export function codeLanguageOf(body: string, entryFile?: string | null): CodeLanguage {
+  const ext = (entryFile ?? "").split(".").pop()?.toLowerCase() ?? "";
+  return LANG_FROM_FILE[ext] ?? inferLanguage(body);
+}
+
+/** "Exit 0 · 280ms", "Timed out · 10.0s". */
+export function runSummary(
+  run: Pick<RunPrismCodeResponse, "exitCode" | "timedOut" | "durationMs">,
+) {
+  const ms = run.durationMs;
+  const took = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+  return run.timedOut ? `Timed out · ${took}` : `Exit ${run.exitCode} · ${took}`;
+}
+
+export function runFailed(run: Pick<RunPrismCodeResponse, "exitCode" | "timedOut">): boolean {
+  return run.timedOut || run.exitCode !== 0;
+}
+
+export function runCode(
+  api: RantaiApi,
+  prismId: string,
+  version: number,
+  language: CodeLanguage,
+): Promise<RunPrismCodeResponse> {
+  return api.runPrismCode(prismId, { version, language });
+}
+
+// ---- Files ----
+
+const EXT: Record<PrismKind, string> = {
+  react: "tsx",
+  html: "html",
+  svg: "svg",
+  mermaid: "mmd",
+  deck: "json",
+  markdown: "md",
+  code: "txt",
+};
+const CODE_EXT: Record<CodeLanguage, string> = { python: "py", javascript: "js", typescript: "ts" };
+
+export function sourceExtension(kind: PrismKind, language: CodeLanguage | null = null): string {
+  return kind === "code" ? CODE_EXT[language ?? "python"] : EXT[kind];
+}
+
+export function fileBase(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "prism"
+  );
+}
+
+export function downloadName(title: string, version: number, ext: string): string {
+  return `${fileBase(title)}-v${version}.${ext}`;
+}
+
+/** Natural size of an SVG from width/height or its viewBox; 300×150 like a browser default. */
+export function svgSize(svg: string): { width: number; height: number } {
+  const root = /<svg\b[^>]*>/i.exec(svg)?.[0] ?? "";
+  const num = (name: string) => {
+    const m = new RegExp(`\\s${name}\\s*=\\s*["']\\s*([\\d.]+)(px)?\\s*["']`, "i").exec(root);
+    return m ? Number(m[1]) : null;
+  };
+  const vb = /viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(root);
+  const width = num("width") ?? (vb ? Number(vb[1]) : 300);
+  const height = num("height") ?? (vb ? Number(vb[2]) : 150);
+  return { width: width || 300, height: height || 150 };
+}
+
+export function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+// ---- Render cache ----
+
+const rendered = new Map<string, Promise<string>>();
+
+/** Compiled HTML per immutable `prismId:version`; a failed compile is retried next time. */
+export function loadRenderedHtml(api: RantaiApi, prismId: string, version: number) {
+  const key = `${prismId}:${version}`;
+  let hit = rendered.get(key);
+  if (!hit) {
+    hit = api.renderPrismHtml(prismId, version);
+    rendered.set(key, hit);
+    hit.catch(() => rendered.delete(key));
+  }
+  return hit;
+}

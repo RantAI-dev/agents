@@ -142,6 +142,7 @@ describe("share popover", () => {
           publicUrl: "https://p.example/s/tok",
           previewUrl: "https://p.example/pv",
           expiresAt: null,
+          version: 2,
         }}
         onClose={() => undefined}
       />,

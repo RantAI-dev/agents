@@ -4,18 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import { type Resource, failureCopy, settle } from "../../lib/resource";
 import "./prismStudio.css";
 import { AskPane } from "./AskPane";
-import { PrismPreview } from "./PrismPreview";
+import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { SourcePane } from "./SourcePane";
-import { DeckResult, SharePanel } from "./StudioPanels";
-import {
-  type DeckCheck,
-  KIND_LABELS,
-  type ShareLinks,
-  asPrismKind,
-  latestVersion,
-  sharePrism,
-  validatePrismDeck,
-} from "./prismModel";
+import { KIND_LABELS, asPrismKind, latestVersion } from "./prismModel";
+import type { FixRequest } from "./prismRuntime";
+import { askAgentToEdit } from "./quickEdit";
 
 type StudioTab = "ask" | "source";
 
@@ -27,6 +20,7 @@ export interface PrismStudioProps {
   /** Preloaded detail (tests); otherwise fetched on mount. */
   initialDetail?: PrismDetailDto;
   initialTab?: StudioTab;
+  initialCanvasTab?: CanvasTab;
 }
 
 export function PrismStudio({
@@ -36,14 +30,13 @@ export function PrismStudio({
   onDeleted,
   initialDetail,
   initialTab = "ask",
+  initialCanvasTab,
 }: PrismStudioProps) {
   const [detail, setDetail] = useState<Resource<PrismDetailDto>>(
     initialDetail ? { kind: "ready", data: initialDetail } : { kind: "loading" },
   );
   const [selected, setSelected] = useState<number | null>(null);
   const [tab, setTab] = useState<StudioTab>(initialTab);
-  const [share, setShare] = useState<ShareLinks | null>(null);
-  const [deck, setDeck] = useState<DeckCheck | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -91,6 +84,23 @@ export function PrismStudio({
     load();
   };
 
+  /** "Fix with AI" here is a Quick Edit with the diagnostics as the instruction. */
+  const fixWithAi = (req: FixRequest) => {
+    setNotice(`Fixing v${req.version} with AI…`);
+    void askAgentToEdit(
+      api,
+      prism,
+      kind,
+      versions.find((v) => v.version === req.version)?.bodyContent ?? body,
+      `Fix this error and change nothing else:\n${req.error}`,
+      undefined,
+      nextVersion - 1,
+    ).then((r) => {
+      if (r.kind === "saved") onSaved(r.version.version);
+      else setNotice(r.kind === "unchanged" ? "The agent found nothing to change." : r.message);
+    });
+  };
+
   return (
     <section className="pz-studio" aria-label={prism.title}>
       <header className="pz-topbar">
@@ -106,37 +116,6 @@ export function PrismStudio({
         <Badge tone="neutral">{KIND_LABELS[kind]}</Badge>
         <span className="pz-spacer" />
         {notice ? <output className="pz-notice">{notice}</output> : null}
-        {kind === "deck" ? (
-          <Button
-            size="sm"
-            onClick={() =>
-              run(validatePrismDeck(api, body), setDeck, "Couldn't validate the deck.")
-            }
-          >
-            Validate Deck
-          </Button>
-        ) : null}
-        <span className="pz-share-anchor">
-          <Button
-            size="sm"
-            icon={<Icon name="external" size={14} />}
-            disabled={!current}
-            aria-expanded={share !== null}
-            onClick={() =>
-              share
-                ? setShare(null)
-                : current &&
-                  run(
-                    sharePrism(api, prism.id, current.version),
-                    setShare,
-                    "Couldn't create a link.",
-                  )
-            }
-          >
-            Share
-          </Button>
-          {share ? <SharePanel links={share} onClose={() => setShare(null)} /> : null}
-        </span>
         <Button
           variant="ghost"
           size="sm"
@@ -146,8 +125,6 @@ export function PrismStudio({
           onClick={() => setConfirming(true)}
         />
       </header>
-
-      {deck ? <DeckResult check={deck} onClose={() => setDeck(null)} /> : null}
 
       <div className="pz-split">
         <div className="pz-left">
@@ -185,31 +162,21 @@ export function PrismStudio({
                 body={body}
                 nextVersion={nextVersion}
                 onSaved={() => onSaved()}
+                onReload={load}
               />
             )}
           </div>
         </div>
         <div className="pz-right" aria-label="Preview">
-          <div className="pz-right__bar">
-            <span className="pz-label">Preview</span>
-            <select
-              className="pz-version"
-              aria-label="Version"
-              value={current?.version ?? ""}
-              onChange={(e) => setSelected(Number(e.target.value))}
-            >
-              {[...versions]
-                .sort((a, b) => b.version - a.version)
-                .map((v) => (
-                  <option key={v.id} value={v.version}>
-                    v{v.version}
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div className="pz-stage">
-            <PrismPreview kind={kind} title={prism.title} body={body} />
-          </div>
+          <PrismCanvas
+            api={api}
+            detail={detail.data}
+            selected={current?.version ?? null}
+            onSelect={setSelected}
+            mode="studio"
+            onFix={fixWithAi}
+            {...(initialCanvasTab ? { initialTab: initialCanvasTab } : {})}
+          />
         </div>
       </div>
 

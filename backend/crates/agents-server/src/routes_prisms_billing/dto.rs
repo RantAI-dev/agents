@@ -73,12 +73,18 @@ pub struct CreatePrismVersionRequest {
     pub patch: Option<Vec<RidPatchOp>>,
     #[serde(default)]
     pub body_content: Option<String>,
+    /// Optimistic lock: if provided and != current `latest_version`, server returns `409 Conflict`.
+    #[serde(default)]
+    pub expected_base_version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreatePublicLinkRequest {
     pub ttl_seconds: Option<i64>,
+    /// Specific immutable version to share; defaults to `latest_version` when omitted.
+    #[serde(default)]
+    pub version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -88,6 +94,40 @@ pub struct PublicLinkResponse {
     pub url: String,
     pub version: i32,
     pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunPrismCodeRequest {
+    #[serde(default)]
+    pub version: Option<i32>,
+    #[serde(default)]
+    pub language: Option<agents_sandbox::CodeLanguage>,
+    /// Optional unsaved code buffer to execute (requires Edit access on the Prism).
+    #[serde(default)]
+    pub source_override: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismRunOutputDto {
+    pub file_id: Uuid,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub content_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunPrismCodeResponse {
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub language: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub outputs: Vec<PrismRunOutputDto>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]

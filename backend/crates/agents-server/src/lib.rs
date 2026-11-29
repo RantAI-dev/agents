@@ -78,6 +78,10 @@ pub struct AppState {
     /// Optional external `rantai-kb` v1.0.2 service client (`RANTAI_KB_URL` + `RANTAI_KB_API_KEY`).
     /// When `None`, KB endpoints transparently use the built-in PG18 FTS fallback.
     pub rantai_kb: Option<Arc<agents_kb::RantaiKbService>>,
+    /// Hardened ephemeral Docker sandbox executor for React/Mermaid builds, code runs & deck audits.
+    pub sandbox: Arc<agents_sandbox::DockerSandboxExecutor>,
+    /// Bounded SHA-256 cache of compiled offline Prism preview HTML bundles (max 64 entries).
+    pub prism_bundle_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl Default for AppState {
@@ -99,6 +103,8 @@ impl Default for AppState {
             dev_insecure_cookie: false,
             storage: storage::ObjectStore::default(),
             rantai_kb: None,
+            sandbox: Arc::new(agents_sandbox::DockerSandboxExecutor::default()),
+            prism_bundle_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }

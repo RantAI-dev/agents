@@ -11,6 +11,7 @@ pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
 mod prism_links;
+pub(crate) mod prism_runtime;
 mod prisms;
 pub(crate) mod shared;
 

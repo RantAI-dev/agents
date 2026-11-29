@@ -1,0 +1,173 @@
+import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
+import { Button, Icon } from "@rantai/ui";
+import { useEffect, useRef, useState } from "react";
+import { type Resource, failureCopy, settle } from "../../lib/resource";
+import { type ParsedArtifact, artifactSubtitle } from "../workspace/artifacts";
+import { PrismCanvas } from "./PrismCanvas";
+import { CodeView } from "./SourceViews";
+import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
+import type { FixRequest } from "./prismRuntime";
+
+/** What the chat's split pane shows: a saved Prism version, or an artifact still streaming. */
+export type CanvasTarget =
+  | { type: "prism"; prismId: string; version: number | null }
+  | { type: "draft"; artifact: ParsedArtifact };
+
+export interface PrismCanvasPaneProps {
+  api: RantaiApi;
+  target: CanvasTarget;
+  /** Bumped after a new version is saved so the pane refetches the version list. */
+  reloadKey?: number;
+  onClose: () => void;
+  onExpand?: ((prismId: string) => void) | undefined;
+  onFix?: ((req: FixRequest) => void) | undefined;
+  onSelectVersion?: ((prismId: string, version: number) => void) | undefined;
+  fileUrl?: ((contentUrl: string) => string) | undefined;
+  /** Preloaded detail (tests). */
+  initialDetail?: PrismDetailDto;
+}
+
+/** The right-hand split pane beside a conversation (a full-screen drawer on phones). */
+export function PrismCanvasPane(props: PrismCanvasPaneProps) {
+  const { target } = props;
+  return (
+    <aside className="pc-pane" aria-label="Artifact canvas">
+      {target.type === "draft" ? (
+        <DraftCanvas artifact={target.artifact} onClose={props.onClose} />
+      ) : (
+        <LiveCanvas {...props} prismId={target.prismId} version={target.version} />
+      )}
+    </aside>
+  );
+}
+
+function LiveCanvas({
+  api,
+  prismId,
+  version,
+  reloadKey = 0,
+  onClose,
+  onExpand,
+  onFix,
+  onSelectVersion,
+  fileUrl,
+  initialDetail,
+}: PrismCanvasPaneProps & { prismId: string; version: number | null }) {
+  const [detail, setDetail] = useState<Resource<PrismDetailDto>>(
+    initialDetail ? { kind: "ready", data: initialDetail } : { kind: "loading" },
+  );
+  const [selected, setSelected] = useState<number | null>(version);
+  const shown = useRef<string | null>(initialDetail?.prism.id ?? null);
+
+  useEffect(() => setSelected(version), [version]);
+  useEffect(() => {
+    if (initialDetail && reloadKey === 0) return;
+    let active = true;
+    // Switching Prisms shows the skeleton; a refetch of the same one keeps the current view.
+    if (shown.current !== prismId) setDetail({ kind: "loading" });
+    void settle(() => api.getPrism(prismId)).then((next) => {
+      if (!active) return;
+      shown.current = prismId;
+      setDetail(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [api, prismId, reloadKey, initialDetail]);
+
+  if (detail.kind !== "ready") {
+    return (
+      <div className="pc pc--pane">
+        <header className="pc-bar">
+          <span className="pc-bar__title">{detail.kind === "error" ? "Artifact" : "Opening…"}</span>
+          <span className="pc-grow" />
+          <Button
+            size="sm"
+            variant="ghost"
+            iconOnly
+            aria-label="Close canvas"
+            icon={<Icon name="x" size={15} />}
+            onClick={onClose}
+          />
+        </header>
+        {detail.kind === "error" ? (
+          <p className="pc-empty" role="alert">
+            {failureCopy(detail.reason)}
+          </p>
+        ) : (
+          <output className="pc-skeleton pc-skeleton--pane">
+            <span className="pc-skeleton__bar" />
+            <span className="pc-skeleton__bar pc-skeleton__bar--short" />
+            <span className="pc-skeleton__block" />
+          </output>
+        )}
+      </div>
+    );
+  }
+  return (
+    <PrismCanvas
+      key={prismId}
+      api={api}
+      detail={detail.data}
+      selected={selected}
+      onSelect={(v) => {
+        setSelected(v);
+        onSelectVersion?.(prismId, v);
+      }}
+      mode="pane"
+      onClose={onClose}
+      onExpand={onExpand ? () => onExpand(prismId) : undefined}
+      onFix={onFix}
+      fileUrl={fileUrl}
+    />
+  );
+}
+
+/** The artifact as it streams in, before it is saved as a Prism. */
+export function DraftCanvas({
+  artifact,
+  onClose,
+}: {
+  artifact: ParsedArtifact;
+  onClose: () => void;
+}) {
+  const end = useRef<HTMLDivElement>(null);
+  const length = artifact.body.length;
+  useEffect(() => {
+    if (length > 0) end.current?.scrollIntoView?.({ block: "end" });
+  }, [length]);
+  return (
+    <section className="pc pc--pane pc--draft" aria-label={`${artifact.title} canvas`}>
+      <header className="pc-bar">
+        <div className="pc-bar__id">
+          <span className="pc-kind">
+            <CanvasGlyph name={KIND_GLYPHS[artifact.kind]} size={14} />
+          </span>
+          <div className="pc-bar__titles">
+            <span className="pc-bar__title">{artifact.title}</span>
+            <span className="pc-bar__kind">
+              {artifactSubtitle(artifact.kind, artifact.language)}
+            </span>
+          </div>
+          <output className="pc-writing">
+            <span className="pc-writing__dot" aria-hidden="true" />
+            {artifact.streaming ? "Writing…" : "Saving…"}
+          </output>
+        </div>
+        <span className="pc-grow" />
+        <Button
+          size="sm"
+          variant="ghost"
+          iconOnly
+          aria-label="Close canvas"
+          icon={<Icon name="x" size={15} />}
+          onClick={onClose}
+        />
+      </header>
+      <div className="pc-body">
+        <CodeView body={artifact.body || " "} label={`${artifact.title} source`} />
+        <div ref={end} />
+      </div>
+    </section>
+  );
+}

@@ -11,12 +11,19 @@ export interface MessageActionsProps {
   onRetry?: (() => void) | undefined;
   /** Saves the answer's first html/svg/mermaid block as a prism; shown only when one exists. */
   onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
+  /** Where to look for that block; the answer without its artifact cards. */
+  prismSource?: string | undefined;
 }
 
 /** Copy / Retry / Open in Prism under a finished assistant turn. */
-export function MessageActions({ markdown, onRetry, onSaveAsPrism }: MessageActionsProps) {
+export function MessageActions({
+  markdown,
+  onRetry,
+  onSaveAsPrism,
+  prismSource,
+}: MessageActionsProps) {
   const [copied, setCopied] = useState(false);
-  const block = onSaveAsPrism ? findPrismBlock(markdown) : null;
+  const block = onSaveAsPrism ? findPrismBlock(prismSource ?? markdown) : null;
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1600);

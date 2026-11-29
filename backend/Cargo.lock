@@ -257,7 +257,9 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]

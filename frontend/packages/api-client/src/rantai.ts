@@ -78,6 +78,11 @@ export type CreatePublicLinkRequest = Schemas["CreatePublicLinkRequest"];
 export type PublicLinkResponse = Schemas["PublicLinkResponse"];
 export type PreviewUrlRequest = Schemas["PreviewUrlRequest"];
 export type PreviewUrlResponse = Schemas["PreviewUrlResponse"];
+export type CodeLanguage = Schemas["CodeLanguage"];
+export type RunPrismCodeRequest = Schemas["RunPrismCodeRequest"];
+export type PrismRunOutputDto = Schemas["PrismRunOutputDto"];
+export type RunPrismCodeResponse = Schemas["RunPrismCodeResponse"];
+export type SandboxRuntimeStatus = Schemas["SandboxRuntimeStatus"];
 export type KbDto = Schemas["KbDto"];
 export type KbPage = Schemas["KbPage"];
 export type CreateKbRequest = Schemas["CreateKbRequest"];
@@ -189,6 +194,17 @@ export function createRantaiApi(config: ApiClientConfig) {
     }
     if (!res.ok) throw await errorFromResponse(res);
     return (await res.json()) as T;
+  };
+
+  const rawText = async (path: string, init: RequestInit = {}): Promise<string> => {
+    let res: Response;
+    try {
+      res = await send(new Request(joinUrl(config.baseUrl, path), init));
+    } catch {
+      throw networkError();
+    }
+    if (!res.ok) throw await errorFromResponse(res);
+    return await res.text();
   };
 
   const streamRun = async (
@@ -448,6 +464,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.POST("/v1/pipelines/{id}/run", { params: { path: { id } }, body })),
     validateDeck: (body: ValidateDeckRequest) =>
       unwrap(client.POST("/v1/sandbox/validate-deck", { body })),
+    getSandboxStatus: () => unwrap(client.GET("/v1/sandbox/status")),
 
     // Prisms & billing
     listPrisms: (cursor?: string) =>
@@ -456,6 +473,16 @@ export function createRantaiApi(config: ApiClientConfig) {
     getPrism: (id: string) => unwrap(client.GET("/v1/prisms/{id}", { params: { path: { id } } })),
     createPrismVersion: (id: string, body: CreatePrismVersionRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/versions", { params: { path: { id } }, body })),
+    renderPrismHtml: (id: string, version: number, signal?: AbortSignal) =>
+      rawText(
+        `/v1/prisms/${encodeURIComponent(id)}/versions/${encodeURIComponent(String(version))}/render`,
+        {
+          headers: { Accept: "text/html" },
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    runPrismCode: (id: string, body: RunPrismCodeRequest) =>
+      unwrap(client.POST("/v1/prisms/{id}/run", { params: { path: { id } }, body })),
     createPrismPreviewUrl: (id: string, body: PreviewUrlRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/preview-url", { params: { path: { id } }, body })),
     createPrismPublicLink: (id: string, body: CreatePublicLinkRequest) =>

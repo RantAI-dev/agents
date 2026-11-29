@@ -1,0 +1,327 @@
+/* 16:9 deck player. Slide typography is in container units so thumbnails, the stage and
+   print all scale the same markup. */
+
+.dk {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+  background: color-mix(in srgb, var(--rai-bg-base) 70%, var(--rai-bg-surface));
+}
+.dk:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--rai-accent-ring);
+}
+.dk--full {
+  background: #000;
+}
+.dk-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rai-hair);
+  background: var(--rai-bg-base);
+  flex-wrap: wrap;
+}
+.dk-count {
+  min-width: 52px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--rai-text-secondary);
+}
+.dk-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow: hidden;
+}
+.dk-stage .dk-slide {
+  width: min(100%, calc((100vh - 300px) * 16 / 9));
+  min-width: 260px;
+  box-shadow: var(--rai-shadow-float);
+}
+.dk--full .dk-stage .dk-slide {
+  width: min(100%, calc((100vh - 60px) * 16 / 9));
+}
+
+/* One slide */
+.dk-slide {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  container-type: inline-size;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--rai-hair);
+  background: #fbfbfa;
+  color: #16181b;
+  font-family: var(--rai-font-sans);
+}
+.dk-slide__body {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3.2cqw;
+  padding: 6cqw 7cqw;
+}
+.dk-slide__num {
+  position: absolute;
+  right: 3cqw;
+  bottom: 2.4cqw;
+  font-size: 1.4cqw;
+  color: #8a8f96;
+}
+.dk-eyebrow {
+  font-size: 1.6cqw;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #6b7178;
+}
+.dk-h1 {
+  margin: 0;
+  font-family: var(--rai-font-display);
+  font-size: 5.6cqw;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.dk-h2 {
+  margin: 0;
+  font-family: var(--rai-font-display);
+  font-size: 3.6cqw;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+}
+.dk-sub {
+  margin: 0;
+  font-size: 2.3cqw;
+  color: #3d4248;
+}
+.dk-meta {
+  margin: 0;
+  font-size: 1.6cqw;
+  color: #6b7178;
+}
+.dk-title {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2cqw;
+}
+.dk-slide--title {
+  background: linear-gradient(140deg, #fbfbfa 0%, #eef1f6 100%);
+}
+.dk-slide--title::after {
+  content: "";
+  position: absolute;
+  left: 7cqw;
+  bottom: 6cqw;
+  width: 9cqw;
+  height: 0.6cqw;
+  border-radius: 1cqw;
+  background: var(--rai-accent);
+}
+.dk-bullets {
+  margin: 0;
+  padding-left: 2.6cqw;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5cqw;
+  font-size: 2.15cqw;
+  line-height: 1.35;
+}
+.dk-bullets li::marker {
+  color: var(--rai-accent);
+}
+.dk-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4cqw;
+}
+.dk-col {
+  padding: 2.2cqw 2.2cqw 2.2cqw 4.4cqw;
+  border-radius: 1.4cqw;
+  background: #f0f2f5;
+}
+.dk-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18cqw, 1fr));
+  gap: 2.4cqw;
+  margin-top: auto;
+  margin-bottom: auto;
+}
+.dk-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8cqw;
+  padding: 2.6cqw;
+  border-radius: 1.6cqw;
+  background: #fff;
+  border: 1px solid #e3e6ea;
+}
+.dk-metric__value {
+  font-family: var(--rai-font-display);
+  font-size: 5cqw;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--rai-accent);
+}
+.dk-metric__label {
+  font-size: 1.7cqw;
+  color: #50565e;
+}
+.dk-flow {
+  display: flex;
+  align-items: stretch;
+  gap: 3.2cqw;
+  margin: auto 0;
+  padding: 0;
+  list-style: none;
+  flex-wrap: wrap;
+}
+.dk-flow__node {
+  position: relative;
+  flex: 1 1 16cqw;
+  display: flex;
+  flex-direction: column;
+  gap: 1cqw;
+  padding: 2.2cqw;
+  border-radius: 1.4cqw;
+  border: 1px solid #d9dde3;
+  background: #fff;
+  font-size: 1.9cqw;
+  line-height: 1.3;
+}
+.dk-flow__node:not(:last-child)::after {
+  content: "→";
+  position: absolute;
+  right: -2.6cqw;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 2.2cqw;
+  color: #8a8f96;
+}
+.dk-flow__step {
+  display: grid;
+  place-items: center;
+  width: 3.2cqw;
+  height: 3.2cqw;
+  border-radius: 50%;
+  background: var(--rai-accent);
+  color: var(--rai-on-accent);
+  font-size: 1.5cqw;
+  font-weight: 600;
+}
+
+/* Notes, audit and thumbnails */
+.dk-notes {
+  flex: none;
+  max-height: 120px;
+  overflow: auto;
+  padding: 10px 16px;
+  border-top: 1px solid var(--rai-hair);
+  background: var(--rai-bg-base);
+  font-size: 13px;
+}
+.dk-notes p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  color: var(--rai-text-secondary);
+}
+.dk-notes__label {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--rai-text-muted);
+}
+.dk-audit {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 40px 8px 14px;
+  border-bottom: 1px solid var(--rai-hair);
+  background: var(--rai-bg-base);
+  font-size: 12.5px;
+}
+.dk-audit__list {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  padding-left: 18px;
+  color: var(--rai-text-secondary);
+}
+.dk-audit__close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  border: 0;
+  background: none;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+}
+.dk-thumbs {
+  flex: none;
+  display: flex;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 14px 14px;
+  overflow-x: auto;
+  list-style: none;
+  border-top: 1px solid var(--rai-hair);
+  background: var(--rai-bg-base);
+}
+.dk--full .dk-thumbs,
+.dk--full .dk-bar {
+  display: none;
+}
+.dk-thumb {
+  display: block;
+  width: 128px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 9px;
+  background: none;
+  cursor: pointer;
+}
+.dk-thumb .dk-slide {
+  border-radius: 6px;
+  pointer-events: none;
+}
+.dk-thumb:hover {
+  border-color: var(--rai-hair-strong);
+}
+.dk-thumb.is-active {
+  border-color: var(--rai-accent);
+}
+
+/* Print every slide, one per page. */
+.dk-print {
+  display: none;
+}
+@media print {
+  body.dk-printing * {
+    visibility: hidden;
+  }
+  body.dk-printing .dk-print,
+  body.dk-printing .dk-print * {
+    visibility: visible;
+  }
+  body.dk-printing .dk-print {
+    display: block;
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+  }
+  body.dk-printing .dk-print .dk-slide {
+    break-after: page;
+    border: 0;
+    border-radius: 0;
+  }
+}

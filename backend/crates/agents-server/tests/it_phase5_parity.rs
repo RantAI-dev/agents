@@ -385,9 +385,12 @@ async fn public_prism_share_renders_sandboxed_html_and_rejects_unknown_tokens() 
         .get("content-security-policy")
         .and_then(|value| value.to_str().ok())
         .ok_or("missing CSP header")?;
+    // Track 2: Public share uses strict zero-egress CSP (no https: image exfiltration,
+    // connect-src 'none', frame-ancestors 'none') + `sandbox="allow-scripts"` (no allow-same-origin)
+    // so compiled offline React/Mermaid/Deck/HTML prisms work live while remaining isolated.
     assert_eq!(
         csp,
-        "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
     );
     assert_eq!(
         res.headers()
@@ -398,7 +401,9 @@ async fn public_prism_share_renders_sandboxed_html_and_rejects_unknown_tokens() 
     let html = String::from_utf8(res.into_body().collect().await?.to_bytes().to_vec())?;
     assert!(html.contains("Public &lt;b&gt;Prism&lt;/b&gt;"), "{html}");
     assert!(
-        html.contains("sandbox=\"\"") && html.contains("srcdoc="),
+        html.contains("sandbox=\"allow-scripts\"")
+            && !html.contains("allow-same-origin")
+            && html.contains("srcdoc="),
         "{html}"
     );
     assert!(html.contains("&lt;script&gt;"), "{html}");

@@ -1,0 +1,64 @@
+import type { PrismKind } from "@rantai/api-client";
+import type { SVGProps } from "react";
+
+/* Canvas glyphs the shared Icon set lacks, on the same 24px grid and 1.75 stroke. */
+const PATHS = {
+  monitor: ["M3 4h18v12H3z", "M8 20h8", "M12 16v4"],
+  tablet: ["M6 3h12v18H6z", "M11 18h2"],
+  phone: ["M8 3h8v18H8z", "M11.5 18h1"],
+  play: ["M7 4v16l13-8z"],
+  expand: ["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"],
+  minus: ["M5 12h14"],
+  plus: ["M12 5v14", "M5 12h14"],
+  code: ["m8 7-5 5 5 5", "m16 7 5 5-5 5"],
+  terminal: ["M4 5h16v14H4z", "m8 10 3 2-3 2", "M13 15h3"],
+  slides: ["M3 5h18v12H3z", "M8 21h8", "M12 17v4"],
+  image: ["M4 5h16v14H4z", "m4 16 5-5 4 4 2-2 5 5", "M15.5 9.5h.01"],
+  flow: ["M4 4h6v6H4z", "M14 14h6v6h-6z", "M7 10v4a3 3 0 0 0 3 3h4"],
+  doc: ["M6 3h9l4 4v14H6z", "M14 3v5h5", "M9 13h6", "M9 17h6"],
+  notes: ["M5 4h14v16H5z", "M9 9h6", "M9 13h6", "M9 17h3"],
+  printer: ["M7 9V3h10v6", "M5 9h14v8H5z", "M7 14h10v7H7z"],
+  share: ["M4 12v7h16v-7", "M12 3v12", "m7 8 5-5 5 5"],
+  download: ["M12 4v11", "m7 10 5 5 5-5", "M5 20h14"],
+  "chevron-up": ["m18 15-6-6-6 6"],
+} as const;
+
+export type CanvasGlyphName = keyof typeof PATHS;
+
+export interface CanvasGlyphProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
+  name: CanvasGlyphName;
+  size?: number;
+}
+
+export function CanvasGlyph({ name, size = 15, className, ...rest }: CanvasGlyphProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      className={className ? `rai-icon ${className}` : "rai-icon"}
+      {...rest}
+    >
+      {PATHS[name].map((d) => (
+        <path key={d} d={d} />
+      ))}
+    </svg>
+  );
+}
+
+export const KIND_GLYPHS: Record<PrismKind, CanvasGlyphName> = {
+  react: "code",
+  html: "monitor",
+  svg: "image",
+  mermaid: "flow",
+  deck: "slides",
+  markdown: "doc",
+  code: "terminal",
+};

@@ -246,3 +246,9 @@
     max-height: 50vh;
   }
 }
+.pz-share__pin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
