@@ -6727,6 +6727,13 @@
               "format": "uuid"
             }
           },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Built-in default chat mode (`just-chat` or `knowledge-chat`), orthogonal to the LLM model."
+          },
           "model": {
             "type": [
               "string",

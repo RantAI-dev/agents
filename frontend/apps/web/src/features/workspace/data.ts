@@ -57,6 +57,8 @@ export function userFromMe(me: MeProfileDto): CurrentUser {
   return { name, email: me.email, plan: titleCase(me.planTier.trim()), isAdmin: me.isAdmin };
 }
 
+export type ChatMode = "just-chat" | "knowledge-chat";
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -65,7 +67,8 @@ export interface ModelOption {
   defaultMode?: boolean;
 }
 
-export const DEFAULT_CHAT_MODELS: readonly ModelOption[] = [
+/** The 2 built-in default chat modes always available in the Mode / Agent selector. */
+export const DEFAULT_CHAT_MODELS: readonly (ModelOption & { id: ChatMode })[] = [
   {
     id: "just-chat",
     label: "Just Chat",
@@ -80,8 +83,8 @@ export const DEFAULT_CHAT_MODELS: readonly ModelOption[] = [
   },
 ];
 
+/** Underlying LLM models selectable per turn in ModelPicker (independent of Chat Mode / Agent). */
 export const MODEL_OPTIONS: readonly ModelOption[] = [
-  ...DEFAULT_CHAT_MODELS,
   { id: "auto", label: "Auto", hint: "Picks the right model for each message" },
   { id: "nano", label: "RantAI Nano", hint: "Everyday fast · Hy4 Flash" },
   { id: "swift", label: "RantAI Swift", hint: "Balanced reasoning · DeepSeek-V4.1 Flash" },
@@ -94,11 +97,11 @@ export const MODEL_OPTIONS: readonly ModelOption[] = [
   { id: "minimax-m3", label: "MiniMax-M3", hint: "Native multimodal · 1M output" },
 ];
 
-export function isDefaultMode(id: string): boolean {
+export function isDefaultMode(id: string): id is ChatMode {
   return DEFAULT_CHAT_MODELS.some((m) => m.id === id);
 }
 
-/** Just Chat and Knowledge Chat lead every model list, whatever the caller passes. */
+/** Returns Just Chat and Knowledge Chat ahead of any extra mode options. */
 export function withDefaultModes(options: readonly ModelOption[]): readonly ModelOption[] {
   return [...DEFAULT_CHAT_MODELS, ...options.filter((o) => !isDefaultMode(o.id))];
 }

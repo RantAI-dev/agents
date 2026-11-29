@@ -165,6 +165,9 @@ pub struct PostMessageRequest {
     pub content: String,
     #[serde(default)]
     pub model: Option<String>,
+    /// Built-in default chat mode (`just-chat` or `knowledge-chat`), orthogonal to the LLM model.
+    #[serde(default)]
+    pub mode: Option<String>,
     #[serde(default)]
     pub agent_id: Option<Uuid>,
     #[serde(default)]

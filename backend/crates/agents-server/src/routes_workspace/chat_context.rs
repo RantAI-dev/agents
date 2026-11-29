@@ -108,17 +108,21 @@ impl ChatContext {
             },
             None => String::new(),
         };
-        let agent = match (body.agent_id, bound_agent) {
-            (Some(explicit_id), _) => Some(load_agent(tx, user, explicit_id).await?),
-            (None, Some(bound_id)) => match load_agent(tx, user, bound_id).await {
+        // Once a chat session is bound to an agent at creation time, later turns stay locked to
+        // that agent boundary so sensitive KB context cannot leak across agents or tools.
+        let agent = match (bound_agent, body.agent_id) {
+            (Some(bound_id), _) => match load_agent(tx, user, bound_id).await {
                 Ok(agent) => Some(agent),
                 Err(err) if err.code == ErrorCode::NotFound => None,
                 Err(err) => return Err(err),
             },
+            (None, Some(explicit_id)) => Some(load_agent(tx, user, explicit_id).await?),
             (None, None) => None,
         };
         let requested_model = body.model.as_deref().map(str::trim);
-        let is_knowledge_chat = requested_model == Some("knowledge-chat");
+        let requested_mode = body.mode.as_deref().map(str::trim);
+        let is_knowledge_chat =
+            requested_mode == Some("knowledge-chat") || requested_model == Some("knowledge-chat");
         let model = match requested_model {
             None | Some("" | "auto") => agent.as_ref().map(|agent| agent.model_id.clone()),
             Some(explicit) => Some(explicit.to_owned()),

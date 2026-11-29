@@ -204,16 +204,16 @@ describe("sidebar hydration", () => {
     expect(thread.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
   });
 
-  test("default chat models always include Just Chat and Knowledge Chat", async () => {
+  test("default chat modes always include Just Chat and Knowledge Chat, independent of LLM model", async () => {
     expect(DEFAULT_CHAT_MODELS.map((m) => m.id)).toEqual(["just-chat", "knowledge-chat"]);
-    expect(MODEL_OPTIONS.slice(0, 2).map((m) => m.label)).toEqual(["Just Chat", "Knowledge Chat"]);
+    expect(MODEL_OPTIONS.map((m) => m.id)).toContain("prime");
 
     const { api, seen } = chatServer(chat());
     await runChatTurn(
       api,
-      { chatId: null, incognito: false, text: "hi", model: "knowledge-chat" },
+      { chatId: null, incognito: false, text: "hi", model: "prime", mode: "knowledge-chat" },
       () => undefined,
     );
-    expect(seen[1]?.body).toEqual({ content: "hi", model: "knowledge-chat" });
+    expect(seen[1]?.body).toEqual({ content: "hi", model: "prime", mode: "knowledge-chat" });
   });
 });

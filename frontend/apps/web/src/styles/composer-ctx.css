@@ -38,6 +38,39 @@
   border-color: color-mix(in srgb, var(--rai-accent) 28%, transparent);
 }
 
+/* Read-only mode/agent badge once a conversation is active (locked boundary). */
+.ctx-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--rai-radius-pill);
+  color: var(--rai-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.ctx-locked--active {
+  color: var(--rai-accent-subtle-text);
+}
+
+/* Read-only project badge in the thread header when a chat belongs to a project. */
+.thread__project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-bottom: 10px;
+  padding: 4px 10px;
+  border-radius: var(--rai-radius-pill);
+  border: 1px solid var(--rai-hair);
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .ctx-pick__menu {
   position: absolute;
   top: 32px;

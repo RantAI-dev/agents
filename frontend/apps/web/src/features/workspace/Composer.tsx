@@ -10,7 +10,7 @@ import {
   readAttachment,
   withAttachment,
 } from "./attachments";
-import { isDefaultMode } from "./data";
+import { type ChatMode, isDefaultMode } from "./data";
 import { Glyph } from "./glyphs";
 import { incognitoCopy } from "./incognito";
 import { AgentBand } from "./scene/AgentBand";
@@ -20,8 +20,11 @@ export interface ComposerProps {
   firstName: string;
   model: string;
   onModelChange: (id: string) => void;
+  /** Default chat mode (`just-chat` | `knowledge-chat`), separate from the LLM model. */
+  chatMode?: ChatMode;
+  onChatModeChange?: (mode: ChatMode) => void;
   onSend?: (text: string) => void;
-  /** Docked under a live thread: no greeting or suggestions. */
+  /** Docked under a live thread: locks mode/agent and hides project picker, while model stays switchable. */
   docked?: boolean;
   /** Blocks sending while a response is still streaming. */
   busy?: boolean;
@@ -83,6 +86,8 @@ export function Composer({
   firstName,
   model,
   onModelChange,
+  chatMode,
+  onChatModeChange,
   onSend,
   docked = false,
   busy = false,
@@ -106,12 +111,14 @@ export function Composer({
   const canSend = (text.trim().length > 0 || attachment !== null) && !busy;
   const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
-  const isKnowledgeMode = !activeAgent && model === "knowledge-chat";
+  const effectiveMode: ChatMode = chatMode ?? (isDefaultMode(model) ? model : "just-chat");
+  const isKnowledgeMode = !activeAgent && effectiveMode === "knowledge-chat";
+  const effectiveModel = isDefaultMode(model) ? "auto" : model;
 
-  // Default modes and agents are mutually exclusive, so the badge and the model picker agree.
-  const changeModel = (id: string) => {
-    if (isDefaultMode(id)) onSelectAgent?.(null);
-    onModelChange(id);
+  const pickMode = (modeId: ChatMode) => {
+    onSelectAgent?.(null);
+    onChatModeChange?.(modeId);
+    setOpenMenu(null);
   };
 
   const send = () => {
@@ -191,13 +198,11 @@ export function Composer({
             <ModePicker
               agents={agents}
               selectedAgentId={selectedAgentId}
-              model={model}
+              chatMode={effectiveMode}
+              locked={docked}
               open={openMenu === "agent"}
               onOpenChange={(open) => setOpenMenu(open ? "agent" : null)}
-              onPickMode={(id) => {
-                changeModel(id);
-                setOpenMenu(null);
-              }}
+              onPickMode={pickMode}
               onPickAgent={(id) => {
                 onSelectAgent?.(id);
                 setOpenMenu(null);
@@ -211,7 +216,7 @@ export function Composer({
               </span>
             ) : (
               <>
-                {onSelectProject ? (
+                {docked ? null : onSelectProject ? (
                   <ProjectPicker
                     projects={projects}
                     selectedProjectId={selectedProjectId}
@@ -235,7 +240,7 @@ export function Composer({
                   <span key={kb.id} className="ctx-kb-chip">
                     <Icon name="doc" size={11} />
                     <span>{kb.name}</span>
-                    {onRemoveKb ? (
+                    {onRemoveKb && !docked ? (
                       <button
                         type="button"
                         className="ctx-kb-chip__x"
@@ -310,7 +315,7 @@ export function Composer({
                 <Icon name="plus" size={16} />
               </button>
               <span className="composer__spacer" />
-              <ModelPicker value={model} onChange={changeModel} />
+              <ModelPicker value={effectiveModel} onChange={onModelChange} />
               <button
                 type="submit"
                 className="composer__send"

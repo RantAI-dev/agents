@@ -192,8 +192,10 @@ export interface TurnInput {
   chatId: string | null;
   incognito: boolean;
   text: string;
-  /** Picker id; `auto` leaves routing to the server. */
+  /** Underlying LLM picker id; `auto` leaves routing to the server. */
   model: string;
+  /** Built-in default chat mode (`just-chat` | `knowledge-chat`), separate from `model`. */
+  mode?: "just-chat" | "knowledge-chat" | null;
   /** Optional project binding for new chats. */
   projectId?: string | null;
   /** Optional agent binding for new chats & turns. */
@@ -232,6 +234,7 @@ export async function runChatTurn(
       {
         content: input.text,
         model: input.model === "auto" ? null : input.model,
+        ...(input.mode ? { mode: input.mode } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(!input.incognito && input.kbIds && input.kbIds.length > 0
           ? { kbIds: [...input.kbIds] }

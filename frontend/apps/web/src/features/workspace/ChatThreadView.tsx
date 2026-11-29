@@ -18,6 +18,8 @@ export interface ChatThreadViewProps {
   /** Re-sends a user prompt; enables Retry on the latest answer. */
   onRetry?: ((prompt: string) => void) | undefined;
   chatTitle?: string | null | undefined;
+  /** Read-only project badge shown at the top of the thread when the chat belongs to a project. */
+  projectName?: string | null | undefined;
   /** Shown as "Answered by …" on assistant turns. */
   agentName?: string | null | undefined;
   /** The docked composer, kept in the conversation pane so the source viewer sits beside both. */
@@ -73,6 +75,7 @@ export function ChatThreadView({
   api,
   onRetry,
   chatTitle,
+  projectName,
   agentName,
   footer,
 }: ChatThreadViewProps) {
@@ -91,6 +94,12 @@ export function ChatThreadView({
           aria-busy={thread.streaming}
         >
           {chatTitle ? <h2 className="sr-only">{chatTitle}</h2> : null}
+          {projectName && !thread.incognito ? (
+            <span className="thread__project-pill" aria-label={`Project: ${projectName}`}>
+              <Icon name="folder" size={12} />
+              <span>{projectName}</span>
+            </span>
+          ) : null}
           {thread.incognito ? (
             <span className="incog-banner thread__banner">
               <Icon name="ghost" size={14} />

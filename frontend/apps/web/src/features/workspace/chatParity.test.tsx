@@ -228,12 +228,37 @@ describe("home composer parity", () => {
     expect(filterProjects(list, " ")).toHaveLength(2);
   });
 
-  test("Just Chat and Knowledge Chat always lead the model list", () => {
-    expect(MODEL_OPTIONS.slice(0, 2)).toEqual([...DEFAULT_CHAT_MODELS]);
+  test("Just Chat and Knowledge Chat lead default modes while ModelPicker lists pure LLM models", () => {
+    expect(DEFAULT_CHAT_MODELS.map((o) => o.id)).toEqual(["just-chat", "knowledge-chat"]);
+    expect(MODEL_OPTIONS.map((o) => o.id)).not.toContain("just-chat");
+    expect(MODEL_OPTIONS.map((o) => o.id)).not.toContain("knowledge-chat");
+    expect(MODEL_OPTIONS[0]?.id).toBe("auto");
     const custom = withDefaultModes([
       { id: "prime", label: "Prime", hint: "" },
       ...DEFAULT_CHAT_MODELS,
     ]);
     expect(custom.map((o) => o.id)).toEqual(["just-chat", "knowledge-chat", "prime"]);
+  });
+
+  test("docked composer locks mode/agent, hides project picker, and keeps LLM model switchable", () => {
+    const html = renderToStaticMarkup(
+      <Composer
+        incognito={false}
+        firstName="Ana"
+        chatMode="knowledge-chat"
+        model="prime"
+        onModelChange={() => 0}
+        docked
+        projects={[project("p1", "Q3 launch")]}
+        selectedProjectId="p1"
+        onSelectProject={() => 0}
+      />,
+    );
+    expect(html).toContain("ctx-locked");
+    expect(html).toContain("Knowledge Chat");
+    expect(html).not.toContain("No project");
+    expect(html).not.toContain("Q3 launch");
+    expect(html).not.toContain('aria-label="Select chat mode or agent"');
+    expect(html).toContain('aria-label="Model: RantAI Prime"');
   });
 });

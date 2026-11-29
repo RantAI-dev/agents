@@ -24,7 +24,7 @@ import {
   withCreatedChat,
 } from "./chatThread";
 import { useCurrentUser } from "./currentUser";
-import { PRIMARY_NAV, type RecentChat } from "./data";
+import { type ChatMode, PRIMARY_NAV, type RecentChat } from "./data";
 import {
   INITIAL_WORKSPACE,
   type WorkspaceAction,
@@ -87,7 +87,8 @@ export function WorkspaceShell({
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
   const streamRef = useRef<AbortController | null>(null);
-  const [model, setModel] = useState("just-chat");
+  const [chatMode, setChatMode] = useState<ChatMode>("just-chat");
+  const [model, setModel] = useState("auto");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
@@ -162,6 +163,7 @@ export function WorkspaceShell({
       incognito,
       text,
       model,
+      mode: selectedAgentId ? null : chatMode,
       projectId: incognito ? null : selectedProjectId,
       agentId: selectedAgentId,
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
@@ -202,6 +204,8 @@ export function WorkspaceShell({
 
   const askKnowledge = (kb: KbDto) => {
     go({ type: "new-chat" });
+    setSelectedAgentId(null);
+    setChatMode("knowledge-chat");
     setActiveKbs((prev) => (prev.some((x) => x.id === kb.id) ? prev : [...prev, kb]));
   };
 
@@ -244,10 +248,16 @@ export function WorkspaceShell({
   const retry = (prompt: string) => send(prompt);
 
   const hasThread = thread.messages.length > 0;
+  const activeAgent = liveExtras.agents.find((a) => a.id === selectedAgentId) ?? null;
+  const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const activeModeName =
+    activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
   const composer = (
     <Composer
       incognito={incognito}
       firstName={user.name}
+      chatMode={chatMode}
+      onChatModeChange={setChatMode}
       model={model}
       onModelChange={setModel}
       onSend={send}
@@ -301,7 +311,8 @@ export function WorkspaceShell({
             api={api}
             onRetry={retry}
             chatTitle={recents.find((r) => r.id === thread.chatId)?.title ?? null}
-            agentName={liveExtras.agents.find((a) => a.id === selectedAgentId)?.name ?? null}
+            projectName={activeProject?.name ?? null}
+            agentName={activeModeName}
             footer={composer}
           />
         ) : (

@@ -1,7 +1,7 @@
 import type { AgentDto, ProjectDto } from "@rantai/api-client";
 import { Icon, PixelAgentTile, cx } from "@rantai/ui";
 import { type RefObject, useEffect, useRef, useState } from "react";
-import { DEFAULT_CHAT_MODELS } from "./data";
+import { type ChatMode, DEFAULT_CHAT_MODELS } from "./data";
 
 /** Closes a popover on an outside press or Escape. */
 export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
@@ -25,11 +25,12 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, on
 export interface ModePickerProps {
   agents: readonly AgentDto[];
   selectedAgentId: string | null;
-  model: string;
+  chatMode: ChatMode;
+  /** Once a conversation starts, agent/mode stays locked to preserve KB & tool boundaries. */
+  locked?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Picking Just Chat or Knowledge Chat clears any agent and sets the model to that mode. */
-  onPickMode: (modeId: string) => void;
+  onPickMode: (modeId: ChatMode) => void;
   onPickAgent: (agentId: string) => void;
 }
 
@@ -37,19 +38,31 @@ export interface ModePickerProps {
 export function ModePicker({
   agents,
   selectedAgentId,
-  model,
+  chatMode,
+  locked = false,
   open,
   onOpenChange,
   onPickMode,
   onPickAgent,
 }: ModePickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  useDismiss(rootRef, open, () => onOpenChange(false));
+  useDismiss(rootRef, open && !locked, () => onOpenChange(false));
   const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
-  const isKnowledgeMode = !activeAgent && model === "knowledge-chat";
+  const isKnowledgeMode = !activeAgent && chatMode === "knowledge-chat";
   const label = activeAgent ? activeAgent.name : isKnowledgeMode ? "Knowledge Chat" : "Just Chat";
-  const modeChecked = (id: string) =>
-    !activeAgent && (id === "knowledge-chat" ? isKnowledgeMode : !isKnowledgeMode);
+  const modeChecked = (id: ChatMode) => !activeAgent && chatMode === id;
+
+  if (locked) {
+    return (
+      <span
+        className={cx("ctx-locked", (activeAgent || isKnowledgeMode) && "ctx-locked--active")}
+        aria-label={`Chat mode: ${label} (locked for this conversation)`}
+      >
+        <PixelAgentTile glyph={isKnowledgeMode ? "globe" : "mascot"} size="sm" />
+        <span>{label}</span>
+      </span>
+    );
+  }
 
   return (
     <div className="ctx-pick" ref={rootRef}>

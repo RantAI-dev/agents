@@ -1,6 +1,6 @@
-import { Icon, cx } from "@rantai/ui";
+import { Icon } from "@rantai/ui";
 import { useEffect, useId, useRef, useState } from "react";
-import { MODEL_OPTIONS, type ModelOption, withDefaultModes } from "./data";
+import { MODEL_OPTIONS, type ModelOption } from "./data";
 
 export interface ModelPickerProps {
   value: string;
@@ -8,8 +8,7 @@ export interface ModelPickerProps {
   options?: readonly ModelOption[];
 }
 
-export function ModelPicker({ value, onChange, options: given = MODEL_OPTIONS }: ModelPickerProps) {
-  const options = withDefaultModes(given);
+export function ModelPicker({ value, onChange, options = MODEL_OPTIONS }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const name = useId();
@@ -47,14 +46,8 @@ export function ModelPicker({ value, onChange, options: given = MODEL_OPTIONS }:
       {open ? (
         <fieldset className="picker__pop">
           <legend className="sr-only">Model</legend>
-          {options.map((option, i) => (
-            <label
-              key={option.id}
-              className={cx(
-                "picker__option",
-                option.defaultMode && !options[i + 1]?.defaultMode && "picker__option--group-end",
-              )}
-            >
+          {options.map((option) => (
+            <label key={option.id} className="picker__option">
               <input
                 type="radio"
                 className="sr-only"

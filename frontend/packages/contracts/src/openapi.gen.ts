@@ -1728,6 +1728,8 @@ export interface components {
             agentId?: string | null;
             content: string;
             kbIds?: string[] | null;
+            /** @description Built-in default chat mode (`just-chat` or `knowledge-chat`), orthogonal to the LLM model. */
+            mode?: string | null;
             model?: string | null;
         };
         PreviewUrlRequest: {
