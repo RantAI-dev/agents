@@ -9,10 +9,10 @@
   border-radius: calc(var(--rai-radius-lg) + 4px);
   border: 1px solid var(--rai-hair-strong);
   background: var(--rai-glass);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
-  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
   color: var(--rai-text-primary);
-  box-shadow: var(--rai-shadow-modal), inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
+  box-shadow: var(--rai-shadow-modal), inset 0 1px 0 color-mix(in srgb, #fff 9%, transparent);
   animation: rai-rise 180ms var(--rai-ease);
 }
 /* The dialog takes initial focus itself when it has no field to focus; it needs no ring. */
@@ -26,9 +26,9 @@
 }
 /* ::backdrop does not reliably inherit custom properties, so its colours are literal. */
 .rai-modal::backdrop {
-  background: color-mix(in srgb, #000 55%, transparent);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
+  background: color-mix(in srgb, #000 42%, transparent);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
   animation: rai-fade 160ms var(--rai-ease);
 }
 :root[data-theme="light"] .rai-modal::backdrop {

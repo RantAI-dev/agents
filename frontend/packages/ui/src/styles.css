@@ -29,16 +29,16 @@
   --rai-shadow-soft: 0 1px 2px color-mix(in srgb, #000 10%, transparent);
   --rai-ease: cubic-bezier(0.2, 0, 0, 1);
   /* Frosted surfaces (modals, menus) and the input wells that sit on them. */
-  --rai-glass: color-mix(in srgb, var(--rai-bg-surface) 80%, transparent);
-  --rai-glass-strong: color-mix(in srgb, var(--rai-bg-surface) 94%, transparent);
-  --rai-well: color-mix(in srgb, var(--rai-bg-base) 42%, transparent);
+  --rai-glass: color-mix(in srgb, var(--rai-bg-surface) 36%, transparent);
+  --rai-glass-strong: color-mix(in srgb, var(--rai-bg-surface) 84%, transparent);
+  --rai-well: color-mix(in srgb, var(--rai-bg-base) 48%, transparent);
   --rai-shadow-modal: 0 32px 80px -24px color-mix(in srgb, #000 62%, transparent), 0 12px 28px -14px
     color-mix(in srgb, #000 40%, transparent);
 }
 :root[data-theme="light"] {
-  --rai-glass: color-mix(in srgb, var(--rai-bg-elevated) 86%, transparent);
-  --rai-glass-strong: color-mix(in srgb, var(--rai-bg-elevated) 95%, transparent);
-  --rai-well: var(--rai-bg-elevated);
+  --rai-glass: color-mix(in srgb, var(--rai-bg-elevated) 62%, transparent);
+  --rai-glass-strong: color-mix(in srgb, var(--rai-bg-elevated) 90%, transparent);
+  --rai-well: color-mix(in srgb, var(--rai-bg-elevated) 78%, transparent);
   --rai-shadow-modal: 0 32px 80px -24px color-mix(in srgb, #0a0c0e 28%, transparent), 0 12px 28px
     -14px color-mix(in srgb, #0a0c0e 16%, transparent);
 }
