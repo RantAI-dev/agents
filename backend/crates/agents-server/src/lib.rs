@@ -11,6 +11,7 @@ pub mod routes_me;
 pub mod routes_parity;
 pub mod routes_prisms_billing;
 pub mod routes_workspace;
+pub mod storage;
 
 use std::sync::Arc;
 
@@ -72,6 +73,8 @@ pub struct AppState {
     pub redis_url: Option<Arc<str>>,
     /// Explicit plain-HTTP LAN dev opt-in (`RANTAI_DEV_INSECURE_COOKIE=true`). Always `false` in production.
     pub dev_insecure_cookie: bool,
+    /// S3-compatible object store (RustFS / MinIO / R2 / AWS S3) or local fallback for chat attachments.
+    pub storage: storage::ObjectStore,
 }
 
 impl Default for AppState {
@@ -91,6 +94,7 @@ impl Default for AppState {
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
             dev_insecure_cookie: false,
+            storage: storage::ObjectStore::default(),
         }
     }
 }

@@ -13,19 +13,23 @@ function file(name: string, text: string, size = text.length) {
 }
 
 describe("composer file attachment", () => {
-  test("accepts only the plain-text types the picker offers", () => {
+  test("accepts images, PDF, Office documents, then the plain-text types", () => {
     expect(ATTACH_ACCEPT).toBe(
-      ".txt,.md,.json,.csv,.ts,.tsx,.js,.py,.html,.css,.sql,.yaml,.yml,.xml",
+      ".png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx," +
+        ".txt,.md,.json,.csv,.ts,.tsx,.js,.py,.html,.css,.sql,.yaml,.yml,.xml",
     );
     expect(isAcceptedFile("schema.SQL")).toBe(true);
     expect(isAcceptedFile("app.tsx")).toBe(true);
     expect(isAcceptedFile("notes.MD")).toBe(true);
     expect(isAcceptedFile("data.csv")).toBe(true);
-    expect(isAcceptedFile("contract.pdf")).toBe(false);
+    expect(isAcceptedFile("contract.pdf")).toBe(true);
+    expect(isAcceptedFile("Shot.PNG")).toBe(true);
+    expect(isAcceptedFile("deck.pptx")).toBe(true);
+    expect(isAcceptedFile("legacy.doc")).toBe(false);
     expect(isAcceptedFile("archive.json.zip")).toBe(false);
   });
 
-  test("reads an accepted file and rejects wrong types or oversize files", async () => {
+  test("inline reading still takes only text files under 200 KB", async () => {
     expect(await readAttachment(file("a.txt", "hello"))).toEqual({
       ok: true,
       attachment: { name: "a.txt", size: 5, text: "hello" },
@@ -57,9 +61,12 @@ describe("composer file attachment", () => {
     expect(sent.endsWith("\n````")).toBe(true);
   });
 
-  test("sizes read in bytes, then KB", () => {
+  test("sizes read in bytes, then KB, then MB (binary, like the 15 MB cap)", () => {
     expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(2_400)).toBe("2.4 KB");
-    expect(formatBytes(48_000)).toBe("48 KB");
+    expect(formatBytes(2_458)).toBe("2.4 KB");
+    expect(formatBytes(49_152)).toBe("48 KB");
+    expect(formatBytes(1_047_000)).toBe("1.0 MB");
+    expect(formatBytes(Math.round(2.4 * 1024 * 1024))).toBe("2.4 MB");
+    expect(formatBytes(15 * 1024 * 1024)).toBe("15 MB");
   });
 });

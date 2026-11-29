@@ -48,6 +48,8 @@ export type ChatSessionDto = Schemas["ChatSessionDto"];
 export type ChatDetailDto = Schemas["ChatDetailDto"];
 export type ChatMessageDto = Schemas["ChatMessageDto"];
 export type ChatCitationDto = Schemas["ChatCitationDto"];
+export type ChatAttachmentDto = Schemas["ChatAttachmentDto"];
+export type UploadFileRequest = Schemas["UploadFileRequest"];
 export type CreateChatRequest = Schemas["CreateChatRequest"];
 export type PostMessageRequest = Schemas["PostMessageRequest"];
 export type MemoryPage = Schemas["MemoryPage"];
@@ -237,6 +239,14 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.PATCH("/v1/chats/{id}", { params: { path: { id } }, body })),
     deleteChat: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/chats/{id}", { params: { path: { id } } })),
+    uploadFile: (body: UploadFileRequest) => unwrap(client.POST("/v1/files", { body })),
+    deleteFile: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/files/{id}", { params: { path: { id } } })),
+    fileContentUrl: (idOrPath: string) =>
+      joinUrl(
+        config.baseUrl,
+        idOrPath.startsWith("/") ? idOrPath : `/v1/files/${encodeURIComponent(idOrPath)}/content`,
+      ),
     sendChatMessageStream: (
       chatId: string,
       body: PostMessageRequest,

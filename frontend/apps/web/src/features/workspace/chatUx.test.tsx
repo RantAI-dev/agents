@@ -179,7 +179,9 @@ describe("add context modal", () => {
     expect(html).toContain("Drop files here or");
     expect(html).toContain("browse from computer");
     expect(html).toContain("multiple");
-    expect(html).toContain(`${MAX_ATTACH_FILES} files · 200 KB each`);
+    expect(html).toContain(`${MAX_ATTACH_FILES} files · 15 MB each`);
+    expect(html).toContain("Images, PDF, DOCX, XLSX, PPTX &amp; code/text · up to 15 MB");
+    expect(html).toContain('accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx,');
   });
 
   test("rows carry kind pills and mono stamps; the action bar counts the selection", () => {

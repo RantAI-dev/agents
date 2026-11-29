@@ -60,6 +60,24 @@ pub(super) fn resolve_model_id(state: &AppState, requested: Option<&str>) -> Str
     }
 }
 
+/// Resolves the model for a chat turn. When multimodal vision parts (images or rendered scanned
+/// PDF pages) are present and the user left model selection on an automatic/fast alias, routes to
+/// the configured vision flagship (`RANTAI_LLM_VISION_MODEL`, default `hy4`).
+pub(super) fn resolve_model_for_turn(
+    state: &AppState,
+    requested: Option<&str>,
+    has_vision: bool,
+) -> String {
+    let raw = requested.map(str::trim).filter(|s| !s.is_empty());
+    if has_vision && matches!(raw, None | Some("auto" | "just-chat" | "nano")) {
+        return std::env::var("RANTAI_LLM_VISION_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "hy4".to_owned());
+    }
+    resolve_model_id(state, requested)
+}
+
 fn detect_provider_family(base_url: &str) -> &'static str {
     let lower = base_url.to_ascii_lowercase();
     if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
@@ -71,7 +89,13 @@ fn detect_provider_family(base_url: &str) -> &'static str {
 
 /// Builds the streaming client and OpenAI-compatible request. The message order is
 /// `[system?, ...history, user]`, so every persisted turn is visible to the next model call.
+/// When `vision_parts` is non-empty, encodes the user message using OpenAI multimodal `content`
+/// parts (`text` + `image_url`).
 /// `None` means no LLM is configured and the caller must use the deterministic echo path.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "distinct turn inputs for OpenAI-compatible multimodal request assembly"
+)]
 pub(super) fn build_llm_request(
     state: &AppState,
     content: &str,
@@ -79,6 +103,7 @@ pub(super) fn build_llm_request(
     system_prompt: &str,
     history: &[(String, String)],
     tools: &[serde_json::Value],
+    vision_parts: &[serde_json::Value],
 ) -> Option<(LlmClient, LlmRequest, &'static str)> {
     let base_url = state.llm_base_url.as_deref()?;
     let provider_family = detect_provider_family(base_url);
@@ -106,9 +131,28 @@ pub(super) fn build_llm_request(
             .messages
             .push(json!({"role": role, "content": text}));
     }
-    request
-        .messages
-        .push(json!({"role": "user", "content": content}));
+    if vision_parts.is_empty() {
+        let user_text = if content.trim().is_empty() {
+            "Please analyze the attached file(s)."
+        } else {
+            content
+        };
+        request
+            .messages
+            .push(json!({"role": "user", "content": user_text}));
+    } else {
+        let user_text = if content.trim().is_empty() {
+            "Please analyze the attached image(s)/document(s)."
+        } else {
+            content
+        };
+        let mut parts = Vec::with_capacity(vision_parts.len().saturating_add(1));
+        parts.push(json!({"type": "text", "text": user_text}));
+        parts.extend(vision_parts.iter().cloned());
+        request
+            .messages
+            .push(json!({"role": "user", "content": parts}));
+    }
     if !tools.is_empty() {
         request.tools = tools.to_vec();
     }
@@ -119,7 +163,11 @@ pub(super) fn build_llm_request(
 mod tests {
     use std::sync::Arc;
 
-    use super::{detect_provider_family, resolve_model_id};
+    use serde_json::json;
+
+    use super::{
+        build_llm_request, detect_provider_family, resolve_model_for_turn, resolve_model_id,
+    };
     use crate::AppState;
 
     #[test]
@@ -163,6 +211,35 @@ mod tests {
             "minimax-m3",
         ] {
             assert_eq!(resolve_model_id(&state, Some(explicit)), explicit);
+        }
+        assert_eq!(resolve_model_for_turn(&state, None, true), "hy4");
+        assert_eq!(resolve_model_for_turn(&state, Some("auto"), true), "hy4");
+        assert_eq!(resolve_model_for_turn(&state, Some("nano"), true), "hy4");
+        assert_eq!(
+            resolve_model_for_turn(&state, Some("kimi-k3.1-pro"), true),
+            "kimi-k3.1-pro"
+        );
+    }
+
+    #[test]
+    fn multimodal_vision_parts_encode_as_openai_content_array() {
+        let state = AppState {
+            llm_base_url: Some(Arc::from("http://127.0.0.1:9999/v1")),
+            ..AppState::default()
+        };
+        let parts = vec![json!({
+            "type": "image_url",
+            "image_url": { "url": "data:image/png;base64,AAAA" }
+        })];
+        let built = build_llm_request(&state, "Describe this", "hy4", "", &[], &[], &parts);
+        assert!(built.is_some());
+        if let Some((_, req, _)) = built {
+            let last = req.messages.last();
+            assert!(last.is_some());
+            if let Some(msg) = last {
+                let arr = msg.get("content").and_then(serde_json::Value::as_array);
+                assert_eq!(arr.map(Vec::len), Some(2));
+            }
         }
     }
 }

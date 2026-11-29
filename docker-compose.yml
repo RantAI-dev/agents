@@ -39,3 +39,17 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+
+  s3:
+    image: rustfs/rustfs:latest
+    container_name: rantai-agents-v2-s3
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-rantai_s3}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:-rantai_s3_dev}
+      RUSTFS_ADDRESS: "0.0.0.0:9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: "0.0.0.0:9001"
+    ports:
+      - "${S3_PORT:-59000}:9000"
+      - "${S3_CONSOLE_PORT:-59001}:9001"
+    command: ["/data"]

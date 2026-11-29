@@ -1,4 +1,5 @@
 import type {
+  ChatAttachmentDto,
   ChatCitationDto,
   ChatDetailDto,
   ChatSessionDto,
@@ -19,6 +20,8 @@ export interface ThreadMessage {
   status: "sending" | "streaming" | "done" | "failed";
   /** Grounded KB citations attached to assistant turns (always empty in Incognito). */
   citations?: readonly ChatCitationDto[];
+  /** Files uploaded with a user turn (`POST /v1/files`), rendered above the prompt. */
+  attachments?: readonly ChatAttachmentDto[];
 }
 
 export interface ChatThread {
@@ -40,7 +43,12 @@ export interface Turn {
 export type ThreadAction =
   | { type: "reset"; incognito: boolean }
   | { type: "load"; thread: ChatThread }
-  | { type: "user-sent"; turn: Turn; text: string }
+  | {
+      type: "user-sent";
+      turn: Turn;
+      text: string;
+      attachments?: readonly ChatAttachmentDto[] | undefined;
+    }
   | { type: "chat-created"; chat: ChatSessionDto }
   | { type: "stream-event"; turn: Turn; event: ChatStreamEvent }
   | { type: "stream-ended"; turn: Turn; result: ChatStreamResult }
@@ -146,7 +154,15 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
         error: null,
         messages: [
           ...state.messages,
-          { id: action.turn.userId, role: "user", content: action.text, status: "sending" },
+          {
+            id: action.turn.userId,
+            role: "user",
+            content: action.text,
+            status: "sending",
+            ...(action.attachments && action.attachments.length > 0
+              ? { attachments: action.attachments }
+              : {}),
+          },
           { id: action.turn.assistantId, role: "assistant", content: "", status: "streaming" },
         ],
       };
@@ -198,9 +214,15 @@ function localId(prefix: string): string {
   return `${prefix}-${localSeq}`;
 }
 
-/** Chat titles come from the first message, trimmed to one readable line. */
-export function titleFrom(text: string): string {
-  const line = text.trim().split("\n")[0] ?? "";
+/**
+ * Chat titles come from the first message, trimmed to one readable line; a files-only first
+ * turn is named after its first file.
+ */
+export function titleFrom(
+  text: string,
+  attachments: readonly Pick<ChatAttachmentDto, "filename">[] = [],
+): string {
+  const line = text.trim().split("\n")[0] || attachments[0]?.filename || "";
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
 }
 
@@ -218,6 +240,10 @@ export interface TurnInput {
   agentId?: string | null;
   /** Optional explicit KB IDs to ground this turn (ignored in Incognito). */
   kbIds?: readonly string[];
+  /** Uploaded files for this turn; their ids go out as `attachmentIds`. */
+  attachments?: readonly ChatAttachmentDto[];
+  /** Explicit file ids; defaults to the ids of `attachments`. */
+  attachmentIds?: readonly string[];
   /** Prisms attached from the workspace as context for this turn. */
   prismIds?: readonly string[];
   /** MCP tools explicitly enabled for this turn. */
@@ -234,7 +260,9 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
   const kbIds = input.incognito ? null : list(input.kbIds);
   const prismIds = list(input.prismIds);
   const toolIds = list(input.toolIds);
+  const attachmentIds = list(input.attachmentIds ?? input.attachments?.map((a) => a.id));
   return {
+    ...(attachmentIds ? { attachmentIds } : {}),
     ...(kbIds ? { kbIds } : {}),
     ...(prismIds ? { prismIds } : {}),
     ...(toolIds ? { toolIds } : {}),
@@ -256,7 +284,7 @@ export async function runChatTurn(
   onChatCreated?: (chat: ChatSessionDto) => void,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
-  dispatch({ type: "user-sent", turn, text: input.text });
+  dispatch({ type: "user-sent", turn, text: input.text, attachments: input.attachments });
   // Stop lands at once, even if the stream body is slow to notice the abort.
   const onAbort = () => dispatch({ type: "stopped", turn });
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -265,7 +293,7 @@ export async function runChatTurn(
     let chatId = input.chatId;
     if (!chatId) {
       created = await api.createChat({
-        title: titleFrom(input.text),
+        title: titleFrom(input.text, input.attachments),
         isIncognito: input.incognito,
         ...(input.projectId ? { projectId: input.projectId } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
@@ -315,6 +343,7 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         content: m.content,
         status: "done",
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
+        ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       })),
   };
 }

@@ -1,4 +1,4 @@
-import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
+import type { AgentDto, ChatAttachmentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { settle, useResource } from "../../lib/resource";
@@ -186,6 +186,7 @@ export function WorkspaceShell({
       agentId: resolvedAgentId,
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
       prismIds: extras.prismIds,
+      attachments: extras.attachments ?? [],
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory && !incognito,
@@ -266,8 +267,9 @@ export function WorkspaceShell({
     if (thread.chatId === id) go({ type: "new-chat" });
   };
 
-  /** Retry re-sends the prompt as a new turn; the earlier answer stays in the history. */
-  const retry = (prompt: string) => send(prompt);
+  /** Retry re-sends the prompt and its files as a new turn; the earlier answer stays. */
+  const retry = (prompt: string, attachments: readonly ChatAttachmentDto[] = []) =>
+    send(prompt, { prismIds: [], attachments: [...attachments] });
 
   /** Stop keeps the partial answer; the reducer turns the abort into a quiet stop. */
   const stop = () => streamRef.current?.abort();
@@ -371,6 +373,7 @@ export function WorkspaceShell({
             api={api}
             onRetry={retry}
             onEdit={retry}
+            fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}
             onSaveAsPrism={(block) => void openInPrism(block, chatTitle)}
             chatTitle={chatTitle}
             projectName={activeProject?.name ?? null}

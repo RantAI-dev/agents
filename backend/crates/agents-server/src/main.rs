@@ -95,6 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dev_insecure_cookie = std::env::var("RANTAI_DEV_INSECURE_COOKIE")
         .ok()
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let storage = agents_server::storage::ObjectStore::from_env()?;
 
     let (router, _) = build_router_and_openapi(AppState {
         edition,
@@ -108,6 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         llm_default_model,
         redis_url,
         dev_insecure_cookie,
+        storage,
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;

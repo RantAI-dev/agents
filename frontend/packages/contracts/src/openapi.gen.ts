@@ -452,6 +452,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["upload_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_file_content"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/health": {
         parameters: {
             query?: never;
@@ -1103,6 +1151,25 @@ export interface components {
             tenantId: components["schemas"]["TenantId"];
             userId: components["schemas"]["UserId"];
         };
+        ChatAttachmentDto: {
+            /** Format: int64 */
+            byteSize: number;
+            contentUrl: string;
+            createdAt: string;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            /** @description One of `image`, `pdf`, `document`, `text`. */
+            kind: string;
+            mimeType: string;
+            /** Format: int32 */
+            pageCount: number;
+            /**
+             * Format: int32
+             * @description Number of scanned/image PDF pages rendered for Vision models.
+             */
+            visualPageCount?: number;
+        };
         ChatCitationDto: {
             /** Format: uuid */
             docId: string;
@@ -1123,6 +1190,7 @@ export interface components {
             session: components["schemas"]["ChatSessionDto"];
         };
         ChatMessageDto: {
+            attachments?: components["schemas"]["ChatAttachmentDto"][];
             citations?: components["schemas"]["ChatCitationDto"][];
             content: string;
             createdAt: string;
@@ -1729,6 +1797,7 @@ export interface components {
         PostMessageRequest: {
             /** Format: uuid */
             agentId?: string | null;
+            attachmentIds?: string[] | null;
             content: string;
             /** Format: uuid */
             designSystemId?: string | null;
@@ -1898,6 +1967,12 @@ export interface components {
             description?: string | null;
             instructions?: string | null;
             name?: string | null;
+        };
+        UploadFileRequest: {
+            dataBase64: string;
+            filename: string;
+            isIncognito?: boolean | null;
+            mimeType?: string | null;
         };
         UpsertAgentGrantRequest: {
             accessLevel: string;
@@ -3391,6 +3466,100 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upload_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadFileRequest"];
+            };
+        };
+        responses: {
+            /** @description Uploaded and extracted chat attachment stored in S3 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAttachmentDto"];
+                };
+            };
+            /** @description Unsupported file type, invalid base64, or file too large */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Uploaded file UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File removed from metadata and S3 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description File not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_file_content: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Uploaded file UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Original uploaded file bytes from S3 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description File not found or expired */
             404: {
                 headers: {
                     [name: string]: unknown;

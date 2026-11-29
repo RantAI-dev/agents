@@ -1,9 +1,11 @@
+import type { ChatAttachmentDto } from "@rantai/api-client";
 import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
 import { type ReactNode, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageActions } from "./MessageActions";
+import type { FileUrl } from "./MessageAttachments";
 import { UserMessage } from "./UserMessage";
 import type { ChatThread, ThreadMessage } from "./chatThread";
 import { Glyph } from "./glyphs";
@@ -23,8 +25,10 @@ export interface ChatThreadViewProps {
   thread: ChatThread;
   /** Loads full documents into the source viewer; without it only the cited passage shows. */
   api?: DocumentLoader | undefined;
-  /** Re-sends a user prompt; enables Retry on the latest answer. */
-  onRetry?: ((prompt: string) => void) | undefined;
+  /** Re-sends a user prompt (and its uploaded files); enables Retry on the latest answer. */
+  onRetry?: ((prompt: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
+  /** Resolves uploaded file URLs against the API's base URL. */
+  fileUrl?: FileUrl | undefined;
   chatTitle?: string | null | undefined;
   /** Read-only project badge shown at the top of the thread when the chat belongs to a project. */
   projectName?: string | null | undefined;
@@ -34,8 +38,8 @@ export interface ChatThreadViewProps {
   agentGlyph?: PixelGlyph | undefined;
   /** Knowledge grounding is on, so the wait before the first token reads "Searching knowledge…". */
   knowledgeActive?: boolean | undefined;
-  /** Resends an edited user prompt as a new turn. */
-  onEdit?: ((text: string) => void) | undefined;
+  /** Resends an edited user prompt, with its uploaded files, as a new turn. */
+  onEdit?: ((text: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
   /** Saves a fenced html/svg/mermaid block from an answer as a prism. */
   onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
   /** The docked composer, kept in the conversation pane so the source viewer sits beside both. */
@@ -73,9 +77,16 @@ function AssistantBody({
 
 /** The prompt that produced the answer at `index`: the nearest user turn before it. */
 export function promptBefore(messages: readonly ThreadMessage[], index: number): string | null {
+  return userTurnBefore(messages, index)?.content ?? null;
+}
+
+export function userTurnBefore(
+  messages: readonly ThreadMessage[],
+  index: number,
+): ThreadMessage | null {
   for (let i = index - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m?.role === "user") return m.content;
+    if (m?.role === "user") return m;
   }
   return null;
 }
@@ -104,6 +115,7 @@ export function ChatThreadView({
   thread,
   api,
   onRetry,
+  fileUrl,
   chatTitle,
   projectName,
   agentName,
@@ -156,8 +168,10 @@ export function ChatThreadView({
           <ol className="thread__list">
             {thread.messages.map((m, i) => {
               const settled = m.status === "done" || m.status === "failed";
-              const prompt =
-                onRetry && i === lastAssistant ? promptBefore(thread.messages, i) : null;
+              const asked =
+                onRetry && i === lastAssistant ? userTurnBefore(thread.messages, i) : null;
+              const prompt = asked?.content ?? null;
+              const canRetry = asked !== null && (asked.content !== "" || !!asked.attachments);
               return (
                 <li
                   key={m.id}
@@ -183,11 +197,13 @@ export function ChatThreadView({
                       {m.status === "streaming" && m.content ? (
                         <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
                       ) : null}
-                      {settled && (m.content || prompt) ? (
+                      {settled && (m.content || canRetry) ? (
                         <MessageActions
                           markdown={m.content}
                           onRetry={
-                            prompt && !thread.streaming ? () => onRetry?.(prompt) : undefined
+                            canRetry && !thread.streaming
+                              ? () => onRetry?.(prompt ?? "", asked?.attachments)
+                              : undefined
                           }
                           onSaveAsPrism={thread.incognito ? undefined : onSaveAsPrism}
                         />
@@ -196,6 +212,8 @@ export function ChatThreadView({
                   ) : (
                     <UserMessage
                       content={m.content}
+                      attachments={m.attachments}
+                      fileUrl={fileUrl}
                       onEdit={onEdit && !thread.streaming ? onEdit : undefined}
                     />
                   )}

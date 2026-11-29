@@ -1,18 +1,58 @@
+import type { ChatAttachmentDto } from "@rantai/api-client";
 import { Icon } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { copyText } from "./MarkdownBody";
-import { formatBytes, parseAttachments, withAttachments } from "./attachments";
+import { AttachmentStrip, type FileUrl, ImageLightbox, defaultFileUrl } from "./MessageAttachments";
+import { type ParsedFile, formatBytes, parseAttachments, withAttachments } from "./attachments";
 import { Glyph } from "./glyphs";
 
 export interface UserMessageProps {
   content: string;
-  /** Resends an edited prompt as a new turn; hides Edit when absent. */
-  onEdit?: ((text: string) => void) | undefined;
+  /** Uploaded files; when empty, legacy inline-fenced files are parsed out of `content`. */
+  attachments?: readonly ChatAttachmentDto[] | undefined;
+  /** Resolves attachment URLs against the API base; defaults to the DTO's `contentUrl`. */
+  fileUrl?: FileUrl | undefined;
+  /** Resends an edited prompt (with the same uploaded files) as a new turn; hides Edit when absent. */
+  onEdit?: ((text: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
+  /** Opens the lightbox on this image id at first render: tests and screenshots. */
+  defaultImageId?: string | null;
+}
+
+/**
+ * What an edited prompt resends: uploaded files ride along as attachments; legacy fenced files
+ * are folded back into the text. Null when there is nothing left to send.
+ */
+export function editedTurn(
+  draft: string,
+  attachments: readonly ChatAttachmentDto[],
+  legacy: readonly ParsedFile[],
+): { text: string; attachments?: readonly ChatAttachmentDto[] } | null {
+  const text = draft.trim();
+  if (attachments.length > 0) return { text, attachments };
+  if (!text && legacy.length === 0) return null;
+  return {
+    text: withAttachments(
+      text,
+      legacy.map((f) => ({ name: f.name, size: f.size, text: f.text })),
+    ),
+  };
 }
 
 /** A sent prompt: attached files as cards above the text, with Copy and Edit on hover. */
-export function UserMessage({ content, onEdit }: UserMessageProps) {
-  const { files, prompt } = parseAttachments(content);
+export function UserMessage({
+  content,
+  attachments = [],
+  fileUrl = defaultFileUrl,
+  onEdit,
+  defaultImageId = null,
+}: UserMessageProps) {
+  const structured = attachments.length > 0;
+  // Structured turns send clean text; only legacy turns carry fenced files in `content`.
+  const { files, prompt } = structured ? { files: [], prompt: content } : parseAttachments(content);
+  const [viewing, setViewing] = useState<string | null>(defaultImageId);
+  const image = attachments.find((a) => a.id === viewing && a.kind === "image") ?? null;
+  // A legacy files-only turn copies its raw content; an uploads-only turn has nothing to copy.
+  const copyable = prompt || (structured ? "" : content);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(prompt);
   const [copied, setCopied] = useState(false);
@@ -23,15 +63,21 @@ export function UserMessage({ content, onEdit }: UserMessageProps) {
   }, [copied]);
 
   const resend = () => {
-    const text = draft.trim();
-    if (!text && files.length === 0) return;
-    const kept = files.map((f) => ({ name: f.name, size: f.size, text: f.text }));
-    onEdit?.(withAttachments(text, kept));
+    const turn = editedTurn(draft, attachments, files);
+    if (!turn) return;
+    if (turn.attachments) onEdit?.(turn.text, turn.attachments);
+    else onEdit?.(turn.text);
     setEditing(false);
   };
 
   return (
     <div className="msg__stack">
+      {structured ? (
+        <AttachmentStrip attachments={attachments} fileUrl={fileUrl} onOpenImage={setViewing} />
+      ) : null}
+      {image ? (
+        <ImageLightbox image={image} src={fileUrl(image)} onClose={() => setViewing(null)} />
+      ) : null}
       {files.length > 0 ? (
         <ul className="msg__files" aria-label="Attached files">
           {files.map((f, i) => (
@@ -81,15 +127,17 @@ export function UserMessage({ content, onEdit }: UserMessageProps) {
       ) : null}
       {editing ? null : (
         <div className="msg__actions msg__actions--user">
-          <button
-            type="button"
-            className="msg__action"
-            aria-label={copied ? "Copied" : "Copy prompt"}
-            onClick={() => void copyText(prompt || content).then(setCopied)}
-          >
-            <Icon name={copied ? "check" : "copy"} size={14} />
-            <span>{copied ? "Copied" : "Copy"}</span>
-          </button>
+          {copyable ? (
+            <button
+              type="button"
+              className="msg__action"
+              aria-label={copied ? "Copied" : "Copy prompt"}
+              onClick={() => void copyText(copyable).then(setCopied)}
+            >
+              <Icon name={copied ? "check" : "copy"} size={14} />
+              <span>{copied ? "Copied" : "Copy"}</span>
+            </button>
+          ) : null}
           {onEdit ? (
             <button
               type="button"

@@ -100,6 +100,7 @@ pub(super) async fn run(request: RunRequest) {
         &chat.system_prompt,
         &chat.history,
         &chat.tools,
+        &chat.vision_parts,
     ) {
         Some((client, llm_request, family)) => {
             provider_family = family;
@@ -283,19 +284,32 @@ async fn persist(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| ())?
     };
-    for (seq, role, content, citations) in [
-        (next_seq, "user", safe_user_text, &[][..]),
+    let attachment_values: Vec<serde_json::Value> = chat
+        .attachments
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ())?;
+    for (seq, role, content, citations, attachments) in [
+        (
+            next_seq,
+            "user",
+            safe_user_text,
+            &[][..],
+            attachment_values.as_slice(),
+        ),
         (
             next_seq.saturating_add(1),
             "assistant",
             reply,
             citation_values.as_slice(),
+            &[][..],
         ),
     ] {
         sqlx::query(
             "INSERT INTO chat_messages \
-             (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, attachments) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(Uuid::now_v7())
         .bind(principal.tenant_id.as_uuid())
@@ -305,6 +319,20 @@ async fn persist(
         .bind(sqlx::types::Json(content))
         .bind(chat.is_incognito)
         .bind(sqlx::types::Json(citations))
+        .bind(sqlx::types::Json(attachments))
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ())?;
+    }
+    if !chat.attachments.is_empty() {
+        let attached_ids: Vec<Uuid> = chat.attachments.iter().map(|a| a.id).collect();
+        sqlx::query(
+            "UPDATE chat_attachments SET chat_id = $1 \
+             WHERE id = ANY($2) AND user_id = $3 AND chat_id IS NULL",
+        )
+        .bind(session_id)
+        .bind(&attached_ids)
+        .bind(principal.user_id.as_uuid())
         .execute(tx.conn())
         .await
         .map_err(|_| ())?;

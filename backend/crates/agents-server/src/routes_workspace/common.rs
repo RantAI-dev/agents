@@ -128,6 +128,8 @@ pub struct UpdateChatRequest {
     pub title: String,
 }
 
+pub use super::files::ChatAttachmentDto;
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatMessageDto {
@@ -137,6 +139,8 @@ pub struct ChatMessageDto {
     pub content: String,
     #[serde(default)]
     pub citations: Vec<ChatCitationDto>,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachmentDto>,
     pub exclude_from_memory: bool,
     pub created_at: String,
 }
@@ -180,6 +184,8 @@ pub struct PostMessageRequest {
     pub prism_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub tool_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub attachment_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub use_memory: Option<bool>,
 }

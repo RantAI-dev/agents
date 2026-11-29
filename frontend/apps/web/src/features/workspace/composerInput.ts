@@ -43,3 +43,30 @@ export function dragHasFiles(types: readonly string[] | DOMStringList | undefine
   if (!types) return false;
   return Array.from(types as ArrayLike<string>).includes("Files");
 }
+
+interface ClipboardLike {
+  files: ArrayLike<File>;
+  items?: ArrayLike<{ kind: string; getAsFile: () => File | null }>;
+}
+
+let pasteSeq = 0;
+
+/**
+ * Files on a paste. Screenshots arrive as a generic `image.png`, which would replace the
+ * previous paste by name, so pasted images get a unique `Pasted image N.png` name.
+ */
+export function pastedFiles(data: ClipboardLike): File[] {
+  let list = Array.from(data.files);
+  if (list.length === 0 && data.items) {
+    list = Array.from(data.items).flatMap((item) => {
+      const file = item.kind === "file" ? item.getAsFile() : null;
+      return file ? [file] : [];
+    });
+  }
+  return list.map((file) => {
+    if (!file.type.startsWith("image/") || !/^image\.\w+$|^$/.test(file.name)) return file;
+    pasteSeq += 1;
+    const ext = file.type.split("/")[1]?.replace("jpeg", "jpg") ?? "png";
+    return new File([file], `Pasted image ${pasteSeq}.${ext}`, { type: file.type });
+  });
+}

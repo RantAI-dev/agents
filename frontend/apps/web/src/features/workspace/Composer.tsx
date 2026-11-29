@@ -1,4 +1,4 @@
-import type { AgentDto, KbDto, ProjectDto } from "@rantai/api-client";
+import type { AgentDto, ChatAttachmentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
 import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
@@ -8,7 +8,7 @@ import { ModePicker, ProjectPicker } from "./ComposerContext";
 import { ContextChips } from "./ContextChips";
 import { ModelPicker } from "./ModelPicker";
 import { PlusMenu, type PlusSub } from "./PlusMenu";
-import { type Attachment, addAttachments, withAttachments } from "./attachments";
+import { type StagedFile, inlinedOf, uploadedOf, withAttachments } from "./attachments";
 import {
   type ChatContextControls,
   type DesignPick,
@@ -16,15 +16,18 @@ import {
   type PrismPick,
   useCatalog,
 } from "./chatContext";
-import { dragHasFiles, isUploadShortcut, useAutoGrow } from "./composerInput";
+import { dragHasFiles, isUploadShortcut, pastedFiles, useAutoGrow } from "./composerInput";
 import { type ChatMode, isDefaultMode } from "./data";
 import { incognitoCopy } from "./incognito";
 import { AgentBand } from "./scene/AgentBand";
+import { useStagedFiles } from "./useStagedFiles";
 import "./attachMenu.css";
 
 /** Per-turn context that travels with the text; per-chat context lives in the shell. */
 export interface SendExtras {
   prismIds: string[];
+  /** Files uploaded through `/v1/files`; the text stays clean of inlined content. */
+  attachments?: ChatAttachmentDto[];
 }
 
 /** Per-chat context the shell owns, so it survives the composer remounting once docked. */
@@ -65,6 +68,12 @@ export interface ComposerProps {
   /** Opens the `+` menu (and a submenu) on first render: tests and screenshots. */
   defaultPlus?: PlusSub | "menu" | null;
   defaultAttach?: AttachTab | null;
+}
+
+/** Send needs text or a settled file, and waits while any file is still uploading. */
+export function canSendTurn(text: string, files: readonly StagedFile[], busy: boolean): boolean {
+  if (busy || files.some((f) => f.status === "uploading")) return false;
+  return text.trim().length > 0 || files.some((f) => f.status === "ready");
 }
 
 /** Local stand-in when no shell owns the per-chat context (tests, previews). */
@@ -150,9 +159,10 @@ export function Composer({
     defaultPlus ? "plus" : null,
   );
   const [attachTab, setAttachTab] = useState<AttachTab | null>(defaultAttach);
-  const [files, setFiles] = useState<Attachment[]>([]);
+  const staged = useStagedFiles({ api, incognito });
+  const files = staged.files;
   const [prisms, setPrisms] = useState<PrismPick[]>([]);
-  const [attachErrors, setAttachErrors] = useState<string[]>([]);
+  const attachErrors = staged.errors;
   const [dragging, setDragging] = useState(false);
   const [backdrop, setBackdrop] = useState<Backdrop>(readBackdrop);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -161,7 +171,7 @@ export function Composer({
   const { catalog, loading } = useCatalog(api, openMenu === "plus" || attachTab !== null);
   useAutoGrow(inputRef, text);
   const copy = incognitoCopy(incognito, firstName);
-  const canSend = (text.trim().length > 0 || files.length > 0) && !busy;
+  const canSend = canSendTurn(text, files, busy);
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const effectiveMode: ChatMode = chatMode ?? (isDefaultMode(model) ? model : "just-chat");
   const explicitAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
@@ -186,19 +196,22 @@ export function Composer({
   const send = () => {
     if (!canSend) return;
     setOpenMenu(null);
-    onSend?.(withAttachments(text.trim(), files), { prismIds: prisms.map((p) => p.id) });
+    // The sent turn renders from server URLs, so thumbnails can go; failed files are dropped.
+    for (const f of files) if (f.status === "error") staged.remove(f.id);
+    const sent = staged.release({ revokePreviews: true });
+    const attachments = uploadedOf(sent);
+    const prompt = text.trim();
+    // Only an offline composer (no upload API) inlines text files as fenced blocks.
+    const content = api ? prompt : withAttachments(prompt, inlinedOf(sent));
+    onSend?.(content, {
+      prismIds: prisms.map((p) => p.id),
+      ...(attachments.length > 0 ? { attachments } : {}),
+    });
     setText("");
-    setFiles([]);
     setPrisms([]);
-    setAttachErrors([]);
   };
 
-  const addFiles = async (list: FileList | null) => {
-    if (!list || list.length === 0) return;
-    const result = await addAttachments(files, [...list]);
-    setFiles(result.files);
-    setAttachErrors(result.errors);
-  };
+  const addFiles = (list: FileList | null) => staged.add(list);
 
   const openAttach = (tab: AttachTab = "all") => {
     setOpenMenu(null);
@@ -209,13 +222,14 @@ export function Composer({
     if (!dragHasFiles(event.dataTransfer?.types)) return;
     event.preventDefault();
     setDragging(false);
-    void addFiles(event.dataTransfer.files);
+    addFiles(event.dataTransfer.files);
   };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (event.clipboardData.files.length === 0) return;
+    const pasted = pastedFiles(event.clipboardData);
+    if (pasted.length === 0) return;
     event.preventDefault();
-    void addFiles(event.clipboardData.files);
+    staged.add(pasted);
   };
 
   const chooseBackdrop = (value: Backdrop) => {
@@ -341,7 +355,7 @@ export function Composer({
           <div className="composer__body">
             <ContextChips
               files={files}
-              onRemoveFile={(name) => setFiles((list) => list.filter((f) => f.name !== name))}
+              onRemoveFile={staged.remove}
               prisms={prisms}
               onRemovePrism={(id) => setPrisms((list) => list.filter((p) => p.id !== id))}
               designSystem={ctx.designSystem}
@@ -429,12 +443,13 @@ export function Composer({
           catalog={catalog}
           loading={loading}
           files={files}
+          api={api}
           prismIds={prisms.map((p) => p.id)}
           kbIds={activeKbs.map((kb) => kb.id)}
           onAttach={(selection) => {
-            setFiles(selection.files);
+            staged.replace(selection.files);
+            staged.setErrors([]);
             setPrisms(selection.prisms);
-            setAttachErrors([]);
             if (!incognito && onToggleKb) {
               const want = new Set(selection.kbs.map((kb) => kb.id));
               for (const kb of activeKbs) if (!want.has(kb.id)) onToggleKb(kb);

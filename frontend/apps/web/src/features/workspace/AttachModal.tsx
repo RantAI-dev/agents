@@ -1,14 +1,14 @@
 import type { KbDto } from "@rantai/api-client";
 import { Button, Icon, Modal, PixelIcon, cx } from "@rantai/ui";
 import { type DragEvent, type ReactNode, useRef, useState } from "react";
+import { TypeTile } from "./AttachmentTile";
 import {
   ATTACH_ACCEPT,
-  ATTACH_EXTENSIONS,
-  type Attachment,
-  MAX_ATTACH_BYTES,
+  type FileUploader,
   MAX_ATTACH_FILES,
-  addAttachments,
-  formatBytes,
+  MAX_ATTACH_MB,
+  type StagedFile,
+  stagedMeta,
 } from "./attachments";
 import {
   type ContextCatalog,
@@ -18,7 +18,11 @@ import {
   toggleId,
 } from "./chatContext";
 import { Glyph } from "./glyphs";
+import { useStagedFiles } from "./useStagedFiles";
 import "./attachModal.css";
+
+/** Human list of what the dropzone takes; the picker's `accept` holds the exact extensions. */
+export const ATTACH_FORMATS = `Images, PDF, DOCX, XLSX, PPTX & code/text · up to ${MAX_ATTACH_MB} MB`;
 
 export type AttachTab = "all" | "prisms" | "knowledge" | "upload";
 
@@ -30,7 +34,7 @@ export const ATTACH_TABS: readonly { id: AttachTab; label: string }[] = [
 ];
 
 export interface AttachSelection {
-  files: Attachment[];
+  files: StagedFile[];
   prisms: PrismPick[];
   kbs: KbDto[];
 }
@@ -42,7 +46,10 @@ export interface AttachModalProps {
   catalog: ContextCatalog;
   loading: boolean;
   initialTab?: AttachTab;
-  files: readonly Attachment[];
+  /** The composer's staged files; the modal edits a copy and hands it back on Attach. */
+  files: readonly StagedFile[];
+  /** Uploads picked files at once; without it only text files are read locally. */
+  api?: FileUploader | undefined;
   prismIds: readonly string[];
   kbIds: readonly string[];
   onAttach: (selection: AttachSelection) => void;
@@ -64,7 +71,7 @@ export function AttachModal(props: AttachModalProps) {
         <>
           Add context
           <span className="attach__eyebrow">
-            {MAX_ATTACH_FILES} files · {MAX_ATTACH_BYTES / 1000} KB each
+            {MAX_ATTACH_FILES} files · {MAX_ATTACH_MB} MB each
           </span>
         </>
       }
@@ -80,6 +87,7 @@ function AttachStudio({
   incognito,
   catalog,
   loading,
+  api,
   initialTab = "all",
   files: attachedFiles,
   prismIds: attachedPrisms,
@@ -89,24 +97,23 @@ function AttachStudio({
 }: AttachModalProps) {
   const [tab, setTab] = useState<AttachTab>(initialTab);
   const [query, setQuery] = useState("");
-  const [files, setFiles] = useState<Attachment[]>([...attachedFiles]);
+  const staged = useStagedFiles({ api, incognito, initial: attachedFiles });
+  // Files inherited from the composer may still be uploading there; show their live state.
+  const files = staged.files.map((f) => attachedFiles.find((x) => x.id === f.id) ?? f);
+  const uploading = files.some((f) => f.status === "uploading");
+  const errors = staged.errors;
   const [prismIds, setPrismIds] = useState<string[]>([...attachedPrisms]);
   const [kbIds, setKbIds] = useState<string[]>(incognito ? [] : [...attachedKbs]);
-  const [errors, setErrors] = useState<string[]>([]);
   const needle = query.trim().toLowerCase();
   const prisms = catalog.prisms.filter((p) => matches(needle, p.title, p.kind));
   const kbs = catalog.kbs.filter((k) => matches(needle, k.name, k.description));
   const selected = files.length + prismIds.length + kbIds.length;
   const show = (t: AttachTab) => tab === "all" || tab === t;
 
-  const addFiles = async (list: FileList | readonly File[] | null) => {
-    if (!list || list.length === 0) return;
-    const result = await addAttachments(files, [...list]);
-    setFiles(result.files);
-    setErrors(result.errors);
-  };
-
   const attach = () => {
+    if (uploading) return;
+    // Released files now belong to the composer, so closing the modal does not discard them.
+    staged.release();
     onAttach({
       files,
       prisms: catalog.prisms
@@ -171,9 +178,7 @@ function AttachStudio({
       </div>
 
       <div className="attach__scroll">
-        {show("upload") ? (
-          <Dropzone tall={tab === "upload"} onFiles={(list) => void addFiles(list)} />
-        ) : null}
+        {show("upload") ? <Dropzone tall={tab === "upload"} onFiles={staged.add} /> : null}
         {errors.length > 0 ? (
           <ul className="attach__errors" role="alert">
             {errors.map((e) => (
@@ -184,21 +189,7 @@ function AttachStudio({
         {files.length > 0 && show("upload") ? (
           <Section label="Files" count={files.length}>
             {files.map((f) => (
-              <div key={f.name} className="attach-row is-on attach-row--file">
-                <span className="attach-row__tile">
-                  <Icon name="doc" size={15} />
-                </span>
-                <span className="attach-row__title">{f.name}</span>
-                <span className="attach-row__meta">{formatBytes(f.size)}</span>
-                <button
-                  type="button"
-                  className="attach-row__x"
-                  aria-label={`Remove ${f.name}`}
-                  onClick={() => setFiles((list) => list.filter((x) => x.name !== f.name))}
-                >
-                  <Icon name="x" size={13} />
-                </button>
-              </div>
+              <StagedRow key={f.id} file={f} onRemove={() => staged.remove(f.id)} />
             ))}
           </Section>
         ) : null}
@@ -259,18 +250,48 @@ function AttachStudio({
           size="sm"
           disabled={selected === 0}
           onClick={() => {
-            setFiles([]);
+            staged.clear();
             setPrismIds([]);
             setKbIds([]);
-            setErrors([]);
           }}
         >
           Clear
         </Button>
-        <Button variant="primary" size="sm" onClick={attach}>
-          Attach to chat
+        <Button variant="primary" size="sm" disabled={uploading} onClick={attach}>
+          {uploading ? "Uploading…" : "Attach to chat"}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** A staged file: thumbnail or type tile, then `PDF · 1.2 MB · 4p` once the upload settles. */
+function StagedRow({ file: f, onRemove }: { file: StagedFile; onRemove: () => void }) {
+  const thumb = f.kind === "image" ? (f.previewUrl ?? f.uploaded?.contentUrl) : undefined;
+  return (
+    <div
+      className={cx(
+        "attach-row is-on attach-row--file",
+        f.status === "uploading" && "is-uploading",
+        f.status === "error" && "is-error",
+      )}
+      aria-busy={f.status === "uploading"}
+    >
+      <span className="attach-row__tile attach-row__tile--file">
+        {thumb ? <img src={thumb} alt="" /> : <TypeTile name={f.name} kind={f.kind} />}
+      </span>
+      <span className="attach-row__title">{f.name}</span>
+      <span className={cx("attach-row__state", f.status === "error" && "is-error")}>
+        {stagedMeta(f)}
+      </span>
+      <button
+        type="button"
+        className="attach-row__x"
+        aria-label={`Remove ${f.name}`}
+        onClick={onRemove}
+      >
+        <Icon name="x" size={13} />
+      </button>
     </div>
   );
 }
@@ -356,7 +377,7 @@ function Dropzone({ tall, onFiles }: { tall: boolean; onFiles: (files: FileList 
             browse from computer
           </button>
         </b>
-        <small>{ATTACH_EXTENSIONS.join(" ")}</small>
+        <small>{ATTACH_FORMATS}</small>
       </span>
       <input
         ref={inputRef}

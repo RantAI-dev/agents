@@ -10,6 +10,8 @@ mod chat_replay;
 mod chat_replies;
 mod chats;
 pub(crate) mod common;
+mod file_extract;
+pub mod files;
 mod memory;
 mod projects;
 mod stream_store;
@@ -22,5 +24,6 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(projects::router())
         .merge(chats::router())
+        .merge(files::router())
         .merge(memory::router())
 }

@@ -9,13 +9,14 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::chat_grounding::{
-    UserPromptContext, interpolate_prompt, load_attached_prisms_block, load_chat_tools,
-    load_design_system_block, load_user_context,
+    LoadedAttachments, UserPromptContext, interpolate_prompt, load_attached_prisms_block,
+    load_chat_attachments, load_chat_tools, load_design_system_block, load_user_context,
 };
-use super::common::{ChatCitationDto, PostMessageRequest, internal};
+use super::common::{ChatAttachmentDto, ChatCitationDto, PostMessageRequest, internal};
 use crate::routes_kb_mcp::retrieval::search_documents;
 use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
 use crate::routes_prisms_billing::shared::{authorize, resource_request};
+use crate::storage::ObjectStore;
 
 pub(super) async fn project_instructions(
     tx: &mut TenantTx<'_>,
@@ -76,6 +77,8 @@ pub(super) struct ChatContext {
     pub model: Option<String>,
     pub system_prompt: String,
     pub citations: Vec<ChatCitationDto>,
+    pub attachments: Vec<ChatAttachmentDto>,
+    pub vision_parts: Vec<Value>,
     pub tools: Vec<Value>,
     /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most.
     pub history: Vec<(String, String)>,
@@ -84,6 +87,7 @@ pub(super) struct ChatContext {
 impl ChatContext {
     pub async fn load(
         tx: &mut TenantTx<'_>,
+        storage: &ObjectStore,
         user: UserId,
         id: Uuid,
         body: &PostMessageRequest,
@@ -171,6 +175,12 @@ impl ChatContext {
             }
             _ => None,
         };
+        let loaded_attachments = match body.attachment_ids.as_deref() {
+            Some(file_ids) if !file_ids.is_empty() => {
+                load_chat_attachments(tx, storage, user, file_ids).await?
+            }
+            _ => LoadedAttachments::default(),
+        };
         let mut combined_tools = Vec::new();
         if let Some(a) = agent.as_ref() {
             combined_tools.extend(a.tool_ids.iter().copied());
@@ -191,6 +201,7 @@ impl ChatContext {
             instructions: &instructions,
             design_system: design_system_block.as_deref(),
             attached_prisms: prisms_block.as_deref(),
+            attached_files: loaded_attachments.text_block.as_deref(),
             sources: &sources,
             cite_sources,
             is_knowledge_chat,
@@ -201,6 +212,8 @@ impl ChatContext {
             model,
             system_prompt,
             citations: if cite_sources { sources } else { Vec::new() },
+            attachments: loaded_attachments.dtos,
+            vision_parts: loaded_attachments.vision_parts,
             tools,
             history,
         })
@@ -214,6 +227,7 @@ struct PromptInputs<'a> {
     instructions: &'a str,
     design_system: Option<&'a str>,
     attached_prisms: Option<&'a str>,
+    attached_files: Option<&'a str>,
     sources: &'a [ChatCitationDto],
     cite_sources: bool,
     is_knowledge_chat: bool,
@@ -227,6 +241,7 @@ fn system_prompt(inputs: &PromptInputs<'_>) -> String {
         instructions,
         design_system,
         attached_prisms,
+        attached_files,
         sources,
         cite_sources,
         is_knowledge_chat,
@@ -278,6 +293,9 @@ fn system_prompt(inputs: &PromptInputs<'_>) -> String {
     }
     if let Some(prisms) = attached_prisms {
         parts.push(prisms.to_owned());
+    }
+    if let Some(files) = attached_files {
+        parts.push(files.to_owned());
     }
     if !sources.is_empty() {
         let mut block = String::from(

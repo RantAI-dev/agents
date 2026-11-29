@@ -19,11 +19,11 @@ use uuid::Uuid;
 mod chat_stream;
 
 use super::chat_context::{ChatContext, load_agent, project_instructions};
-use super::chat_replies::resolve_model_id;
+use super::chat_replies::resolve_model_for_turn;
 use super::common::{
-    ApiResult, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto, ChatPage, ChatRow,
-    ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest, UpdateChatRequest,
-    chat_dto, memory_scope, next_cursor, page_limit, sse_stream_response,
+    ApiResult, ChatAttachmentDto, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto,
+    ChatPage, ChatRow, ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest,
+    UpdateChatRequest, chat_dto, memory_scope, next_cursor, page_limit, sse_stream_response,
 };
 use crate::AppState;
 use crate::http::request_id;
@@ -192,10 +192,20 @@ async fn get_chat(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-        type MessageRow = (Uuid, i64, String, Jsonb<String>, bool, DateTime<Utc>, Jsonb<Vec<ChatCitationDto>>);
+        type MessageRow = (
+            Uuid,
+            i64,
+            String,
+            Jsonb<String>,
+            bool,
+            DateTime<Utc>,
+            Jsonb<Vec<ChatCitationDto>>,
+            Jsonb<Vec<ChatAttachmentDto>>,
+        );
         let rows = sqlx::query_as::<_, MessageRow>(
             "SELECT id, seq, role, content, exclude_from_memory, created_at,
-                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END \
+                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END,
+                    attachments \
              FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
         )
         .bind(id)
@@ -213,6 +223,7 @@ async fn get_chat(
                 exclude_from_memory: row.4,
                 created_at: format_iso_utc(row.5),
                 citations: row.6.0,
+                attachments: row.7.0,
             })
             .collect();
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -345,18 +356,27 @@ async fn post_chat_message(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if body.content.trim().is_empty() || body.content.contains('\0') {
+        let has_attachment_ids = body
+            .attachment_ids
+            .as_deref()
+            .is_some_and(|ids| !ids.is_empty());
+        if (body.content.trim().is_empty() && !has_attachment_ids) || body.content.contains('\0') {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let chat = {
             let mut read_tx = tenant_tx(&state, &principal).await?;
-            let chat = ChatContext::load(&mut read_tx, principal.user_id, id, &body).await?;
+            let chat =
+                ChatContext::load(&mut read_tx, &state.storage, principal.user_id, id, &body)
+                    .await?;
             read_tx
                 .commit()
                 .await
                 .map_err(|_| ApiError::new(ErrorCode::Internal))?;
             chat
         };
+        if body.content.trim().is_empty() && chat.attachments.is_empty() {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
         let is_incognito = chat.is_incognito;
         let scope = memory_scope(chat.project_id);
         let context = MemoryAccessContext::new(scope, is_incognito);
@@ -366,7 +386,8 @@ async fn post_chat_message(
         }
 
         // Outbound LLM calls must not hold a tenant database connection.
-        let model = resolve_model_id(&state, chat.model.as_deref());
+        let model =
+            resolve_model_for_turn(&state, chat.model.as_deref(), !chat.vision_parts.is_empty());
         let run_id = RunId::new();
         let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(64);
         tokio::spawn(chat_stream::run(chat_stream::RunRequest {

@@ -1,0 +1,311 @@
+/* Staged attachments: file-type tiles, composer image thumbnails and document cards. */
+
+/* ---- Type tile: a page with a folded corner, tinted by file family ---- */
+.att-type {
+  --att-tone: var(--rai-accent);
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: end center;
+  width: 30px;
+  height: 36px;
+  padding-bottom: 5px;
+  border-radius: 6px 9px 6px 6px;
+  background: color-mix(in srgb, var(--att-tone) 13%, var(--rai-bg-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--att-tone) 32%, transparent);
+  font-family: var(--rai-font-mono);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: color-mix(in srgb, var(--att-tone) 78%, var(--rai-text-primary));
+}
+.att-type::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  border-bottom-left-radius: 4px;
+  background: color-mix(in srgb, var(--att-tone) 30%, var(--rai-bg-surface));
+}
+.att-type::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  left: 7px;
+  width: 11px;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--att-tone) 40%, transparent);
+  box-shadow: 0 4px 0 color-mix(in srgb, var(--att-tone) 28%, transparent);
+}
+[data-tone="pdf"] {
+  --att-tone: var(--rai-danger);
+}
+[data-tone="docx"] {
+  --att-tone: var(--rai-brand-sky);
+}
+[data-tone="xlsx"] {
+  --att-tone: var(--rai-success);
+}
+[data-tone="pptx"] {
+  --att-tone: var(--rai-warning);
+}
+[data-tone="image"],
+[data-tone="text"] {
+  --att-tone: var(--rai-accent);
+}
+
+/* ---- Composer preview strip ---- */
+.composer__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 0 4px;
+  list-style: none;
+}
+.att-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 50%;
+  background: var(--rai-glass-strong);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--rai-shadow-soft);
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 120ms var(--rai-ease), transform 120ms var(--rai-ease);
+}
+.att-x:hover {
+  color: var(--rai-text-primary);
+}
+.att-x:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 1px;
+}
+:is(.att-thumb, .att-card):is(:hover, :focus-within) .att-x,
+:is(.att-thumb, .att-card).is-error .att-x {
+  opacity: 1;
+  transform: none;
+}
+@media (hover: none) {
+  .att-x {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Image thumbnail */
+.att-thumb {
+  position: relative;
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  background: var(--rai-well);
+  box-shadow: inset 0 0 0 1px var(--rai-hair-strong);
+}
+.att-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.att-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rai-text-primary) 12%, transparent);
+  pointer-events: none;
+}
+.att-thumb__type {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+.att-thumb.is-uploading img {
+  filter: saturate(0.6) brightness(0.8);
+}
+.att-thumb.is-error::after {
+  box-shadow: inset 0 0 0 1.5px var(--rai-danger);
+}
+.att-thumb__err {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--rai-danger);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rai-bg-base);
+}
+.att-spin {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 20px;
+  height: 20px;
+  border: 2px solid color-mix(in srgb, #fff 35%, transparent);
+  border-top-color: #fff;
+  border-radius: 50%;
+  filter: drop-shadow(0 1px 2px color-mix(in srgb, #000 45%, transparent));
+  animation: att-spin 0.8s linear infinite;
+}
+@keyframes att-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Document card */
+.att-card {
+  position: relative;
+  display: flex;
+  flex: 0 1 236px;
+  align-items: center;
+  gap: 10px;
+  min-width: 168px;
+  height: 56px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 12px;
+  background: var(--rai-bg-surface);
+  box-shadow: var(--rai-shadow-soft);
+}
+.att-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.25;
+}
+.att-card__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--rai-text-primary);
+}
+.att-card__meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  color: var(--rai-text-muted);
+}
+.att-card.is-error {
+  border-color: color-mix(in srgb, var(--rai-danger) 55%, transparent);
+}
+.att-card.is-error .att-card__meta {
+  color: var(--rai-danger);
+}
+/* Indeterminate progress: a thin accent sweep along the card's bottom edge. */
+.att-card.is-uploading::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  bottom: 6px;
+  left: 50px;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(
+      90deg,
+      transparent,
+      var(--rai-accent) 45%,
+      var(--rai-accent) 55%,
+      transparent
+    )
+    0 0 / 40% 100% no-repeat, var(--rai-hair);
+  animation: att-sweep 1.2s var(--rai-ease) infinite;
+}
+@keyframes att-sweep {
+  from {
+    background-position: -60% 0, 0 0;
+  }
+  to {
+    background-position: 160% 0, 0 0;
+  }
+}
+.att-card.is-uploading .att-card__meta {
+  visibility: hidden;
+}
+
+/* ---- Add context modal rows ---- */
+/* Doubled class: attachModal.css loads later and sizes every tile at 28px. */
+.attach-row__tile.attach-row__tile--file {
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  background: transparent;
+  box-shadow: none;
+}
+.attach-row__tile--file img {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+  box-shadow: inset 0 0 0 1px var(--rai-hair-strong);
+}
+.attach-row.is-on .attach-row__tile--file {
+  background: transparent;
+}
+.attach-row__state {
+  flex: none;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--rai-font-mono);
+  font-size: 11px;
+  color: var(--rai-text-muted);
+}
+.attach-row__state.is-error {
+  color: var(--rai-danger);
+}
+.attach-row.is-uploading .attach-row__state {
+  color: var(--rai-accent-subtle-text);
+  animation: att-pulse 1.2s var(--rai-ease) infinite;
+}
+.attach-row.is-uploading .attach-row__tile--file {
+  animation: att-pulse 1.2s var(--rai-ease) infinite;
+}
+.attach-row.is-error {
+  border-color: color-mix(in srgb, var(--rai-danger) 40%, transparent);
+  background: color-mix(in srgb, var(--rai-danger) 6%, transparent);
+}
+@keyframes att-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .att-spin,
+  .att-card.is-uploading::after,
+  .attach-row.is-uploading .attach-row__state,
+  .attach-row.is-uploading .attach-row__tile--file {
+    animation: none;
+  }
+}
