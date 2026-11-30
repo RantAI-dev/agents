@@ -9,15 +9,41 @@ export interface SocialAuthProvider {
 }
 
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  cancelled: "Sign-in was cancelled. You can try again anytime.",
   oauth_cancelled: "Sign-in was cancelled. You can try again anytime.",
+  expired: "Your sign-in session expired. Please try again.",
   oauth_state_invalid: "Your sign-in session expired. Please try again.",
   email_unverified: "Your provider could not confirm a verified email address for this account.",
   link_required:
     "An account with this email already exists. Sign in with your existing method first to link this provider.",
   provider_disabled: "This sign-in provider is not enabled on this workspace.",
-  sso_required: "Your organization requires single sign-on. Continue with SSO below.",
+  enterprise_required:
+    "Your organization requires single sign-on. Continue with company SSO below.",
+  sso_required: "Your organization requires single sign-on. Continue with company SSO below.",
   sso_failed: "Single sign-on did not complete. Check with your workspace admin or try again.",
 };
+
+const KNOWN_SOCIAL_PROVIDERS: Record<SocialProviderId, SocialAuthProvider> = {
+  google: { id: "google", label: "Google", startPath: "/v1/auth/oauth/google/start" },
+  apple: { id: "apple", label: "Apple", startPath: "/v1/auth/oauth/apple/start" },
+  github: { id: "github", label: "GitHub", startPath: "/v1/auth/oauth/github/start" },
+};
+
+/** Maps server-advertised provider IDs to fixed local start routes (ignores unknown IDs). */
+export function socialProvidersFromIds(ids: readonly string[] | undefined): SocialAuthProvider[] {
+  if (!ids || ids.length === 0) return [];
+  const seen = new Set<SocialProviderId>();
+  const out: SocialAuthProvider[] = [];
+  for (const raw of ids) {
+    if (raw === "google" || raw === "apple" || raw === "github") {
+      if (!seen.has(raw)) {
+        seen.add(raw);
+        out.push(KNOWN_SOCIAL_PROVIDERS[raw]);
+      }
+    }
+  }
+  return out;
+}
 
 /** Maps fixed backend `auth_error` query codes to plain, non-leaky messages. */
 export function authErrorMessage(code: string | null): string | null {

@@ -196,6 +196,7 @@ export function createRantaiApi(config: ApiClientConfig) {
     raw: client,
 
     // Auth
+    getAuthProviders: () => unwrap(client.GET("/v1/auth/providers")),
     login: (body: LoginRequest) => unwrap(client.POST("/v1/auth/login", { body })),
     logout: () => unwrap(client.POST("/v1/auth/logout")),
     discoverSso: (email: string) =>
@@ -507,6 +508,10 @@ export function createRantaiApi(config: ApiClientConfig) {
     listAdminSso: () => unwrap(client.GET("/v1/admin/sso")),
     createAdminSso: (body: AdminTypes.CreateIdentityProviderRequest) =>
       unwrap(client.POST("/v1/admin/sso", { body })),
+    verifyAdminSsoDomain: (id: string) =>
+      unwrap(client.POST("/v1/admin/sso/{id}/verify-domain", { params: { path: { id } } })),
+    updateAdminSso: (id: string, body: AdminTypes.UpdateIdentityProviderRequest) =>
+      unwrap(client.PATCH("/v1/admin/sso/{id}", { params: { path: { id } }, body })),
     requestTenantErasure: (reason?: string) =>
       unwrap(client.POST("/v1/admin/erasure", { body: reason ? { reason } : {} })),
     // The server honours `?limit=` but the published contract omits it, so this one is raw.

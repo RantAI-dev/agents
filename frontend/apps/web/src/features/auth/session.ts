@@ -1,6 +1,6 @@
 import { ApiRequestError, NETWORK_ERROR_MESSAGE } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
-import { isLikelyEmail } from "./sso";
+import { isLikelyEmail, ssoDomainFrom } from "./sso";
 
 export type SignInOutcome =
   | { kind: "ok"; displayName: string }
@@ -32,28 +32,31 @@ export async function signInWithPassword(
 }
 
 export type SsoRoute =
-  | { kind: "sso"; domain: string; issuerUrl: string | null }
+  | { kind: "sso"; domain: string; issuerUrl: string | null; startPath: string | null }
   | { kind: "password" }
   | { kind: "error"; message: string };
 
-const SSO_MODES = new Set(["oidc", "saml"]);
+const SSO_MODES = new Set(["oidc"]);
 
-/** Asks the server whether this email's verified domain signs in through an IdP. */
-export async function discoverRoute(api: RantaiApi, email: string): Promise<SsoRoute> {
-  const value = email.trim().toLowerCase();
-  if (!isLikelyEmail(value)) {
+/** Asks the server whether this work email or bare company domain signs in through an IdP. */
+export async function discoverRoute(api: RantaiApi, input: string): Promise<SsoRoute> {
+  const parsed = ssoDomainFrom(input);
+  if (parsed.kind === "invalid") {
     return {
       kind: "error",
-      message: "Enter your full work email so we can find your organization.",
+      message: parsed.message,
     };
   }
+  const value = input.trim().toLowerCase();
   try {
     const res = await api.discoverSso(value);
     if (!SSO_MODES.has(res.mode)) return { kind: "password" };
     return {
       kind: "sso",
-      domain: value.slice(value.lastIndexOf("@") + 1),
+      domain: parsed.domain,
       issuerUrl: res.issuerUrl ?? null,
+      startPath:
+        typeof res.startPath === "string" && res.startPath.startsWith("/") ? res.startPath : null,
     };
   } catch {
     return { kind: "error", message: NETWORK_ERROR_MESSAGE };

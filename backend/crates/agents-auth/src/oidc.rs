@@ -38,6 +38,10 @@ pub struct VerifiedIdToken {
     pub issuer: String,
     pub audience: String,
     pub nonce: String,
+    /// `email` when the IdP asserted one. Never used as an identity key.
+    pub email: Option<String>,
+    /// Strictly parsed `email_verified`: `true` (bool) or Apple's `"true"` string only.
+    pub email_verified: bool,
 }
 
 /// The three values bound to the sign-in attempt started by the browser/client.
@@ -88,7 +92,9 @@ pub fn verify_id_token(
     validation.leeway = LEEWAY_SECONDS.unsigned_abs();
     validation.set_issuer(&[expected.issuer]);
     validation.set_audience(&[expected.audience]);
-    validation.set_required_spec_claims(&["exp", "iat"]);
+    // `iss` is required explicitly: a token that omits it must never be accepted just because
+    // `set_issuer` only checks the claim when present.
+    validation.set_required_spec_claims(&["exp", "iat", "iss"]);
     let data = decode::<serde_json::Value>(raw_token, &key, &validation)
         .map_err(|_| AuthError::InvalidToken)?;
     let claims = data.claims;
@@ -127,13 +133,82 @@ pub fn verify_id_token(
         .get("iss")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
+    // Defence in depth: the library validates the claim, but the caller must be able to trust that
+    // the returned issuer is byte-identical to the one it pinned for this attempt.
+    if issuer.is_empty() || !bool::from(issuer.as_bytes().ct_eq(expected.issuer.as_bytes())) {
+        return Err(AuthError::InvalidClaims);
+    }
 
     Ok(VerifiedIdToken {
         subject: subject.to_owned(),
         issuer: issuer.to_owned(),
         audience: expected.audience.to_owned(),
         nonce: nonce.to_owned(),
+        email: claims
+            .get("email")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
+            .map(str::to_owned),
+        email_verified: parse_email_verified(claims.get("email_verified")),
     })
+}
+
+/// Strict `email_verified` parsing. Google sends a boolean, Apple sends the string `"true"`.
+/// Everything else (including a missing claim) is unverified.
+fn parse_email_verified(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        Some(serde_json::Value::Bool(verified)) => *verified,
+        Some(serde_json::Value::String(text)) => text.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// Verifies an ID token against a raw JWKS document, so callers need no `jsonwebtoken` dependency.
+///
+/// # Errors
+/// Returns a generic [`AuthError`] for an unparsable JWKS or any token failure.
+pub fn verify_id_token_json(
+    raw_token: &str,
+    jwks_json: &str,
+    expected: IdTokenVerification<'_>,
+) -> Result<VerifiedIdToken, AuthError> {
+    let jwks: JwkSet = serde_json::from_str(jwks_json).map_err(|_| AuthError::InvalidKey)?;
+    verify_id_token(raw_token, &jwks, expected)
+}
+
+/// Mints the short-lived Apple `client_secret` JWT (ES256) used at the token endpoint.
+///
+/// # Errors
+/// Returns [`AuthError::InvalidKey`] when the PEM cannot be used for ES256 signing.
+pub fn apple_client_secret_jwt(
+    team_id: &str,
+    client_id: &str,
+    key_id: &str,
+    private_key_pem: &str,
+) -> Result<String, AuthError> {
+    #[derive(Serialize)]
+    struct AppleClaims<'a> {
+        iss: &'a str,
+        iat: i64,
+        exp: i64,
+        aud: &'a str,
+        sub: &'a str,
+    }
+
+    let key = jsonwebtoken::EncodingKey::from_ec_pem(private_key_pem.as_bytes())
+        .map_err(|_| AuthError::InvalidKey)?;
+    let mut header = jsonwebtoken::Header::new(Algorithm::ES256);
+    header.kid = Some(key_id.to_owned());
+    let now = Utc::now().timestamp();
+    let claims = AppleClaims {
+        iss: team_id,
+        iat: now,
+        exp: now.saturating_add(300),
+        aud: "https://appleid.apple.com",
+        sub: client_id,
+    };
+    jsonwebtoken::encode(&header, &claims, &key).map_err(|_| AuthError::InvalidKey)
 }
 
 fn check_audience(claims: &serde_json::Value, expected_audience: &str) -> Result<(), AuthError> {
@@ -167,11 +242,14 @@ fn check_audience(claims: &serde_json::Value, expected_audience: &str) -> Result
 }
 
 /// Generates the random token placed in a DNS TXT record to prove domain ownership.
+///
+/// The `rantai-verify=` prefix matches tokens already stored by earlier releases, so a provider
+/// created before this migration still verifies with the same comparison.
 #[must_use]
 pub fn generate_dns_txt_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
-    format!("rantai-verify-{}", URL_SAFE_NO_PAD.encode(bytes))
+    format!("rantai-verify={}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Constant-time comparison of a pending DNS token against the TXT records for a domain.
@@ -196,6 +274,11 @@ mod tests {
 
     const PRIVATE_KEY: &[u8] = include_bytes!("../tests/it/fixtures/oidc_test_rsa_private.pem");
     const JWKS: &str = include_str!("../tests/it/fixtures/oidc_test_jwks.json");
+    const EC_PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\n\
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgi4GuQVckuqyDRL+9\n\
+yk1W7Wb+6QhJwl3yz65f5bM62duhRANCAARs4PFA0PGqcl+/aTvo2aKj7PMFjESy\n\
+oQ3dhTvoRVcYoHYanbNCwF2AQu+uNW8nElJKhx9qOrAB/jqip+kYS9/A\n\
+-----END PRIVATE KEY-----\n";
 
     fn jwks() -> Result<JwkSet, Box<dyn std::error::Error>> {
         Ok(serde_json::from_str(JWKS)?)
@@ -361,6 +444,100 @@ mod tests {
         );
         let token = signed_token(Algorithm::RS256, future)?;
         assert!(verify_id_token(&token, &jwks()?, expected()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn email_claims_are_optional_and_email_verified_is_strict()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = claims("nonce-abc123", "https://idp.rantai.ai", json!("rantai-web"));
+
+        let without = signed_token(Algorithm::RS256, base.clone())?;
+        let verified = verify_id_token(&without, &jwks()?, expected())?;
+        assert_eq!(verified.email, None);
+        assert!(!verified.email_verified);
+
+        let google = with_claim(
+            with_claim(base.clone(), "email", json!("User@Example.test")),
+            "email_verified",
+            json!(true),
+        );
+        let verified = verify_id_token(
+            &signed_token(Algorithm::RS256, google)?,
+            &jwks()?,
+            expected(),
+        )?;
+        assert_eq!(verified.email.as_deref(), Some("User@Example.test"));
+        assert!(verified.email_verified);
+
+        let apple = with_claim(
+            with_claim(
+                base.clone(),
+                "email",
+                json!("relay@privaterelay.appleid.com"),
+            ),
+            "email_verified",
+            json!("true"),
+        );
+        let verified = verify_id_token(
+            &signed_token(Algorithm::RS256, apple)?,
+            &jwks()?,
+            expected(),
+        )?;
+        assert!(verified.email_verified);
+
+        for value in [json!("false"), json!(false), json!("TRUEISH"), json!(1)] {
+            let token = with_claim(
+                with_claim(base.clone(), "email", json!("x@example.test")),
+                "email_verified",
+                value,
+            );
+            let verified = verify_id_token(
+                &signed_token(Algorithm::RS256, token)?,
+                &jwks()?,
+                expected(),
+            )?;
+            assert!(!verified.email_verified);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_issuer_is_rejected_even_when_everything_else_matches()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut missing = claims("nonce-abc123", "https://idp.rantai.ai", json!("rantai-web"));
+        if let Some(map) = missing.as_object_mut() {
+            map.remove("iss");
+        }
+        let token = signed_token(Algorithm::RS256, missing)?;
+        assert!(verify_id_token(&token, &jwks()?, expected()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn raw_jwks_entry_point_matches_the_typed_one() -> Result<(), Box<dyn std::error::Error>> {
+        let token = signed_token(
+            Algorithm::RS256,
+            claims("nonce-abc123", "https://idp.rantai.ai", json!("rantai-web")),
+        )?;
+        let verified = verify_id_token_json(&token, JWKS, expected())?;
+        assert_eq!(verified.subject, "user-oidc-1");
+        assert!(verify_id_token_json(&token, "not-json", expected()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn apple_client_secret_is_a_short_lived_es256_jwt() -> Result<(), Box<dyn std::error::Error>> {
+        let token =
+            apple_client_secret_jwt("TEAMID1234", "ai.rantai.web", "KEYID12345", EC_PRIVATE_KEY)?;
+        let header = decode_header(&token)?;
+        assert_eq!(header.alg, Algorithm::ES256);
+        assert_eq!(header.kid.as_deref(), Some("KEYID12345"));
+        assert_eq!(token.split('.').count(), 3);
+        assert!(matches!(
+            apple_client_secret_jwt("TEAMID1234", "ai.rantai.web", "KEYID12345", "not-a-pem"),
+            Err(AuthError::InvalidKey)
+        ));
         Ok(())
     }
 

@@ -9,6 +9,7 @@
 )]
 
 pub mod audit;
+pub mod federation;
 pub mod rbac;
 
 use agents_kernel::{SessionId, TenantId, UserId};

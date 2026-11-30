@@ -129,6 +129,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| AppState::default().content_origin_base);
+    let federation =
+        agents_server::oauth_config::FederationConfig::from_env(edition, dev_insecure_cookie)?;
 
     let (router, _) = build_router_and_openapi(AppState {
         edition,
@@ -145,6 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dev_insecure_cookie,
         storage,
         rantai_kb,
+        federation,
         ..AppState::default()
     });
     let listener = tokio::net::TcpListener::bind(bind).await?;

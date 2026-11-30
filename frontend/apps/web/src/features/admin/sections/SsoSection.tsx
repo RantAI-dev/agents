@@ -6,10 +6,7 @@ import { type Resource, failureOf, settle } from "../../../lib/resource";
 import { LiveState } from "./LiveState";
 import { PageHead } from "./PageHead";
 
-export const SSO_KINDS = [
-  { value: "oidc", label: "OpenID Connect" },
-  { value: "saml", label: "SAML" },
-] as const;
+export const SSO_KINDS = [{ value: "oidc", label: "OpenID Connect" }] as const;
 
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/;
 
@@ -58,6 +55,26 @@ export function SsoSection({
     initialProviders ? { kind: "ready", data: initialProviders } : { kind: "loading" },
   );
   const [adding, setAdding] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const replaceProvider = (updated: IdentityProviderDto) => {
+    setProviders((cur) =>
+      cur.kind === "ready"
+        ? { kind: "ready", data: cur.data.map((item) => (item.id === updated.id ? updated : item)) }
+        : cur,
+    );
+  };
+
+  const toggleEnabled = (provider: IdentityProviderDto) => {
+    setBusyId(provider.id);
+    setActionError(null);
+    api
+      .updateAdminSso(provider.id, { isEnabled: !provider.isEnabled })
+      .then(replaceProvider)
+      .catch((err) => setActionError(failureOf(err).message))
+      .finally(() => setBusyId(null));
+  };
 
   useEffect(() => {
     if (initialProviders) return;
@@ -102,9 +119,14 @@ export function SsoSection({
         />
       ) : null}
       {pending.map((p) => (
-        <DomainCard key={p.id} provider={p} />
+        <DomainCard key={p.id} api={api} provider={p} onVerified={replaceProvider} />
       ))}
       <Card title="Sign-in providers">
+        {actionError ? (
+          <p className="adm-live adm-live--danger" role="alert">
+            {actionError}
+          </p>
+        ) : null}
         {providers.kind !== "ready" ? (
           <LiveState resource={providers} icon="key" what="sign-in providers" />
         ) : list.length === 0 ? (
@@ -117,6 +139,9 @@ export function SsoSection({
                 <th>Protocol</th>
                 <th>Domains</th>
                 <th>Status</th>
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -137,6 +162,16 @@ export function SsoSection({
                       {p.isEnabled ? "Active" : "Off"}
                     </Badge>
                   </td>
+                  <td>
+                    <Button
+                      size="sm"
+                      variant={p.isEnabled ? "ghost" : "secondary"}
+                      disabled={busyId === p.id || (!p.isEnabled && p.verifiedDomains.length === 0)}
+                      onClick={() => toggleEnabled(p)}
+                    >
+                      {busyId === p.id ? "Updating…" : p.isEnabled ? "Turn off" : "Enable"}
+                    </Button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -147,8 +182,18 @@ export function SsoSection({
   );
 }
 
-function DomainCard({ provider }: { provider: IdentityProviderDto }) {
+function DomainCard({
+  api,
+  provider,
+  onVerified,
+}: {
+  api: RantaiApi;
+  provider: IdentityProviderDto;
+  onVerified: (updated: IdentityProviderDto) => void;
+}) {
   const [copied, setCopied] = useState<"ok" | "failed" | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -158,6 +203,15 @@ function DomainCard({ provider }: { provider: IdentityProviderDto }) {
   );
   const domain = provider.pendingDomain ?? "";
   const token = provider.dnsTxtToken ?? "";
+  const verify = () => {
+    setVerifying(true);
+    setVerifyError(null);
+    api
+      .verifyAdminSsoDomain(provider.id)
+      .then(onVerified)
+      .catch((err) => setVerifyError(failureOf(err).message))
+      .finally(() => setVerifying(false));
+  };
   const copy = () => {
     const done = (r: "ok" | "failed") => {
       setCopied(r);
@@ -175,11 +229,21 @@ function DomainCard({ provider }: { provider: IdentityProviderDto }) {
       title="Company domain"
       description={`Add this record at your DNS provider to prove you own ${domain} for ${provider.displayName}.`}
       actions={
-        <Badge tone="warning" dot>
-          Waiting for record
-        </Badge>
+        <div className="adm-form__actions">
+          <Badge tone="warning" dot>
+            Waiting for record
+          </Badge>
+          <Button size="sm" variant="primary" disabled={verifying} onClick={verify}>
+            {verifying ? "Checking DNS…" : "Verify domain"}
+          </Button>
+        </div>
       }
     >
+      {verifyError ? (
+        <p className="adm-live adm-live--danger" role="alert">
+          {verifyError}
+        </p>
+      ) : null}
       <dl className="dns">
         <div>
           <dt>Domain</dt>

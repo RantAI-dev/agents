@@ -60,7 +60,10 @@ struct OkResponse {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SsoDiscoverRequest {
-    email: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -70,6 +73,7 @@ struct SsoDiscoveryResponse {
     provider_id: Option<Uuid>,
     issuer_url: Option<String>,
     client_id: Option<String>,
+    start_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -287,6 +291,18 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) ->
     if !valid {
         return ApiError::new(ErrorCode::Unauthenticated).into_response(&req_id);
     }
+    // A tenant that requires enterprise SSO must never accept a password session, even when the
+    // user's password is correct. The policy is checked only after verification so a wrong password
+    // cannot be used to probe another tenant's sign-in policy.
+    match pool.lookup_tenant_auth_policy(row.default_tenant_id).await {
+        Ok((true, _)) => {
+            return ApiError::new(ErrorCode::PermissionDenied)
+                .message("This workspace requires enterprise single sign-on.")
+                .into_response(&req_id);
+        }
+        Ok((false, _)) => {}
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    }
 
     let (session_id, cookie) =
         match SessionService::issue_cookie_session(pool, row.default_tenant_id, row.user_id, "web")
@@ -425,33 +441,55 @@ async fn discover_sso(
     let Some(pool) = &state.db else {
         return ApiError::new(ErrorCode::Unavailable).into_response(&req_id);
     };
-    let domain = body
-        .email
-        .rsplit_once('@')
-        .map(|(_, domain)| domain.trim().to_ascii_lowercase())
-        .filter(|domain| !domain.is_empty());
-    let route = match domain {
-        Some(domain) => match pool.lookup_verified_idp_by_domain(&domain).await {
+    let domain = discovery_domain(&body);
+    let route = match domain.as_deref() {
+        Some(domain) => match pool.lookup_verified_idp_by_domain(domain).await {
             Ok(route) => route,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         },
         None => None,
     };
-    let discovery = match route {
-        Some(route) if matches!(route.kind.as_str(), "oidc" | "saml") => SsoDiscoveryResponse {
-            mode: route.kind,
+    // `saml` is not implemented yet: only an OIDC provider may be advertised, and the start path
+    // always names the domain so the browser never has to send the full work email again.
+    let discovery = match (route, domain) {
+        (Some(route), Some(domain)) if route.kind == "oidc" => SsoDiscoveryResponse {
+            mode: "oidc".to_owned(),
             provider_id: Some(route.provider_id),
             issuer_url: Some(route.issuer_url),
             client_id: Some(route.client_id),
+            start_path: Some(format!("/v1/auth/sso/start?domain={domain}")),
         },
         _ => SsoDiscoveryResponse {
             mode: "password".to_owned(),
             provider_id: None,
             issuer_url: None,
             client_id: None,
+            start_path: None,
         },
     };
     Json(discovery).into_response()
+}
+
+/// Accepts a full work email or a bare domain and returns a normalized lowercase domain.
+fn discovery_domain(body: &SsoDiscoverRequest) -> Option<String> {
+    let raw = body
+        .domain
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(body.email.as_deref())?;
+    let trimmed = raw.trim().trim_start_matches('@');
+    let domain = trimmed
+        .rsplit_once('@')
+        .map_or(trimmed, |(_, domain)| domain)
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let valid = domain.len() >= 3
+        && domain.len() <= 253
+        && domain
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.'));
+    valid.then_some(domain)
 }
 
 // ---------------------------------------------------------------------------

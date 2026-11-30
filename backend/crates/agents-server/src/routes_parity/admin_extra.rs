@@ -1,16 +1,19 @@
 //! Admin-only invite, live five-layer access check, and SSO identity-provider CRUD.
 
+use agents_auth::oidc::{dns_txt_record_matches, generate_dns_txt_token};
 use agents_auth::sessions::Principal;
 use agents_core::authz::AuthzDecision;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
 use agents_db::{DbPool, TenantTx};
-use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, FieldError, format_iso_utc};
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
@@ -311,7 +314,9 @@ async fn create_sso(
             && issuer_url
                 .parse::<Uri>()
                 .is_ok_and(|uri| uri.scheme_str() == Some("https"));
-        if !matches!(body.kind.as_str(), "oidc" | "saml")
+        // SAML is not implemented: only OIDC providers may be created, so the API never advertises
+        // a sign-in mode it cannot complete.
+        if body.kind != "oidc"
             || display_name.is_empty()
             || display_name.chars().count() > 200
             || !https_issuer
@@ -327,7 +332,7 @@ async fn create_sso(
         }
         let mut tx = admin_tx(&pool, &principal, "sso.write").await?;
         let id = Uuid::now_v7();
-        let dns_txt_token = format!("rantai-verify={}", Uuid::now_v7());
+        let dns_txt_token = generate_dns_txt_token();
         sqlx::query(
             "INSERT INTO identity_providers \
                 (id, tenant_id, kind, display_name, issuer_url, client_id, pending_domain, \
@@ -366,9 +371,338 @@ async fn create_sso(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateIdentityProviderRequest {
+    #[serde(default)]
+    is_enabled: Option<bool>,
+    /// Write-only. `Some("")` clears the stored secret; the value is never returned in any DTO.
+    #[serde(default)]
+    client_secret: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    issuer_url: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
+    /// `Some("")` clears the pending domain; a non-empty value issues a fresh DNS TXT token.
+    #[serde(default)]
+    pending_domain: Option<String>,
+}
+
+fn is_https_origin(value: &str) -> bool {
+    value.starts_with("https://")
+        && value
+            .parse::<Uri>()
+            .is_ok_and(|uri| uri.scheme_str() == Some("https"))
+}
+
+/// Loads one provider inside the caller's tenant transaction, never selecting the secret.
+async fn provider_by_id(tx: &mut TenantTx<'_>, id: Uuid) -> Result<IdentityProviderDto, ApiError> {
+    let row: Option<ProviderRow> = sqlx::query_as(
+        "SELECT id, kind, display_name, issuer_url, client_id, verified_domains, \
+                pending_domain, dns_txt_token, is_enabled, created_at \
+         FROM identity_providers WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    row.map(provider_dto)
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))
+}
+
+#[utoipa::path(
+    post, path = "/v1/admin/sso/{id}/verify-domain", tag = "admin",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Identity provider UUID")),
+    responses(
+        (status = 200, body = IdentityProviderDto),
+        (status = 400, description = "No pending domain or DNS TXT record does not match"),
+        (status = 401), (status = 403),
+        (status = 404, description = "Provider not found in this tenant"),
+        (status = 409, description = "Another tenant already verified this domain")
+    )
+)]
+async fn verify_sso_domain(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let (principal, pool) = authenticated(&state, &method, &uri, &headers).await?;
+        let (domain, token) = {
+            let mut tx = admin_tx(&pool, &principal, "sso.write").await?;
+            let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT pending_domain, dns_txt_token FROM identity_providers WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            tx.commit()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            row.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
+        };
+        let (Some(domain), Some(token)) = (domain, token) else {
+            return Err(ApiError::invalid(vec![FieldError::new(
+                "domain",
+                "no_pending_domain",
+                "This provider has no pending domain to verify.",
+            )]));
+        };
+        // DNS lookup happens outside any tenant transaction: never hold a DB connection across I/O.
+        let records = state.federation.lookup_dns_txt(&domain).await;
+        if !dns_txt_record_matches(&token, &records) {
+            return Err(ApiError::invalid(vec![FieldError::new(
+                "domain",
+                "dns_txt_not_found",
+                "The DNS TXT record for this domain does not match the verification token.",
+            )]));
+        }
+
+        let mut tx = admin_tx(&pool, &principal, "sso.write").await?;
+        let outcome: String = sqlx::query_scalar("SELECT confirm_verified_idp_domain($1, $2, $3)")
+            .bind(id)
+            .bind(&domain)
+            .bind(&token)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if outcome == "domain_taken" {
+            tx.rollback()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            return Err(ApiError::new(ErrorCode::Conflict));
+        }
+        if outcome != "confirmed" {
+            tx.rollback()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            return Err(ApiError::invalid(vec![FieldError::new(
+                "domain",
+                "invalid_token",
+                "The pending domain or verification token changed. Reload and try again.",
+            )]));
+        }
+        // The domain moved from `pending_domain` to `verified_domains`; the challenge is now dead.
+        sqlx::query(
+            "UPDATE identity_providers SET dns_txt_token = NULL, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        AuditStore::record(
+            &mut tx,
+            &AuditRecordInput {
+                actor_user_id: Some(principal.user_id),
+                action: "admin.sso.domain_verified".to_owned(),
+                resource_kind: "identity_provider".to_owned(),
+                resource_id: Some(id),
+                outcome: AuditOutcome::Allowed,
+                ip_addr: None,
+                request_id: request_id::current(),
+                metadata: serde_json::json!({ "domain": domain }),
+            },
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let dto = provider_by_id(&mut tx, id).await?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok((StatusCode::OK, Json(dto)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    patch, path = "/v1/admin/sso/{id}", tag = "admin",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = UpdateIdentityProviderRequest,
+    params(("id" = Uuid, Path, description = "Identity provider UUID")),
+    responses(
+        (status = 200, body = IdentityProviderDto),
+        (status = 400, description = "Invalid field, non-HTTPS issuer, or enabling without a verified domain"),
+        (status = 401), (status = 403),
+        (status = 404, description = "Provider not found in this tenant")
+    )
+)]
+async fn update_sso(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdateIdentityProviderRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let (principal, pool) = authenticated(&state, &method, &uri, &headers).await?;
+        let mut errors = Vec::new();
+        if body
+            .display_name
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty() || name.chars().count() > 200)
+        {
+            errors.push(FieldError::new(
+                "displayName",
+                "invalid_value",
+                "The display name must contain 1 to 200 characters.",
+            ));
+        }
+        if body
+            .issuer_url
+            .as_deref()
+            .is_some_and(|url| !is_https_origin(url.trim()))
+        {
+            errors.push(FieldError::new(
+                "issuerUrl",
+                "invalid_value",
+                "The issuer URL must be an absolute HTTPS URL.",
+            ));
+        }
+        if body
+            .client_id
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty() || value.chars().count() > 500)
+        {
+            errors.push(FieldError::new(
+                "clientId",
+                "invalid_value",
+                "The client id must contain 1 to 500 characters.",
+            ));
+        }
+        if body
+            .client_secret
+            .as_deref()
+            .is_some_and(|value| value.chars().count() > 4096)
+        {
+            errors.push(FieldError::new(
+                "clientSecret",
+                "invalid_value",
+                "The client secret must be at most 4096 characters.",
+            ));
+        }
+        let pending = match body.pending_domain.as_deref() {
+            None => None,
+            Some(raw) => {
+                let domain = raw.trim().trim_start_matches('@').to_ascii_lowercase();
+                if domain.is_empty() {
+                    Some(None)
+                } else if domain.len() >= 3
+                    && domain.len() <= 253
+                    && domain
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.'))
+                {
+                    Some(Some(domain))
+                } else {
+                    errors.push(FieldError::new(
+                        "pendingDomain",
+                        "invalid_value",
+                        "The pending domain must be a valid DNS name.",
+                    ));
+                    None
+                }
+            }
+        };
+        if !errors.is_empty() {
+            return Err(ApiError::invalid(errors));
+        }
+
+        let mut tx = admin_tx(&pool, &principal, "sso.write").await?;
+        let existing: Option<Vec<String>> =
+            sqlx::query_scalar("SELECT verified_domains FROM identity_providers WHERE id = $1")
+                .bind(id)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let Some(verified_domains) = existing else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        if body.is_enabled == Some(true) && verified_domains.is_empty() {
+            return Err(ApiError::invalid(vec![FieldError::new(
+                "isEnabled",
+                "no_verified_domain",
+                "Verify at least one domain before enabling this provider.",
+            )]));
+        }
+
+        let pending_provided = pending.is_some();
+        let pending_value = pending.flatten();
+        let dns_value = pending_value.as_ref().map(|_| generate_dns_txt_token());
+        let secret_provided = body.client_secret.is_some();
+        let secret_value = body
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        sqlx::query(
+            "UPDATE identity_providers SET \
+               display_name = COALESCE($2, display_name), \
+               issuer_url = COALESCE($3, issuer_url), \
+               client_id = COALESCE($4, client_id), \
+               is_enabled = COALESCE($5, is_enabled), \
+               client_secret_envelope = CASE WHEN $6 THEN \
+                 (CASE WHEN $7::text IS NULL THEN NULL \
+                  ELSE jsonb_build_object('clientSecret', $7::text) END) \
+                 ELSE client_secret_envelope END, \
+               pending_domain = CASE WHEN $8 THEN $9 ELSE pending_domain END, \
+               dns_txt_token = CASE WHEN $8 THEN $10 ELSE dns_txt_token END, \
+               updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(body.display_name.as_deref().map(str::trim))
+        .bind(body.issuer_url.as_deref().map(str::trim))
+        .bind(body.client_id.as_deref().map(str::trim))
+        .bind(body.is_enabled)
+        .bind(secret_provided)
+        .bind(secret_value)
+        .bind(pending_provided)
+        .bind(pending_value.as_deref())
+        .bind(dns_value.as_deref())
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        AuditStore::record(
+            &mut tx,
+            &AuditRecordInput {
+                actor_user_id: Some(principal.user_id),
+                action: "admin.sso.updated".to_owned(),
+                resource_kind: "identity_provider".to_owned(),
+                resource_id: Some(id),
+                outcome: AuditOutcome::Allowed,
+                ip_addr: None,
+                request_id: request_id::current(),
+                metadata: serde_json::json!({
+                    "isEnabled": body.is_enabled,
+                    "clientSecretRotated": secret_value.is_some(),
+                }),
+            },
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let dto = provider_by_id(&mut tx, id).await?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok((StatusCode::OK, Json(dto)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(invite_user))
         .routes(routes!(access_check))
         .routes(routes!(list_sso, create_sso))
+        .routes(routes!(verify_sso_domain))
+        .routes(routes!(update_sso))
 }

@@ -4,7 +4,12 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type RantaiApi, api as liveApi } from "../../lib/api";
 import { BrandMark } from "../workspace/BrandMark";
 import { LoginShowcase } from "./LoginShowcase";
-import { type SocialAuthProvider, SocialButtons, authErrorMessage } from "./SocialButtons";
+import {
+  type SocialAuthProvider,
+  SocialButtons,
+  authErrorMessage,
+  socialProvidersFromIds,
+} from "./SocialButtons";
 import { discoverRoute, signInWithPassword } from "./session";
 import { isLikelyEmail, ssoDomainFrom } from "./sso";
 
@@ -35,6 +40,7 @@ export function LoginPage({ api = liveApi, initialSocialProviders, onNavigate }:
     initialSocialProviders ?? [],
   );
   const passwordRef = useRef<HTMLInputElement | null>(null);
+  const blurSeq = useRef(0);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -51,13 +57,13 @@ export function LoginPage({ api = liveApi, initialSocialProviders, onNavigate }:
 
   useEffect(() => {
     if (initialSocialProviders !== undefined) return;
-    if (typeof window === "undefined" || typeof fetch !== "function") return;
+    if (typeof window === "undefined") return;
     let active = true;
-    void fetch("/v1/auth/providers", { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: { social?: SocialAuthProvider[] } | null) => {
-        if (!active || !body?.social) return;
-        setSocialProviders(body.social);
+    void api
+      .getAuthProviders()
+      .then((body) => {
+        if (!active) return;
+        setSocialProviders(socialProvidersFromIds(body.social));
       })
       .catch(() => {
         // Older or on-prem servers without social providers simply omit the buttons.
@@ -65,7 +71,7 @@ export function LoginPage({ api = liveApi, initialSocialProviders, onNavigate }:
     return () => {
       active = false;
     };
-  }, [initialSocialProviders]);
+  }, [api, initialSocialProviders]);
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
@@ -84,11 +90,16 @@ export function LoginPage({ api = liveApi, initialSocialProviders, onNavigate }:
     onNavigate?.("/");
   };
 
-  /** Quietly checks the domain on blur; only a verified IdP route surfaces a hint. */
+  /** Quietly checks the domain on blur; ignores stale out-of-order responses. */
   const checkEmail = async () => {
-    if (!isLikelyEmail(email)) return;
+    const seq = ++blurSeq.current;
+    if (!isLikelyEmail(email)) {
+      setSsoHint(null);
+      return;
+    }
     const route = await discoverRoute(api, email);
-    setSsoHint(route.kind === "sso" ? { domain: route.domain, startPath: null } : null);
+    if (blurSeq.current !== seq) return;
+    setSsoHint(route.kind === "sso" ? { domain: route.domain, startPath: route.startPath } : null);
   };
 
   const findSso = async (event: FormEvent) => {
@@ -113,7 +124,7 @@ export function LoginPage({ api = liveApi, initialSocialProviders, onNavigate }:
       return;
     }
     setError(null);
-    setStep({ kind: "sso-found", domain: route.domain, startPath: null });
+    setStep({ kind: "sso-found", domain: route.domain, startPath: route.startPath });
   };
 
   const goTo = (next: Step) => {
@@ -201,7 +212,9 @@ export function LoginPage({ api = liveApi, initialSocialProviders, onNavigate }:
                       placeholder="you@company.com"
                       value={email}
                       onChange={(e) => {
+                        blurSeq.current += 1;
                         setEmail(e.target.value);
+                        setSsoHint(null);
                         setError(null);
                       }}
                       onBlur={() => void checkEmail()}

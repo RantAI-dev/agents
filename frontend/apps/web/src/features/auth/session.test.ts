@@ -49,28 +49,31 @@ describe("password sign-in", () => {
 });
 
 describe("SSO discovery", () => {
-  test("a verified OIDC route returns the domain", async () => {
+  test("a verified OIDC route returns the domain and startPath", async () => {
     const { api, seen } = mockApi(() =>
       json({
         mode: "oidc",
         issuerUrl: "https://login.acme.co",
         clientId: "rantai",
         providerId: null,
+        startPath: "/v1/auth/sso/start?domain=acme.co",
       }),
     );
     expect(await discoverRoute(api, "Dina@Acme.co")).toEqual({
       kind: "sso",
       domain: "acme.co",
       issuerUrl: "https://login.acme.co",
+      startPath: "/v1/auth/sso/start?domain=acme.co",
     });
     expect(seen[0]?.path).toBe("/v1/auth/sso/discover");
     expect(seen[0]?.body).toEqual({ email: "dina@acme.co" });
   });
 
-  test("password fallback and bare domains stay on the password path", async () => {
+  test("bare domains are accepted for discovery while malformed input is rejected", async () => {
     const { api, seen } = mockApi(() => json({ mode: "password" }));
     expect(await discoverRoute(api, "dina@acme.co")).toEqual({ kind: "password" });
-    expect((await discoverRoute(api, "acme.co")).kind).toBe("error");
-    expect(seen).toHaveLength(1);
+    expect(await discoverRoute(api, "acme.co")).toEqual({ kind: "password" });
+    expect((await discoverRoute(api, "not-a-domain")).kind).toBe("error");
+    expect(seen).toHaveLength(2);
   });
 });

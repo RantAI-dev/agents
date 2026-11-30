@@ -389,6 +389,123 @@
         ]
       }
     },
+    "/v1/admin/sso/{id}": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "update_sso",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Identity provider UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateIdentityProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityProviderDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid field, non-HTTPS issuer, or enabling without a verified domain"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Provider not found in this tenant"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/sso/{id}/verify-domain": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "verify_sso_domain",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Identity provider UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityProviderDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No pending domain or DNS TXT record does not match"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Provider not found in this tenant"
+          },
+          "409": {
+            "description": "Another tenant already verified this domain"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/users": {
       "get": {
         "tags": [
@@ -1442,6 +1559,139 @@
         }
       }
     },
+    "/v1/auth/oauth/apple/callback": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "apple_callback",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "Session issued and redirected, or a login error redirect"
+          },
+          "404": {
+            "description": "Apple sign-in is not enabled"
+          },
+          "413": {
+            "description": "Callback body too large"
+          }
+        }
+      }
+    },
+    "/v1/auth/oauth/{provider}/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "oauth_callback",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "google or github",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Provider state echoed back",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "Authorization code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Provider error",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Session issued and redirected, or a login error redirect"
+          },
+          "404": {
+            "description": "Unknown or disabled provider"
+          },
+          "405": {
+            "description": "Apple must use the form_post callback"
+          }
+        }
+      }
+    },
+    "/v1/auth/oauth/{provider}/start": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "oauth_start",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "google, apple, or github",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the provider authorization endpoint"
+          },
+          "404": {
+            "description": "Unknown or disabled provider"
+          }
+        }
+      }
+    },
+    "/v1/auth/providers": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "list_providers",
+        "responses": {
+          "200": {
+            "description": "Social providers enabled on this deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthProvidersResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/refresh": {
       "post": {
         "tags": [
@@ -1475,6 +1725,48 @@
         }
       }
     },
+    "/v1/auth/sso/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "sso_callback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "IdP state echoed back",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "Authorization code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "IdP error",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Enterprise session issued and redirected"
+          }
+        }
+      }
+    },
     "/v1/auth/sso/discover": {
       "post": {
         "tags": [
@@ -1501,6 +1793,33 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/auth/sso/start": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "sso_start",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "description": "DNS-verified enterprise domain",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the tenant's IdP authorization endpoint"
+          },
+          "303": {
+            "description": "No verified OIDC provider for the domain"
           }
         }
       }
@@ -7690,6 +8009,21 @@
         },
         "additionalProperties": false
       },
+      "AuthProvidersResponse": {
+        "type": "object",
+        "required": [
+          "social"
+        ],
+        "properties": {
+          "social": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthTransport": {
         "type": "string",
         "enum": [
@@ -12954,12 +13288,18 @@
       },
       "SsoDiscoverRequest": {
         "type": "object",
-        "required": [
-          "email"
-        ],
         "properties": {
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "email": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -12991,6 +13331,12 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "startPath": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -13234,6 +13580,50 @@
         "properties": {
           "title": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateIdentityProviderRequest": {
+        "type": "object",
+        "properties": {
+          "clientId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clientSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Write-only. `Some(\"\")` clears the stored secret; the value is never returned in any DTO."
+          },
+          "displayName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "issuerUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pendingDomain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`Some(\"\")` clears the pending domain; a non-empty value issues a fresh DNS TXT token."
           }
         },
         "additionalProperties": false

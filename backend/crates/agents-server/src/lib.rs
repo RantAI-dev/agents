@@ -4,8 +4,10 @@
 //! and emits the canonical OpenAPI 3.1 contract via `--emit-openapi`.
 
 pub mod http;
+pub mod oauth_config;
 pub mod routes;
 pub mod routes_auth_admin;
+pub mod routes_federation;
 mod routes_kb_mcp;
 pub mod routes_me;
 pub mod routes_parity;
@@ -85,6 +87,8 @@ pub struct AppState {
     /// Test-only opt-in allowing loopback (`127.0.0.1`) MCP stub endpoints in integration tests.
     /// Always `false` in production so `agents-egress` blocks all private/loopback MCP targets.
     pub allow_loopback_mcp_for_tests: bool,
+    /// Browser federation configuration (social providers, pinned auth origin, SSO helpers).
+    pub federation: oauth_config::FederationConfig,
 }
 
 impl Default for AppState {
@@ -109,6 +113,7 @@ impl Default for AppState {
             sandbox: Arc::new(agents_sandbox::DockerSandboxExecutor::default()),
             prism_bundle_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allow_loopback_mcp_for_tests: false,
+            federation: oauth_config::FederationConfig::default(),
         }
     }
 }
@@ -244,6 +249,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .routes(routes!(health))
         .merge(routes::v1_router())
         .merge(routes_auth_admin::router())
+        .merge(routes_federation::router())
         .merge(routes_kb_mcp::router())
         .merge(routes_workspace::router())
         .merge(routes_prisms_billing::router())
