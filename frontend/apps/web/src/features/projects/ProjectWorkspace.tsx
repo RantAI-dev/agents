@@ -1,6 +1,6 @@
 import type { ChatSessionDto, ProjectDetailDto, ProjectDto, RantaiApi } from "@rantai/api-client";
 import { Button, EmptyState, Icon } from "@rantai/ui";
-import { type KeyboardEvent, useCallback, useEffect, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ProjectContextModal } from "./ProjectContextModal";
 import { MoveChatModal, ProjectEditDetailsModal } from "./ProjectDialogs";
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal";
@@ -55,19 +55,24 @@ export function ProjectWorkspace({
   const [chatQuery, setChatQuery] = useState("");
   const [modal, setModal] = useState<ActiveModal>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const onProjectUpdatedRef = useRef(onProjectUpdated);
+  onProjectUpdatedRef.current = onProjectUpdated;
 
-  const loadDetail = useCallback(async () => {
-    try {
-      const detail = await api.getProject(projectId);
-      setProject(detail);
-      setNotFound(false);
-      onProjectUpdated?.(detail);
-    } catch {
-      setNotFound(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [api, projectId, onProjectUpdated]);
+  const loadDetail = useCallback(
+    async (notifyParent = false) => {
+      try {
+        const detail = await api.getProject(projectId);
+        setProject(detail);
+        setNotFound(false);
+        if (notifyParent) onProjectUpdatedRef.current?.(detail);
+      } catch {
+        setNotFound(true);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, projectId],
+  );
 
   const loadChats = useCallback(
     async (q = chatQuery) => {
@@ -83,7 +88,8 @@ export function ProjectWorkspace({
 
   useEffect(() => {
     setLoading(true);
-    void loadDetail();
+    setProject(null);
+    void loadDetail(false);
   }, [loadDetail]);
 
   useEffect(() => {
@@ -363,7 +369,7 @@ export function ProjectWorkspace({
           api={api}
           project={project}
           onClose={() => setModal(null)}
-          onChanged={() => void loadDetail()}
+          onChanged={() => void loadDetail(true)}
         />
       ) : null}
 
@@ -385,7 +391,7 @@ export function ProjectWorkspace({
           api={api}
           project={project}
           onClose={() => setModal(null)}
-          onChanged={() => void loadDetail()}
+          onChanged={() => void loadDetail(true)}
         />
       ) : null}
 

@@ -27,24 +27,27 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [gRes, dRes] = await Promise.all([
-        api.listProjectGrants(project.id),
-        api.listProjectShareDirectory(project.id),
-      ]);
-      setGrants(gRes.data);
-      setDirectory(dRes.data);
-    } catch {
-      setError("Couldn't load sharing settings.");
-    } finally {
-      setLoading(false);
-    }
-  }, [api, project.id]);
+  const load = useCallback(
+    async (showLoading = false) => {
+      if (showLoading) setLoading(true);
+      try {
+        const [gRes, dRes] = await Promise.all([
+          api.listProjectGrants(project.id),
+          api.listProjectShareDirectory(project.id),
+        ]);
+        setGrants(gRes.data);
+        setDirectory(dRes.data);
+      } catch {
+        setError("Couldn't load sharing settings.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, project.id],
+  );
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
   const tenantGrant = grants.find((g) => g.principalKind === "tenant") ?? null;

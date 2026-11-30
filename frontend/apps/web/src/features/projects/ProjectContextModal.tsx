@@ -50,25 +50,28 @@ export function ProjectContextModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [fileRes, kbRes] = await Promise.all([
-        api.listProjectFiles(project.id),
-        api.listProjectKbs(project.id),
-      ]);
-      setFiles(fileRes.data);
-      setCapacityPercent(fileRes.capacityPercent);
-      setKbs(kbRes.data);
-    } catch {
-      setError("Couldn't load project context.");
-    } finally {
-      setLoading(false);
-    }
-  }, [api, project.id]);
+  const loadAll = useCallback(
+    async (showLoading = false) => {
+      if (showLoading) setLoading(true);
+      try {
+        const [fileRes, kbRes] = await Promise.all([
+          api.listProjectFiles(project.id),
+          api.listProjectKbs(project.id),
+        ]);
+        setFiles(fileRes.data);
+        setCapacityPercent(fileRes.capacityPercent);
+        setKbs(kbRes.data);
+      } catch {
+        setError("Couldn't load project context.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, project.id],
+  );
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(true);
   }, [loadAll]);
 
   // Attach non-standard webkitdirectory attribute imperatively so TS stays clean.
