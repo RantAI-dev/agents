@@ -317,6 +317,28 @@
 }
 
 /* Share modal */
+.pw-share-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pw-share-bar__input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 12px;
+}
+.pw-share-bar__select {
+  height: 38px;
+  padding: 0 10px;
+  flex: none;
+}
+.pw-share-bar__btn {
+  height: 38px;
+  padding: 0 16px;
+  flex: none;
+}
 .pw-share-list {
   display: flex;
   flex-direction: column;

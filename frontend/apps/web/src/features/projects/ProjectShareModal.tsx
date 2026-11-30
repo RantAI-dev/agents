@@ -123,17 +123,16 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
 
       {project.canManageAccess ? (
         <form className="cmodal" onSubmit={(e) => void submitInvite(e)}>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="pw-share-bar">
             <input
-              className="cmodal__input"
-              style={{ flex: 1 }}
+              className="cmodal__input pw-share-bar__input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Invite a teammate by email or pick a group…"
               aria-label="Invite user or group"
             />
             <select
-              className="pw-share-select"
+              className="pw-share-select pw-share-bar__select"
               aria-label="Invite access level"
               value={inviteRole}
               onChange={(e) => setInviteRole(e.target.value as ProjectAccessRole)}
@@ -144,7 +143,13 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
                 </option>
               ))}
             </select>
-            <Button variant="primary" size="sm" type="submit" disabled={busy || !query.trim()}>
+            <Button
+              variant="primary"
+              size="md"
+              className="pw-share-bar__btn"
+              type="submit"
+              disabled={busy || !query.trim()}
+            >
               Share
             </Button>
           </div>
