@@ -106,6 +106,13 @@ pub struct RunPrismCodeRequest {
     /// Optional unsaved code buffer to execute (requires Edit access on the Prism).
     #[serde(default)]
     pub source_override: Option<String>,
+    /// Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
+    /// persistent CubeSandbox KVM microVM with auto-pause across turns.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// When true with `session_id`, destroys any existing microVM for that session and starts fresh.
+    #[serde(default)]
+    pub reset_session: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -128,6 +135,12 @@ pub struct RunPrismCodeResponse {
     pub stdout: String,
     pub stderr: String,
     pub outputs: Vec<PrismRunOutputDto>,
+    /// True when an existing session microVM was reused or auto-resumed from pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_reused: Option<bool>,
+    /// Sandbox backend that executed this run (`"cubesandbox"` or `"docker"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]

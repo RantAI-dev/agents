@@ -25,6 +25,7 @@ use crate::render::{
     build_mermaid_entry_source, build_react_entry_harness, normalize_react_source,
     render_deck_html, wrap_mermaid_bundle_html, wrap_react_bundle_html,
 };
+use crate::session::SandboxSessionScope;
 
 pub const DEFAULT_WEB_IMAGE: &str = "rantai-sandbox-web:v1";
 pub const DEFAULT_PYTHON_IMAGE: &str = "rantai-sandbox-py:v1";
@@ -132,6 +133,8 @@ pub struct SandboxRuntimeStatus {
     pub cubesandbox_available: bool,
     pub cubesandbox_web_template_ready: bool,
     pub cubesandbox_python_template_ready: bool,
+    pub cubesandbox_auto_pause: bool,
+    pub cubesandbox_active_sessions: u32,
     pub docker_available: bool,
     pub web_image_ready: bool,
     pub python_image_ready: bool,
@@ -162,6 +165,8 @@ pub struct CodeRunResult {
     pub stdout: String,
     pub stderr: String,
     pub outputs: Vec<SandboxOutputFile>,
+    pub session_reused: bool,
+    pub backend: String,
 }
 
 #[derive(Debug, Error)]
@@ -277,6 +282,14 @@ impl DockerSandboxExecutor {
             cubesandbox_available: cube_probe.available,
             cubesandbox_web_template_ready: cube_probe.web_template_ready,
             cubesandbox_python_template_ready: cube_probe.python_template_ready,
+            cubesandbox_auto_pause: self
+                .cube
+                .as_ref()
+                .is_some_and(CubeSandboxClient::auto_pause_enabled),
+            cubesandbox_active_sessions: self
+                .cube
+                .as_ref()
+                .map_or(0, CubeSandboxClient::active_sessions),
             docker_available,
             web_image_ready: web_image_ready || cube_probe.web_template_ready,
             python_image_ready: python_image_ready || cube_probe.python_template_ready,
@@ -513,6 +526,51 @@ impl DockerSandboxExecutor {
         result
     }
 
+    /// Runs user Python, JavaScript, or TypeScript code inside a persistent, tenant-scoped
+    /// CubeSandbox KVM microVM with auto-pause (`onTimeout: "pause"`, `autoResume: true`).
+    /// Falls back to an ephemeral hardened Docker container in `Auto` mode when CubeSandbox is
+    /// unavailable.
+    pub async fn run_code_in_session(
+        &self,
+        scope: &SandboxSessionScope,
+        language: CodeLanguage,
+        source: &str,
+        reset_session: bool,
+    ) -> Result<CodeRunResult, SandboxExecError> {
+        if let Some(cube) = self.cube.as_ref() {
+            match cube
+                .run_code_in_session(scope, language, source, reset_session)
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(SandboxExecError::Unavailable(_))
+                    if self.config.mode == SandboxBackendMode::Auto => {}
+                Err(err) => return Err(err),
+            }
+        } else if self.config.mode == SandboxBackendMode::CubeSandbox {
+            return Err(SandboxExecError::Unavailable(
+                "RANTAI_CUBESANDBOX_API_URL is not configured".to_owned(),
+            ));
+        }
+        self.run_code_in_docker(language, source).await
+    }
+
+    /// Immediately pauses any CubeSandbox microVM(s) belonging to the caller's session scope.
+    pub async fn pause_session(&self, scope: &SandboxSessionScope) -> usize {
+        match self.cube.as_ref() {
+            Some(cube) => cube.pause_session(scope).await,
+            None => 0,
+        }
+    }
+
+    /// Destroys any CubeSandbox microVM(s) belonging to the caller's session scope.
+    pub async fn destroy_session(&self, scope: &SandboxSessionScope) -> usize {
+        match self.cube.as_ref() {
+            Some(cube) => cube.destroy_session(scope).await,
+            None => 0,
+        }
+    }
+
     /// Runs user Python, JavaScript, or TypeScript code inside CubeSandbox KVM microVM (when
     /// configured) or a hardened `--network=none` Docker container and collects bounded stdout/stderr
     /// plus regular output files (e.g. PNG charts).
@@ -533,6 +591,14 @@ impl DockerSandboxExecutor {
                 "RANTAI_CUBESANDBOX_API_URL is not configured".to_owned(),
             ));
         }
+        self.run_code_in_docker(language, source).await
+    }
+
+    async fn run_code_in_docker(
+        &self,
+        language: CodeLanguage,
+        source: &str,
+    ) -> Result<CodeRunResult, SandboxExecError> {
         let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
         let result = async {
             let (image, filename, env_pairs, args): (&str, &str, Vec<(&str, &str)>, Vec<&str>) =
@@ -584,6 +650,8 @@ impl DockerSandboxExecutor {
                 stdout: out.stdout,
                 stderr: out.stderr,
                 outputs,
+                session_reused: false,
+                backend: "docker".to_owned(),
             })
         }
         .await;
@@ -889,60 +957,3 @@ try {
   chrome.kill("SIGKILL");
 }
 "#;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn docker_sandbox_builds_react_mermaid_and_runs_python_with_png_output() {
-        let exec = DockerSandboxExecutor::default();
-        let status = exec.probe_status().await;
-        if !status.docker_available || !status.web_image_ready || !status.python_image_ready {
-            // Skip cleanly on hosts without local sandbox images built.
-            return;
-        }
-        let react = exec
-            .build_react_preview(
-                r#"import { useState } from "react";
-import { Calculator } from "lucide-react";
-export default function App() {
-  const [n, setN] = useState(0);
-  return <div className="p-6 bg-slate-900 text-white"><button onClick={() => setN(n+1)}><Calculator size={16}/> {n}</button></div>;
-}"#,
-                "Calculator",
-            )
-            .await;
-        assert!(react.is_ok(), "react build failed: {:?}", react.err());
-        if let Ok(built) = react {
-            assert!(built.html.contains("bg-slate-900"));
-            assert!(built.html.contains("rantai-prism"));
-        }
-
-        let mermaid = exec
-            .build_mermaid_preview("graph TD; A[User]-->B[RantAI];", "Arch")
-            .await;
-        assert!(mermaid.is_ok(), "mermaid build failed: {:?}", mermaid.err());
-
-        let py = exec
-            .run_code(
-                CodeLanguage::Python,
-                "import matplotlib.pyplot as plt\nprint('HELLO_SANDBOX')\nplt.plot([1,2,3],[1,4,9])\nplt.savefig('chart.png')\n",
-            )
-            .await;
-        assert!(py.is_ok(), "python run failed: {:?}", py.err());
-        if let Ok(res) = py {
-            assert_eq!(res.exit_code, 0);
-            assert!(res.stdout.contains("HELLO_SANDBOX"));
-            assert_eq!(res.outputs.len(), 1);
-            assert_eq!(
-                res.outputs.first().map(|f| f.filename.as_str()),
-                Some("chart.png")
-            );
-            assert_eq!(
-                res.outputs.first().map(|f| f.mime_type.as_str()),
-                Some("image/png")
-            );
-        }
-    }
-}

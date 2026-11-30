@@ -1252,6 +1252,38 @@ export interface paths {
         patch: operations["update_project"];
         trace?: never;
     };
+    "/v1/sandbox/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_sandbox_session_route"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/sessions/{session_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pause_sandbox_session_route"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sandbox/status": {
         parameters: {
             query?: never;
@@ -2586,18 +2618,27 @@ export interface components {
         };
         RunPrismCodeRequest: {
             language?: null | components["schemas"]["CodeLanguage"];
+            /** @description When true with `session_id`, destroys any existing microVM for that session and starts fresh. */
+            resetSession?: boolean;
+            /** @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
+             *     persistent CubeSandbox KVM microVM with auto-pause across turns. */
+            sessionId?: string | null;
             /** @description Optional unsaved code buffer to execute (requires Edit access on the Prism). */
             sourceOverride?: string | null;
             /** Format: int32 */
             version?: number | null;
         };
         RunPrismCodeResponse: {
+            /** @description Sandbox backend that executed this run (`"cubesandbox"` or `"docker"`). */
+            backend?: string | null;
             /** Format: int64 */
             durationMs: number;
             /** Format: int32 */
             exitCode: number;
             language: string;
             outputs: components["schemas"]["PrismRunOutputDto"][];
+            /** @description True when an existing session microVM was reused or auto-resumed from pause. */
+            sessionReused?: boolean | null;
             stderr: string;
             stdout: string;
             timedOut: boolean;
@@ -2606,6 +2647,9 @@ export interface components {
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
         SandboxRuntimeStatus: {
             backend: string;
+            /** Format: int32 */
+            cubesandboxActiveSessions: number;
+            cubesandboxAutoPause: boolean;
             cubesandboxAvailable: boolean;
             cubesandboxPythonTemplateReady: boolean;
             cubesandboxWebTemplateReady: boolean;
@@ -6339,6 +6383,72 @@ export interface operations {
             };
             /** @description Project not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_sandbox_session_route: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Caller-scoped sandbox session identifier */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session microVM destroyed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pause_sandbox_session_route: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Caller-scoped sandbox session identifier */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session microVM paused to snapshot */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

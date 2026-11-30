@@ -8,7 +8,9 @@
 use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode};
 use agents_mcp::jcs::sha256_hex;
-use agents_sandbox::{CodeLanguage, DeckDocument, render_deck_html, wrap_html_preview};
+use agents_sandbox::{
+    CodeLanguage, DeckDocument, SandboxSessionScope, render_deck_html, wrap_html_preview,
+};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
@@ -343,12 +345,26 @@ async fn run_prism_code(
             .language
             .unwrap_or_else(|| infer_language(&source, &entry_file));
 
-        // Execute strictly OUTSIDE TenantTx inside hardened --network=none --read-only container.
-        let run = state
-            .sandbox
-            .run_code(lang, &source)
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::SandboxUnavailable))?;
+        let session_scope = match body.session_id.as_deref() {
+            Some(raw) => Some(
+                SandboxSessionScope::new(principal.tenant_id, principal.user_id, raw)
+                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?,
+            ),
+            None => None,
+        };
+
+        // Execute strictly OUTSIDE TenantTx inside isolated CubeSandbox microVM (with optional
+        // tenant-scoped session reuse + auto-pause) or hardened --network=none Docker container.
+        let run = match session_scope.as_ref() {
+            Some(scope) => {
+                state
+                    .sandbox
+                    .run_code_in_session(scope, lang, &source, body.reset_session)
+                    .await
+            }
+            None => state.sandbox.run_code(lang, &source).await,
+        }
+        .map_err(|_| ApiError::new(ErrorCode::SandboxUnavailable))?;
 
         // Persist any generated output files (e.g. PNG charts, CSVs) to S3 + chat_attachments
         // so downloads stay 100% tenant- and user-authorized via `/v1/files/{id}/content`.
@@ -423,6 +439,8 @@ async fn run_prism_code(
             stdout: run.stdout,
             stderr: run.stderr,
             outputs,
+            session_reused: Some(run.session_reused),
+            backend: Some(run.backend),
         })
         .into_response())
     }

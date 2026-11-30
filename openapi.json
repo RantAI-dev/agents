@@ -4673,6 +4673,82 @@
         ]
       }
     },
+    "/v1/sandbox/sessions/{session_id}": {
+      "delete": {
+        "tags": [
+          "sandbox"
+        ],
+        "operationId": "delete_sandbox_session_route",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Caller-scoped sandbox session identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session microVM destroyed"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/sandbox/sessions/{session_id}/pause": {
+      "post": {
+        "tags": [
+          "sandbox"
+        ],
+        "operationId": "pause_sandbox_session_route",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Caller-scoped sandbox session identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session microVM paused to snapshot"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/sandbox/status": {
       "get": {
         "tags": [
@@ -9820,6 +9896,17 @@
               }
             ]
           },
+          "resetSession": {
+            "type": "boolean",
+            "description": "When true with `session_id`, destroys any existing microVM for that session and starts fresh."
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a\npersistent CubeSandbox KVM microVM with auto-pause across turns."
+          },
           "sourceOverride": {
             "type": [
               "string",
@@ -9849,6 +9936,13 @@
           "outputs"
         ],
         "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sandbox backend that executed this run (`\"cubesandbox\"` or `\"docker\"`)."
+          },
           "durationMs": {
             "type": "integer",
             "format": "int64",
@@ -9866,6 +9960,13 @@
             "items": {
               "$ref": "#/components/schemas/PrismRunOutputDto"
             }
+          },
+          "sessionReused": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when an existing session microVM was reused or auto-resumed from pause."
           },
           "stderr": {
             "type": "string"
@@ -9894,6 +9995,8 @@
           "cubesandboxAvailable",
           "cubesandboxWebTemplateReady",
           "cubesandboxPythonTemplateReady",
+          "cubesandboxAutoPause",
+          "cubesandboxActiveSessions",
           "dockerAvailable",
           "webImageReady",
           "pythonImageReady",
@@ -9905,6 +10008,14 @@
         "properties": {
           "backend": {
             "type": "string"
+          },
+          "cubesandboxActiveSessions": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cubesandboxAutoPause": {
+            "type": "boolean"
           },
           "cubesandboxAvailable": {
             "type": "boolean"

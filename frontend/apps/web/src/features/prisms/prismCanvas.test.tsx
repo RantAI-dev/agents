@@ -212,6 +212,37 @@ describe("Run in Sandbox", () => {
     expect(seen[0]?.body).toEqual({ version: 3, language: "python" });
   });
 
+  test("passes optional sessionId and resetSession when provided", async () => {
+    const { api, seen } = mockApi(() =>
+      json({ ...RUN, backend: "cubesandbox", sessionReused: true }),
+    );
+    const res = await runCode(api, ID, 3, "python", { sessionId: "conv-1", resetSession: true });
+    expect(seen[0]?.body).toEqual({
+      version: 3,
+      language: "python",
+      sessionId: "conv-1",
+      resetSession: true,
+    });
+    expect(res.sessionReused).toBe(true);
+    expect(res.backend).toBe("cubesandbox");
+  });
+
+  test("renders KVM session badge and Reset VM control when backend is cubesandbox", () => {
+    const html = renderToStaticMarkup(
+      <CodeRunner
+        api={offline}
+        prismId={ID}
+        version={1}
+        body="print(1)"
+        initialLanguage="python"
+        fileUrl={(u) => `https://api.example${u}`}
+        initialResult={{ ...RUN, backend: "cubesandbox", sessionReused: true }}
+      />,
+    );
+    expect(html).toContain("KVM · Reused");
+    expect(html).toContain("Reset VM");
+  });
+
   test("renders the exit badge, stdout and generated PNG output", () => {
     const html = renderToStaticMarkup(
       <CodeRunner

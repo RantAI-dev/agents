@@ -30,11 +30,15 @@ use crate::render::{
     build_mermaid_entry_source, build_react_entry_harness, normalize_react_source,
     wrap_mermaid_bundle_html, wrap_react_bundle_html,
 };
+use crate::session::SandboxSessionPool;
 
 pub const DEFAULT_CUBESANDBOX_PROXY_URL: &str = "http://127.0.0.1:80";
 pub const DEFAULT_CUBESANDBOX_WEB_TEMPLATE: &str = "rantai-web";
 pub const DEFAULT_CUBESANDBOX_PYTHON_TEMPLATE: &str = "rantai-py";
 pub const DEFAULT_CUBESANDBOX_ENVD_PORT: u16 = 49983;
+pub const DEFAULT_CUBESANDBOX_IDLE_PAUSE_SECS: u64 = 180;
+pub const DEFAULT_CUBESANDBOX_SESSION_MAX_TTL_SECS: u64 = 7200;
+pub const DEFAULT_CUBESANDBOX_MAX_SESSIONS: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct CubeSandboxConfig {
@@ -50,8 +54,16 @@ pub struct CubeSandboxConfig {
     pub python_template: String,
     /// Guest `envd` daemon port inside the microVM (default `49983`).
     pub envd_port: u16,
-    /// Safety idle TTL requested on `POST /sandboxes` (seconds).
+    /// Safety idle TTL requested on ephemeral `POST /sandboxes` (seconds).
     pub sandbox_timeout_secs: u64,
+    /// Enable CubeSandbox `lifecycle: { onTimeout: "pause", autoResume: true }` for session microVMs.
+    pub auto_pause: bool,
+    /// Idle timeout (seconds) before `cube-lifecycle-manager` pauses a session microVM to snapshot.
+    pub idle_pause_secs: u64,
+    /// Hard wall-clock lifetime (seconds) for any session microVM before forced cleanup.
+    pub session_max_ttl_secs: u64,
+    /// Maximum concurrent session microVMs tracked per server instance (LRU eviction above cap).
+    pub max_sessions: usize,
 }
 
 impl CubeSandboxConfig {
@@ -96,6 +108,30 @@ impl CubeSandboxConfig {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(120)
             .clamp(30, 600);
+        let auto_pause = !matches!(
+            std::env::var("RANTAI_CUBESANDBOX_AUTO_PAUSE")
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("0" | "false" | "no" | "off")
+        );
+        let idle_pause_secs = std::env::var("RANTAI_CUBESANDBOX_IDLE_PAUSE_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_CUBESANDBOX_IDLE_PAUSE_SECS)
+            .clamp(30, 3600);
+        let session_max_ttl_secs = std::env::var("RANTAI_CUBESANDBOX_SESSION_MAX_TTL_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_CUBESANDBOX_SESSION_MAX_TTL_SECS)
+            .clamp(120, 86_400);
+        let max_sessions = std::env::var("RANTAI_CUBESANDBOX_MAX_SESSIONS")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(DEFAULT_CUBESANDBOX_MAX_SESSIONS)
+            .clamp(1, 1024);
         Some(Self {
             api_url: api_url.trim_end_matches('/').to_owned(),
             proxy_url: proxy_url.trim_end_matches('/').to_owned(),
@@ -104,6 +140,10 @@ impl CubeSandboxConfig {
             python_template,
             envd_port,
             sandbox_timeout_secs,
+            auto_pause,
+            idle_pause_secs,
+            session_max_ttl_secs,
+            max_sessions,
         })
     }
 }
@@ -116,9 +156,9 @@ pub struct CubeSandboxProbe {
 }
 
 #[derive(Debug, Clone)]
-struct SandboxHandle {
-    sandbox_id: String,
-    access_token: String,
+pub(crate) struct SandboxHandle {
+    pub(crate) sandbox_id: String,
+    pub(crate) access_token: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,13 +188,14 @@ struct ExecOutcome {
     stderr: String,
 }
 
-/// Ephemeral microVM client for Tencent CubeSandbox / E2B-compatible clusters.
+/// Ephemeral and session-scoped microVM client for Tencent CubeSandbox / E2B-compatible clusters.
 #[derive(Debug, Clone)]
 pub struct CubeSandboxClient {
-    config: CubeSandboxConfig,
+    pub(crate) config: CubeSandboxConfig,
     http: Client,
     build_timeout: Duration,
     run_timeout: Duration,
+    pub(crate) sessions: SandboxSessionPool,
 }
 
 impl CubeSandboxClient {
@@ -170,7 +211,18 @@ impl CubeSandboxClient {
             http,
             build_timeout,
             run_timeout,
+            sessions: SandboxSessionPool::new(),
         }
+    }
+
+    #[must_use]
+    pub fn auto_pause_enabled(&self) -> bool {
+        self.config.auto_pause
+    }
+
+    #[must_use]
+    pub fn active_sessions(&self) -> u32 {
+        self.sessions.active_count()
     }
 
     #[must_use]
@@ -234,11 +286,38 @@ impl CubeSandboxClient {
     }
 
     async fn create_sandbox(&self, template: &str) -> Result<SandboxHandle, SandboxExecError> {
+        self.create_sandbox_with_lifecycle(template, self.config.sandbox_timeout_secs, false, None)
+            .await
+    }
+
+    pub(crate) async fn create_sandbox_with_lifecycle(
+        &self,
+        template: &str,
+        timeout_secs: u64,
+        auto_pause: bool,
+        metadata: Option<Value>,
+    ) -> Result<SandboxHandle, SandboxExecError> {
         let url = format!("{}/sandboxes", self.config.api_url);
-        let body = json!({
+        let mut body = json!({
             "templateID": template,
-            "timeout": self.config.sandbox_timeout_secs,
+            "timeout": timeout_secs,
         });
+        if let Some(obj) = body.as_object_mut() {
+            if auto_pause {
+                // CubeAPI / E2B lifecycle contract: auto-pause full memory snapshot on idle
+                // timeout and transparently resume on traffic or `/connect`.
+                obj.insert(
+                    "lifecycle".to_owned(),
+                    json!({
+                        "onTimeout": "pause",
+                        "autoResume": true,
+                    }),
+                );
+            }
+            if let Some(meta) = metadata {
+                obj.insert("metadata".to_owned(), meta);
+            }
+        }
         let res = timeout(
             Duration::from_secs(20),
             self.apply_api_auth(self.http.post(&url).json(&body)).send(),
@@ -265,7 +344,79 @@ impl CubeSandboxClient {
         })
     }
 
-    async fn destroy_sandbox(&self, sandbox_id: &str) {
+    /// Connects to an existing session microVM via `POST /sandboxes/{id}/connect`, resuming it
+    /// from its memory snapshot if `cube-lifecycle-manager` paused it and refreshing its idle
+    /// timeout window. Returns `Ok(None)` when the sandbox no longer exists or cannot be reused.
+    pub(crate) async fn connect_sandbox(
+        &self,
+        sandbox_id: &str,
+        timeout_secs: u64,
+    ) -> Result<Option<SandboxHandle>, SandboxExecError> {
+        let url = format!("{}/sandboxes/{sandbox_id}/connect", self.config.api_url);
+        let body = json!({ "timeout": timeout_secs });
+
+        for attempt in 0..2_u8 {
+            let res = timeout(
+                Duration::from_secs(20),
+                self.apply_api_auth(self.http.post(&url).json(&body)).send(),
+            )
+            .await
+            .map_err(|_| SandboxExecError::Unavailable("CubeSandbox connect timed out".to_owned()))?
+            .map_err(|e| SandboxExecError::Unavailable(format!("CubeSandbox unreachable: {e}")))?;
+
+            let status = res.status();
+            if status.is_success() {
+                let parsed: CreateSandboxResp = res.json().await.map_err(|e| {
+                    SandboxExecError::Unavailable(format!("invalid connect response: {e}"))
+                })?;
+                return Ok(Some(SandboxHandle {
+                    sandbox_id: if parsed.sandbox_id.is_empty() {
+                        sandbox_id.to_owned()
+                    } else {
+                        parsed.sandbox_id
+                    },
+                    access_token: parsed.envd_access_token,
+                }));
+            }
+            if matches!(status.as_u16(), 404 | 409 | 410) {
+                return Ok(None);
+            }
+            if status.as_u16() == 503 && attempt == 0 {
+                // Concurrent lifecycle transition (e.g. mid-pause): honor Retry-After (bounded).
+                let wait_secs = res
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(|s| s.clamp(1, 3));
+                let wait = wait_secs.map_or(Duration::from_millis(500), Duration::from_secs);
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let text = res.text().await.unwrap_or_default();
+            let snippet: String = text.chars().take(240).collect();
+            return Err(SandboxExecError::Unavailable(format!(
+                "CubeSandbox connect failed ({status}): {snippet}"
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Requests an immediate memory-snapshot pause via `POST /sandboxes/{id}/pause`.
+    pub(crate) async fn pause_sandbox(&self, sandbox_id: &str) -> bool {
+        let url = format!("{}/sandboxes/{sandbox_id}/pause", self.config.api_url);
+        match timeout(
+            Duration::from_secs(15),
+            self.apply_api_auth(self.http.post(&url)).send(),
+        )
+        .await
+        {
+            Ok(Ok(res)) => res.status().is_success() || res.status().as_u16() == 409,
+            _ => false,
+        }
+    }
+
+    pub(crate) async fn destroy_sandbox(&self, sandbox_id: &str) {
         let url = format!("{}/sandboxes/{sandbox_id}", self.config.api_url);
         let _ = timeout(
             Duration::from_secs(8),
@@ -433,7 +584,10 @@ impl CubeSandboxClient {
         }
     }
 
-    async fn ensure_work_dirs(&self, handle: &SandboxHandle) -> Result<(), SandboxExecError> {
+    pub(crate) async fn ensure_work_dirs(
+        &self,
+        handle: &SandboxHandle,
+    ) -> Result<(), SandboxExecError> {
         let out = self
             .exec_command(
                 handle,
@@ -577,23 +731,23 @@ impl CubeSandboxClient {
         res
     }
 
-    /// Executes user Python, JavaScript, or TypeScript inside an isolated CubeSandbox KVM microVM
-    /// and collects bounded stdout/stderr plus regular output files from `/work/out`.
-    pub async fn run_code(
+    pub(crate) fn template_for_language(&self, language: CodeLanguage) -> &str {
+        match language {
+            CodeLanguage::Python => &self.config.python_template,
+            CodeLanguage::Javascript | CodeLanguage::Typescript => &self.config.web_template,
+        }
+    }
+
+    pub(crate) async fn execute_code_on_handle(
         &self,
+        handle: &SandboxHandle,
         language: CodeLanguage,
         source: &str,
+        session_reused: bool,
     ) -> Result<CodeRunResult, SandboxExecError> {
-        type CodeSpec<'a> = (
-            &'a str,
-            &'a str,
-            &'a str,
-            Vec<&'a str>,
-            Vec<(&'a str, &'a str)>,
-        );
-        let (template, filename, cmd, args, envs): CodeSpec<'_> = match language {
+        let (filename, cmd, args, envs): (&str, &str, Vec<&str>, Vec<(&str, &str)>) = match language
+        {
             CodeLanguage::Python => (
-                &self.config.python_template,
                 "main.py",
                 "python3",
                 vec!["/work/in/main.py"],
@@ -605,42 +759,54 @@ impl CubeSandboxClient {
                 ],
             ),
             CodeLanguage::Javascript => (
-                &self.config.web_template,
                 "main.js",
                 "bun",
                 vec!["run", "/work/in/main.js"],
                 vec![("HOME", "/tmp"), ("OUT_DIR", "/work/out")],
             ),
             CodeLanguage::Typescript => (
-                &self.config.web_template,
                 "main.ts",
                 "bun",
                 vec!["run", "/work/in/main.ts"],
                 vec![("HOME", "/tmp"), ("OUT_DIR", "/work/out")],
             ),
         };
+        let remote_src = format!("/work/in/{filename}");
+        self.upload_file(handle, &remote_src, filename, source.as_bytes())
+            .await?;
+        let out = self
+            .exec_command(handle, cmd, &args, &envs, "/work/out", self.run_timeout)
+            .await?;
+        let outputs = if out.timed_out {
+            Vec::new()
+        } else {
+            self.collect_remote_outputs(handle).await
+        };
+        Ok(CodeRunResult {
+            exit_code: out.exit_code,
+            timed_out: out.timed_out,
+            duration_ms: out.duration_ms,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            outputs,
+            session_reused,
+            backend: "cubesandbox".to_owned(),
+        })
+    }
+
+    /// Executes user Python, JavaScript, or TypeScript inside an isolated ephemeral CubeSandbox
+    /// KVM microVM and collects bounded stdout/stderr plus regular output files from `/work/out`.
+    pub async fn run_code(
+        &self,
+        language: CodeLanguage,
+        source: &str,
+    ) -> Result<CodeRunResult, SandboxExecError> {
+        let template = self.template_for_language(language);
         let handle = self.create_sandbox(template).await?;
         let res = async {
             self.ensure_work_dirs(&handle).await?;
-            let remote_src = format!("/work/in/{filename}");
-            self.upload_file(&handle, &remote_src, filename, source.as_bytes())
-                .await?;
-            let out = self
-                .exec_command(&handle, cmd, &args, &envs, "/work/out", self.run_timeout)
-                .await?;
-            let outputs = if out.timed_out {
-                Vec::new()
-            } else {
-                self.collect_remote_outputs(&handle).await
-            };
-            Ok(CodeRunResult {
-                exit_code: out.exit_code,
-                timed_out: out.timed_out,
-                duration_ms: out.duration_ms,
-                stdout: out.stdout,
-                stderr: out.stderr,
-                outputs,
-            })
+            self.execute_code_on_handle(&handle, language, source, false)
+                .await
         }
         .await;
         self.destroy_sandbox(&handle.sandbox_id).await;

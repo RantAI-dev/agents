@@ -327,6 +327,62 @@ async fn sandbox_status_route(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+#[utoipa::path(
+    post, path = "/v1/sandbox/sessions/{session_id}/pause", tag = "sandbox",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("session_id" = String, Path, description = "Caller-scoped sandbox session identifier")),
+    responses((status = 204, description = "Session microVM paused to snapshot"), (status = 400), (status = 401))
+)]
+async fn pause_sandbox_session_route(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let scope = agents_sandbox::SandboxSessionScope::new(
+            principal.tenant_id,
+            principal.user_id,
+            &session_id,
+        )
+        .ok_or_else(invalid)?;
+        let _ = state.sandbox.pause_session(&scope).await;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    delete, path = "/v1/sandbox/sessions/{session_id}", tag = "sandbox",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("session_id" = String, Path, description = "Caller-scoped sandbox session identifier")),
+    responses((status = 204, description = "Session microVM destroyed"), (status = 400), (status = 401))
+)]
+async fn delete_sandbox_session_route(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let scope = agents_sandbox::SandboxSessionScope::new(
+            principal.tenant_id,
+            principal.user_id,
+            &session_id,
+        )
+        .ok_or_else(invalid)?;
+        let _ = state.sandbox.destroy_session(&scope).await;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_pipelines, create_pipeline))
@@ -334,4 +390,6 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(run_pipeline))
         .routes(routes!(validate_deck_route))
         .routes(routes!(sandbox_status_route))
+        .routes(routes!(pause_sandbox_session_route))
+        .routes(routes!(delete_sandbox_session_route))
 }

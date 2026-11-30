@@ -489,6 +489,18 @@ export function createRantaiApi(config: ApiClientConfig) {
     validateDeck: (body: ValidateDeckRequest) =>
       unwrap(client.POST("/v1/sandbox/validate-deck", { body })),
     getSandboxStatus: () => unwrap(client.GET("/v1/sandbox/status")),
+    pauseSandboxSession: (sessionId: string) =>
+      unwrapEmpty(
+        client.POST("/v1/sandbox/sessions/{session_id}/pause", {
+          params: { path: { session_id: sessionId } },
+        }),
+      ),
+    deleteSandboxSession: (sessionId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/sandbox/sessions/{session_id}", {
+          params: { path: { session_id: sessionId } },
+        }),
+      ),
 
     // Prisms & billing
     listPrisms: (cursor?: string) =>

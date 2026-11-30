@@ -6,6 +6,7 @@ pub mod executor;
 pub mod layout_guard;
 pub mod policy;
 pub mod render;
+pub mod session;
 
 use std::path::Path;
 
@@ -24,6 +25,7 @@ pub use policy::{
     validate_quota_with_policy,
 };
 pub use render::{render_deck_html, wrap_html_preview};
+pub use session::SandboxSessionScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

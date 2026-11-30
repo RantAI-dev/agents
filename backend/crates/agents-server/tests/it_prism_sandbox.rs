@@ -399,7 +399,59 @@ export default function App() {
         // Other tenant MUST be denied (404) on generated PNG output!
         let denied_img = call(&app, Method::GET, output_url, Some(&other_auth), None).await?;
         assert_eq!(denied_img.status(), StatusCode::NOT_FOUND);
+
+        // Invalid sessionId MUST return 400 InvalidRequest.
+        let bad_sess_run = call(
+            &app,
+            Method::POST,
+            &format!("/v1/prisms/{code_id}/run"),
+            Some(&auth),
+            Some(json!({ "language": "python", "sessionId": "../escape" })),
+        )
+        .await?;
+        assert_eq!(bad_sess_run.status(), StatusCode::BAD_REQUEST);
     }
+
+    // 4. Sandbox session lifecycle routes: 401 unauthenticated, 400 invalid sessionId, 204 valid.
+    let unauth_pause = call(
+        &app,
+        Method::POST,
+        "/v1/sandbox/sessions/conv-1/pause",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(unauth_pause.status(), StatusCode::UNAUTHORIZED);
+
+    let bad_pause = call(
+        &app,
+        Method::POST,
+        "/v1/sandbox/sessions/bad%20id/pause",
+        Some(&auth),
+        None,
+    )
+    .await?;
+    assert_eq!(bad_pause.status(), StatusCode::BAD_REQUEST);
+
+    let ok_pause = call(
+        &app,
+        Method::POST,
+        "/v1/sandbox/sessions/conv-1/pause",
+        Some(&auth),
+        None,
+    )
+    .await?;
+    assert_eq!(ok_pause.status(), StatusCode::NO_CONTENT);
+
+    let ok_del = call(
+        &app,
+        Method::DELETE,
+        "/v1/sandbox/sessions/conv-1",
+        Some(&auth),
+        None,
+    )
+    .await?;
+    assert_eq!(ok_del.status(), StatusCode::NO_CONTENT);
 
     Ok(())
 }

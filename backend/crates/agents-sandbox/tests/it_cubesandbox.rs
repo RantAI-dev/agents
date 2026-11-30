@@ -1,16 +1,23 @@
-//! Integration tests for the Tencent CubeSandbox (E2B-compatible KVM microVM) client and
-//! dual-mode `DockerSandboxExecutor` dispatch (`Auto` vs strict `CubeSandbox`).
+//! Integration tests for Tencent CubeSandbox (E2B-compatible KVM microVM) client:
+//! - Ephemeral microVM create/exec/destroy + strict fail-closed mode
+//! - Session-scoped microVM reuse + native `lifecycle: { onTimeout: "pause", autoResume: true }`
+//! - Explicit pause (`POST /sandboxes/{id}/pause`) + transparent resume (`POST /sandboxes/{id}/connect`)
+//! - 503 `Retry-After` lifecycle-transition retry & 404 server-side eviction recovery
+//! - Multi-tenant & multi-user isolation for identical `session_id` values
+//! - Concurrent same-session calls serialized without double-spawning (N concurrent -> 1 create)
+//! - Bounded LRU session cap (`max_sessions`) and explicit `reset_session` / `destroy_session`
 
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
+use agents_kernel::{TenantId, UserId};
 use agents_sandbox::{
     CodeLanguage, CubeSandboxClient, CubeSandboxConfig, DockerSandboxExecutor, SandboxBackendMode,
-    SandboxExecError, SandboxRuntimeConfig,
+    SandboxExecError, SandboxRuntimeConfig, SandboxSessionScope,
 };
 use axum::Router;
 use axum::body::Bytes;
@@ -25,9 +32,17 @@ use tokio::net::TcpListener;
 
 struct StubCube {
     files: Mutex<HashMap<String, Vec<u8>>>,
+    create_bodies: Mutex<Vec<Value>>,
+    paused_ids: Mutex<Vec<String>>,
+    deleted_ids: Mutex<Vec<String>>,
+    /// Per-sandbox state: `"running"` or `"paused"`. Absent means deleted/evicted.
+    states: Mutex<HashMap<String, String>>,
     created: AtomicUsize,
+    connected: AtomicUsize,
+    paused: AtomicUsize,
     deleted: AtomicUsize,
     fail_create: bool,
+    transient_503_once: AtomicBool,
 }
 
 fn connect_bytes(messages: &[Value]) -> Vec<u8> {
@@ -51,15 +66,24 @@ fn connect_bytes(messages: &[Value]) -> Vec<u8> {
 async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
     let st = Arc::new(StubCube {
         files: Mutex::new(HashMap::new()),
+        create_bodies: Mutex::new(Vec::new()),
+        paused_ids: Mutex::new(Vec::new()),
+        deleted_ids: Mutex::new(Vec::new()),
+        states: Mutex::new(HashMap::new()),
         created: AtomicUsize::new(0),
+        connected: AtomicUsize::new(0),
+        paused: AtomicUsize::new(0),
         deleted: AtomicUsize::new(0),
         fail_create,
+        transient_503_once: AtomicBool::new(false),
     });
     let s1 = Arc::clone(&st);
     let s2 = Arc::clone(&st);
     let s3 = Arc::clone(&st);
     let s4 = Arc::clone(&st);
     let s5 = Arc::clone(&st);
+    let s6 = Arc::clone(&st);
+    let s7 = Arc::clone(&st);
 
     let app = Router::new()
         .route(
@@ -77,7 +101,7 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
         )
         .route(
             "/sandboxes",
-            post(move || {
+            post(move |axum::Json(body): axum::Json<Value>| {
                 let s1 = Arc::clone(&s1);
                 async move {
                     if s1.fail_create {
@@ -87,12 +111,19 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
                         )
                             .into_response();
                     }
-                    s1.created.fetch_add(1, Ordering::SeqCst);
+                    let n = s1.created.fetch_add(1, Ordering::SeqCst) + 1;
+                    let id = format!("sbx-test-{n}");
+                    if let Ok(mut list) = s1.create_bodies.lock() {
+                        list.push(body);
+                    }
+                    if let Ok(mut states) = s1.states.lock() {
+                        states.insert(id.clone(), "running".to_owned());
+                    }
                     (
                         StatusCode::CREATED,
                         axum::Json(json!({
-                            "sandboxID": "sbx-test-1",
-                            "envdAccessToken": "tok-123"
+                            "sandboxID": id,
+                            "envdAccessToken": format!("tok-{n}")
                         })),
                     )
                         .into_response()
@@ -100,11 +131,77 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
             }),
         )
         .route(
+            "/sandboxes/{id}/connect",
+            post(move |Path(id): Path<String>| {
+                let s6 = Arc::clone(&s6);
+                async move {
+                    if s6.transient_503_once.swap(false, Ordering::SeqCst) {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [("Retry-After", "1")],
+                            axum::Json(json!({"message": "pausing"})),
+                        )
+                            .into_response();
+                    }
+                    let exists = s6.states.lock().ok().is_some_and(|mut states| {
+                        if states.contains_key(&id) {
+                            states.insert(id.clone(), "running".to_owned());
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !exists {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    s6.connected.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "sandboxID": id,
+                            "envdAccessToken": "tok-resumed"
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/sandboxes/{id}/pause",
+            post(move |Path(id): Path<String>| {
+                let s7 = Arc::clone(&s7);
+                async move {
+                    let ok = s7.states.lock().ok().is_some_and(|mut states| {
+                        if states.contains_key(&id) {
+                            states.insert(id.clone(), "paused".to_owned());
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !ok {
+                        return StatusCode::NOT_FOUND;
+                    }
+                    s7.paused.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut list) = s7.paused_ids.lock() {
+                        list.push(id);
+                    }
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
             "/sandboxes/{id}",
-            delete(move |Path(_id): Path<String>| {
+            delete(move |Path(id): Path<String>| {
                 let s2 = Arc::clone(&s2);
                 async move {
                     s2.deleted.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut states) = s2.states.lock() {
+                        states.remove(&id);
+                    }
+                    if let Ok(mut list) = s2.deleted_ids.lock() {
+                        list.push(id);
+                    }
                     StatusCode::NO_CONTENT
                 }
             }),
@@ -112,32 +209,41 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
         .route(
             "/sandbox/{id}/{port}/files",
             post(
-                move |Query(q): Query<HashMap<String, String>>, body: Bytes| {
+                move |Path((id, _port)): Path<(String, u16)>,
+                      Query(q): Query<HashMap<String, String>>,
+                      body: Bytes| {
                     let s3 = Arc::clone(&s3);
                     async move {
                         let path = q.get("path").cloned().unwrap_or_default();
                         if let Ok(mut map) = s3.files.lock() {
-                            map.insert(path, body.to_vec());
+                            map.insert(format!("{id}:{path}"), body.to_vec());
                         }
                         StatusCode::OK
                     }
                 },
             )
-            .get(move |Query(q): Query<HashMap<String, String>>| {
-                let s4 = Arc::clone(&s4);
-                async move {
-                    let path = q.get("path").cloned().unwrap_or_default();
-                    let bytes = s4.files.lock().ok().and_then(|m| m.get(&path).cloned());
-                    match bytes {
-                        Some(b) => (StatusCode::OK, b).into_response(),
-                        None => StatusCode::NOT_FOUND.into_response(),
+            .get(
+                move |Path((id, _port)): Path<(String, u16)>,
+                      Query(q): Query<HashMap<String, String>>| {
+                    let s4 = Arc::clone(&s4);
+                    async move {
+                        let path = q.get("path").cloned().unwrap_or_default();
+                        let bytes = s4
+                            .files
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&format!("{id}:{path}")).cloned());
+                        match bytes {
+                            Some(b) => (StatusCode::OK, b).into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        }
                     }
-                }
-            }),
+                },
+            ),
         )
         .route(
             "/sandbox/{id}/{port}/process.Process/Start",
-            post(move |body: Bytes| {
+            post(move |Path((id, _port)): Path<(String, u16)>, body: Bytes| {
                 let s5 = Arc::clone(&s5);
                 async move {
                     let frame_json: Value = body
@@ -155,27 +261,27 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
                     let stdout = if cmd == "python3" {
                         if let Ok(mut map) = s5.files.lock() {
                             map.insert(
-                                "/work/out/chart.png".to_owned(),
+                                format!("{id}:/work/out/chart.png"),
                                 b"\x89PNG\r\n\x1a\nFAKEPNGDATA".to_vec(),
                             );
                         }
-                        "KVM_PYTHON_OK\n"
+                        format!("KVM_PYTHON_OK:{id}\n")
                     } else if cmd == "bun" && args_str.contains("build.mjs") {
                         if let Ok(mut map) = s5.files.lock() {
                             map.insert(
-                                "/work/out/bundle.js".to_owned(),
+                                format!("{id}:/work/out/bundle.js"),
                                 b"console.log('react-ok');".to_vec(),
                             );
                             map.insert(
-                                "/work/out/styles.css".to_owned(),
+                                format!("{id}:/work/out/styles.css"),
                                 b".p-4{padding:1rem}".to_vec(),
                             );
                         }
-                        ""
+                        String::new()
                     } else if args_str.contains("basename") {
-                        "chart.png\n"
+                        "chart.png\n".to_owned()
                     } else {
-                        ""
+                        String::new()
                     };
                     let resp = connect_bytes(&[
                         json!({"event": {"data": {"stdout": BASE64.encode(stdout)}}}),
@@ -199,18 +305,26 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
     (format!("http://{addr}"), st)
 }
 
-#[tokio::test]
-async fn cubesandbox_client_probes_runs_python_builds_react_and_tears_down_microvm() {
-    let (base, st) = spawn_stub_cube(false).await;
-    let cfg = CubeSandboxConfig {
-        api_url: base.clone(),
-        proxy_url: base,
+fn test_cube_config(base: &str, max_sessions: usize) -> CubeSandboxConfig {
+    CubeSandboxConfig {
+        api_url: base.to_owned(),
+        proxy_url: base.to_owned(),
         api_key: None,
         web_template: "rantai-web".to_owned(),
         python_template: "rantai-py".to_owned(),
         envd_port: 49983,
         sandbox_timeout_secs: 60,
-    };
+        auto_pause: true,
+        idle_pause_secs: 180,
+        session_max_ttl_secs: 7200,
+        max_sessions,
+    }
+}
+
+#[tokio::test]
+async fn cubesandbox_client_probes_runs_python_builds_react_and_tears_down_microvm() {
+    let (base, st) = spawn_stub_cube(false).await;
+    let cfg = test_cube_config(&base, 16);
     let client = CubeSandboxClient::new(
         cfg.clone(),
         Duration::from_secs(10),
@@ -233,11 +347,15 @@ async fn cubesandbox_client_probes_runs_python_builds_react_and_tears_down_micro
     assert!(status.cubesandbox_available);
     assert!(status.cubesandbox_web_template_ready);
     assert!(status.cubesandbox_python_template_ready);
+    assert!(status.cubesandbox_auto_pause);
+    assert_eq!(status.cubesandbox_active_sessions, 0);
 
     let py = exec.run_code(CodeLanguage::Python, "print('hi')").await;
     assert!(py.is_ok(), "python run should succeed: {py:?}");
     if let Ok(res) = py {
         assert_eq!(res.exit_code, 0);
+        assert!(!res.session_reused);
+        assert_eq!(res.backend, "cubesandbox");
         assert!(res.stdout.contains("KVM_PYTHON_OK"));
         assert_eq!(res.outputs.len(), 1);
         assert_eq!(
@@ -257,7 +375,7 @@ async fn cubesandbox_client_probes_runs_python_builds_react_and_tears_down_micro
         assert!(preview.html.contains(".p-4{padding:1rem}"));
     }
 
-    // Every microVM created MUST be destroyed cleanly.
+    // Every ephemeral microVM created MUST be destroyed cleanly.
     assert_eq!(st.created.load(Ordering::SeqCst), 2);
     assert_eq!(st.deleted.load(Ordering::SeqCst), 2);
 }
@@ -267,17 +385,207 @@ async fn strict_cubesandbox_mode_fails_closed_when_scheduler_returns_no_resource
     let (base, _) = spawn_stub_cube(true).await;
     let exec = DockerSandboxExecutor::new(SandboxRuntimeConfig {
         mode: SandboxBackendMode::CubeSandbox,
-        cubesandbox: Some(CubeSandboxConfig {
-            api_url: base.clone(),
-            proxy_url: base,
-            api_key: None,
-            web_template: "rantai-web".to_owned(),
-            python_template: "rantai-py".to_owned(),
-            envd_port: 49983,
-            sandbox_timeout_secs: 60,
-        }),
+        cubesandbox: Some(test_cube_config(&base, 16)),
         ..SandboxRuntimeConfig::default()
     });
     let err = exec.run_code(CodeLanguage::Python, "print(1)").await;
     assert!(matches!(err, Err(SandboxExecError::Unavailable(_))));
+}
+
+#[tokio::test]
+async fn session_scoped_microvm_reuses_auto_pauses_resumes_and_recovers_from_eviction()
+-> Result<(), &'static str> {
+    let (base, st) = spawn_stub_cube(false).await;
+    let exec = DockerSandboxExecutor::new(SandboxRuntimeConfig {
+        mode: SandboxBackendMode::CubeSandbox,
+        cubesandbox: Some(test_cube_config(&base, 16)),
+        ..SandboxRuntimeConfig::default()
+    });
+    let scope = SandboxSessionScope::new(TenantId::new(), UserId::new(), "conv-alpha")
+        .ok_or("valid scope")?;
+
+    // Turn 1: creates a session microVM with lifecycle autoPause + autoResume.
+    let turn1 = exec
+        .run_code_in_session(&scope, CodeLanguage::Python, "x = 1", false)
+        .await
+        .map_err(|_| "turn 1 failed")?;
+    assert!(!turn1.session_reused);
+    assert_eq!(turn1.backend, "cubesandbox");
+    assert!(turn1.stdout.contains("sbx-test-1"));
+    assert_eq!(st.created.load(Ordering::SeqCst), 1);
+    assert_eq!(st.deleted.load(Ordering::SeqCst), 0);
+
+    // Verify native CubeAPI auto-pause lifecycle payload on POST /sandboxes.
+    let first_req = st
+        .create_bodies
+        .lock()
+        .ok()
+        .and_then(|v| v.first().cloned())
+        .ok_or("missing create body")?;
+    assert_eq!(
+        first_req
+            .pointer("/lifecycle/onTimeout")
+            .and_then(Value::as_str),
+        Some("pause")
+    );
+    assert_eq!(
+        first_req
+            .pointer("/lifecycle/autoResume")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(first_req.get("timeout").and_then(Value::as_u64), Some(180));
+
+    // Pause explicitly -> RAM snapshot freed, then trigger transient 503 on resume -> retries & resumes!
+    assert_eq!(exec.pause_session(&scope).await, 1);
+    assert_eq!(st.paused.load(Ordering::SeqCst), 1);
+    st.transient_503_once.store(true, Ordering::SeqCst);
+
+    // Turn 2: connects/resumes same microVM (`sbx-test-1`), zero new VM created.
+    let turn2 = exec
+        .run_code_in_session(&scope, CodeLanguage::Python, "print(x)", false)
+        .await
+        .map_err(|_| "turn 2 failed")?;
+    assert!(turn2.session_reused);
+    assert!(turn2.stdout.contains("sbx-test-1"));
+    assert_eq!(st.created.load(Ordering::SeqCst), 1);
+    assert_eq!(st.connected.load(Ordering::SeqCst), 1);
+
+    // Simulate server-side eviction (404 on /connect) -> transparently allocates sbx-test-2.
+    if let Ok(mut states) = st.states.lock() {
+        states.remove("sbx-test-1");
+    }
+    let turn3 = exec
+        .run_code_in_session(&scope, CodeLanguage::Python, "print('recovered')", false)
+        .await
+        .map_err(|_| "turn 3 failed")?;
+    assert!(!turn3.session_reused);
+    assert!(turn3.stdout.contains("sbx-test-2"));
+    assert_eq!(st.created.load(Ordering::SeqCst), 2);
+
+    // Explicit reset destroys sbx-test-2 and creates sbx-test-3.
+    let turn4 = exec
+        .run_code_in_session(&scope, CodeLanguage::Python, "print('fresh')", true)
+        .await
+        .map_err(|_| "turn 4 failed")?;
+    assert!(!turn4.session_reused);
+    assert!(turn4.stdout.contains("sbx-test-3"));
+    assert_eq!(st.created.load(Ordering::SeqCst), 3);
+    assert_eq!(st.deleted.load(Ordering::SeqCst), 1);
+
+    // Explicit destroy tears down sbx-test-3 cleanly.
+    assert_eq!(exec.destroy_session(&scope).await, 1);
+    assert_eq!(st.deleted.load(Ordering::SeqCst), 2);
+    assert_eq!(exec.probe_status().await.cubesandbox_active_sessions, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_microvms_are_strictly_isolated_across_tenants_and_users()
+-> Result<(), &'static str> {
+    let (base, st) = spawn_stub_cube(false).await;
+    let exec = DockerSandboxExecutor::new(SandboxRuntimeConfig {
+        mode: SandboxBackendMode::CubeSandbox,
+        cubesandbox: Some(test_cube_config(&base, 16)),
+        ..SandboxRuntimeConfig::default()
+    });
+    let tenant_a = TenantId::new();
+    let tenant_b = TenantId::new();
+    let user_1 = UserId::new();
+    let user_2 = UserId::new();
+
+    // Exact same session_id passed by different tenants and different users.
+    let scope_a1 = SandboxSessionScope::new(tenant_a, user_1, "shared-conv").ok_or("a1")?;
+    let scope_b1 = SandboxSessionScope::new(tenant_b, user_1, "shared-conv").ok_or("b1")?;
+    let scope_a2 = SandboxSessionScope::new(tenant_a, user_2, "shared-conv").ok_or("a2")?;
+
+    let r_a1 = exec
+        .run_code_in_session(&scope_a1, CodeLanguage::Python, "print(1)", false)
+        .await
+        .map_err(|_| "a1 run")?;
+    let r_b1 = exec
+        .run_code_in_session(&scope_b1, CodeLanguage::Python, "print(1)", false)
+        .await
+        .map_err(|_| "b1 run")?;
+    let r_a2 = exec
+        .run_code_in_session(&scope_a2, CodeLanguage::Python, "print(1)", false)
+        .await
+        .map_err(|_| "a2 run")?;
+
+    assert!(!r_a1.session_reused);
+    assert!(!r_b1.session_reused);
+    assert!(!r_a2.session_reused);
+    assert_ne!(
+        r_a1.stdout, r_b1.stdout,
+        "tenants must never share a microVM"
+    );
+    assert_ne!(r_a1.stdout, r_a2.stdout, "users must never share a microVM");
+    assert_eq!(st.created.load(Ordering::SeqCst), 3);
+
+    // Tenant B destroying "shared-conv" MUST NOT affect Tenant A's microVM!
+    assert_eq!(exec.destroy_session(&scope_b1).await, 1);
+    let r_a1_again = exec
+        .run_code_in_session(&scope_a1, CodeLanguage::Python, "print(2)", false)
+        .await
+        .map_err(|_| "a1 reuse")?;
+    assert!(
+        r_a1_again.session_reused,
+        "Tenant A's microVM must remain intact after Tenant B destroys the same session_id"
+    );
+    assert_eq!(r_a1_again.stdout, r_a1.stdout);
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_same_session_runs_serialize_without_double_spawn_and_lru_caps_sessions()
+-> Result<(), &'static str> {
+    let (base, st) = spawn_stub_cube(false).await;
+    let exec = Arc::new(DockerSandboxExecutor::new(SandboxRuntimeConfig {
+        mode: SandboxBackendMode::CubeSandbox,
+        cubesandbox: Some(test_cube_config(&base, 2)),
+        ..SandboxRuntimeConfig::default()
+    }));
+    let tenant = TenantId::new();
+    let user = UserId::new();
+    let s1 = SandboxSessionScope::new(tenant, user, "race-session").ok_or("s1")?;
+
+    // Fire 4 concurrent runs on the exact same session -> MUST spawn exactly 1 microVM!
+    let (r1, r2, r3, r4) = tokio::join!(
+        exec.run_code_in_session(&s1, CodeLanguage::Python, "print(1)", false),
+        exec.run_code_in_session(&s1, CodeLanguage::Python, "print(2)", false),
+        exec.run_code_in_session(&s1, CodeLanguage::Python, "print(3)", false),
+        exec.run_code_in_session(&s1, CodeLanguage::Python, "print(4)", false),
+    );
+    let results = [
+        r1.map_err(|_| "r1")?,
+        r2.map_err(|_| "r2")?,
+        r3.map_err(|_| "r3")?,
+        r4.map_err(|_| "r4")?,
+    ];
+    let reused_count = results.iter().filter(|r| r.session_reused).count();
+    assert_eq!(
+        st.created.load(Ordering::SeqCst),
+        1,
+        "must not double-spawn"
+    );
+    assert_eq!(reused_count, 3, "exactly 1 fresh + 3 reused");
+
+    // LRU cap (`max_sessions = 2`): adding s2 and s3 MUST evict and destroy s1's microVM.
+    let s2 = SandboxSessionScope::new(tenant, user, "lru-2").ok_or("s2")?;
+    let s3 = SandboxSessionScope::new(tenant, user, "lru-3").ok_or("s3")?;
+    let _ = exec
+        .run_code_in_session(&s2, CodeLanguage::Python, "print(2)", false)
+        .await
+        .map_err(|_| "s2 run")?;
+    let _ = exec
+        .run_code_in_session(&s3, CodeLanguage::Python, "print(3)", false)
+        .await
+        .map_err(|_| "s3 run")?;
+    assert_eq!(
+        st.deleted.load(Ordering::SeqCst),
+        1,
+        "LRU must destroy oldest session"
+    );
+    assert_eq!(exec.probe_status().await.cubesandbox_active_sessions, 2);
+    Ok(())
 }

@@ -194,8 +194,14 @@ export function runCode(
   prismId: string,
   version: number,
   language: CodeLanguage,
+  options?: { sessionId?: string; resetSession?: boolean },
 ): Promise<RunPrismCodeResponse> {
-  return api.runPrismCode(prismId, { version, language });
+  return api.runPrismCode(prismId, {
+    version,
+    language,
+    ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+    ...(options?.resetSession ? { resetSession: true } : {}),
+  });
 }
 
 // ---- Files ----

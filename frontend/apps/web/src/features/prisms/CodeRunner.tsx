@@ -42,10 +42,10 @@ export function CodeRunner({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const run = () => {
+  const run = (resetSession = false) => {
     setBusy(true);
     setError(null);
-    runCode(api, prismId, version, language)
+    runCode(api, prismId, version, language, { sessionId: prismId, resetSession })
       .then(setResult, () => setError("The sandbox couldn't run this code. Try again."))
       .finally(() => setBusy(false));
   };
@@ -71,13 +71,24 @@ export function CodeRunner({
           ))}
         </fieldset>
         <span className="pc-grow" />
+        {result?.backend === "cubesandbox" ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => run(true)}
+            title="Start a fresh KVM microVM for this session"
+          >
+            Reset VM
+          </Button>
+        ) : null}
         <Button
           variant="primary"
           size="sm"
           className="pc-run__go"
           disabled={busy}
           icon={<CanvasGlyph name="play" size={13} />}
-          onClick={run}
+          onClick={() => run(false)}
         >
           {busy ? "Running…" : "Run in Sandbox"}
         </Button>
@@ -96,6 +107,11 @@ export function CodeRunner({
           {result ? (
             <Badge tone={failed ? "danger" : "success"} dot className="rai-mono">
               {runSummary(result)}
+            </Badge>
+          ) : null}
+          {result?.backend === "cubesandbox" ? (
+            <Badge tone="neutral" className="rai-mono">
+              {result.sessionReused ? "KVM · Reused" : "KVM · Fresh"}
             </Badge>
           ) : null}
           <span className="pc-grow" />
