@@ -22,6 +22,7 @@ use crate::cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe}
 use crate::deck::DeckDocument;
 use crate::design_tokens::ResolvedDesignPalette;
 use crate::layout_guard::LayoutAuditReport;
+use crate::react_build::REACT_BUILD_SCRIPT;
 use crate::render::{
     build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
     render_deck_html, wrap_mermaid_bundle_html_with_palette, wrap_react_bundle_html_with_palette,
@@ -834,56 +835,6 @@ async fn collect_output_files(out_dir: &Path) -> Vec<SandboxOutputFile> {
     files.sort_by(|a, b| a.filename.cmp(&b.filename));
     files
 }
-
-pub(crate) const REACT_BUILD_SCRIPT: &str = r#"import { readFileSync, writeFileSync } from "fs";
-import { compile } from "tailwindcss";
-
-// 1. Copy user & entry into writable /tmp/src so bun resolves /node_modules cleanly.
-import { mkdirSync } from "fs";
-mkdirSync("/tmp/src", { recursive: true });
-const userSrc = readFileSync("/work/in/user.tsx", "utf8");
-writeFileSync("/tmp/src/user.tsx", userSrc);
-writeFileSync("/tmp/src/entry.tsx", readFileSync("/work/in/entry.tsx", "utf8"));
-
-// 2. Compile exact Tailwind v4 utilities offline from candidate tokens in user TSX.
-const candidateSet = new Set();
-const re = /[A-Za-z0-9_:\-\/\[\]#%.!@]+/g;
-let m;
-while ((m = re.exec(userSrc)) !== null) {
-  if (m[0].length <= 80) candidateSet.add(m[0]);
-}
-try {
-  const baseCss = readFileSync("/opt/runtime/node_modules/tailwindcss/index.css", "utf8");
-  const compiler = await compile('@import "tailwindcss";', {
-    loadStylesheet: async (id) => ({
-      path: id,
-      base: "/opt/runtime/node_modules/tailwindcss",
-      content: id === "tailwindcss" ? baseCss : readFileSync(`/opt/runtime/node_modules/tailwindcss/${id}`, "utf8"),
-    }),
-  });
-  const css = compiler.build(Array.from(candidateSet));
-  writeFileSync("/work/out/styles.css", css);
-} catch (err) {
-  console.error("Tailwind CSS compilation failed:", err instanceof Error ? err.message : String(err));
-  process.exit(1);
-}
-
-// 3. Bundle TSX + React 19 + Lucide + Recharts into one offline IIFE bundle.
-const built = await Bun.build({
-  entrypoints: ["/tmp/src/entry.tsx"],
-  outdir: "/work/out",
-  naming: "bundle.js",
-  target: "browser",
-  format: "iife",
-  minify: true,
-});
-if (!built.success) {
-  for (const log of built.logs) {
-    console.error(log.message || String(log));
-  }
-  process.exit(1);
-}
-"#;
 
 const DECK_AUDIT_SCRIPT: &str = r#"import { spawn } from "child_process";
 import { readdirSync, writeFileSync } from "fs";

@@ -176,7 +176,8 @@ impl ResolvedDesignPalette {
         }
     }
 
-    /// Emits `:root` CSS custom properties and calm editorial typography defaults for React/HTML.
+    /// Emits `:root` CSS custom properties and calm editorial typography defaults wrapped in
+    /// `@layer base` so Tailwind v4 `@layer utilities` (`tracking-tight`, `bg-*`, etc.) always win.
     #[must_use]
     pub fn to_editorial_css(&self) -> String {
         format!(
@@ -185,13 +186,14 @@ impl ResolvedDesignPalette {
              --ds-accent:{accent};--ds-accent-soft:{accent_soft};--ds-border:{border};\
              --ds-font-sans:{font_sans};--ds-font-display:{font_display};--ds-font-mono:{font_mono};\
              --ds-radius:{radius}}}\
+             @layer base{{\
              html,body,#root{{min-height:100%;margin:0}}\
              body{{font-family:var(--ds-font-sans);background:var(--ds-bg);color:var(--ds-text);\
              -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;\
              font-feature-settings:'cv02','cv03','cv04','cv11'}}\
              h1,h2,h3{{text-wrap:balance;letter-spacing:-0.02em}}\
              table,td,th,[data-tabular]{{font-variant-numeric:tabular-nums}}\
-             svg text{{font-family:var(--ds-font-sans)}}",
+             svg text{{font-family:var(--ds-font-sans)}}}}",
             bg = self.bg,
             surface = self.surface,
             text = self.text,

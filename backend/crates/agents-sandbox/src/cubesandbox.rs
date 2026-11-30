@@ -24,9 +24,9 @@ use uuid::Uuid;
 use crate::design_tokens::ResolvedDesignPalette;
 use crate::executor::{
     BuiltPreview, CodeLanguage, CodeRunResult, MAX_LOG_BYTES, MAX_OUTPUT_FILES,
-    MAX_SINGLE_FILE_BYTES, REACT_BUILD_SCRIPT, SandboxExecError, SandboxOutputFile,
-    detect_output_mime, truncate_utf8,
+    MAX_SINGLE_FILE_BYTES, SandboxExecError, SandboxOutputFile, detect_output_mime, truncate_utf8,
 };
+use crate::react_build::REACT_BUILD_SCRIPT;
 use crate::render::{
     build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
     wrap_mermaid_bundle_html_with_palette, wrap_react_bundle_html_with_palette,

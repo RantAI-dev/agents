@@ -265,7 +265,7 @@ pub(super) async fn load_design_system_block(
     });
     let mut block = compiled;
     block.push_str(
-        "\nRuntime CSS variables `--ds-bg`, `--ds-surface`, `--ds-text`, `--ds-muted`, `--ds-accent`, `--ds-accent-soft`, `--ds-border`, `--ds-font-sans`, `--ds-font-display`, `--ds-radius` are automatically injected into the rendered preview from this design system; prefer them over hardcoded colors.\n",
+        "\nSemantic Tailwind v4 utilities (`bg-canvas`, `bg-surface`, `bg-accent`, `bg-accent-soft`, `text-ink`, `text-muted`, `text-accent`, `border-hairline`, `font-display`, `font-sans`, `rounded-card`) and CSS variables (`--ds-bg`, `--ds-surface`, `--ds-text`, `--ds-muted`, `--ds-accent`, `--ds-border`) are automatically bound to this design system in the rendered preview; prefer them over hardcoded colors.\n",
     );
     Ok(Some(block))
 }

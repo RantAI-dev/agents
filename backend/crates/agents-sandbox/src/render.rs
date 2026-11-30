@@ -165,12 +165,14 @@ pub fn wrap_react_bundle_html_with_palette(
     let safe_css = compiled_css.replace("</style", "<\\/style");
     let safe_js = escape_inline_script(bundle_js);
     let editorial = palette.to_editorial_css();
+    // Place Tailwind's `@layer theme, base, components, utilities;` first so our `@layer base`
+    // editorial defaults sit cleanly after Preflight while still yielding to `@layer utilities`.
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          {PREVIEW_META_CSP}\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{safe_title}</title>\
-         <style>{editorial}\n{safe_css}</style>\
+         <style>{safe_css}\n{editorial}</style>\
          {RUNTIME_BRIDGE_SCRIPT}</head><body><div id=\"root\"></div>\
          <script>{safe_js}</script></body></html>"
     )
