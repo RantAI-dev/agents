@@ -16,7 +16,8 @@ use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_mcp::jcs::sha256_hex;
 use agents_server::routes_prisms_billing::dto::{
-    ChatPrismRegistryDto, PrismDto, PrismsPage, PublicLinkResponse,
+    ChatPrismRegistryDto, PrismDto, PrismGrantDto, PrismGrantsResponse, PrismsPage,
+    PublicLinkResponse,
 };
 use agents_server::{AppState, build_router_and_openapi};
 use axum::body::Body;
@@ -416,6 +417,170 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         )?)
         .await?;
     assert_eq!(reg_denied.status(), StatusCode::NOT_FOUND);
+
+    // 7. RBAC Prism Grants: invite teammate by email, grant org_unit group, revoke, deny cross-tenant.
+    let teammate_a = UserId::new();
+    let teammate_email = format!("teammate-{}@prism.local", teammate_a.as_uuid().simple());
+    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Teammate A')")
+        .bind(teammate_a.as_uuid())
+        .bind(&teammate_email)
+        .execute(migrator.raw_pool())
+        .await?;
+    let group_id = Uuid::now_v7();
+    {
+        let mut tx = migrator.begin_tenant(tenant_a, Some(owner_a)).await?;
+        sqlx::query(
+            "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
+             VALUES ($1, $2, $3, 'member', 'active')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_a.as_uuid())
+        .bind(teammate_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        let member_role = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO org_roles (id, tenant_id, slug, name, permissions) \
+             VALUES ($1, $2, 'member', 'Member', ARRAY['prism.view'])",
+        )
+        .bind(member_role)
+        .bind(tenant_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO role_assignments (id, tenant_id, user_id, role_id) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_a.as_uuid())
+        .bind(teammate_a.as_uuid())
+        .bind(member_role)
+        .execute(tx.conn())
+        .await?;
+        sqlx::query("INSERT INTO org_units (id, tenant_id, name) VALUES ($1, $2, 'Engineering')")
+            .bind(group_id)
+            .bind(tenant_a.as_uuid())
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    let tok_teammate = SessionService::issue_bearer_session(
+        &pool,
+        tenant_a,
+        teammate_a,
+        ClientKind::Mobile,
+        "teammate-a",
+    )
+    .await?
+    .access_token;
+
+    // Before grant: teammate gets 404.
+    let before_grant = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}", created.id),
+            Some(&tok_teammate),
+            None,
+        )?)
+        .await?;
+    assert_eq!(before_grant.status(), StatusCode::NOT_FOUND);
+
+    // Owner grants teammate by email + grants Engineering org_unit group.
+    let grant_user = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            Some(json!({
+                "principalKind": "user",
+                "email": teammate_email,
+                "accessLevel": "view"
+            })),
+        )?)
+        .await?;
+    assert_eq!(grant_user.status(), StatusCode::OK);
+    let granted_dto: PrismGrantDto = parse(grant_user).await?;
+    assert_eq!(granted_dto.principal_id, teammate_a.as_uuid());
+
+    let grant_group = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            Some(json!({
+                "principalKind": "org_unit",
+                "principalId": group_id,
+                "accessLevel": "view"
+            })),
+        )?)
+        .await?;
+    assert_eq!(grant_group.status(), StatusCode::OK);
+
+    // Cross-tenant outsider cannot be granted into Tenant A's Prism.
+    let cross_grant = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            Some(json!({
+                "principalKind": "user",
+                "principalId": outsider_b.as_uuid(),
+                "accessLevel": "view"
+            })),
+        )?)
+        .await?;
+    assert_eq!(cross_grant.status(), StatusCode::NOT_FOUND);
+
+    // After grant: teammate gets 200 and list_grants returns owner + teammate + Engineering.
+    let after_grant = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}", created.id),
+            Some(&tok_teammate),
+            None,
+        )?)
+        .await?;
+    assert_eq!(after_grant.status(), StatusCode::OK);
+
+    let list_grants = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(list_grants.status(), StatusCode::OK);
+    let grants_resp: PrismGrantsResponse = parse(list_grants).await?;
+    assert_eq!(grants_resp.data.len(), 3);
+
+    // Revoking teammate's grant restores 404 immediately.
+    let revoke = app
+        .clone()
+        .oneshot(request(
+            Method::DELETE,
+            format!("/v1/prisms/{}/grants/{}", created.id, teammate_a.as_uuid()),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(revoke.status(), StatusCode::NO_CONTENT);
+
+    let after_revoke = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}", created.id),
+            Some(&tok_teammate),
+            None,
+        )?)
+        .await?;
+    assert_eq!(after_revoke.status(), StatusCode::NOT_FOUND);
 
     Ok(())
 }

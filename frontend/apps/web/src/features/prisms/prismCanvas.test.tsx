@@ -320,7 +320,7 @@ describe("exact-version sharing", () => {
     });
   });
 
-  test("the popover shows Share & Export tabs, pinned version, and 1-click Copy link", () => {
+  test("the popover shows Share & Export tabs, RBAC people/groups, General access dropdown, and 1-click Copy link", () => {
     const before = renderToStaticMarkup(
       <SharePopover
         api={offline}
@@ -328,14 +328,42 @@ describe("exact-version sharing", () => {
         version={1}
         title="Taichan Solo"
         kind="react"
+        initialAccess={{
+          ownerUserId: "u1",
+          tenantId: "t1",
+          currentUserId: "u1",
+          directory: [],
+          grants: [
+            {
+              principalKind: "user",
+              principalId: "u1",
+              accessLevel: "admin",
+              label: "Shiro Demo",
+              email: "demo@rantai.local",
+              isOwner: true,
+            },
+            {
+              principalKind: "org_unit",
+              principalId: "g1",
+              accessLevel: "view",
+              label: "Engineering",
+              isOwner: false,
+            },
+          ],
+        }}
         onClose={() => undefined}
       />,
     );
     expect(before).toContain("Share this prism");
     expect(before).toContain("Taichan Solo");
-    expect(before).toContain("v1");
-    expect(before).toContain("Anyone with the link");
+    expect(before).toContain("People &amp; groups with access");
+    expect(before).toContain("Shiro Demo");
+    expect(before).toContain("Engineering");
+    expect(before).toContain("Restricted");
+    expect(before).toContain('aria-label="General access"');
+    expect(before).toContain('aria-haspopup="menu"');
     expect(before).toContain("Copy link");
+    expect(before).not.toContain("<select");
     const after = renderToStaticMarkup(
       <SharePopover
         api={offline}
@@ -353,6 +381,7 @@ describe("exact-version sharing", () => {
       />,
     );
     expect(after).toContain('value="https://p.example/s/t"');
+    expect(after).toContain("Anyone with the link");
     expect(after).toContain("Anyone can open this link");
   });
 });

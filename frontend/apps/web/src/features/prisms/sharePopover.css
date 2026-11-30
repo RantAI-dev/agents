@@ -1,7 +1,7 @@
 /* Claude-style Share & Export popover for Prisms. Uses --rai-* tokens exclusively. */
 
 .pz-sh {
-  width: 372px;
+  width: 392px;
   max-width: calc(100vw - 24px);
   padding: 0;
   border: 1px solid var(--rai-hair-strong);
@@ -9,7 +9,7 @@
   background: var(--rai-bg-elevated);
   box-shadow: var(--rai-shadow-float);
   color: var(--rai-text-primary);
-  overflow: hidden;
+  overflow: visible;
 }
 .pz-share-anchor .pz-sh {
   position: absolute;
@@ -240,11 +240,172 @@
   gap: 12px;
   padding: 12px 16px;
   border-top: 1px solid var(--rai-hair);
+  border-bottom-left-radius: 15px;
+  border-bottom-right-radius: 15px;
   background: var(--rai-bg-surface);
 }
 .pz-sh__status {
   font-size: 12px;
   color: var(--rai-text-muted);
+}
+
+/* Invite input + People & groups RBAC list + themed dropdowns */
+.pz-sh-invite {
+  position: relative;
+}
+.pz-sh-invite__input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 10px;
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-primary);
+  font-size: 13px;
+}
+.pz-sh-invite__input:focus {
+  outline: none;
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
+}
+.pz-sh-people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+.pz-sh-person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pz-sh-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent);
+  font-size: 13px;
+  font-weight: 600;
+  flex: none;
+}
+.pz-sh-avatar--sm {
+  width: 26px;
+  height: 26px;
+  font-size: 11.5px;
+}
+.pz-sh-avatar--group {
+  background: var(--rai-well);
+  color: var(--rai-text-secondary);
+}
+.pz-sh-person__text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pz-sh-person__name {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pz-sh-you {
+  color: var(--rai-text-muted);
+  font-weight: 400;
+}
+.pz-sh-person__sub {
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pz-sh-owner {
+  font-size: 12px;
+  color: var(--rai-text-muted);
+  padding-right: 4px;
+}
+.pz-sh-drop {
+  position: relative;
+}
+.pz-sh-rolebtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rai-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.pz-sh-rolebtn:hover,
+.pz-sh-rolebtn[aria-expanded="true"] {
+  border-color: var(--rai-hair);
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.pz-sh-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  z-index: 50;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 12px;
+  background: var(--rai-bg-elevated);
+  box-shadow: var(--rai-shadow-float);
+}
+.pz-sh-menu--full {
+  left: 0;
+  right: 0;
+}
+.pz-sh-menu--right {
+  right: 0;
+  min-width: 152px;
+}
+.pz-sh-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.pz-sh-menu__row:hover {
+  background: var(--rai-hover);
+}
+.pz-sh-menu__row--danger {
+  color: var(--rai-danger);
+}
+.pz-sh-menu__tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--rai-accent);
+}
+.pz-sh-menu__sep {
+  border: 0;
+  border-top: 1px solid var(--rai-hair);
+  margin: 3px 4px;
 }
 
 /* Export tab */

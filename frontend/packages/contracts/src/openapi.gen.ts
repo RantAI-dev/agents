@@ -1204,6 +1204,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_prism_grants"];
+        put?: never;
+        post: operations["upsert_prism_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/grants/{principalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_prism_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/preview-url": {
         parameters: {
             query?: never;
@@ -2577,6 +2609,22 @@ export interface components {
             title: string;
             updatedAt?: string | null;
         };
+        PrismGrantDto: {
+            accessLevel: string;
+            email?: string | null;
+            isOwner?: boolean;
+            label: string;
+            /** Format: uuid */
+            principalId: string;
+            principalKind: string;
+        };
+        PrismGrantsResponse: {
+            data: components["schemas"]["PrismGrantDto"][];
+            /** Format: uuid */
+            ownerUserId: string;
+            /** Format: uuid */
+            tenantId: string;
+        };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
         PrismRunOutputDto: {
@@ -2935,6 +2983,13 @@ export interface components {
             slug: string;
             /** Format: int32 */
             version: number;
+        };
+        UpsertPrismGrantRequest: {
+            accessLevel: string;
+            email?: string | null;
+            /** Format: uuid */
+            principalId?: string | null;
+            principalKind: string;
         };
         UsageSummaryDto: {
             byDay: components["schemas"]["DayUsageRow"][];
@@ -6396,6 +6451,121 @@ export interface operations {
                 };
             };
             /** @description Missing, ungranted, or cross-tenant prism/version */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_prism_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismGrantsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsert_prism_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertPrismGrantRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismGrantDto"];
+                };
+            };
+            /** @description Invalid principal, email, or access level */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_prism_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                principalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

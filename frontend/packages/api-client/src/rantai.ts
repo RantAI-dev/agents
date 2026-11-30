@@ -547,6 +547,16 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.POST("/v1/prisms/{id}/preview-url", { params: { path: { id } }, body })),
     createPrismPublicLink: (id: string, body: PrismTypes.CreatePublicLinkRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/public-links", { params: { path: { id } }, body })),
+    listPrismGrants: (id: string) =>
+      unwrap(client.GET("/v1/prisms/{id}/grants", { params: { path: { id } } })),
+    upsertPrismGrant: (id: string, body: PrismTypes.UpsertPrismGrantRequest) =>
+      unwrap(client.POST("/v1/prisms/{id}/grants", { params: { path: { id } }, body })),
+    deletePrismGrant: (id: string, principalId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/prisms/{id}/grants/{principalId}", {
+          params: { path: { id, principalId } },
+        }),
+      ),
     deletePrism: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/prisms/{id}", { params: { path: { id } } })),
     listBillingPlans: () => unwrap(client.GET("/v1/billing/plans")),

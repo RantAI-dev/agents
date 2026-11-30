@@ -21,3 +21,6 @@ export type RunPrismCodeRequest = Schemas["RunPrismCodeRequest"];
 export type PrismRunOutputDto = Schemas["PrismRunOutputDto"];
 export type RunPrismCodeResponse = Schemas["RunPrismCodeResponse"];
 export type SandboxRuntimeStatus = Schemas["SandboxRuntimeStatus"];
+export type PrismGrantDto = Schemas["PrismGrantDto"];
+export type PrismGrantsResponse = Schemas["PrismGrantsResponse"];
+export type UpsertPrismGrantRequest = Schemas["UpsertPrismGrantRequest"];

@@ -4488,6 +4488,157 @@
         ]
       }
     },
+    "/v1/prisms/{id}/grants": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "list_prism_grants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrismGrantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "upsert_prism_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertPrismGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrismGrantDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid principal, email, or access level"
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/prisms/{id}/grants/{principalId}": {
+      "delete": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "delete_prism_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/preview-url": {
       "post": {
         "tags": [
@@ -9773,6 +9924,65 @@
         },
         "additionalProperties": false
       },
+      "PrismGrantDto": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "principalId",
+          "accessLevel",
+          "label"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isOwner": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "principalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrismGrantsResponse": {
+        "type": "object",
+        "required": [
+          "ownerUserId",
+          "tenantId",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismGrantDto"
+            }
+          },
+          "ownerUserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "PrismKind": {
         "type": "string",
         "enum": [
@@ -11227,6 +11437,35 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpsertPrismGrantRequest": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "accessLevel"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principalId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
           }
         },
         "additionalProperties": false

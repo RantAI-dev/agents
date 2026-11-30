@@ -146,6 +146,38 @@ pub struct UpsertChatPrismOccurrenceRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismGrantDto {
+    pub principal_kind: String,
+    pub principal_id: Uuid,
+    pub access_level: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub is_owner: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismGrantsResponse {
+    pub owner_user_id: Uuid,
+    pub tenant_id: Uuid,
+    pub data: Vec<PrismGrantDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpsertPrismGrantRequest {
+    pub principal_kind: String,
+    #[serde(default)]
+    pub principal_id: Option<Uuid>,
+    #[serde(default)]
+    pub email: Option<String>,
+    pub access_level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreatePublicLinkRequest {
     pub ttl_seconds: Option<i64>,
     /// Specific immutable version to share; defaults to `latest_version` when omitted.

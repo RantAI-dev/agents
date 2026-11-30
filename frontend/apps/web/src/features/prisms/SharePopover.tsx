@@ -2,8 +2,16 @@ import type { PrismKind, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
 import type { MenuItem } from "./CanvasMenus";
+import { ShareAccessList } from "./ShareAccessList";
 import { copyText } from "./StudioPanels";
 import { CanvasGlyph } from "./canvasGlyphs";
+import {
+  EMPTY_ACCESS,
+  type GeneralAccessMode,
+  type GrantRole,
+  type PrismAccessState,
+  loadPrismAccess,
+} from "./prismAccess";
 import { type ShareLinks, sharePrism } from "./prismModel";
 import { HUMAN_KIND_LABELS, PrismCardCover } from "./prismTemplates";
 import "./sharePopover.css";
@@ -17,16 +25,43 @@ export const SHARE_TTLS: readonly { label: string; short: string; seconds: numbe
 
 type ShareTab = "share" | "export";
 
+const ACCESS_MODES: readonly {
+  id: GeneralAccessMode;
+  label: string;
+  desc: string;
+  icon: "lock" | "users" | "globe";
+}[] = [
+  {
+    id: "restricted",
+    label: "Restricted",
+    desc: "Only people & groups added above",
+    icon: "lock",
+  },
+  {
+    id: "workspace",
+    label: "Anyone in workspace",
+    desc: "Everyone in your org can view",
+    icon: "users",
+  },
+  {
+    id: "public",
+    label: "Anyone with the link",
+    desc: "Anyone on the internet with the link",
+    icon: "globe",
+  },
+];
+
 export interface SharePopoverProps {
   api: RantaiApi;
   prismId: string;
-  /** The version on screen; the link is pinned to it, never to "latest". */
+  /** The version on screen; public links are pinned to it, never to "latest". */
   version: number;
   title?: string;
   kind?: PrismKind;
   exports?: readonly MenuItem[];
   onClose: () => void;
   initialLinks?: ShareLinks;
+  initialAccess?: PrismAccessState;
   initialTab?: ShareTab;
 }
 
@@ -48,7 +83,7 @@ function exportMeta(item: MenuItem): { badge: string; subtitle: string; isPdf?: 
   }
 }
 
-/** Claude-style Share & Export popover: 1-click Copy link + clean Export list. */
+/** Claude-style Share & Export popover backed by real Prism RBAC grants + public share links. */
 export function SharePopover({
   api,
   prismId,
@@ -58,17 +93,38 @@ export function SharePopover({
   exports: exportItems = [],
   onClose,
   initialLinks,
+  initialAccess,
   initialTab = "share",
 }: SharePopoverProps) {
   const [tab, setTab] = useState<ShareTab>(initialTab);
   const [ttl, setTtl] = useState<number>(604_800);
   const [showSettings, setShowSettings] = useState(false);
-  const [publicAccess, setPublicAccess] = useState(true);
+  const [access, setAccess] = useState<PrismAccessState>(initialAccess ?? EMPTY_ACCESS);
+  const [mode, setMode] = useState<GeneralAccessMode>(initialLinks ? "public" : "restricted");
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [links, setLinks] = useState<ShareLinks | null>(initialLinks ?? null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inviteRef = useRef<HTMLInputElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (initialAccess) return;
+    let active = true;
+    void loadPrismAccess(api, prismId)
+      .then((loaded) => {
+        if (!active) return;
+        setAccess(loaded);
+        if (!initialLinks && loaded.grants.some((g) => g.principalKind === "tenant")) {
+          setMode("workspace");
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [api, prismId, initialAccess, initialLinks]);
 
   useEffect(
     () => () => {
@@ -83,8 +139,82 @@ export function SharePopover({
     timer.current = setTimeout(() => setCopied(false), 2000);
   };
 
-  const copyLink = async () => {
+  const tenantGrant = access.grants.find((g) => g.principalKind === "tenant") ?? null;
+
+  const upsertGrant = async (body: {
+    principalKind: "user" | "org_unit" | "tenant";
+    principalId?: string;
+    email?: string;
+    accessLevel: GrantRole;
+  }) => {
     setError(null);
+    setBusy(true);
+    try {
+      const saved = await api.upsertPrismGrant(prismId, body);
+      setAccess((prev) => ({
+        ...prev,
+        grants: [...prev.grants.filter((g) => g.principalId !== saved.principalId), saved],
+      }));
+      return true;
+    } catch {
+      setError("Couldn't update access. Check that the user or group is in this workspace.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeGrant = async (principalId: string) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await api.deletePrismGrant(prismId, principalId);
+      setAccess((prev) => ({
+        ...prev,
+        grants: prev.grants.filter((g) => g.principalId !== principalId),
+      }));
+    } catch {
+      setError("Couldn't remove access.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectMode = async (next: GeneralAccessMode) => {
+    setModeMenuOpen(false);
+    setError(null);
+    if (next === mode) return;
+    if (next === "workspace") {
+      if (access.tenantId) {
+        const ok = await upsertGrant({
+          principalKind: "tenant",
+          principalId: access.tenantId,
+          accessLevel: "view",
+        });
+        if (!ok) return;
+      }
+      setMode("workspace");
+      return;
+    }
+    if (tenantGrant) {
+      await removeGrant(tenantGrant.principalId);
+    }
+    setMode(next);
+  };
+
+  const workspacePrismUrl = () => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return `${origin}/prisms/${prismId}`;
+  };
+
+  const copyLink = async (forcePublic = false) => {
+    setError(null);
+    const usePublic = forcePublic || mode === "public";
+    if (!usePublic) {
+      await copyText(workspacePrismUrl());
+      flashCopied();
+      return;
+    }
     if (links) {
       await copyText(links.publicUrl);
       flashCopied();
@@ -94,16 +224,24 @@ export function SharePopover({
     try {
       const minted = await sharePrism(api, prismId, version, ttl);
       setLinks(minted);
+      setMode("public");
       await copyText(minted.publicUrl);
       flashCopied();
     } catch {
-      setError("Couldn't create a link. Try again.");
+      setError("Couldn't create a public link. Try again.");
     } finally {
       setBusy(false);
     }
   };
 
+  const activeMode = ACCESS_MODES.find((m) => m.id === mode) ?? ACCESS_MODES[0];
   const activeTtlLabel = SHARE_TTLS.find((t) => t.seconds === ttl)?.label ?? "7 days";
+  const statusCopy =
+    mode === "public"
+      ? "Anyone can open this link"
+      : mode === "workspace"
+        ? "Everyone in workspace can view"
+        : "Only added people & groups";
 
   return (
     <section className="pz-sh" aria-label="Share this prism">
@@ -115,7 +253,7 @@ export function SharePopover({
             className="pz-sh__iconbtn"
             aria-label="Link settings"
             aria-pressed={showSettings}
-            title="Link expiry"
+            title="Public link expiry"
             onClick={() => {
               setTab("share");
               setShowSettings((v) => !v);
@@ -172,7 +310,7 @@ export function SharePopover({
           <>
             {showSettings ? (
               <div className="pz-sh-settings">
-                <span className="pz-sh-settings__label">Link expires after</span>
+                <span className="pz-sh-settings__label">Public link expires after</span>
                 <div className="pz-sh-ttls">
                   {SHARE_TTLS.map((t) => (
                     <button
@@ -192,31 +330,70 @@ export function SharePopover({
               </div>
             ) : null}
 
+            <ShareAccessList
+              grants={access.grants}
+              directory={access.directory}
+              currentUserId={access.currentUserId}
+              busy={busy}
+              inviteRef={inviteRef}
+              onGrant={upsertGrant}
+              onRevoke={removeGrant}
+            />
+
             <div className="pz-sh-sec">
               <span className="pz-sh-sec__title">General access</span>
-              <button
-                type="button"
-                className="pz-sh-access"
-                onClick={() => setPublicAccess((v) => !v)}
-              >
-                <span className="pz-sh-access__ico" aria-hidden="true">
-                  <Icon name={publicAccess ? "globe" : "lock"} size={15} />
-                </span>
-                <span className="pz-sh-access__text">
-                  <span className="pz-sh-access__main">
-                    {publicAccess ? "Anyone with the link" : "Only you"}
+              <div className="pz-sh-drop">
+                <button
+                  type="button"
+                  className="pz-sh-access"
+                  aria-label="General access"
+                  aria-haspopup="menu"
+                  aria-expanded={modeMenuOpen}
+                  disabled={busy}
+                  onClick={() => setModeMenuOpen((v) => !v)}
+                >
+                  <span className="pz-sh-access__ico" aria-hidden="true">
+                    <Icon name={activeMode?.icon ?? "lock"} size={15} />
                   </span>
-                  <span className="pz-sh-access__hint">
-                    {publicAccess
-                      ? `Pinned to v${version} · expires in ${activeTtlLabel}`
-                      : "Switch to public to create a shareable link"}
+                  <span className="pz-sh-access__text">
+                    <span className="pz-sh-access__main">{activeMode?.label}</span>
+                    <span className="pz-sh-access__hint">
+                      {mode === "public"
+                        ? `Pinned to v${version} · expires in ${activeTtlLabel}`
+                        : activeMode?.desc}
+                    </span>
                   </span>
-                </span>
-                <Icon name="chevron-down" size={14} />
-              </button>
+                  <Icon name="chevron-down" size={14} />
+                </button>
+                {modeMenuOpen ? (
+                  <div
+                    className="pz-sh-menu pz-sh-menu--full"
+                    role="menu"
+                    aria-label="General access modes"
+                  >
+                    {ACCESS_MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={mode === m.id}
+                        className="pz-sh-menu__row"
+                        onClick={() => void selectMode(m.id)}
+                      >
+                        <Icon name={m.icon} size={14} />
+                        <span className="pz-sh-person__text">
+                          <span className="pz-sh-person__name">{m.label}</span>
+                          <span className="pz-sh-person__sub">{m.desc}</span>
+                        </span>
+                        {mode === m.id ? <Icon name="check" size={13} /> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
 
-            {links ? (
+            {mode === "public" && links ? (
               <input
                 readOnly
                 value={links.publicUrl}
@@ -248,12 +425,23 @@ export function SharePopover({
                   variant="primary"
                   disabled={busy}
                   icon={<Icon name={copied ? "check" : "copy"} size={13} />}
-                  onClick={() => void copyLink()}
+                  onClick={() => void copyLink(true)}
                 >
                   {copied ? "Copied!" : busy ? "Creating…" : "Copy link"}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Icon name="users" size={13} />}
+                  onClick={() => {
+                    setTab("share");
+                    setTimeout(() => inviteRef.current?.focus(), 0);
+                  }}
+                >
+                  Invite people
+                </Button>
               </div>
-              <span className="pz-sh__status">Anyone can open this link</span>
+              <span className="pz-sh__status">{statusCopy}</span>
             </div>
 
             {exportItems.length > 0 ? (
@@ -294,17 +482,15 @@ export function SharePopover({
 
       {tab === "share" ? (
         <footer className="pz-sh__foot">
-          <span className="pz-sh__status">
-            {publicAccess ? "Anyone can open this link" : "Private to your workspace"}
-          </span>
+          <span className="pz-sh__status">{statusCopy}</span>
           <Button
             size="sm"
             variant="secondary"
-            disabled={!publicAccess || busy}
+            disabled={busy}
             icon={<Icon name={copied ? "check" : "copy"} size={13} />}
             onClick={() => void copyLink()}
           >
-            {copied ? "Copied!" : busy ? "Creating…" : "Copy link"}
+            {copied ? "Copied!" : busy ? "Working…" : "Copy link"}
           </Button>
         </footer>
       ) : null}

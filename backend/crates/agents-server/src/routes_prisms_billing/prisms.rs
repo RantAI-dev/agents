@@ -623,6 +623,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_prism))
         .routes(routes!(create_prism_version))
         .routes(routes!(delete_prism))
+        .merge(super::prism_grants::router())
         .merge(super::prism_links::router())
         .merge(super::prism_runtime::router())
         .merge(super::prism_sync::router())
