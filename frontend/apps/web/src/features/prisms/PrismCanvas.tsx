@@ -328,6 +328,9 @@ export function PrismCanvas({
               api={api}
               prismId={prism.id}
               version={version}
+              title={prism.title}
+              kind={kind}
+              exports={downloads}
               onClose={() => setSharing(false)}
             />
           </Popover>

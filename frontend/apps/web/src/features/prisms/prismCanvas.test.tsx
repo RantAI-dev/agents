@@ -320,17 +320,29 @@ describe("exact-version sharing", () => {
     });
   });
 
-  test("the popover shows the exact version badge before and after creating", () => {
+  test("the popover shows Share & Export tabs, pinned version, and 1-click Copy link", () => {
     const before = renderToStaticMarkup(
-      <SharePopover api={offline} prismId={ID} version={1} onClose={() => undefined} />,
+      <SharePopover
+        api={offline}
+        prismId={ID}
+        version={1}
+        title="Taichan Solo"
+        kind="react"
+        onClose={() => undefined}
+      />,
     );
-    expect(before).toContain(">v1</span>");
-    expect(before).toContain("Create v1 link");
+    expect(before).toContain("Share this prism");
+    expect(before).toContain("Taichan Solo");
+    expect(before).toContain("v1");
+    expect(before).toContain("Anyone with the link");
+    expect(before).toContain("Copy link");
     const after = renderToStaticMarkup(
       <SharePopover
         api={offline}
         prismId={ID}
         version={1}
+        title="Taichan Solo"
+        kind="react"
         onClose={() => undefined}
         initialLinks={{
           publicUrl: "https://p.example/s/t",
@@ -341,8 +353,7 @@ describe("exact-version sharing", () => {
       />,
     );
     expect(after).toContain('value="https://p.example/s/t"');
-    expect(after).toContain("Anyone with the link sees v1.");
-    expect(after).not.toContain("Signed preview");
+    expect(after).toContain("Anyone can open this link");
   });
 });
 

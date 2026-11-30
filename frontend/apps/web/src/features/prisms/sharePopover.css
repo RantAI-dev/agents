@@ -1,0 +1,337 @@
+/* Claude-style Share & Export popover for Prisms. Uses --rai-* tokens exclusively. */
+
+.pz-sh {
+  width: 372px;
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: 16px;
+  background: var(--rai-bg-elevated);
+  box-shadow: var(--rai-shadow-float);
+  color: var(--rai-text-primary);
+  overflow: hidden;
+}
+.pz-share-anchor .pz-sh {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+}
+.pz-sh__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 15px 16px 10px;
+}
+.pz-sh__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.pz-sh__head-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.pz-sh__iconbtn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+}
+.pz-sh__iconbtn:hover,
+.pz-sh__iconbtn[aria-pressed="true"] {
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.pz-sh__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 16px 16px;
+}
+
+/* Preview card */
+.pz-sh-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 12px;
+  background: var(--rai-bg-surface);
+}
+.pz-sh-card__thumb {
+  width: 74px;
+  height: 50px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--rai-hair);
+  flex: none;
+}
+.pz-sh-card__thumb .pz-cover {
+  height: 100%;
+  padding: 2px;
+  border: 0;
+}
+.pz-sh-card__info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pz-sh-card__name {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pz-sh-card__sub {
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+
+/* Segmented Share | Export tabs */
+.pz-sh-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--rai-well);
+  border: 1px solid var(--rai-hair);
+}
+.pz-sh-tab {
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rai-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pz-sh-tab:hover {
+  color: var(--rai-text-primary);
+}
+.pz-sh-tab[aria-selected="true"] {
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-primary);
+  box-shadow: var(--rai-shadow-soft);
+}
+
+/* Expiry settings drawer (revealed by gear button) */
+.pz-sh-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rai-bg-surface);
+  border: 1px solid var(--rai-hair);
+}
+.pz-sh-settings__label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--rai-text-muted);
+}
+.pz-sh-ttls {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.pz-sh-ttl {
+  height: 26px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 7px;
+  background: var(--rai-bg-elevated);
+  color: var(--rai-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pz-sh-ttl[aria-pressed="true"] {
+  border-color: var(--rai-accent);
+  background: var(--rai-accent-subtle);
+  color: var(--rai-accent);
+  font-weight: 600;
+}
+
+/* General access row */
+.pz-sh-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pz-sh-sec__title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--rai-text-muted);
+}
+.pz-sh-access {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 11px;
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.pz-sh-access:hover {
+  border-color: var(--rai-hair-strong);
+  background: var(--rai-hover);
+}
+.pz-sh-access__ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--rai-well);
+  color: var(--rai-text-secondary);
+  flex: none;
+}
+.pz-sh-access__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pz-sh-access__main {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.pz-sh-access__hint {
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+
+/* Minted link chip */
+.pz-sh-url {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 8px;
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-secondary);
+  font-family: var(--rai-font-mono);
+  font-size: 11.5px;
+}
+
+/* Footer */
+.pz-sh__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--rai-hair);
+  background: var(--rai-bg-surface);
+}
+.pz-sh__status {
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
+
+/* Export tab */
+.pz-sh-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 12px;
+  background: var(--rai-bg-surface);
+}
+.pz-sh-callout__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.pz-sh-callout__desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rai-text-muted);
+}
+.pz-sh-callout__acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.pz-sh-exports {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pz-sh-exp {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--rai-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.pz-sh-exp:hover {
+  background: var(--rai-hover);
+}
+.pz-sh-exp__badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--rai-well);
+  border: 1px solid var(--rai-hair);
+  font-family: var(--rai-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--rai-text-secondary);
+  flex: none;
+}
+.pz-sh-exp__badge--pdf {
+  background: color-mix(in srgb, var(--rai-danger) 16%, transparent);
+  border-color: color-mix(in srgb, var(--rai-danger) 35%, transparent);
+  color: var(--rai-danger);
+}
+.pz-sh-exp__meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pz-sh-exp__label {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.pz-sh-exp__sub {
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.pz-sh-exp__dl {
+  color: var(--rai-text-muted);
+  flex: none;
+}

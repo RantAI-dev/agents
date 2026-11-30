@@ -318,6 +318,8 @@ export function PrismsGallery({
             api={api}
             prismId={sharingPrism.id}
             version={sharingPrism.latestVersion}
+            title={sharingPrism.title}
+            kind={asPrismKind(sharingPrism.kind)}
             onClose={() => setSharingPrism(null)}
           />
         </Modal>
