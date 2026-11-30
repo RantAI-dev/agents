@@ -4,6 +4,7 @@ import "./styles/composer-ctx.css";
 import "./styles/settings.css";
 import "./styles/memory.css";
 import "./styles/login.css";
+import "./styles/landing.css";
 import "./styles/admin.css";
 import "./styles/thread.css";
 import "./styles/markdown.css";

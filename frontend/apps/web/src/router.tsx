@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import { AdminRoute } from "./routes/admin";
 import { IndexRoute } from "./routes/index";
+import { LandingRoute } from "./routes/landing";
 import { LoginRoute } from "./routes/login";
 import { RootLayout } from "./routes/root";
 
@@ -38,6 +39,7 @@ const routeTree = rootRoute.addChildren([
       component: emptyLeaf,
     }),
   ]),
+  createRoute({ getParentRoute: () => rootRoute, path: "/landing", component: LandingRoute }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginRoute }),
   createRoute({ getParentRoute: () => rootRoute, path: "/admin", component: AdminRoute }),
 ]);
