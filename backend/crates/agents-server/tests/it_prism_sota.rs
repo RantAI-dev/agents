@@ -16,8 +16,8 @@ use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_mcp::jcs::sha256_hex;
 use agents_server::routes_prisms_billing::dto::{
-    ChatPrismRegistryDto, PrismDto, PrismGrantDto, PrismGrantsResponse, PrismsPage,
-    PublicLinkResponse, ShareDirectoryResponse,
+    ChatPrismRegistryDto, PrismCommentDto, PrismCommentsResponse, PrismDto, PrismGrantDto,
+    PrismGrantsResponse, PrismsPage, PublicLinkResponse, ShareDirectoryResponse,
 };
 use agents_server::{AppState, build_router_and_openapi};
 use axum::body::Body;
@@ -663,10 +663,157 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         .get("content-security-policy")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(invite_csp.contains("connect-src 'none'"));
+    assert!(invite_csp.contains("connect-src 'self'"));
     let invite_html = body_text(open_invite).await?;
     assert!(invite_html.contains("sandbox=\"allow-scripts\""));
     assert!(invite_html.contains("Invited &middot; partner@external.example"));
+    assert!(invite_html.contains("id=\"ctoggle\""));
+
+    // 10. Collaborative & AI-fix comments: guest comment via /s/invite/{token}/comments,
+    //     cross-tenant 404, viewer can comment/reply (403 on resolve), owner can resolve/delete.
+    let guest_cmt_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/s/invite/{invite_token}/comments"),
+            None,
+            Some(json!({
+                "body": "CTA button contrast is low on mobile",
+                "anchorKind": "element",
+                "anchor": { "xPct": 42.5, "yPct": 18.0, "selector": "button.cta", "quotedText": "Order now" }
+            })),
+        )?)
+        .await?;
+    assert_eq!(guest_cmt_res.status(), StatusCode::CREATED);
+    let guest_cmt: PrismCommentDto = parse(guest_cmt_res).await?;
+    assert_eq!(guest_cmt.author_label, invite_email);
+    assert!(guest_cmt.author_user_id.is_none());
+
+    let guest_list_res = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/s/invite/{invite_token}/comments"),
+            None,
+            None,
+        )?)
+        .await?;
+    assert_eq!(guest_list_res.status(), StatusCode::OK);
+    let guest_list: PrismCommentsResponse = parse(guest_list_res).await?;
+    assert!(!guest_list.can_resolve);
+    assert_eq!(guest_list.data.len(), 1);
+
+    // Cross-tenant outsider gets 404 on workspace comments.
+    let cross_cmt = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/comments", created.id),
+            Some(&tok_b),
+            None,
+        )?)
+        .await?;
+    assert_eq!(cross_cmt.status(), StatusCode::NOT_FOUND);
+
+    // Re-grant teammate view access so they can comment & reply, but NOT resolve.
+    let regrant = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            Some(json!({
+                "principalKind": "user",
+                "principalId": teammate_a.as_uuid(),
+                "accessLevel": "view"
+            })),
+        )?)
+        .await?;
+    assert_eq!(regrant.status(), StatusCode::OK);
+
+    let reply_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/comments", created.id),
+            Some(&tok_teammate),
+            Some(json!({
+                "body": "Agreed, let's darken the button background.",
+                "parentId": guest_cmt.id,
+                "version": 1
+            })),
+        )?)
+        .await?;
+    assert_eq!(reply_res.status(), StatusCode::CREATED);
+
+    let code_cmt_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/comments", created.id),
+            Some(&tok_teammate),
+            Some(json!({
+                "body": "Avoid hardcoded margin here",
+                "version": 1,
+                "anchorKind": "code_line",
+                "anchor": { "lineStart": 1, "lineEnd": 1, "codeSnippet": "<div>Revenue</div>" }
+            })),
+        )?)
+        .await?;
+    assert_eq!(code_cmt_res.status(), StatusCode::CREATED);
+    let code_cmt: PrismCommentDto = parse(code_cmt_res).await?;
+
+    // Viewer cannot resolve comments (403).
+    let viewer_resolve = app
+        .clone()
+        .oneshot(request(
+            Method::PATCH,
+            format!("/v1/prisms/{}/comments/{}", created.id, guest_cmt.id),
+            Some(&tok_teammate),
+            Some(json!({ "status": "resolved", "resolvedInVersion": 1 })),
+        )?)
+        .await?;
+    assert_eq!(viewer_resolve.status(), StatusCode::FORBIDDEN);
+
+    // Owner sees canResolve=true, resolves guest comment, and deletes code comment.
+    let owner_cmts = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/comments", created.id),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(owner_cmts.status(), StatusCode::OK);
+    let owner_cmts_body: PrismCommentsResponse = parse(owner_cmts).await?;
+    assert!(owner_cmts_body.can_resolve);
+    assert_eq!(owner_cmts_body.data.len(), 3);
+
+    let resolve_ok = app
+        .clone()
+        .oneshot(request(
+            Method::PATCH,
+            format!("/v1/prisms/{}/comments/{}", created.id, guest_cmt.id),
+            Some(&tok_a),
+            Some(json!({ "status": "resolved", "resolvedInVersion": 1 })),
+        )?)
+        .await?;
+    assert_eq!(resolve_ok.status(), StatusCode::OK);
+    let resolved_dto: PrismCommentDto = parse(resolve_ok).await?;
+    assert_eq!(resolved_dto.status, "resolved");
+    assert_eq!(resolved_dto.resolved_in_version, Some(1));
+
+    let del_cmt = app
+        .clone()
+        .oneshot(request(
+            Method::DELETE,
+            format!("/v1/prisms/{}/comments/{}", created.id, code_cmt.id),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(del_cmt.status(), StatusCode::NO_CONTENT);
 
     // Updating pending invite role works.
     let update_invite = app
@@ -686,7 +833,7 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
     let updated_inv: PrismGrantDto = parse(update_invite).await?;
     assert_eq!(updated_inv.access_level, "edit");
 
-    // Revoking pending invite invalidates `/s/invite/{token}` immediately.
+    // Revoking pending invite invalidates `/s/invite/{token}` and `/comments` immediately.
     let revoke_inv = app
         .clone()
         .oneshot(request(
@@ -708,6 +855,17 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         )?)
         .await?;
     assert_eq!(after_revoke_inv.status(), StatusCode::NOT_FOUND);
+
+    let after_revoke_inv_cmts = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/s/invite/{invite_token}/comments"),
+            None,
+            None,
+        )?)
+        .await?;
+    assert_eq!(after_revoke_inv_cmts.status(), StatusCode::NOT_FOUND);
 
     Ok(())
 }

@@ -198,6 +198,60 @@ pub struct UpsertPrismGrantRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismCommentDto {
+    pub id: Uuid,
+    pub prism_id: Uuid,
+    pub version: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_user_id: Option<Uuid>,
+    pub author_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_email: Option<String>,
+    pub anchor_kind: String,
+    pub anchor: serde_json::Value,
+    pub body: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_in_version: Option<i32>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismCommentsResponse {
+    pub can_resolve: bool,
+    pub data: Vec<PrismCommentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreatePrismCommentRequest {
+    pub body: String,
+    #[serde(default)]
+    pub version: Option<i32>,
+    #[serde(default)]
+    pub parent_id: Option<Uuid>,
+    #[serde(default)]
+    pub anchor_kind: Option<String>,
+    #[serde(default)]
+    pub anchor: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdatePrismCommentRequest {
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub resolved_in_version: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreatePublicLinkRequest {
     pub ttl_seconds: Option<i64>,
     /// Specific immutable version to share; defaults to `latest_version` when omitted.

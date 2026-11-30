@@ -6,9 +6,11 @@ import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { CodeRunner } from "./CodeRunner";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { PrismCanvasPane } from "./PrismCanvasPane";
+import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { ConsoleBar, FramePreview } from "./PrismPreview";
 import { SharePopover } from "./SharePopover";
 import { SvgViewer, zoomStep } from "./SvgViewer";
+import { buildCommentsFixPayload, groupCommentThreads } from "./prismComments";
 import { sharePrism } from "./prismModel";
 import {
   EMPTY_CONSOLE,
@@ -450,5 +452,137 @@ describe("tab-switch blank-preview prevention", () => {
     expect(html).toContain("Taichan Solo");
     expect(html).not.toContain('srcDoc=""');
     expect(html).not.toContain("Compiling React");
+  });
+});
+
+describe("Prism comments & AI-fix loop", () => {
+  const sampleComments = [
+    {
+      id: "c1",
+      prismId: ID,
+      version: 2,
+      authorLabel: "partner@external.example",
+      authorEmail: "partner@external.example",
+      anchorKind: "element",
+      anchor: { xPct: 42.5, yPct: 18, selector: "button.cta", quotedText: "Order now" },
+      body: "Increase contrast on mobile",
+      status: "open",
+      createdAt: "2026-11-30T09:00:00Z",
+    },
+    {
+      id: "c2",
+      prismId: ID,
+      version: 2,
+      parentId: "c1",
+      authorUserId: "u1",
+      authorLabel: "Shiro Demo",
+      authorEmail: "demo@rantai.local",
+      anchorKind: "general",
+      anchor: {},
+      body: "On it, darkening CTA fill",
+      status: "open",
+      createdAt: "2026-11-30T09:01:00Z",
+    },
+  ];
+
+  test("parses iframe pick messages and formats single/batch AI review prompts", () => {
+    expect(
+      parseBridgeMessage({
+        source: "rantai-prism",
+        type: "pick",
+        xPct: 140,
+        yPct: -5,
+        selector: "header > button.cta",
+        tagName: "button",
+        quotedText: "Order now",
+      }),
+    ).toEqual({
+      type: "pick",
+      xPct: 100,
+      yPct: 0,
+      selector: "header > button.cta",
+      tagName: "button",
+      quotedText: "Order now",
+    });
+
+    const threads = groupCommentThreads(sampleComments);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.replies).toHaveLength(1);
+    const payload = buildCommentsFixPayload("Taichan Solo", "react", 2, threads, [
+      "TypeError: x is undefined",
+    ]);
+    expect(payload).toContain("selector: button.cta");
+    expect(payload).toContain("Increase contrast on mobile");
+    expect(payload).toContain("Reply (Shiro Demo)");
+    expect(payload).toContain("TypeError: x is undefined");
+    const prompt = fixPrompt(
+      {
+        prismId: ID,
+        title: "Taichan Solo",
+        kind: "react",
+        version: 2,
+        error: payload,
+        mode: "comments",
+      },
+      "taichan-solo",
+    );
+    expect(prompt).toContain("Address every review comment above");
+    expect(prompt).toContain('id="taichan-solo"');
+  });
+
+  test("drawer shows Ask AI to fix & Fix all for editors, hides them for read-only viewers", () => {
+    const editorHtml = renderToStaticMarkup(
+      <PrismCommentDrawer
+        comments={sampleComments}
+        version={2}
+        canResolve
+        canFixWithAi
+        currentUserId="u1"
+        activeCommentId="c1"
+        pendingAnchor={null}
+        commentMode={false}
+        canPinPreview
+        busy={false}
+        onSelectComment={() => undefined}
+        onClearAnchor={() => undefined}
+        onTogglePinMode={() => undefined}
+        onCreate={async () => true}
+        onSetStatus={async () => undefined}
+        onDelete={async () => undefined}
+        onAskAiFix={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(editorHtml).toContain("Open (1)");
+    expect(editorHtml).toContain("Invited");
+    expect(editorHtml).toContain("Ask AI to fix");
+    expect(editorHtml).toContain("Fix all");
+    expect(editorHtml).toContain("Resolve");
+
+    const viewerHtml = renderToStaticMarkup(
+      <PrismCommentDrawer
+        comments={sampleComments}
+        version={2}
+        canResolve={false}
+        canFixWithAi
+        currentUserId="u2"
+        activeCommentId={null}
+        pendingAnchor={null}
+        commentMode={false}
+        canPinPreview
+        busy={false}
+        onSelectComment={() => undefined}
+        onClearAnchor={() => undefined}
+        onTogglePinMode={() => undefined}
+        onCreate={async () => true}
+        onSetStatus={async () => undefined}
+        onDelete={async () => undefined}
+        onAskAiFix={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(viewerHtml).toContain("Increase contrast on mobile");
+    expect(viewerHtml).not.toContain("Ask AI to fix");
+    expect(viewerHtml).not.toContain("Fix all");
   });
 });

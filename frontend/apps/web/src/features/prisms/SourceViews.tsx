@@ -3,18 +3,51 @@ import { lineDiff } from "../agents/agentHistory";
 import "./prismRenderers.css";
 
 /** Read-only source with a line gutter; React escapes every line, so nothing here is live. */
-export function CodeView({ body, label }: { body: string; label: string }) {
+export function CodeView({
+  body,
+  label,
+  onCommentLine,
+  commentedLines,
+}: {
+  body: string;
+  label: string;
+  onCommentLine?: ((line: number, text: string) => void) | undefined;
+  commentedLines?: ReadonlyMap<number, number> | undefined;
+}) {
   const lines = body.replace(/\n$/, "").split("\n");
   return (
     <div className="pc-src" aria-label={label}>
       <pre className="pc-src__pre">
         <code>
-          {lines.map((line, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: position is the identity of a line
-            <span key={i} className="pc-src__line" data-n={i + 1}>
-              {line || "​"}
-            </span>
-          ))}
+          {lines.map((line, i) => {
+            const lineNum = i + 1;
+            const count = commentedLines?.get(lineNum) ?? 0;
+            return (
+              <span
+                // biome-ignore lint/suspicious/noArrayIndexKey: position is the identity of a line
+                key={i}
+                className={cx("pc-src__line", onCommentLine && "pc-src__line--commentable")}
+                data-n={lineNum}
+              >
+                {onCommentLine ? (
+                  <button
+                    type="button"
+                    className={cx("pc-src__lbtn", count > 0 && "pc-src__lbtn--has")}
+                    aria-label={
+                      count > 0
+                        ? `${count} comments on line ${lineNum}; add comment`
+                        : `Comment on line ${lineNum}`
+                    }
+                    title={`Comment on line ${lineNum}`}
+                    onClick={() => onCommentLine(lineNum, line.trim())}
+                  >
+                    {count > 0 ? count : "+"}
+                  </button>
+                ) : null}
+                {line || "​"}
+              </span>
+            );
+          })}
         </code>
       </pre>
     </div>

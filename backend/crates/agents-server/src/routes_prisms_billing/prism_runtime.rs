@@ -28,7 +28,7 @@ use crate::http::request_id;
 use crate::routes_workspace::common::internal;
 
 const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
-const RENDER_CACHE_REVISION: &str = "v3";
+const RENDER_CACHE_REVISION: &str = "v4";
 
 /// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox allow-scripts`
 /// WITHOUT `allow-same-origin`). Forces an opaque origin even on direct browser navigation to

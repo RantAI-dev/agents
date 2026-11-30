@@ -31,13 +31,6 @@ export type DraftAgentResponse = Schemas["DraftAgentResponse"];
 export type AgentGrantDto = Schemas["AgentGrantDto"];
 export type AgentGrantsResponse = Schemas["AgentGrantsResponse"];
 export type UpsertAgentGrantRequest = Schemas["UpsertAgentGrantRequest"];
-export type InviteUserRequest = Schemas["InviteUserRequest"];
-export type InvitedUserDto = Schemas["InvitedUserDto"];
-export type AccessCheckRequest = Schemas["AccessCheckRequest"];
-export type AccessCheckResponse = Schemas["AccessCheckResponse"];
-export type IdentityProviderDto = Schemas["IdentityProviderDto"];
-export type IdentityProvidersPage = Schemas["IdentityProvidersPage"];
-export type CreateIdentityProviderRequest = Schemas["CreateIdentityProviderRequest"];
 export type ProjectPage = Schemas["ProjectPage"];
 export type ProjectDto = Schemas["ProjectDto"];
 export type CreateProjectRequest = Schemas["CreateProjectRequest"];
@@ -101,23 +94,8 @@ export type PipelineRunDto = Schemas["PipelineRunDto"];
 export type RunPipelineRequest = Schemas["RunPipelineRequest"];
 export type ValidateDeckRequest = Schemas["ValidateDeckRequest"];
 export type ValidateDeckResponse = Schemas["ValidateDeckResponse"];
-export type BillingPlansResponse = Schemas["BillingPlansResponse"];
-export type BillingPlanDto = Schemas["BillingPlanDto"];
-export type CreditsResponse = Schemas["CreditsResponse"];
-export type CheckoutRequest = Schemas["CheckoutRequest"];
-export type CheckoutResponse = Schemas["CheckoutResponse"];
-export type Money = Schemas["Money"];
-export type AdminUserList = Schemas["ListResponse_AdminUserRow"];
-export type AdminUserRow = Schemas["AdminUserRow"];
-export type RoleList = Schemas["ListResponse_RoleRow"];
-export type RoleRow = Schemas["RoleRow"];
-export type CreateRoleRequest = Schemas["CreateRoleRequest"];
-export type OrgUnitList = Schemas["ListResponse_OrgUnitRow"];
-export type OrgUnitRow = Schemas["OrgUnitRow"];
-export type CreateOrgUnitRequest = Schemas["CreateOrgUnitRequest"];
-export type AuditPage = Schemas["AuditPage"];
-export type AuditEventRow = Schemas["AuditEventRow"];
-export type OkResponse = Schemas["OkResponse"];
+export type * from "./adminTypes";
+import type * as AdminTypes from "./adminTypes";
 
 interface FetchResult<T> {
   data?: T;
@@ -539,11 +517,32 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id, principalId } },
         }),
       ),
+    listPrismComments: (id: string) =>
+      unwrap(client.GET("/v1/prisms/{id}/comments", { params: { path: { id } } })),
+    createPrismComment: (id: string, body: PrismTypes.CreatePrismCommentRequest) =>
+      unwrap(client.POST("/v1/prisms/{id}/comments", { params: { path: { id } }, body })),
+    updatePrismComment: (
+      id: string,
+      commentId: string,
+      body: PrismTypes.UpdatePrismCommentRequest,
+    ) =>
+      unwrap(
+        client.PATCH("/v1/prisms/{id}/comments/{comment_id}", {
+          params: { path: { id, comment_id: commentId } },
+          body,
+        }),
+      ),
+    deletePrismComment: (id: string, commentId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/prisms/{id}/comments/{comment_id}", {
+          params: { path: { id, comment_id: commentId } },
+        }),
+      ),
     deletePrism: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/prisms/{id}", { params: { path: { id } } })),
     listBillingPlans: () => unwrap(client.GET("/v1/billing/plans")),
     getBillingCredits: () => unwrap(client.GET("/v1/billing/credits")),
-    createCheckout: (body: CheckoutRequest, idempotencyKey: string) =>
+    createCheckout: (body: AdminTypes.CheckoutRequest, idempotencyKey: string) =>
       unwrap(
         client.POST("/v1/billing/checkout", {
           body,
@@ -553,25 +552,26 @@ export function createRantaiApi(config: ApiClientConfig) {
 
     // Admin
     listAdminUsers: () => unwrap(client.GET("/v1/admin/users")),
-    inviteAdminUser: (body: InviteUserRequest) =>
+    inviteAdminUser: (body: AdminTypes.InviteUserRequest) =>
       unwrap(client.POST("/v1/admin/users/invite", { body })),
     offboardAdminUser: (userId: string) =>
       unwrap(client.POST("/v1/admin/users/{id}/offboard", { params: { path: { id: userId } } })),
     listAdminRoles: () => unwrap(client.GET("/v1/admin/roles")),
-    createAdminRole: (body: CreateRoleRequest) => unwrap(client.POST("/v1/admin/roles", { body })),
+    createAdminRole: (body: AdminTypes.CreateRoleRequest) =>
+      unwrap(client.POST("/v1/admin/roles", { body })),
     listAdminOrgUnits: () => unwrap(client.GET("/v1/admin/org-units")),
-    createAdminOrgUnit: (body: CreateOrgUnitRequest) =>
+    createAdminOrgUnit: (body: AdminTypes.CreateOrgUnitRequest) =>
       unwrap(client.POST("/v1/admin/org-units", { body })),
-    runAdminAccessCheck: (body: AccessCheckRequest) =>
+    runAdminAccessCheck: (body: AdminTypes.AccessCheckRequest) =>
       unwrap(client.POST("/v1/admin/access-check", { body })),
     listAdminSso: () => unwrap(client.GET("/v1/admin/sso")),
-    createAdminSso: (body: CreateIdentityProviderRequest) =>
+    createAdminSso: (body: AdminTypes.CreateIdentityProviderRequest) =>
       unwrap(client.POST("/v1/admin/sso", { body })),
     requestTenantErasure: (reason?: string) =>
       unwrap(client.POST("/v1/admin/erasure", { body: reason ? { reason } : {} })),
     // The server honours `?limit=` but the published contract omits it, so this one is raw.
     listAdminAuditEvents: (limit?: number) =>
-      rawJson<AuditPage>(
+      rawJson<AdminTypes.AuditPage>(
         limit && Number.isInteger(limit) && limit > 0
           ? `/v1/admin/audit-events?limit=${limit}`
           : "/v1/admin/audit-events",

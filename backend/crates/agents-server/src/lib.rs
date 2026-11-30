@@ -251,6 +251,11 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .merge(routes_parity::router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
         .route("/s/invite/{token}", axum::routing::get(public_invite_shell))
+        .route(
+            "/s/invite/{token}/comments",
+            axum::routing::get(routes_prisms_billing::prism_comments::list_invite_comments)
+                .post(routes_prisms_billing::prism_comments::create_invite_comment),
+        )
         .with_state(state)
         .split_for_parts();
     let router = router.layer(middleware::from_fn(http::request_id::middleware));

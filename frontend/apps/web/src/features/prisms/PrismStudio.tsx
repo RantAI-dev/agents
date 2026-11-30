@@ -85,15 +85,23 @@ export function PrismStudio({
     load();
   };
 
-  /** "Fix with AI" here is a Quick Edit with the diagnostics as the instruction. */
+  /** "Fix with AI" here is a Quick Edit with diagnostics or review comments as the instruction. */
   const fixWithAi = (req: FixRequest) => {
-    setNotice(`Fixing v${req.version} with AI…`);
+    setNotice(
+      req.mode === "comments"
+        ? `Applying comments to v${req.version} with AI…`
+        : `Fixing v${req.version} with AI…`,
+    );
+    const instruction =
+      req.mode === "comments"
+        ? `${req.error}\n\nAddress every review comment above while preserving all working functionality and design quality.`
+        : `Fix this error and change nothing else:\n${req.error}`;
     void askAgentToEdit(
       api,
       prism,
       kind,
       versions.find((v) => v.version === req.version)?.bodyContent ?? body,
-      `Fix this error and change nothing else:\n${req.error}`,
+      instruction,
       undefined,
       nextVersion - 1,
     ).then((r) => {

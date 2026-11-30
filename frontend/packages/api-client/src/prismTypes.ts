@@ -26,3 +26,7 @@ export type PrismGrantsResponse = Schemas["PrismGrantsResponse"];
 export type UpsertPrismGrantRequest = Schemas["UpsertPrismGrantRequest"];
 export type ShareDirectoryEntryDto = Schemas["ShareDirectoryEntryDto"];
 export type ShareDirectoryResponse = Schemas["ShareDirectoryResponse"];
+export type PrismCommentDto = Schemas["PrismCommentDto"];
+export type PrismCommentsResponse = Schemas["PrismCommentsResponse"];
+export type CreatePrismCommentRequest = Schemas["CreatePrismCommentRequest"];
+export type UpdatePrismCommentRequest = Schemas["UpdatePrismCommentRequest"];

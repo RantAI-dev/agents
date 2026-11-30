@@ -11,7 +11,15 @@ export type BridgeMessage =
   | { type: "console"; level: "log" | "warn" | "error"; message: string }
   | { type: "error"; message: string; line: number | null }
   | { type: "ready" }
-  | { type: "svg"; svg: string };
+  | { type: "svg"; svg: string }
+  | {
+      type: "pick";
+      xPct: number;
+      yPct: number;
+      selector: string;
+      tagName: string;
+      quotedText: string;
+    };
 
 const MAX_TEXT = 2000;
 const MAX_SVG = 2_000_000;
@@ -41,6 +49,18 @@ export function parseBridgeMessage(data: unknown): BridgeMessage | null {
     case "svg": {
       const svg = text(d.svg, MAX_SVG);
       return svg.trimStart().startsWith("<svg") ? { type: "svg", svg } : null;
+    }
+    case "pick": {
+      const xPct = typeof d.xPct === "number" && Number.isFinite(d.xPct) ? d.xPct : 50;
+      const yPct = typeof d.yPct === "number" && Number.isFinite(d.yPct) ? d.yPct : 50;
+      return {
+        type: "pick",
+        xPct: Math.max(0, Math.min(100, xPct)),
+        yPct: Math.max(0, Math.min(100, yPct)),
+        selector: text(d.selector, 200),
+        tagName: text(d.tagName, 32),
+        quotedText: text(d.quotedText, 200),
+      };
     }
     default:
       return null;
@@ -86,6 +106,8 @@ export function consoleReducer(state: ConsoleState, msg: BridgeMessage | "reset"
       return { ...state, ready: true };
     case "svg":
       return { ...state, svg: msg.svg };
+    case "pick":
+      return state;
   }
 }
 
@@ -96,8 +118,10 @@ export interface FixRequest {
   title: string;
   kind: PrismKind;
   version: number;
-  /** The diagnostics to fix: runtime errors, a syntax error or a failed run's stderr. */
+  /** The diagnostics or structured review comments for AI to address. */
   error: string;
+  /** `"error"` (default) frames as runtime/build fix; `"comments"` frames as review feedback. */
+  mode?: "error" | "comments" | undefined;
 }
 
 /** A targeted prompt; with a slug the model re-emits the same artifact id, so it versions. */
@@ -105,6 +129,13 @@ export function fixPrompt(req: FixRequest, slug: string | null): string {
   const tag = slug
     ? `Reply with the complete corrected artifact as <rantai-artifact id="${slug}" kind="${req.kind}" title="${req.title.replaceAll('"', "'")}">…</rantai-artifact> so it becomes v${req.version + 1}.`
     : "Reply with the complete corrected source.";
+  if (req.mode === "comments") {
+    return [
+      req.error.trim().slice(0, 4000),
+      "",
+      `Address every review comment above while preserving all working functionality and visual craft. ${tag}`,
+    ].join("\n");
+  }
   return [
     `The ${req.kind} artifact "${req.title}" (v${req.version}) fails with:`,
     "```",

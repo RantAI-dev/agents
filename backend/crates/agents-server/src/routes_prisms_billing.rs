@@ -11,6 +11,7 @@ mod billing;
 pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
+pub(crate) mod prism_comments;
 pub(crate) mod prism_grants;
 mod prism_links;
 pub(crate) mod prism_runtime;
@@ -25,6 +26,7 @@ use crate::AppState;
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(prisms::router())
+        .merge(prism_comments::router())
         .merge(agents_mcp::router())
         .merge(agent_versions::router())
         .merge(agent_evals::router())

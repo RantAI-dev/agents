@@ -7,6 +7,7 @@ import { DeckPlayer } from "./DeckPlayer";
 import { CodeView } from "./SourceViews";
 import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
+import type { PendingAnchor, PreviewPin } from "./prismComments";
 import {
   type ConsoleState,
   EMPTY_CONSOLE,
@@ -34,6 +35,14 @@ export interface PrismPreviewProps {
   /** The rendered Mermaid SVG, captured from the bridge for SVG/PNG export. */
   onSvg?: ((svg: string) => void) | undefined;
   fileUrl?: ((contentUrl: string) => string) | undefined;
+  /** Visual comment pin mode (element picker in iframe) + floating open comment pins. */
+  commentMode?: boolean | undefined;
+  pins?: readonly PreviewPin[] | undefined;
+  activeCommentId?: string | null | undefined;
+  onPickAnchor?: ((anchor: PendingAnchor) => void) | undefined;
+  onSelectPin?: ((commentId: string) => void) | undefined;
+  onCancelPick?: (() => void) | undefined;
+  onErrorsChange?: ((errors: readonly string[]) => void) | undefined;
 }
 
 /** One live renderer per kind; every untrusted document runs in a script-only sandbox. */
@@ -73,6 +82,13 @@ export function PrismPreview(props: PrismPreviewProps) {
       width={kind === "mermaid" ? null : viewportWidth(viewport)}
       onFix={props.onFix}
       onSvg={props.onSvg}
+      commentMode={props.commentMode}
+      pins={props.pins}
+      activeCommentId={props.activeCommentId}
+      onPickAnchor={props.onPickAnchor}
+      onSelectPin={props.onSelectPin}
+      onCancelPick={props.onCancelPick}
+      onErrorsChange={props.onErrorsChange}
     />
   );
 }
@@ -86,6 +102,13 @@ interface FramePreviewProps {
   width: number | null;
   onFix?: ((error: string) => void) | undefined;
   onSvg?: ((svg: string) => void) | undefined;
+  commentMode?: boolean | undefined;
+  pins?: readonly PreviewPin[] | undefined;
+  activeCommentId?: string | null | undefined;
+  onPickAnchor?: ((anchor: PendingAnchor) => void) | undefined;
+  onSelectPin?: ((commentId: string) => void) | undefined;
+  onCancelPick?: (() => void) | undefined;
+  onErrorsChange?: ((errors: readonly string[]) => void) | undefined;
   /** Preloaded compiled HTML (tests); otherwise fetched and cached per version. */
   initialHtml?: string;
 }
@@ -100,6 +123,13 @@ export function FramePreview({
   width,
   onFix,
   onSvg,
+  commentMode = false,
+  pins = [],
+  activeCommentId = null,
+  onPickAnchor,
+  onSelectPin,
+  onCancelPick,
+  onErrorsChange,
   initialHtml,
 }: FramePreviewProps) {
   const cachedInitial = initialHtml ?? peekRenderedHtml(prismId, version);
@@ -113,6 +143,21 @@ export function FramePreview({
   const frame = useRef<HTMLIFrameElement>(null);
   const onSvgRef = useRef(onSvg);
   onSvgRef.current = onSvg;
+  const onPickRef = useRef(onPickAnchor);
+  onPickRef.current = onPickAnchor;
+  const commentModeRef = useRef(commentMode);
+  commentModeRef.current = commentMode;
+
+  useEffect(() => {
+    onErrorsChange?.(log.errors);
+  }, [log.errors, onErrorsChange]);
+
+  useEffect(() => {
+    frame.current?.contentWindow?.postMessage(
+      { source: "rantai-prism-host", type: "comment-mode", enabled: commentMode },
+      "*",
+    );
+  }, [commentMode]);
 
   useEffect(() => {
     if (initialHtml !== undefined) return;
@@ -148,6 +193,24 @@ export function FramePreview({
       if (!msg) return;
       dispatch(msg);
       if (msg.type === "svg") onSvgRef.current?.(msg.svg);
+      if (msg.type === "ready" && commentModeRef.current) {
+        frame.current.contentWindow?.postMessage(
+          { source: "rantai-prism-host", type: "comment-mode", enabled: true },
+          "*",
+        );
+      }
+      if (msg.type === "pick") {
+        onPickRef.current?.({
+          kind: "element",
+          anchor: {
+            xPct: msg.xPct,
+            yPct: msg.yPct,
+            selector: msg.selector,
+            tagName: msg.tagName,
+            quotedText: msg.quotedText,
+          },
+        });
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -181,6 +244,34 @@ export function FramePreview({
             referrerPolicy="no-referrer"
             srcDoc={visibleHtml ?? ""}
           />
+          {commentMode ? (
+            <div className="pc-pick-banner">
+              <span className="pc-pick-banner__dot" aria-hidden="true" />
+              <span>Click any element to pin a comment</span>
+              {onCancelPick ? (
+                <button type="button" className="pc-pick-banner__cancel" onClick={onCancelPick}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {pins.length > 0 && !commentMode ? (
+            <div className="pc-pins">
+              {pins.map((pin) => (
+                <button
+                  key={pin.commentId}
+                  type="button"
+                  className={cx("pc-pin", activeCommentId === pin.commentId && "pc-pin--active")}
+                  style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }}
+                  aria-label={`Comment ${pin.index} by ${pin.author}: ${pin.body.slice(0, 80)}`}
+                  title={`${pin.author}: ${pin.body.slice(0, 120)}`}
+                  onClick={() => onSelectPin?.(pin.commentId)}
+                >
+                  {pin.index}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {updatingOverLastGood ? (
             <output className="pc-updating-pill" aria-live="polite">
               Updating preview…

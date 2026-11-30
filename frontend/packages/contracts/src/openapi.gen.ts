@@ -1188,6 +1188,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_prism_comments"];
+        put?: never;
+        post: operations["create_prism_comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/prisms/{id}/comments/{comment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_prism_comment"];
+        options?: never;
+        head?: never;
+        patch: operations["update_prism_comment"];
+        trace?: never;
+    };
     "/v1/prisms/{id}/duplicate": {
         parameters: {
             query?: never;
@@ -1991,6 +2023,15 @@ export interface components {
             name: string;
             steps: components["schemas"]["PipelineStepDto"][];
         };
+        CreatePrismCommentRequest: {
+            anchor?: unknown;
+            anchorKind?: string | null;
+            body: string;
+            /** Format: uuid */
+            parentId?: string | null;
+            /** Format: int32 */
+            version?: number | null;
+        };
         CreatePrismRequest: {
             bodyContent?: string | null;
             /** Format: uuid */
@@ -2608,6 +2649,31 @@ export interface components {
             expiresAtUnix: number;
             previewUrl: string;
         };
+        PrismCommentDto: {
+            anchor: unknown;
+            anchorKind: string;
+            authorEmail?: string | null;
+            authorLabel: string;
+            /** Format: uuid */
+            authorUserId?: string | null;
+            body: string;
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            parentId?: string | null;
+            /** Format: uuid */
+            prismId: string;
+            /** Format: int32 */
+            resolvedInVersion?: number | null;
+            status: string;
+            /** Format: int32 */
+            version: number;
+        };
+        PrismCommentsResponse: {
+            canResolve: boolean;
+            data: components["schemas"]["PrismCommentDto"][];
+        };
         PrismDetailDto: {
             prism: components["schemas"]["PrismDto"];
             versions: components["schemas"]["PrismVersionDto"][];
@@ -2971,6 +3037,12 @@ export interface components {
             displayName?: string | null;
             nickname?: string | null;
             workType?: string | null;
+        };
+        UpdatePrismCommentRequest: {
+            body?: string | null;
+            /** Format: int32 */
+            resolvedInVersion?: number | null;
+            status?: string | null;
         };
         UpdateProjectRequest: {
             description?: string | null;
@@ -6445,6 +6517,170 @@ export interface operations {
                 content?: never;
             };
             /** @description Prism not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_prism_comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismCommentsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_prism_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePrismCommentRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismCommentDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_prism_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                comment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_prism_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                comment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePrismCommentRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismCommentDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

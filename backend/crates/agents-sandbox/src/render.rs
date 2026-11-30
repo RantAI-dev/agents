@@ -15,7 +15,7 @@ pub const PREVIEW_META_CSP: &str = "<meta http-equiv=\"Content-Security-Policy\"
 
 /// Lightweight `postMessage` bridge injected into interactive HTML/React/Mermaid previews.
 /// Parent frames MUST treat all incoming messages as untrusted diagnostics only.
-pub const RUNTIME_BRIDGE_SCRIPT: &str = r#"<script>
+pub const RUNTIME_BRIDGE_SCRIPT: &str = r##"<script>
 (function(){
   if (window.__rantaiBridgeInstalled) return;
   window.__rantaiBridgeInstalled = true;
@@ -46,8 +46,74 @@ pub const RUNTIME_BRIDGE_SCRIPT: &str = r#"<script>
     send("error", { message: String(reason).slice(0, 1000), line: null });
   });
   window.addEventListener("load", function() { send("ready", {}); });
+  var commentMode = false;
+  var hl = null;
+  function ensureHl() {
+    if (hl) return hl;
+    hl = document.createElement("div");
+    hl.setAttribute("data-rantai-hl", "1");
+    hl.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #c2613a;background:rgba(194,97,58,0.10);border-radius:6px;display:none;transition:all 60ms ease;";
+    (document.body || document.documentElement).appendChild(hl);
+    return hl;
+  }
+  function cssSelector(el) {
+    if (!el || el.nodeType !== 1) return "";
+    var parts = [];
+    var cur = el;
+    for (var depth = 0; cur && cur.nodeType === 1 && depth < 4; depth++) {
+      var seg = cur.tagName.toLowerCase();
+      if (cur.id) { seg += "#" + cur.id.slice(0, 40); parts.unshift(seg); break; }
+      if (typeof cur.className === "string" && cur.className.trim()) {
+        var cls = cur.className.trim().split(/\s+/).slice(0, 2).join(".");
+        if (cls) seg += "." + cls.slice(0, 50);
+      }
+      parts.unshift(seg);
+      cur = cur.parentElement;
+    }
+    return parts.join(" > ").slice(0, 180);
+  }
+  window.addEventListener("message", function(ev) {
+    var d = ev && ev.data;
+    if (!d || d.source !== "rantai-prism-host") return;
+    if (d.type === "comment-mode") {
+      commentMode = !!d.enabled;
+      document.documentElement.style.cursor = commentMode ? "crosshair" : "";
+      if (!commentMode && hl) hl.style.display = "none";
+    }
+  });
+  document.addEventListener("mousemove", function(ev) {
+    if (!commentMode) return;
+    var el = ev.target;
+    if (!el || el.nodeType !== 1 || el.getAttribute("data-rantai-hl")) return;
+    var r = el.getBoundingClientRect();
+    var box = ensureHl();
+    box.style.display = "block";
+    box.style.left = r.left + "px";
+    box.style.top = r.top + "px";
+    box.style.width = r.width + "px";
+    box.style.height = r.height + "px";
+  }, true);
+  document.addEventListener("click", function(ev) {
+    if (!commentMode) return;
+    var el = ev.target;
+    if (!el || el.nodeType !== 1) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var sel = "";
+    try { sel = String(window.getSelection ? window.getSelection() : "").trim(); } catch (_) {}
+    var txt = (sel || el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 180);
+    var w = Math.max(1, window.innerWidth || 1);
+    var h = Math.max(1, window.innerHeight || 1);
+    send("pick", {
+      xPct: Math.max(0, Math.min(100, Math.round((ev.clientX / w) * 10000) / 100)),
+      yPct: Math.max(0, Math.min(100, Math.round((ev.clientY / h) * 10000) / 100)),
+      selector: cssSelector(el),
+      tagName: String(el.tagName || "").toLowerCase().slice(0, 32),
+      quotedText: txt
+    });
+  }, true);
 })();
-</script>"#;
+</script>"##;
 
 /// Escapes HTML entities for safe title/text interpolation.
 #[must_use]

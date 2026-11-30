@@ -3,12 +3,19 @@ import { Button, Icon, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import "./prismCanvas.css";
 import { DownloadMenu, type MenuItem, Popover } from "./CanvasMenus";
+import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
 import { SharePopover } from "./SharePopover";
 import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
 import { downloadBlob, downloadText, printWithClass, svgToPngBlob } from "./canvasFiles";
 import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
+import {
+  type CommentThread,
+  buildCommentsFixPayload,
+  commentedLineCounts,
+  previewPinsForVersion,
+} from "./prismComments";
 import { asPrismKind, latestVersion } from "./prismModel";
 import {
   type FixRequest,
@@ -17,10 +24,12 @@ import {
   codeLanguageOf,
   downloadName,
   hasViewports,
+  isFrameKind,
   loadRenderedHtml,
   sourceExtension,
 } from "./prismRuntime";
 import { HUMAN_KIND_LABELS } from "./prismTemplates";
+import { usePrismComments } from "./usePrismComments";
 
 export type CanvasTab = "preview" | "code" | "diff";
 
@@ -85,6 +94,9 @@ export function PrismCanvas({
   const [viewport, setViewport] = useState<ViewportId>(initialViewport);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentMode, setCommentMode] = useState(false);
+  const [consoleErrors, setConsoleErrors] = useState<readonly string[]>([]);
   const [copied, setCopied] = useState(false);
   const [captured, setCaptured] = useState<{ key: string; svg: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -114,8 +126,33 @@ export function PrismCanvas({
     return () => clearTimeout(t);
   }, [notice]);
 
+  const cmt = usePrismComments(api, prism.id, version, setNotice);
+  const canPinPreview = isFrameKind(kind);
+  const previewPins = previewPinsForVersion(cmt.comments, version);
+  const codeLineCounts = commentedLineCounts(cmt.comments);
+
+  const askAiFixComments = (threads: readonly CommentThread[]) => {
+    if (!onFix || threads.length === 0) return;
+    const payload = buildCommentsFixPayload(prism.title, kind, version, threads, consoleErrors);
+    setCommentMode(false);
+    onFix({
+      prismId: prism.id,
+      title: prism.title,
+      kind,
+      version,
+      error: payload,
+      mode: "comments",
+    });
+    setNotice(
+      threads.length === 1
+        ? "Sent comment to AI to fix…"
+        : `Sent ${threads.length} comments to AI to fix…`,
+    );
+  };
+
   const fix = onFix
-    ? (error: string) => onFix({ prismId: prism.id, title: prism.title, kind, version, error })
+    ? (error: string) =>
+        onFix({ prismId: prism.id, title: prism.title, kind, version, error, mode: "error" })
     : undefined;
   const png = (source: string) =>
     svgToPngBlob(source).then(
@@ -305,6 +342,22 @@ export function PrismCanvas({
             icon={<Icon name={copied ? "check" : "copy"} size={14} />}
             onClick={() => void copyText(body).then(setCopied)}
           />
+          <Button
+            size="sm"
+            variant={commentsOpen || commentMode ? "secondary" : "ghost"}
+            aria-label="Comments"
+            aria-pressed={commentsOpen}
+            title="Comments & AI feedback"
+            icon={<CanvasGlyph name="comment" size={14} />}
+            onClick={() => {
+              setCommentsOpen((v) => {
+                if (v) setCommentMode(false);
+                return !v;
+              });
+            }}
+          >
+            {cmt.openCount > 0 ? <span className="pc-cmt__badge">{cmt.openCount}</span> : null}
+          </Button>
           <DownloadMenu items={downloads} />
           <Popover
             open={sharing}
@@ -369,39 +422,103 @@ export function PrismCanvas({
         {!current ? (
           <p className="pc-empty">This Prism has no saved versions yet.</p>
         ) : (
-          <>
-            {previewMounted ? (
-              <div
-                className={cx("pc-preview-host", tab !== "preview" && "pc-preview-host--hidden")}
-                aria-hidden={tab !== "preview" || undefined}
-              >
-                <PrismPreview
-                  key={prism.id}
-                  api={api}
-                  prismId={prism.id}
-                  version={version}
-                  kind={kind}
-                  title={prism.title}
+          <div className="pc-stage-wrap">
+            <div className="pc-stage-main">
+              {previewMounted ? (
+                <div
+                  className={cx("pc-preview-host", tab !== "preview" && "pc-preview-host--hidden")}
+                  aria-hidden={tab !== "preview" || undefined}
+                >
+                  <PrismPreview
+                    key={prism.id}
+                    api={api}
+                    prismId={prism.id}
+                    version={version}
+                    kind={kind}
+                    title={prism.title}
+                    body={body}
+                    language={language ?? undefined}
+                    viewport={viewport}
+                    onFix={fix}
+                    onSvg={(drawn) => setCaptured({ key: svgKey, svg: drawn })}
+                    fileUrl={fileUrl}
+                    commentMode={commentMode && tab === "preview"}
+                    pins={previewPins}
+                    activeCommentId={cmt.activeId}
+                    onPickAnchor={(anchor) => {
+                      cmt.setPendingAnchor(anchor);
+                      setCommentMode(false);
+                      setCommentsOpen(true);
+                    }}
+                    onSelectPin={(cid) => {
+                      cmt.setActiveId(cid);
+                      setCommentsOpen(true);
+                    }}
+                    onCancelPick={() => setCommentMode(false)}
+                    onErrorsChange={setConsoleErrors}
+                  />
+                </div>
+              ) : null}
+              {tab === "code" ? (
+                <CodeView
                   body={body}
-                  language={language ?? undefined}
-                  viewport={viewport}
-                  onFix={fix}
-                  onSvg={(drawn) => setCaptured({ key: svgKey, svg: drawn })}
-                  fileUrl={fileUrl}
+                  label={`${prism.title} v${version} source`}
+                  commentedLines={codeLineCounts}
+                  onCommentLine={(line, codeSnippet) => {
+                    cmt.setPendingAnchor({
+                      kind: "code_line",
+                      anchor: { lineStart: line, lineEnd: line, codeSnippet },
+                    });
+                    setCommentsOpen(true);
+                  }}
                 />
-              </div>
-            ) : null}
-            {tab === "code" ? (
-              <CodeView body={body} label={`${prism.title} v${version} source`} />
-            ) : tab === "diff" ? (
-              <DiffView
-                before={prev?.bodyContent ?? null}
-                after={body}
-                fromLabel={prev ? `v${prev.version}` : ""}
-                toLabel={`v${version}`}
+              ) : tab === "diff" ? (
+                <DiffView
+                  before={prev?.bodyContent ?? null}
+                  after={body}
+                  fromLabel={prev ? `v${prev.version}` : ""}
+                  toLabel={`v${version}`}
+                />
+              ) : null}
+            </div>
+            {commentsOpen ? (
+              <PrismCommentDrawer
+                comments={cmt.comments}
+                version={version}
+                canResolve={cmt.canResolve}
+                canFixWithAi={Boolean(onFix)}
+                currentUserId={cmt.currentUserId}
+                activeCommentId={cmt.activeId}
+                pendingAnchor={cmt.pendingAnchor}
+                commentMode={commentMode}
+                canPinPreview={canPinPreview}
+                busy={cmt.busy}
+                onSelectComment={(c) => {
+                  cmt.setActiveId(c.id);
+                  if (c.version !== version) onSelect(c.version);
+                  if (c.anchorKind === "code_line") setTab("code");
+                  else if (c.anchorKind === "element" || c.anchorKind === "text") {
+                    setPreviewMounted(true);
+                    setTab("preview");
+                  }
+                }}
+                onClearAnchor={() => cmt.setPendingAnchor(null)}
+                onTogglePinMode={() => {
+                  setPreviewMounted(true);
+                  setTab("preview");
+                  setCommentMode((v) => !v);
+                }}
+                onCreate={cmt.create}
+                onSetStatus={cmt.setStatus}
+                onDelete={cmt.remove}
+                onAskAiFix={askAiFixComments}
+                onClose={() => {
+                  setCommentsOpen(false);
+                  setCommentMode(false);
+                }}
               />
             ) : null}
-          </>
+          </div>
         )}
       </div>
     </section>
