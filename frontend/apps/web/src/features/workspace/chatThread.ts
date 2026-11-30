@@ -230,7 +230,13 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
 let localSeq = 0;
 function localId(prefix: string): string {
   localSeq += 1;
-  return `${prefix}-${localSeq}`;
+  // Globally unique per streaming turn so reloaded chats never collide with an earlier `a-2`
+  // occurrence key in localStorage or `chat_prism_occurrences`.
+  const unique =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${unique}-${localSeq}`;
 }
 
 /**

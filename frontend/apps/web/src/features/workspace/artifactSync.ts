@@ -26,6 +26,8 @@ export interface ArtifactBinding {
 export interface ArtifactOccurrence {
   prismId: string;
   version: number;
+  /** Binding slug that produced this occurrence, guarding against stale message-ID collisions. */
+  slug?: string | undefined;
 }
 
 export interface ArtifactRegistry {
@@ -37,6 +39,8 @@ export interface ArtifactRegistry {
 
 export const EMPTY_REGISTRY: ArtifactRegistry = { slugs: {}, seen: {} };
 
+const LEGACY_LOCAL_OCC = /^[au]-\d+#/;
+
 export function occurrenceKey(messageId: string, ordinal: number): string {
   return `${messageId}#${ordinal}`;
 }
@@ -44,6 +48,24 @@ export function occurrenceKey(messageId: string, ordinal: number): string {
 /** Tag slugs are chat-wide; a raw fence only ever versions itself. */
 export function bindingKey(messageId: string, artifact: ParsedArtifact): string {
   return artifact.origin === "fence" ? `${messageId}:${artifact.slug}` : artifact.slug;
+}
+
+/** Returns a cached occurrence only when it still matches this artifact's slug & Prism binding. */
+export function validSeenOccurrence(
+  registry: ArtifactRegistry,
+  messageId: string,
+  ordinal: number,
+  artifact: ParsedArtifact,
+): ArtifactOccurrence | undefined {
+  const occ = occurrenceKey(messageId, ordinal);
+  if (LEGACY_LOCAL_OCC.test(occ)) return undefined;
+  const known = registry.seen[occ];
+  if (!known) return undefined;
+  const key = bindingKey(messageId, artifact);
+  if (known.slug && known.slug !== key) return undefined;
+  const bound = registry.slugs[key];
+  if (bound && bound.prismId !== known.prismId) return undefined;
+  return known;
 }
 
 /** The slug a Prism was created from, for "Fix with AI" prompts that must reuse it. */
@@ -122,10 +144,16 @@ export async function persistArtifact(
   chatId?: string | null,
 ): Promise<PersistResult> {
   const occ = occurrenceKey(messageId, ordinal);
-  const known = registry.seen[occ];
-  if (known) return { registry, occurrence: known };
   const key = bindingKey(messageId, artifact);
   const sha = await sha256Hex(artifact.body);
+  const known = validSeenOccurrence(registry, messageId, ordinal, artifact);
+  if (known) {
+    const bound = registry.slugs[key];
+    const shaMatches = !bound || bound.shas?.[sha] === known.version || bound.sha === sha;
+    if (shaMatches) {
+      return { registry, occurrence: { prismId: known.prismId, version: known.version } };
+    }
+  }
   const bound = registry.slugs[key];
   let binding: ArtifactBinding;
   let version: number | null = null;
@@ -143,6 +171,7 @@ export async function persistArtifact(
     }
   }
   const occurrence = { prismId: binding.prismId, version: version ?? binding.latestVersion };
+  const storedOccurrence: ArtifactOccurrence = { ...occurrence, slug: key };
   if (chatId) {
     void api
       .upsertChatPrismOccurrence(chatId, {
@@ -160,7 +189,7 @@ export async function persistArtifact(
     occurrence,
     registry: {
       slugs: { ...registry.slugs, [key]: binding },
-      seen: { ...registry.seen, [occ]: occurrence },
+      seen: { ...registry.seen, [occ]: storedOccurrence },
     },
   };
 }
@@ -190,10 +219,15 @@ export async function hydrateRegistryFromServer(
         };
       }
     }
-    const seen: Record<string, ArtifactOccurrence> = { ...local.seen };
+    const seen: Record<string, ArtifactOccurrence> = {};
+    for (const [k, v] of Object.entries(local.seen)) {
+      if (!LEGACY_LOCAL_OCC.test(k)) seen[k] = v;
+    }
     for (const o of remote.occurrences) {
       const k = occurrenceKey(o.messageId, o.ordinal);
-      seen[k] = { prismId: o.prismId, version: o.version };
+      if (!LEGACY_LOCAL_OCC.test(k)) {
+        seen[k] = { prismId: o.prismId, version: o.version, slug: o.slug };
+      }
       const bound = slugs[o.slug];
       if (bound && o.contentSha256) {
         bound.shas = { ...bound.shas, [o.contentSha256]: o.version };
@@ -221,7 +255,11 @@ export function loadRegistry(chatId: string): ArtifactRegistry {
     const raw = storage()?.getItem(STORAGE_PREFIX + chatId);
     if (!raw) return EMPTY_REGISTRY;
     const value = JSON.parse(raw) as Partial<ArtifactRegistry>;
-    return { slugs: value.slugs ?? {}, seen: value.seen ?? {} };
+    const seen: Record<string, ArtifactOccurrence> = {};
+    for (const [k, v] of Object.entries(value.seen ?? {})) {
+      if (!LEGACY_LOCAL_OCC.test(k)) seen[k] = v;
+    }
+    return { slugs: value.slugs ?? {}, seen };
   } catch {
     return EMPTY_REGISTRY;
   }

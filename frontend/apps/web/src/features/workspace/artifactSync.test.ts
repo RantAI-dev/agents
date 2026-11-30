@@ -209,6 +209,84 @@ describe("optimistic lock on saveVersion", () => {
       latestVersion: 3,
       sha: "sha-v3",
     });
-    expect(hydrated.seen["msg-9#0"]).toEqual({ prismId: PRISM, version: 3 });
+    expect(hydrated.seen["msg-9#0"]).toEqual({
+      prismId: PRISM,
+      version: 3,
+      slug: "kpi-board",
+    });
+  });
+
+  test("stale legacy a-2 occurrence for another slug never hijacks a new edit of an existing Prism", async () => {
+    const LANDING = "0193b5c2-0000-7000-8000-0000000000a1";
+    const SATE = PRISM;
+    const { api } = mockApi((req) => {
+      if (req.method === "GET" && req.path === "/v1/chats/chat-taichan/prisms") {
+        return json({
+          bindings: [
+            {
+              slug: "taichan-solo-landing",
+              prismId: LANDING,
+              kind: "react",
+              latestVersion: 1,
+              latestSha256: "sha-landing",
+            },
+            {
+              slug: "taichan-sate-3d",
+              prismId: SATE,
+              kind: "react",
+              latestVersion: 1,
+              latestSha256: "sha-sate-v1",
+            },
+          ],
+          occurrences: [
+            {
+              messageId: "a-2",
+              ordinal: 0,
+              slug: "taichan-solo-landing",
+              prismId: LANDING,
+              version: 1,
+              contentSha256: "sha-landing",
+            },
+          ],
+        });
+      }
+      if (req.method === "POST" && req.path === `/v1/prisms/${SATE}/versions`) {
+        return json(
+          {
+            id: "v2",
+            version: 2,
+            bodyContent: "",
+            contentSha256: "",
+            createdAt: "",
+            manifestObjectKey: "",
+          },
+          201,
+        );
+      }
+      if (req.method === "PUT" && req.path === "/v1/chats/chat-taichan/prisms/occurrences") {
+        return new Response(null, { status: 204 });
+      }
+      return errorEnvelope(404, "not_found", "x");
+    });
+
+    const hydrated = await hydrateRegistryFromServer(api, "chat-taichan", {
+      slugs: {},
+      seen: { "a-2#0": { prismId: LANDING, version: 1 } },
+    });
+    expect(hydrated.seen["a-2#0"]).toBeUndefined();
+
+    // Even if a colliding message id were passed, slug/binding validation still versions SATE to v2.
+    const saved = await persistArtifact(
+      api,
+      hydrated,
+      "a-2",
+      0,
+      artifact("sate 10 tusuk", {
+        slug: "taichan-sate-3d",
+        title: "Sate Taichan 3D Interaktif — 10 Tusuk",
+      }),
+      "chat-taichan",
+    );
+    expect(saved.occurrence).toEqual({ prismId: SATE, version: 2 });
   });
 });

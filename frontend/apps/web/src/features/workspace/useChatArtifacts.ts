@@ -11,6 +11,7 @@ import {
   persistArtifact,
   saveRegistry,
   slugForPrism,
+  validSeenOccurrence,
 } from "./artifactSync";
 import { type ParsedArtifact, splitArtifacts } from "./artifacts";
 import type { ChatThread } from "./chatThread";
@@ -165,7 +166,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
 
   const stateFor = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
     const key = occurrenceKey(messageId, ordinal);
-    const seen = registry.seen[key];
+    const seen = validSeenOccurrence(registry, messageId, ordinal, artifact);
     const active =
       target?.type === "prism"
         ? seen !== undefined && target.prismId === seen.prismId && target.version === seen.version
@@ -180,9 +181,9 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   };
 
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
-    const seen = regRef.current.seen[occurrenceKey(messageId, ordinal)];
+    const seen = validSeenOccurrence(regRef.current, messageId, ordinal, artifact);
     if (seen) {
-      setTarget({ type: "prism", ...seen });
+      setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
       return;
     }
     if (artifact.streaming) {
