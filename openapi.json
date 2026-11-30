@@ -9890,6 +9890,10 @@
       "SandboxRuntimeStatus": {
         "type": "object",
         "required": [
+          "backend",
+          "cubesandboxAvailable",
+          "cubesandboxWebTemplateReady",
+          "cubesandboxPythonTemplateReady",
           "dockerAvailable",
           "webImageReady",
           "pythonImageReady",
@@ -9899,6 +9903,18 @@
           "isolation"
         ],
         "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "cubesandboxAvailable": {
+            "type": "boolean"
+          },
+          "cubesandboxPythonTemplateReady": {
+            "type": "boolean"
+          },
+          "cubesandboxWebTemplateReady": {
+            "type": "boolean"
+          },
           "dockerAvailable": {
             "type": "boolean"
           },

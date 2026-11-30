@@ -18,6 +18,7 @@ use tokio::time::timeout;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 use crate::deck::DeckDocument;
 use crate::layout_guard::LayoutAuditReport;
 use crate::render::{
@@ -32,8 +33,38 @@ pub const MAX_LOG_BYTES: usize = 256 * 1024;
 pub const MAX_OUTPUT_FILES: usize = 8;
 pub const MAX_SINGLE_FILE_BYTES: usize = 10 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxBackendMode {
+    /// Prefer CubeSandbox KVM microVM when configured and schedulable; fall back to hardened Docker.
+    #[default]
+    Auto,
+    /// Require CubeSandbox KVM microVM strictly (fail closed if unavailable).
+    CubeSandbox,
+    /// Use hardened ephemeral Docker containers only.
+    Docker,
+}
+
+impl SandboxBackendMode {
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var("RANTAI_SANDBOX_MODE")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("cubesandbox" | "e2b" | "kvm" | "microvm") => Self::CubeSandbox,
+            Some("docker") => Self::Docker,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SandboxRuntimeConfig {
+    pub mode: SandboxBackendMode,
+    pub cubesandbox: Option<CubeSandboxConfig>,
     pub docker_bin: String,
     pub web_image: String,
     pub python_image: String,
@@ -48,6 +79,8 @@ pub struct SandboxRuntimeConfig {
 impl Default for SandboxRuntimeConfig {
     fn default() -> Self {
         Self {
+            mode: SandboxBackendMode::from_env(),
+            cubesandbox: CubeSandboxConfig::from_env(),
             docker_bin: std::env::var("RANTAI_SANDBOX_DOCKER_BIN")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
@@ -95,6 +128,10 @@ impl CodeLanguage {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxRuntimeStatus {
+    pub backend: String,
+    pub cubesandbox_available: bool,
+    pub cubesandbox_web_template_ready: bool,
+    pub cubesandbox_python_template_ready: bool,
     pub docker_available: bool,
     pub web_image_ready: bool,
     pub python_image_ready: bool,
@@ -157,16 +194,32 @@ struct ContainerOutput {
     stderr: String,
 }
 
-/// Hardened ephemeral Docker sandbox executor.
-#[derive(Debug, Clone, Default)]
+/// Unified ephemeral sandbox executor supporting Tencent CubeSandbox KVM microVMs and
+/// hardened ephemeral Docker containers.
+#[derive(Debug, Clone)]
 pub struct DockerSandboxExecutor {
     config: SandboxRuntimeConfig,
+    cube: Option<CubeSandboxClient>,
+}
+
+impl Default for DockerSandboxExecutor {
+    fn default() -> Self {
+        Self::new(SandboxRuntimeConfig::default())
+    }
 }
 
 impl DockerSandboxExecutor {
     #[must_use]
     pub fn new(config: SandboxRuntimeConfig) -> Self {
-        Self { config }
+        let cube = if config.mode == SandboxBackendMode::Docker {
+            None
+        } else {
+            config
+                .cubesandbox
+                .clone()
+                .map(|c| CubeSandboxClient::new(c, config.build_timeout, config.run_timeout))
+        };
+        Self { config, cube }
     }
 
     async fn image_exists(&self, image: &str) -> bool {
@@ -180,13 +233,21 @@ impl DockerSandboxExecutor {
     }
 
     pub async fn probe_status(&self) -> SandboxRuntimeStatus {
-        let docker_available = Command::new(&self.config.docker_bin)
-            .args(["info", "--format", "{{.ServerVersion}}"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|s| s.success());
+        let cube_probe = match self.cube.as_ref() {
+            Some(c) => c.probe_templates().await,
+            None => CubeSandboxProbe::default(),
+        };
+        let docker_available = if self.config.mode == SandboxBackendMode::CubeSandbox {
+            false
+        } else {
+            Command::new(&self.config.docker_bin)
+                .args(["info", "--format", "{{.ServerVersion}}"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|s| s.success())
+        };
         let (web_image_ready, python_image_ready, playwright_image_ready) = if docker_available {
             tokio::join!(
                 self.image_exists(&self.config.web_image),
@@ -196,14 +257,33 @@ impl DockerSandboxExecutor {
         } else {
             (false, false, false)
         };
+        let cube_ready = cube_probe.available
+            && (cube_probe.web_template_ready || cube_probe.python_template_ready);
+        let (backend, isolation) = if cube_ready {
+            (
+                "cubesandbox".to_owned(),
+                "cubesandbox-kvm-microvm".to_owned(),
+            )
+        } else if docker_available {
+            (
+                "docker".to_owned(),
+                "docker-rootless-none-ro-capdrop".to_owned(),
+            )
+        } else {
+            ("unavailable".to_owned(), "none".to_owned())
+        };
         SandboxRuntimeStatus {
+            backend,
+            cubesandbox_available: cube_probe.available,
+            cubesandbox_web_template_ready: cube_probe.web_template_ready,
+            cubesandbox_python_template_ready: cube_probe.python_template_ready,
             docker_available,
-            web_image_ready,
-            python_image_ready,
+            web_image_ready: web_image_ready || cube_probe.web_template_ready,
+            python_image_ready: python_image_ready || cube_probe.python_template_ready,
             playwright_image_ready,
             web_image: self.config.web_image.clone(),
             python_image: self.config.python_image.clone(),
-            isolation: "docker-rootless-none-ro-capdrop".to_owned(),
+            isolation,
         }
     }
 
@@ -296,12 +376,24 @@ impl DockerSandboxExecutor {
     }
 
     /// Compiles a React/TSX artifact + offline Tailwind v4 CSS into a single self-contained HTML
-    /// document inside `--network=none --read-only` (`rantai-sandbox-web:v1`).
+    /// document inside CubeSandbox KVM microVM (when configured) or `--network=none --read-only` Docker.
     pub async fn build_react_preview(
         &self,
         source: &str,
         title: &str,
     ) -> Result<BuiltPreview, SandboxExecError> {
+        if let Some(cube) = self.cube.as_ref() {
+            match cube.build_react_preview(source, title).await {
+                Ok(preview) => return Ok(preview),
+                Err(SandboxExecError::Unavailable(_))
+                    if self.config.mode == SandboxBackendMode::Auto => {}
+                Err(err) => return Err(err),
+            }
+        } else if self.config.mode == SandboxBackendMode::CubeSandbox {
+            return Err(SandboxExecError::Unavailable(
+                "RANTAI_CUBESANDBOX_API_URL is not configured".to_owned(),
+            ));
+        }
         let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
         let result = async {
             let user_tsx = normalize_react_source(source);
@@ -356,12 +448,25 @@ impl DockerSandboxExecutor {
         result
     }
 
-    /// Compiles an offline interactive Mermaid v11 viewer HTML bundle inside `--network=none`.
+    /// Compiles an offline interactive Mermaid v11 viewer HTML bundle inside CubeSandbox KVM
+    /// microVM (when configured) or `--network=none` Docker.
     pub async fn build_mermaid_preview(
         &self,
         diagram_source: &str,
         title: &str,
     ) -> Result<BuiltPreview, SandboxExecError> {
+        if let Some(cube) = self.cube.as_ref() {
+            match cube.build_mermaid_preview(diagram_source, title).await {
+                Ok(preview) => return Ok(preview),
+                Err(SandboxExecError::Unavailable(_))
+                    if self.config.mode == SandboxBackendMode::Auto => {}
+                Err(err) => return Err(err),
+            }
+        } else if self.config.mode == SandboxBackendMode::CubeSandbox {
+            return Err(SandboxExecError::Unavailable(
+                "RANTAI_CUBESANDBOX_API_URL is not configured".to_owned(),
+            ));
+        }
         let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
         let result = async {
             let entry = build_mermaid_entry_source(diagram_source);
@@ -408,13 +513,26 @@ impl DockerSandboxExecutor {
         result
     }
 
-    /// Runs user Python, JavaScript, or TypeScript code inside a hardened `--network=none`
-    /// container and collects bounded stdout/stderr plus regular output files (e.g. PNG charts).
+    /// Runs user Python, JavaScript, or TypeScript code inside CubeSandbox KVM microVM (when
+    /// configured) or a hardened `--network=none` Docker container and collects bounded stdout/stderr
+    /// plus regular output files (e.g. PNG charts).
     pub async fn run_code(
         &self,
         language: CodeLanguage,
         source: &str,
     ) -> Result<CodeRunResult, SandboxExecError> {
+        if let Some(cube) = self.cube.as_ref() {
+            match cube.run_code(language, source).await {
+                Ok(res) => return Ok(res),
+                Err(SandboxExecError::Unavailable(_))
+                    if self.config.mode == SandboxBackendMode::Auto => {}
+                Err(err) => return Err(err),
+            }
+        } else if self.config.mode == SandboxBackendMode::CubeSandbox {
+            return Err(SandboxExecError::Unavailable(
+                "RANTAI_CUBESANDBOX_API_URL is not configured".to_owned(),
+            ));
+        }
         let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
         let result = async {
             let (image, filename, env_pairs, args): (&str, &str, Vec<(&str, &str)>, Vec<&str>) =
@@ -537,7 +655,7 @@ impl DockerSandboxExecutor {
     }
 }
 
-fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
+pub(crate) fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
     if bytes.len() <= max_bytes {
         return String::from_utf8_lossy(bytes).into_owned();
     }
@@ -547,7 +665,7 @@ fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
     s
 }
 
-fn detect_output_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn detect_output_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
     }
@@ -613,7 +731,7 @@ async fn collect_output_files(out_dir: &Path) -> Vec<SandboxOutputFile> {
     files
 }
 
-const REACT_BUILD_SCRIPT: &str = r#"import { readFileSync, writeFileSync } from "fs";
+pub(crate) const REACT_BUILD_SCRIPT: &str = r#"import { readFileSync, writeFileSync } from "fs";
 import { compile } from "tailwindcss";
 
 // 1. Copy user & entry into writable /tmp/src so bun resolves /node_modules cleanly.

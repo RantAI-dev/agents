@@ -2605,6 +2605,10 @@ export interface components {
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
         SandboxRuntimeStatus: {
+            backend: string;
+            cubesandboxAvailable: boolean;
+            cubesandboxPythonTemplateReady: boolean;
+            cubesandboxWebTemplateReady: boolean;
             dockerAvailable: boolean;
             isolation: string;
             playwrightImageReady: boolean;

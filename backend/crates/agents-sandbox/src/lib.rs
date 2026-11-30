@@ -1,5 +1,6 @@
 //! Sandbox backend capability detection (CubeSandbox KVM+XFS vs gVisor `runsc` fallback).
 
+pub mod cubesandbox;
 pub mod deck;
 pub mod executor;
 pub mod layout_guard;
@@ -11,10 +12,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+pub use cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 pub use deck::{DeckDocument, DeckSlide, SlideLayoutKind, validate_deck};
 pub use executor::{
-    BuiltPreview, CodeLanguage, CodeRunResult, DockerSandboxExecutor, SandboxExecError,
-    SandboxOutputFile, SandboxRuntimeConfig, SandboxRuntimeStatus,
+    BuiltPreview, CodeLanguage, CodeRunResult, DockerSandboxExecutor, SandboxBackendMode,
+    SandboxExecError, SandboxOutputFile, SandboxRuntimeConfig, SandboxRuntimeStatus,
 };
 pub use layout_guard::{LayoutAuditReport, LayoutViolation, evaluate_layout_guard};
 pub use policy::{
