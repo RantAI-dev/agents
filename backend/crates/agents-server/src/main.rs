@@ -124,10 +124,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
 
+    let content_origin_base = std::env::var("RANTAI_CONTENT_ORIGIN_BASE")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| AppState::default().content_origin_base);
+
     let (router, _) = build_router_and_openapi(AppState {
         edition,
         db,
         csrf_policy: agents_auth::csrf::CsrfPolicy::new(allowed_origins),
+        content_origin_base,
         preview_signing_secret: Some(std::sync::Arc::from(secret.into_bytes())),
         midtrans_server_key,
         image_proxy_prefix,

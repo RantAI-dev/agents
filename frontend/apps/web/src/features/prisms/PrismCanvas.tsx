@@ -83,6 +83,7 @@ export function PrismCanvas({
   const [tab, setTab] = useState<CanvasTab>(initialTab);
   const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
   const [viewport, setViewport] = useState<ViewportId>(initialViewport);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [captured, setCaptured] = useState<{ key: string; svg: string } | null>(null);
@@ -195,18 +196,54 @@ export function PrismCanvas({
             >
               <Icon name="chevron-left" size={13} />
             </button>
-            <select
-              className="pc-stepper__select rai-mono"
-              aria-label="Version"
-              value={version}
-              onChange={(e) => onSelect(Number(e.target.value))}
+            <Popover
+              open={versionsOpen}
+              onClose={() => setVersionsOpen(false)}
+              className="pc-stepper__pop"
+              anchor={
+                <button
+                  type="button"
+                  className="pc-stepper__trigger rai-mono"
+                  aria-label="Version"
+                  aria-haspopup="menu"
+                  aria-expanded={versionsOpen}
+                  onClick={() => setVersionsOpen((v) => !v)}
+                >
+                  <span>v{version}</span>
+                  <Icon name="chevron-down" size={12} />
+                </button>
+              }
             >
-              {[...versions].reverse().map((v) => (
-                <option key={v.id} value={v.version}>
-                  v{v.version}
-                </option>
-              ))}
-            </select>
+              <div
+                className="pc-menu pc-menu--left pc-menu--versions"
+                role="menu"
+                aria-label="Versions"
+              >
+                {[...versions].reverse().map((v) => {
+                  const isCurrent = v.version === version;
+                  const isLatest = v.version === latest?.version;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isCurrent}
+                      className={cx("pc-menu__item", isCurrent && "pc-menu__item--active")}
+                      onClick={() => {
+                        setVersionsOpen(false);
+                        onSelect(v.version);
+                      }}
+                    >
+                      <span className="pc-menu__ver">
+                        <span className="rai-mono">v{v.version}</span>
+                        {isLatest ? <span className="pc-menu__badge">Latest</span> : null}
+                      </span>
+                      {isCurrent ? <Icon name="check" size={13} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </Popover>
             <button
               type="button"
               className="pc-stepper__btn"

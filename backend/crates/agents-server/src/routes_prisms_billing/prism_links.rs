@@ -15,8 +15,26 @@ use uuid::Uuid;
 
 use super::dto::{CreatePublicLinkRequest, PublicLinkResponse};
 use super::shared::{authenticate, authorize, tenant_tx};
-use crate::AppState;
 use crate::http::request_id;
+use crate::{AppState, Edition};
+
+const DEFAULT_CONTENT_ORIGIN: &str = "https://rantaiusercontent.com";
+
+fn resolve_public_link_base(state: &AppState, headers: &HeaderMap) -> String {
+    let configured = state.content_origin_base.trim_end_matches('/');
+    if configured != DEFAULT_CONTENT_ORIGIN || state.edition != Edition::Onprem {
+        return configured.to_owned();
+    }
+    if let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|o| o.starts_with("http://") || o.starts_with("https://"))
+    {
+        return origin.trim_end_matches('/').to_owned();
+    }
+    configured.to_owned()
+}
 
 #[utoipa::path(
     post,
@@ -145,10 +163,8 @@ async fn create_public_link(
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         }
     };
-    let url = format!(
-        "{}/s/{token}",
-        state.content_origin_base.trim_end_matches('/')
-    );
+    let base = resolve_public_link_base(&state, &headers);
+    let url = format!("{base}/s/{token}");
     Json(PublicLinkResponse {
         token,
         url,

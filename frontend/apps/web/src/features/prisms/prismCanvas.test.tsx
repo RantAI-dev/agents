@@ -65,7 +65,9 @@ describe("PrismCanvas toolbar and tabs", () => {
   test("shows kind, title, version stepper, Preview | Code | Diff and pane controls", () => {
     const html = canvas("react", ["a", "b", "c"], { selected: 2 });
     expect(html).toContain('data-version="2"');
-    expect(html).toMatch(/<option value="2" selected="">v2<\/option>/);
+    expect(html).toContain('aria-label="Version"');
+    expect(html).toContain("<span>v2</span>");
+    expect(html).not.toContain("<select");
     expect(html).toContain('aria-label="Previous version"');
     for (const t of ["Preview", "Code", "Diff"]) expect(html).toContain(`>${t}</button>`);
     expect(html).toContain('aria-selected="true" class="pc-tab">Preview');

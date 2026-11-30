@@ -175,8 +175,9 @@ describe("prism studio", () => {
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain("allow-same-origin");
     expect(html).toContain('title="Q3 Pricing Page preview"');
-    expect(html).toMatch(/<option value="2" selected="">v2<\/option>/);
-    expect(html).toContain(">v1</option>");
+    expect(html).toContain('aria-label="Version"');
+    expect(html).toContain(">v2<");
+    expect(html).not.toContain("<select");
     expect(html).toContain(">Share<");
     expect(html).not.toContain("Validate Deck");
     expect(html).not.toMatch(/<script>alert/);

@@ -43,16 +43,22 @@ export function SharePopover({ api, prismId, version, onClose, initialLinks }: S
         <Badge tone="accent">v{version}</Badge>
         <span className="pz-muted">Share exactly this version.</span>
       </span>
-      <label className="pz-field">
-        <span>Link expires</span>
-        <select value={String(ttl)} onChange={(e) => setTtl(Number(e.target.value))}>
+      <fieldset className="pz-field">
+        <legend>Link expires</legend>
+        <div className="pc-seg">
           {SHARE_TTLS.map((t) => (
-            <option key={t.label} value={String(t.seconds)}>
+            <button
+              key={t.label}
+              type="button"
+              aria-pressed={ttl === t.seconds}
+              className="pc-seg__btn"
+              onClick={() => setTtl(t.seconds)}
+            >
               {t.label}
-            </option>
+            </button>
           ))}
-        </select>
-      </label>
+        </div>
+      </fieldset>
       {error ? (
         <p className="pz-error" role="alert">
           {error}
