@@ -41,7 +41,7 @@ export function ProjectInstructionsModal({
   };
 
   return (
-    <Modal open onClose={onClose} title="Set project instructions" size="lg">
+    <Modal open onClose={onClose} title="Set project instructions" className="pw-modal">
       <form className="cmodal" onSubmit={(e) => void submit(e)}>
         <p className="pw-modal-desc">
           Provide RantAI with relevant instructions and information for chats within{" "}

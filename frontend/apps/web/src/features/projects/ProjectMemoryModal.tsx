@@ -62,7 +62,7 @@ export function ProjectMemoryModal({
   };
 
   return (
-    <Modal open onClose={onClose} title="Memory" size="lg">
+    <Modal open onClose={onClose} title="Memory" className="pw-modal">
       {loading ? (
         <p className="pj-muted">Loading project memories…</p>
       ) : items.length === 0 ? (

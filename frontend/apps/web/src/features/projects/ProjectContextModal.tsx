@@ -230,7 +230,7 @@ export function ProjectContextModal({
   const availableKbs = allKbs.filter((k) => !linkedKbIds.has(k.id));
 
   return (
-    <Modal open onClose={onClose} title="Context" size="lg">
+    <Modal open onClose={onClose} title="Context" className="pw-modal">
       <div className="pw-ctx">
         <div className="pw-ctx__bar">
           {searchOpen ? (

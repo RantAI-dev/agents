@@ -115,7 +115,7 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
   };
 
   return (
-    <Modal open onClose={onClose} title={`Share "${project.name}"`} size="md">
+    <Modal open onClose={onClose} title={`Share "${project.name}"`} className="pw-modal--narrow">
       <p className="pw-modal-desc">
         Shared members get the same <strong>Instructions</strong> and <strong>Context</strong>{" "}
         (files, notes, and linked KBs). Individual chats and personal memories remain private.
