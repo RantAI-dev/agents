@@ -11,10 +11,14 @@ use uuid::Uuid;
 
 use super::chat_grounding::{
     LoadedAttachmentMeta, UserPromptContext, interpolate_prompt, load_attached_prisms_block,
-    load_attachment_metadata, load_chat_tools, load_design_system_block, load_user_context,
+    load_attachment_metadata, load_design_system_block, load_user_context,
 };
 use super::common::{ChatAttachmentDto, ChatCitationDto, PostMessageRequest, internal};
 use super::kb_tools::kb_tool_definitions;
+use super::mcp_dispatch::{
+    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines,
+    load_authorized_mcp_tools,
+};
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use crate::routes_prisms_billing::default_agents::{
     DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
@@ -42,7 +46,7 @@ pub(super) async fn project_instructions(
 }
 
 #[derive(sqlx::FromRow)]
-pub(super) struct AgentConfig {
+pub(crate) struct AgentConfig {
     pub agent_id: Uuid,
     pub agent_version_id: Uuid,
     pub intended_purpose: String,
@@ -50,6 +54,7 @@ pub(super) struct AgentConfig {
     pub model_id: String,
     pub kb_ids: Vec<Uuid>,
     pub tool_ids: Vec<Uuid>,
+    pub pipeline_ids: Vec<Uuid>,
     pub cite_sources: bool,
     pub only_from_sources: bool,
     pub memory_enabled: bool,
@@ -72,7 +77,7 @@ pub(super) async fn load_agent(
     authorize(tx, &req, ErrorCode::NotFound).await?;
     sqlx::query_as(
         "SELECT a.id AS agent_id, v.id AS agent_version_id, v.intended_purpose, \
-                v.system_prompt, v.model_id, v.kb_ids, v.tool_ids, v.cite_sources, \
+                v.system_prompt, v.model_id, v.kb_ids, v.tool_ids, v.pipeline_ids, v.cite_sources, \
                 v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics \
          FROM agents a \
          JOIN agent_versions v \
@@ -95,6 +100,8 @@ pub(super) struct ChatContext {
     pub system_prompt: String,
     pub cite_sources: bool,
     pub kb_scope: AuthorizedKbScope,
+    pub mcp_tools: Vec<AuthorizedMcpTool>,
+    pub bound_pipelines: Vec<AuthorizedBoundPipeline>,
     pub citations: Vec<ChatCitationDto>,
     pub attachments: Vec<ChatAttachmentDto>,
     /// Object-storage `(key, mime_type)` refs fetched AFTER `read_tx.commit()`.
@@ -231,7 +238,27 @@ impl ChatContext {
             }
             merged
         };
-        let mut tools = load_chat_tools(tx, user, &combined_tools).await?;
+        let mcp_tools = if is_incognito {
+            Vec::new()
+        } else {
+            load_authorized_mcp_tools(tx, user, &combined_tools).await?
+        };
+        let bound_pipelines = if is_incognito {
+            Vec::new()
+        } else if let Some(a) = agent.as_ref() {
+            load_authorized_bound_pipelines(tx, user, &a.pipeline_ids).await?
+        } else {
+            Vec::new()
+        };
+        let mut tools: Vec<Value> = mcp_tools
+            .iter()
+            .map(AuthorizedMcpTool::to_openai_tool)
+            .collect();
+        tools.extend(
+            bound_pipelines
+                .iter()
+                .map(AuthorizedBoundPipeline::to_openai_tool),
+        );
         let has_kb_tools = !is_incognito && !kb_scope.is_empty();
         if has_kb_tools {
             tools.extend(kb_tool_definitions());
@@ -259,6 +286,8 @@ impl ChatContext {
             system_prompt,
             cite_sources,
             kb_scope,
+            mcp_tools,
+            bound_pipelines,
             citations: Vec::new(),
             attachments: loaded_attachments.dtos,
             visual_refs: loaded_attachments.visual_refs,
@@ -269,7 +298,7 @@ impl ChatContext {
     }
 }
 
-pub(super) struct PromptInputs<'a> {
+pub(crate) struct PromptInputs<'a> {
     pub agent: Option<&'a AgentConfig>,
     pub user_ctx: &'a UserPromptContext,
     pub project_name: &'a str,
@@ -283,7 +312,7 @@ pub(super) struct PromptInputs<'a> {
     pub has_kb_tools: bool,
 }
 
-pub(super) fn append_sources_to_prompt(
+pub(crate) fn append_sources_to_prompt(
     system_prompt: &mut String,
     sources: &[ChatCitationDto],
     cite_sources: bool,
@@ -312,7 +341,7 @@ pub(super) fn append_sources_to_prompt(
     system_prompt.push_str(&block);
 }
 
-pub(super) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
+pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     let PromptInputs {
         agent,
         user_ctx,

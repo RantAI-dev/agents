@@ -19,11 +19,16 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::common::{ChatCitationDto, envelope_for, frame};
+use super::mcp_dispatch::{
+    AuthorizedBoundPipeline, AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool,
+    record_tool_event,
+};
 use crate::AppState;
 use crate::routes_kb_mcp::kb_remote::{
     HybridSearchOptions, build_local_content, build_local_structure, hybrid_kb_search,
     normalize_table_query,
 };
+use crate::routes_kb_mcp::pipeline_execution::run_bound_pipeline;
 use crate::routes_kb_mcp::retrieval::AuthorizedKbScope;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -60,153 +65,11 @@ impl SseEmitter {
 }
 
 pub(crate) const MAX_KB_TOOL_CALLS: usize = 6;
+const MAX_TOTAL_TOOL_CALLS: usize = 8;
 const MAX_AGENT_STEPS: usize = 7;
 const MAX_TOOL_OUTPUT_CHARS: usize = 14_000;
 
-pub(crate) const KB_TOOL_NAMES: &[&str] = &[
-    "kb_search",
-    "kb_list_documents",
-    "kb_outline",
-    "kb_read",
-    "kb_query_table",
-];
-
-#[must_use]
-pub(crate) fn is_kb_tool(name: &str) -> bool {
-    KB_TOOL_NAMES.contains(&name)
-}
-
-/// OpenAI function-calling schemas for the 5 `rantai-kb` reading tools.
-#[must_use]
-pub(crate) fn kb_tool_definitions() -> Vec<Value> {
-    vec![
-        json!({
-            "type": "function",
-            "function": {
-                "name": "kb_search",
-                "description": "Hybrid semantic + keyword search across the authorized knowledge bases. Supports versioned/temporal filtering (asOf, includeHistory), per-document caps, pageRange, and section filtering.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Search query" },
-                        "maxChunks": { "type": "integer", "minimum": 1, "maximum": 20 },
-                        "maxPerDocument": { "type": "integer", "minimum": 1, "maximum": 10 },
-                        "documentIds": { "type": "array", "items": { "type": "string" } },
-                        "pageRange": {
-                            "type": "object",
-                            "properties": {
-                                "start": { "type": "integer" },
-                                "end": { "type": "integer" }
-                            },
-                            "required": ["start", "end"]
-                        },
-                        "section": { "type": "string" },
-                        "asOf": { "type": "string", "description": "RFC3339 timestamp for point-in-time document versions" },
-                        "includeHistory": { "type": "boolean" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "kb_list_documents",
-                "description": "List available documents in the active authorized knowledge bases with their document IDs, titles, versions, and status.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
-                    }
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "kb_outline",
-                "description": "Inspect the hierarchical outline (sections, chapters/BAB/Bagian/Pasal, pages, figures, and extracted tables) of an authorized document before reading exact ranges.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "documentId": { "type": "string", "description": "Document UUID from kb_search or kb_list_documents" }
-                    },
-                    "required": ["documentId"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "kb_read",
-                "description": "Read exact bounded text from an authorized document by section ID, pageStart/pageEnd, chunkStart/chunkEnd, or pagination cursor.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "documentId": { "type": "string" },
-                        "section": { "type": "string" },
-                        "pageStart": { "type": "integer" },
-                        "pageEnd": { "type": "integer" },
-                        "chunkStart": { "type": "integer" },
-                        "chunkEnd": { "type": "integer" },
-                        "cursor": { "type": "string" },
-                        "maxChars": { "type": "integer", "minimum": 500, "maximum": 24000 }
-                    },
-                    "required": ["documentId"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "kb_query_table",
-                "description": "Run a typed JSON filter/aggregation query against an extracted table (CSV/XLSX/PDF) returned by kb_search or kb_outline. NEVER pass SQL strings! Pass a JSON object matching TableQuery: e.g. {\"select\": [{\"agg\": \"sum\", \"column\": \"revenue_idr\", \"as\": \"total\"}], \"filter\": [{\"column\": \"quarter\", \"op\": \"=\", \"value\": \"Q4\"}], \"group_by\": [], \"order_by\": [], \"include_derived\": false, \"limit\": 25}. Supported agg: sum, avg, min, max, count, count_distinct. Supported filter op: =, !=, >, >=, <, <=, contains, in, between.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "tableId": { "type": "string" },
-                        "query": {
-                            "type": "object",
-                            "description": "Typed TableQuery JSON (NOT SQL)",
-                            "properties": {
-                                "select": {
-                                    "type": "array",
-                                    "description": "Items like {\"column\":\"region\"} or {\"agg\":\"sum\",\"column\":\"revenue_idr\",\"as\":\"total\"} or {\"agg\":\"count\"}",
-                                    "items": { "type": "object" }
-                                },
-                                "filter": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "column": { "type": "string" },
-                                            "op": { "type": "string" },
-                                            "value": {}
-                                        }
-                                    }
-                                },
-                                "group_by": { "type": "array", "items": { "type": "string" } },
-                                "order_by": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "key": { "type": "string" },
-                                            "dir": { "type": "string", "enum": ["asc", "desc"] }
-                                        }
-                                    }
-                                },
-                                "include_derived": { "type": "boolean" },
-                                "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
-                            }
-                        }
-                    },
-                    "required": ["tableId", "query"]
-                }
-            }
-        }),
-    ]
-}
+pub(crate) use super::kb_tool_schemas::{is_kb_tool, kb_tool_definitions};
 
 #[derive(Debug, Default)]
 struct PendingToolCall {
@@ -219,9 +82,21 @@ struct PendingToolCall {
 pub(crate) struct AgenticTurnResult {
     pub reply: String,
     pub citations: Vec<ChatCitationDto>,
+    pub tools_called: Vec<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub failed: bool,
+}
+
+pub(crate) struct AgenticLoopContext<'a> {
+    pub kb_scope: &'a AuthorizedKbScope,
+    pub mcp_tools: &'a [AuthorizedMcpTool],
+    pub bound_pipelines: &'a [AuthorizedBoundPipeline],
+    pub cite_sources: bool,
+    pub record_telemetry: bool,
+    pub agent_id: Option<Uuid>,
+    pub agent_version_id: Option<Uuid>,
+    pub run_id: Uuid,
 }
 
 struct ToolExecOutput {
@@ -720,30 +595,27 @@ async fn execute_kb_tool(
     }
 }
 
-/// Runs the bounded multi-step agentic LLM loop (up to 6 KB tool calls + 1 synthesis turn).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "self-contained agentic turn inputs shared by chat_stream and agent_test"
-)]
+/// Runs the bounded multi-step agentic LLM loop across KB tools, live MCP tools, and bound pipelines.
 pub(crate) async fn run_agentic_llm_loop(
     state: &AppState,
     principal: &Principal,
     client: &LlmClient,
     mut request: LlmRequest,
-    kb_scope: &AuthorizedKbScope,
-    cite_sources: bool,
+    ctx: &AgenticLoopContext<'_>,
     initial_citations: Vec<ChatCitationDto>,
     emitter: &mut SseEmitter,
 ) -> AgenticTurnResult {
     let mut reply = String::new();
-    let mut citations = if cite_sources {
+    let mut citations = if ctx.cite_sources {
         initial_citations
     } else {
         Vec::new()
     };
+    let mut tools_called: Vec<String> = Vec::new();
     let mut total_input_tokens = 0_u64;
     let mut total_output_tokens = 0_u64;
     let mut kb_calls_used = 0_usize;
+    let mut total_calls_used = 0_usize;
     let mut failed = false;
 
     for step in 0..MAX_AGENT_STEPS {
@@ -812,15 +684,16 @@ pub(crate) async fn run_agentic_llm_loop(
             break;
         }
 
-        // Only continue the loop when at least one pending call is a live KB tool.
-        // External MCP tools are observed via ToolCallStarted only (never fabricated).
         let calls: Vec<PendingToolCall> = pending.into_values().collect();
-        let any_kb = calls.iter().any(|c| is_kb_tool(&c.name));
-        if !any_kb {
+        let any_supported = calls.iter().any(|c| {
+            is_kb_tool(&c.name)
+                || ctx.mcp_tools.iter().any(|t| t.alias_name == c.name)
+                || ctx.bound_pipelines.iter().any(|p| p.alias_name == c.name)
+        });
+        if !any_supported {
             break;
         }
 
-        // Append assistant tool-call turn to OpenAI message transcript.
         let assistant_tool_calls: Vec<Value> = calls
             .iter()
             .map(|c| {
@@ -842,7 +715,27 @@ pub(crate) async fn run_agentic_llm_loop(
 
         for call in calls {
             let started = Instant::now();
-            let exec = if is_kb_tool(&call.name) {
+            let parsed_args: Value =
+                serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+            let mut approval_request: Option<Value> = None;
+            let mut approval_required = false;
+            let mut tool_kind = "other";
+            let mut canonical_name = call.name.clone();
+
+            let exec = if total_calls_used >= MAX_TOTAL_TOOL_CALLS {
+                ToolExecOutput {
+                    ok: false,
+                    summary: format!(
+                        "Tool budget exhausted ({MAX_TOTAL_TOOL_CALLS}/{MAX_TOTAL_TOOL_CALLS})"
+                    ),
+                    payload: json!({
+                        "error": "tool_budget_exhausted",
+                        "instruction": "Synthesize your final grounded answer now from the results already retrieved."
+                    }),
+                    new_citations: Vec::new(),
+                }
+            } else if is_kb_tool(&call.name) {
+                tool_kind = "kb";
                 if kb_calls_used >= MAX_KB_TOOL_CALLS {
                     ToolExecOutput {
                         ok: false,
@@ -858,20 +751,90 @@ pub(crate) async fn run_agentic_llm_loop(
                     }
                 } else {
                     kb_calls_used = kb_calls_used.saturating_add(1);
-                    let parsed_args: Value =
-                        serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
-                    execute_kb_tool(state, principal, kb_scope, &call.name, &parsed_args).await
+                    total_calls_used = total_calls_used.saturating_add(1);
+                    execute_kb_tool(state, principal, ctx.kb_scope, &call.name, &parsed_args).await
+                }
+            } else if let Some(mcp_tool) = ctx.mcp_tools.iter().find(|t| t.alias_name == call.name)
+            {
+                tool_kind = "mcp";
+                canonical_name = mcp_tool.tool_name.clone();
+                total_calls_used = total_calls_used.saturating_add(1);
+                match dispatch_mcp_tool(state, principal, mcp_tool, &parsed_args).await {
+                    McpDispatchOutcome::Executed {
+                        ok,
+                        summary,
+                        payload,
+                    } => ToolExecOutput {
+                        ok,
+                        summary,
+                        payload,
+                        new_citations: Vec::new(),
+                    },
+                    McpDispatchOutcome::ApprovalRequired {
+                        summary,
+                        approval_request: req,
+                        payload,
+                    } => {
+                        approval_required = true;
+                        approval_request = Some(req);
+                        ToolExecOutput {
+                            ok: false,
+                            summary,
+                            payload,
+                            new_citations: Vec::new(),
+                        }
+                    }
+                }
+            } else if let Some(pipe) = ctx
+                .bound_pipelines
+                .iter()
+                .find(|p| p.alias_name == call.name)
+            {
+                tool_kind = "pipeline";
+                canonical_name = pipe.name.clone();
+                total_calls_used = total_calls_used.saturating_add(1);
+                let pipe_input = parsed_args.get("input").and_then(Value::as_str);
+                match run_bound_pipeline(state, principal, pipe.pipeline_id, pipe_input).await {
+                    Ok((ok, summary, payload)) => ToolExecOutput {
+                        ok,
+                        summary,
+                        payload,
+                        new_citations: Vec::new(),
+                    },
+                    Err(_) => ToolExecOutput {
+                        ok: false,
+                        summary: format!("Pipeline '{}' failed", pipe.name),
+                        payload: json!({ "error": "pipeline_execution_failed" }),
+                        new_citations: Vec::new(),
+                    },
                 }
             } else {
                 ToolExecOutput {
                     ok: false,
-                    summary: "External tool execution not enabled".to_owned(),
-                    payload: json!({ "error": "external_tool_execution_not_enabled" }),
+                    summary: "Unknown tool".to_owned(),
+                    payload: json!({ "error": "unknown_tool" }),
                     new_citations: Vec::new(),
                 }
             };
+
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-            if cite_sources && !exec.new_citations.is_empty() {
+            tools_called.push(canonical_name.clone());
+            if ctx.record_telemetry {
+                record_tool_event(
+                    state,
+                    principal,
+                    ctx.agent_id,
+                    ctx.agent_version_id,
+                    ctx.run_id,
+                    tool_kind,
+                    &canonical_name,
+                    exec.ok,
+                    approval_required,
+                    elapsed_ms,
+                )
+                .await;
+            }
+            if ctx.cite_sources && !exec.new_citations.is_empty() {
                 merge_citations(&mut citations, exec.new_citations);
             }
             emitter
@@ -881,6 +844,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     summary: Some(exec.summary),
                     ok: Some(exec.ok),
                     elapsed_ms: Some(elapsed_ms),
+                    approval_request,
                 })
                 .await;
             request.messages.push(json!({
@@ -891,9 +855,17 @@ pub(crate) async fn run_agentic_llm_loop(
             }));
         }
 
-        // If we hit the tool budget or are entering the final step, disable tools so the model
-        // MUST emit a final grounded answer instead of looping indefinitely.
-        if kb_calls_used >= MAX_KB_TOOL_CALLS || step + 2 >= MAX_AGENT_STEPS {
+        if kb_calls_used >= MAX_KB_TOOL_CALLS {
+            request.tools.retain(|t| {
+                !t.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_kb_tool)
+            });
+        }
+        if total_calls_used >= MAX_TOTAL_TOOL_CALLS
+            || step + 2 >= MAX_AGENT_STEPS
+            || request.tools.is_empty()
+        {
             request.tools.clear();
             request.messages.push(json!({
                 "role": "system",
@@ -905,6 +877,7 @@ pub(crate) async fn run_agentic_llm_loop(
     AgenticTurnResult {
         reply,
         citations,
+        tools_called,
         input_tokens: total_input_tokens,
         output_tokens: total_output_tokens,
         failed,

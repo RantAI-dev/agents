@@ -196,6 +196,86 @@ export interface paths {
         patch: operations["update_agent"];
         trace?: never;
     };
+    "/v1/agents/{id}/analytics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_agent_analytics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/evals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_agent_evals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/evals/cases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_eval_case"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/evals/cases/{caseId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_eval_case"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/evals/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["run_agent_evals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agents/{id}/grants": {
         parameters: {
             query?: never;
@@ -852,6 +932,22 @@ export interface paths {
         patch: operations["update_server"];
         trace?: never;
     };
+    "/v1/mcp/servers/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["sync_server_tools"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me": {
         parameters: {
             query?: never;
@@ -1265,6 +1361,54 @@ export interface components {
             status: string;
             userId: components["schemas"]["UserId"];
         };
+        AgentAnalyticsDto: {
+            /** Format: int64 */
+            avgToolLatencyMs: number;
+            byTool: components["schemas"]["AgentAnalyticsToolDto"][];
+            byVersion: components["schemas"]["AgentAnalyticsVersionDto"][];
+            /** Format: int64 */
+            failedRuns: number;
+            /** Format: int64 */
+            failedToolCalls: number;
+            /** Format: double */
+            failureRate: number;
+            /** Format: int64 */
+            inputTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /** Format: int64 */
+            totalRuns: number;
+            /** Format: int64 */
+            totalToolCalls: number;
+        };
+        AgentAnalyticsToolDto: {
+            /** Format: int64 */
+            approvalRequests: number;
+            /** Format: int64 */
+            avgLatencyMs: number;
+            /** Format: int64 */
+            calls: number;
+            /** Format: int64 */
+            failedCalls: number;
+            toolKind: string;
+            toolName: string;
+        };
+        AgentAnalyticsVersionDto: {
+            /** Format: uuid */
+            agentVersionId?: string | null;
+            /** Format: int64 */
+            failedRuns: number;
+            /** Format: int64 */
+            inputTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /** Format: int64 */
+            runs: number;
+            /** Format: int64 */
+            toolCalls: number;
+            /** Format: int32 */
+            version?: number | null;
+        };
         AgentDraftOverride: {
             answerLength?: string | null;
             citeSources?: boolean | null;
@@ -1272,6 +1416,7 @@ export interface components {
             memoryEnabled?: boolean | null;
             modelId?: string | null;
             onlyFromSources?: boolean | null;
+            pipelineIds?: string[] | null;
             refusedTopics?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
@@ -1304,6 +1449,7 @@ export interface components {
             onlyFromSources: boolean;
             openingQuestions: string[];
             ownedByMe?: boolean;
+            pipelineIds?: string[];
             /** Format: uuid */
             publishedVersionId?: string | null;
             refusedTopics: string;
@@ -1313,6 +1459,43 @@ export interface components {
             toolIds: string[];
             /** Format: int32 */
             version: number;
+        };
+        AgentEvalCaseDto: {
+            /** Format: uuid */
+            agentId: string;
+            createdAt: string;
+            expectedContains: string[];
+            expectedTools: string[];
+            forbiddenContains: string[];
+            /** Format: uuid */
+            id: string;
+            name: string;
+            prompt: string;
+        };
+        AgentEvalRunDto: {
+            /** Format: uuid */
+            agentId: string;
+            createdAt: string;
+            /** Format: int32 */
+            draftRevision: number;
+            /** Format: int64 */
+            durationMs: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            passedCount: number;
+            results: components["schemas"]["EvalCaseOutcomeDto"][];
+            status: string;
+            /** Format: int32 */
+            totalCount: number;
+        };
+        AgentEvalsResponse: {
+            cases: components["schemas"]["AgentEvalCaseDto"][];
+            /** Format: int32 */
+            currentDraftRevision: number;
+            gateRequired: boolean;
+            latestPassedForCurrentDraft: boolean;
+            recentRuns: components["schemas"]["AgentEvalRunDto"][];
         };
         AgentGrantDto: {
             accessLevel: string;
@@ -1341,6 +1524,7 @@ export interface components {
             name: string;
             onlyFromSources: boolean;
             openingQuestions: string[];
+            pipelineIds?: string[];
             /** Format: uuid */
             publishedBy: string;
             publishedByName: string;
@@ -1539,6 +1723,7 @@ export interface components {
             name: string;
             onlyFromSources?: boolean | null;
             openingQuestions?: string[] | null;
+            pipelineIds?: string[] | null;
             refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
             status?: string | null;
@@ -1572,6 +1757,13 @@ export interface components {
             designRulesMd?: string | null;
             name: string;
             tokensJson: unknown;
+        };
+        CreateEvalCaseRequest: {
+            expectedContains?: string[] | null;
+            expectedTools?: string[] | null;
+            forbiddenContains?: string[] | null;
+            name: string;
+            prompt: string;
         };
         CreateIdentityProviderRequest: {
             clientId: string;
@@ -1736,6 +1928,17 @@ export interface components {
         ErasureResponse: {
             requestedAt: string;
             state: string;
+        };
+        EvalCaseOutcomeDto: {
+            /** Format: uuid */
+            caseId: string;
+            /** Format: int64 */
+            elapsedMs: number;
+            failureReasons: string[];
+            name: string;
+            passed: boolean;
+            replyPreview: string;
+            toolsCalled: string[];
         };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
@@ -2004,6 +2207,7 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            inputSchema?: unknown;
             isDelegatedEnabled: boolean;
             pinnedParams: unknown;
             schemaSha256: string;
@@ -2378,6 +2582,7 @@ export interface components {
         };
         RunPipelineRequest: {
             approvedStepIndices?: number[] | null;
+            input?: string | null;
         };
         RunPrismCodeRequest: {
             language?: null | components["schemas"]["CodeLanguage"];
@@ -2462,9 +2667,11 @@ export interface components {
             name?: string | null;
             onlyFromSources?: boolean | null;
             openingQuestions?: string[] | null;
+            pipelineIds?: string[] | null;
             publish?: boolean | null;
             refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
+            skipEvalGate?: boolean | null;
             status?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
@@ -3270,6 +3477,188 @@ export interface operations {
                 content?: never;
             };
             /** @description Agent not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_agent_analytics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Privacy-preserving per-agent/per-version analytics (zero prompt text) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAnalyticsDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or not granted */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_agent_evals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agent eval cases, recent runs, and publish gate state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or not granted */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_eval_case: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEvalCaseRequest"];
+            };
+        };
+        responses: {
+            /** @description Eval case created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalCaseDto"];
+                };
+            };
+            /** @description Invalid case payload or cap reached */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or caller lacks edit access */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_eval_case: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+                /** @description Eval case UUID v7 */
+                caseId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Eval case deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent or case not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    run_agent_evals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Eval suite run completed and persisted for current draft revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalRunDto"];
+                };
+            };
+            /** @description No eval cases configured for this agent */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found or caller lacks edit access */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4964,6 +5353,39 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sync_server_tools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

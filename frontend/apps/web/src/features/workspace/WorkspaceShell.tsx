@@ -386,6 +386,16 @@ export function WorkspaceShell({
             api={api}
             onRetry={retry}
             onEdit={retry}
+            onApproveTool={async (req) => {
+              await api.createMcpApproval({
+                serverId: req.serverId,
+                toolName: req.toolName,
+                resourceVersion: req.resourceVersion,
+                toolSchemaSha256: req.toolSchemaSha256,
+                args: req.args,
+              });
+              send("Proceed with the approved tool call.", { prismIds: [], attachments: [] });
+            }}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}
             onSaveAsPrism={(block) => void openInPrism(block, chatTitle)}
             chatTitle={chatTitle}

@@ -13,7 +13,6 @@ use sqlx::types::Json as Jsonb;
 use uuid::Uuid;
 
 use super::common::{ChatAttachmentDto, internal};
-use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_prisms_billing::shared::{authorize, resource_request};
 use crate::storage::ObjectStore;
 
@@ -21,7 +20,7 @@ const MAX_ATTACHMENTS_PER_TURN: usize = 5;
 const MAX_ATTACHED_TEXT_CHARS: usize = 80_000;
 const MAX_VISION_PARTS: usize = 10;
 
-pub(super) struct UserPromptContext {
+pub(crate) struct UserPromptContext {
     pub display_name: String,
     pub style_block: String,
     pub memories: Vec<String>,
@@ -29,7 +28,7 @@ pub(super) struct UserPromptContext {
 
 /// Loads display name, personalization preferences, and (when permitted) recent active memories.
 /// Callers MUST pass `allow_memory = false` in Incognito or when the user turned Memory off.
-pub(super) async fn load_user_context(
+pub(crate) async fn load_user_context(
     tx: &mut TenantTx<'_>,
     user: UserId,
     project_id: Option<Uuid>,
@@ -199,48 +198,6 @@ pub(super) async fn load_attached_prisms_block(
         }
     }
     Ok((!out.is_empty()).then_some(out))
-}
-
-/// Resolves enabled, authorized MCP tools attached to the agent or turn into OpenAI tool schemas.
-pub(super) async fn load_chat_tools(
-    tx: &mut TenantTx<'_>,
-    user: UserId,
-    tool_ids: &[Uuid],
-) -> Result<Vec<Value>, ApiError> {
-    if tool_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let visible_servers = visible_resource_ids(tx, user, "mcp", "mcp_server", &[]).await?;
-    if visible_servers.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT t.tool_name, t.description \
-         FROM mcp_tools t \
-         JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
-         WHERE t.id = ANY($1) AND s.id = ANY($2) AND s.is_enabled = true \
-           AND t.approval_policy <> 'disabled' \
-         ORDER BY t.tool_name LIMIT 24",
-    )
-    .bind(tool_ids)
-    .bind(&visible_servers)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-
-    Ok(rows
-        .into_iter()
-        .map(|(name, description)| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": description,
-                    "parameters": { "type": "object", "properties": {} }
-                }
-            })
-        })
-        .collect())
 }
 
 #[derive(Default)]

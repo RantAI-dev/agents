@@ -330,7 +330,7 @@ describe("agent editor", () => {
       />,
     );
 
-  test("has the seven tabs, live version, status and publish label", () => {
+  test("has the nine tabs, live version, status and publish label", () => {
     const html = editor("general");
     const tabs = [...html.matchAll(/role="tab" id="ag-tab-(\w+)"/g)].map((m) => m[1]);
     expect(tabs).toEqual([
@@ -338,6 +338,8 @@ describe("agent editor", () => {
       "knowledge",
       "tools",
       "pipeline",
+      "evals",
+      "analytics",
       "access",
       "history",
       "advanced",

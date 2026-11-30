@@ -34,13 +34,13 @@ pub(super) async fn insert_version_snapshot(
            id, tenant_id, agent_id, version, published_by, change_summary,
            name, description, intended_purpose, risk_tier, system_prompt, model_id,
            opening_questions, cite_sources, only_from_sources, memory_enabled,
-           answer_length, refused_topics, kb_ids, tool_ids
+           answer_length, refused_topics, kb_ids, tool_ids, pipeline_ids
          )
          VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9, $10, $11, $12,
            $13, $14, $15, $16,
-           $17, $18, $19, $20
+           $17, $18, $19, $20, $21
          )",
     )
     .bind(version_id)
@@ -63,6 +63,7 @@ pub(super) async fn insert_version_snapshot(
     .bind(&row.refused_topics)
     .bind(&row.kb_ids)
     .bind(&row.tool_ids)
+    .bind(&row.pipeline_ids)
     .execute(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -91,6 +92,7 @@ struct VersionRow {
     refused_topics: String,
     kb_ids: Vec<Uuid>,
     tool_ids: Vec<Uuid>,
+    pipeline_ids: Vec<Uuid>,
     created_at: DateTime<Utc>,
 }
 
@@ -141,7 +143,7 @@ async fn list_agent_versions(
                     v.change_summary, v.name, v.description, v.intended_purpose, v.risk_tier, \
                     v.system_prompt, v.model_id, v.opening_questions, v.cite_sources, \
                     v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics, \
-                    v.kb_ids, v.tool_ids, v.created_at \
+                    v.kb_ids, v.tool_ids, v.pipeline_ids, v.created_at \
              FROM agent_versions v \
              LEFT JOIN users u ON u.id = v.published_by \
              WHERE v.agent_id = $1 \
@@ -179,6 +181,7 @@ async fn list_agent_versions(
                 refused_topics: r.refused_topics,
                 kb_ids: r.kb_ids,
                 tool_ids: r.tool_ids,
+                pipeline_ids: r.pipeline_ids,
                 created_at: format_iso_utc(r.created_at),
             })
             .collect();
@@ -244,7 +247,7 @@ async fn rollback_agent_version(
                     v.change_summary, v.name, v.description, v.intended_purpose, v.risk_tier, \
                     v.system_prompt, v.model_id, v.opening_questions, v.cite_sources, \
                     v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics, \
-                    v.kb_ids, v.tool_ids, v.created_at \
+                    v.kb_ids, v.tool_ids, v.pipeline_ids, v.created_at \
              FROM agent_versions v \
              WHERE v.agent_id = $1 AND v.id = $2",
         )
@@ -260,7 +263,7 @@ async fn rollback_agent_version(
                name = $2, description = $3, intended_purpose = $4, risk_tier = $5, \
                system_prompt = $6, model_id = $7, opening_questions = $8, cite_sources = $9, \
                only_from_sources = $10, memory_enabled = $11, answer_length = $12, \
-               refused_topics = $13, kb_ids = $14, tool_ids = $15, \
+               refused_topics = $13, kb_ids = $14, tool_ids = $15, pipeline_ids = $16, \
                status = 'published', version = version + 1, draft_revision = draft_revision + 1, \
                has_unpublished_changes = false, updated_at = now() \
              WHERE id = $1 AND deleted_at IS NULL \
@@ -281,6 +284,7 @@ async fn rollback_agent_version(
         .bind(&target.refused_topics)
         .bind(&target.kb_ids)
         .bind(&target.tool_ids)
+        .bind(&target.pipeline_ids)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;

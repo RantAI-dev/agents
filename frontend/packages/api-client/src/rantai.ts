@@ -63,6 +63,14 @@ export type CreateAgentRequest = Schemas["CreateAgentRequest"];
 export type UpdateAgentRequest = Schemas["UpdateAgentRequest"];
 export type AgentVersionDto = Schemas["AgentVersionDto"];
 export type AgentVersionsResponse = Schemas["AgentVersionsResponse"];
+export type AgentEvalCaseDto = Schemas["AgentEvalCaseDto"];
+export type CreateEvalCaseRequest = Schemas["CreateEvalCaseRequest"];
+export type EvalCaseOutcomeDto = Schemas["EvalCaseOutcomeDto"];
+export type AgentEvalRunDto = Schemas["AgentEvalRunDto"];
+export type AgentEvalsResponse = Schemas["AgentEvalsResponse"];
+export type AgentAnalyticsDto = Schemas["AgentAnalyticsDto"];
+export type AgentAnalyticsVersionDto = Schemas["AgentAnalyticsVersionDto"];
+export type AgentAnalyticsToolDto = Schemas["AgentAnalyticsToolDto"];
 export type TestAgentRequest = Schemas["TestAgentRequest"];
 export type TestHistoryTurn = Schemas["TestHistoryTurn"];
 export type AgentDraftOverride = Schemas["AgentDraftOverride"];
@@ -338,6 +346,20 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id, versionId } },
         }),
       ),
+    listAgentEvals: (id: string) =>
+      unwrap(client.GET("/v1/agents/{id}/evals", { params: { path: { id } } })),
+    createAgentEvalCase: (id: string, body: CreateEvalCaseRequest) =>
+      unwrap(client.POST("/v1/agents/{id}/evals/cases", { params: { path: { id } }, body })),
+    deleteAgentEvalCase: (id: string, caseId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/agents/{id}/evals/cases/{caseId}", {
+          params: { path: { id, caseId } },
+        }),
+      ),
+    runAgentEvals: (id: string) =>
+      unwrap(client.POST("/v1/agents/{id}/evals/run", { params: { path: { id } } })),
+    getAgentAnalytics: (id: string) =>
+      unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
     testAgentStream: (
       agentId: string,
       body: TestAgentRequest,
@@ -445,6 +467,8 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.POST("/v1/mcp/servers", { body })),
     updateMcpServer: (id: string, body: UpdateMcpServerRequest) =>
       unwrap(client.PATCH("/v1/mcp/servers/{id}", { params: { path: { id } }, body })),
+    syncMcpServer: (id: string) =>
+      unwrap(client.POST("/v1/mcp/servers/{id}/sync", { params: { path: { id } } })),
     deleteMcpServer: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/mcp/servers/{id}", { params: { path: { id } } })),
     listMcpApprovals: (cursor?: string) =>

@@ -6,6 +6,15 @@ import type { SseFrame } from "./sse";
 
 type ChatCitation = components["schemas"]["ChatCitationDto"];
 
+export interface McpApprovalRequest {
+  serverId: string;
+  serverName?: string;
+  toolName: string;
+  toolSchemaSha256: string;
+  resourceVersion: number;
+  args: Record<string, unknown>;
+}
+
 export type ChatStreamEvent =
   | { type: "start"; id: string | null }
   | { type: "delta"; id: string | null; text: string }
@@ -19,6 +28,7 @@ export type ChatStreamEvent =
       summary?: string;
       ok?: boolean;
       elapsedMs?: number;
+      approvalRequest?: McpApprovalRequest;
     }
   | { type: "heartbeat"; id: string | null }
   | { type: "done"; id: string | null }
@@ -66,6 +76,30 @@ function parseCitations(raw: unknown): ChatCitation[] {
   return out;
 }
 
+function parseApprovalRequest(raw: unknown): McpApprovalRequest | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (
+    typeof row.serverId !== "string" ||
+    typeof row.toolName !== "string" ||
+    typeof row.toolSchemaSha256 !== "string"
+  ) {
+    return undefined;
+  }
+  const args =
+    typeof row.args === "object" && row.args !== null && !Array.isArray(row.args)
+      ? (row.args as Record<string, unknown>)
+      : {};
+  return {
+    serverId: row.serverId,
+    ...(typeof row.serverName === "string" ? { serverName: row.serverName } : {}),
+    toolName: row.toolName,
+    toolSchemaSha256: row.toolSchemaSha256,
+    resourceVersion: typeof row.resourceVersion === "number" ? row.resourceVersion : 1,
+    args,
+  };
+}
+
 /** Unknown event names decode to null so newer servers never break older clients. */
 export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
   const data = parseData(frame.data);
@@ -79,7 +113,8 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
       return { type: "citations", id, citations: parseCitations(data.citations) };
     case "tool_call":
       return { type: "tool_call", id, callId: str(data.call_id), name: str(data.name) };
-    case "tool_result":
+    case "tool_result": {
+      const approvalRequest = parseApprovalRequest(data.approval_request);
       return {
         type: "tool_result",
         id,
@@ -88,7 +123,9 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
         ...(typeof data.summary === "string" ? { summary: data.summary } : {}),
         ...(typeof data.ok === "boolean" ? { ok: data.ok } : {}),
         ...(typeof data.elapsed_ms === "number" ? { elapsedMs: data.elapsed_ms } : {}),
+        ...(approvalRequest ? { approvalRequest } : {}),
       };
+    }
     case "heartbeat":
       return { type: "heartbeat", id };
     case "done":

@@ -1,0 +1,73 @@
+/* Inline MCP single-use tool approval card for Workspace Chat and Agent Test. --rai-* only. */
+
+.mcp-appr {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--rai-warning) 36%, var(--rai-hair));
+  border-radius: var(--rai-radius-lg);
+  background: color-mix(in srgb, var(--rai-warning) 6%, var(--rai-bg-elevated));
+}
+.mcp-appr.is-approved {
+  border-color: color-mix(in srgb, var(--rai-success) 38%, var(--rai-hair));
+  background: color-mix(in srgb, var(--rai-success) 6%, var(--rai-bg-elevated));
+}
+.mcp-appr.is-denied {
+  border-color: var(--rai-hair);
+  background: var(--rai-bg-elevated);
+}
+.mcp-appr__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rai-text-primary);
+}
+.mcp-appr__tool {
+  font-family: var(--rai-font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.mcp-appr__server {
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
+.mcp-appr__args {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-surface);
+  font-family: var(--rai-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--rai-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mcp-appr__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-appr__hint {
+  font-size: 11.5px;
+  color: var(--rai-text-muted);
+}
+.mcp-appr__btns {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.mcp-appr__error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--rai-danger);
+}

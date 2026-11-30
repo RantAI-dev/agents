@@ -1,7 +1,15 @@
-import type { AgentDto, AgentVersionDto, PipelineDto, RantaiApi } from "@rantai/api-client";
+import type {
+  AgentAnalyticsDto,
+  AgentDto,
+  AgentEvalsResponse,
+  AgentVersionDto,
+  PipelineDto,
+  RantaiApi,
+} from "@rantai/api-client";
 import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { AccessPane } from "./AccessPane";
+import { AnalyticsPane } from "./AnalyticsPane";
 import {
   AdvancedPane,
   EDITOR_TABS,
@@ -11,6 +19,7 @@ import {
   ToolsPane,
 } from "./EditorPanes";
 import { EditorSidePanel } from "./EditorSidePanel";
+import { EvalsPane } from "./EvalsPane";
 import { HistoryPane } from "./HistoryPane";
 import { PipelinePane } from "./PipelinePane";
 import { ConflictBanner, PublishButton, PublishStatus } from "./PublishControls";
@@ -43,6 +52,8 @@ export interface AgentEditorViewProps {
   initialAccess?: AccessData;
   initialPipelines?: PipelineDto[];
   initialVersions?: AgentVersionDto[];
+  initialEvals?: AgentEvalsResponse;
+  initialAnalytics?: AgentAnalyticsDto;
   /** Starts with the draft-conflict banner shown (tests). */
   initialConflict?: boolean;
 }
@@ -58,12 +69,15 @@ export function AgentEditorView({
   initialAccess,
   initialPipelines,
   initialVersions,
+  initialEvals,
+  initialAnalytics,
   initialConflict = false,
 }: AgentEditorViewProps) {
   const [agent, setAgent] = useState(initialAgent);
   const [draft, setDraft] = useState<AgentDraft>(() => draftFromAgent(initialAgent));
   const [tab, setTab] = useState<EditorTab>(initialTab);
   const [sources, setSources] = useState<EditorSources>(initialSources ?? { kbs: [], servers: [] });
+  const [evals, setEvals] = useState<AgentEvalsResponse | null>(initialEvals ?? null);
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +86,12 @@ export function AgentEditorView({
   const dirty = isDirty(draft, agent);
   const status = publishState(agent, dirty);
   const builtIn = isBuiltInDefaultAgent(agent);
+  const evalGateBlocked = Boolean(
+    evals?.gateRequired &&
+      (dirty ||
+        !evals.latestPassedForCurrentDraft ||
+        evals.currentDraftRevision !== agent.draftRevision),
+  );
 
   useEffect(() => {
     if (initialSources) return;
@@ -84,26 +104,59 @@ export function AgentEditorView({
     };
   }, [api, initialSources]);
 
+  useEffect(() => {
+    if (initialEvals) return;
+    let active = true;
+    void api
+      .listAgentEvals(agent.id)
+      .then((res) => {
+        if (active) setEvals(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [api, agent.id, initialEvals]);
+
   const adopt = (next: AgentDto) => {
     setAgent(next);
     setDraft(draftFromAgent(next));
+    setEvals((prev) => {
+      if (!prev) return prev;
+      const rev = next.draftRevision ?? prev.currentDraftRevision;
+      return {
+        ...prev,
+        currentDraftRevision: rev,
+        latestPassedForCurrentDraft: prev.recentRuns.some(
+          (r) => r.draftRevision === rev && r.status === "passed",
+        ),
+      };
+    });
     onSaved(next);
   };
 
-  const save = (publish: boolean, changeSummary?: string) => {
+  const save = (publish: boolean, changeSummary?: string, skipEvalGate = false) => {
     setSaving(publish ? "publish" : "draft");
     setError(null);
     saveAgentDraft(api, agent.id, draft, publish, {
       expectedDraftRevision: agent.draftRevision,
       changeSummary,
+      skipEvalGate,
     })
       .then((saved) => {
         setConflict(false);
         adopt(saved);
       })
       .catch((err) => {
-        if (isDraftConflict(err)) setConflict(true);
-        else setError(publish ? "Couldn't publish. Try again." : "Couldn't save. Try again.");
+        if (isDraftConflict(err)) {
+          if (publish && evalGateBlocked && !skipEvalGate) {
+            setError("Publish blocked: run and pass Evals for the current draft first.");
+          } else {
+            setConflict(true);
+          }
+        } else {
+          setError(publish ? "Couldn't publish. Try again." : "Couldn't save. Try again.");
+        }
       })
       .finally(() => setSaving(null));
   };
@@ -140,6 +193,8 @@ export function AgentEditorView({
   const counts: Partial<Record<EditorTab, number>> = {
     knowledge: draft.kbIds.length,
     tools: draft.toolIds.length,
+    pipeline: draft.pipelineIds.length,
+    evals: evals?.cases.length ?? 0,
   };
 
   return (
@@ -172,7 +227,10 @@ export function AgentEditorView({
           disabled={
             saving !== null || conflict || (status.kind === "published" && !status.pendingEdits)
           }
-          onPublish={(note) => save(true, note)}
+          evalGateBlocked={evalGateBlocked}
+          canOverrideGate={Boolean(agent.ownedByMe)}
+          onOpenEvals={() => setTab("evals")}
+          onPublish={(note, skipEvalGate) => save(true, note, skipEvalGate)}
         />
       </header>
       {conflict ? <ConflictBanner reloading={reloading} onReload={reload} /> : null}
@@ -212,7 +270,28 @@ export function AgentEditorView({
               <ToolsPane draft={draft} onChange={setDraft} servers={sources.servers} />
             ) : null}
             {tab === "pipeline" ? (
-              <PipelinePane api={api} {...(initialPipelines ? { initialPipelines } : {})} />
+              <PipelinePane
+                api={api}
+                draft={draft}
+                onChange={setDraft}
+                {...(initialPipelines ? { initialPipelines } : {})}
+              />
+            ) : null}
+            {tab === "evals" ? (
+              <EvalsPane
+                api={api}
+                agent={agent}
+                hasUnsaved={dirty}
+                onEvalsChanged={setEvals}
+                {...(evals ? { initialEvals: evals } : {})}
+              />
+            ) : null}
+            {tab === "analytics" ? (
+              <AnalyticsPane
+                api={api}
+                agentId={agent.id}
+                {...(initialAnalytics ? { initialAnalytics } : {})}
+              />
             ) : null}
             {tab === "access" ? (
               <AccessPane

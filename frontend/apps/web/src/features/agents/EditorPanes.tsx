@@ -16,6 +16,8 @@ export type EditorTab =
   | "knowledge"
   | "tools"
   | "pipeline"
+  | "evals"
+  | "analytics"
   | "access"
   | "history"
   | "advanced";
@@ -25,6 +27,8 @@ export const EDITOR_TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
   { id: "knowledge", label: "Knowledge" },
   { id: "tools", label: "Tools" },
   { id: "pipeline", label: "Pipeline" },
+  { id: "evals", label: "Evals" },
+  { id: "analytics", label: "Analytics" },
   { id: "access", label: "Access" },
   { id: "history", label: "History" },
   { id: "advanced", label: "Advanced" },

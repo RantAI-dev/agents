@@ -42,5 +42,10 @@ export {
   errorFromEnvelope,
 } from "./errors";
 export { SseParser, type SseFrame, readSseStream } from "./sse";
-export { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./chatStream";
+export {
+  type ChatStreamEvent,
+  type ChatStreamResult,
+  type McpApprovalRequest,
+  decodeChatFrame,
+} from "./chatStream";
 export * from "./rantai";

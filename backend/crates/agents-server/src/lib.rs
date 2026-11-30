@@ -82,6 +82,9 @@ pub struct AppState {
     pub sandbox: Arc<agents_sandbox::DockerSandboxExecutor>,
     /// Bounded SHA-256 cache of compiled offline Prism preview HTML bundles (max 64 entries).
     pub prism_bundle_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Test-only opt-in allowing loopback (`127.0.0.1`) MCP stub endpoints in integration tests.
+    /// Always `false` in production so `agents-egress` blocks all private/loopback MCP targets.
+    pub allow_loopback_mcp_for_tests: bool,
 }
 
 impl Default for AppState {
@@ -105,6 +108,7 @@ impl Default for AppState {
             rantai_kb: None,
             sandbox: Arc::new(agents_sandbox::DockerSandboxExecutor::default()),
             prism_bundle_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            allow_loopback_mcp_for_tests: false,
         }
     }
 }

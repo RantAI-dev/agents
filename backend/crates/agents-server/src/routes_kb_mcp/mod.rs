@@ -4,7 +4,7 @@ mod dto;
 mod kb;
 pub(crate) mod kb_remote;
 mod mcp_servers;
-mod pipeline_execution;
+pub(crate) mod pipeline_execution;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
 

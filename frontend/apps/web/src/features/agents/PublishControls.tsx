@@ -33,7 +33,12 @@ export interface PublishButtonProps {
   nextVersion: number;
   publishing: boolean;
   disabled: boolean;
-  onPublish: (changeSummary: string) => void;
+  onPublish: (changeSummary: string, skipEvalGate?: boolean) => void;
+  /** True when the agent has eval cases that haven't passed on the current saved draft. */
+  evalGateBlocked?: boolean;
+  /** True when the current user may override the eval gate (agent owner / admin). */
+  canOverrideGate?: boolean;
+  onOpenEvals?: () => void;
   /** Starts with the note popover open (tests). */
   initialOpen?: boolean;
 }
@@ -44,20 +49,31 @@ export function PublishButton({
   publishing,
   disabled,
   onPublish,
+  evalGateBlocked = false,
+  canOverrideGate = false,
+  onOpenEvals,
   initialOpen = false,
 }: PublishButtonProps) {
   const [open, setOpen] = useState(initialOpen);
   const [note, setNote] = useState("");
+  const [overrideGate, setOverrideGate] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (open) input.current?.focus();
+    if (open) {
+      setOverrideGate(false);
+      input.current?.focus();
+    }
   }, [open]);
+
+  const blocked = evalGateBlocked && !overrideGate;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (blocked) return;
     setOpen(false);
-    onPublish(note);
+    onPublish(note, overrideGate);
     setNote("");
+    setOverrideGate(false);
   };
 
   const label = publishing ? "Publishing…" : `Publish v${nextVersion}`;
@@ -82,6 +98,33 @@ export function PublishButton({
             if (e.key === "Escape") setOpen(false);
           }}
         >
+          {evalGateBlocked ? (
+            <output className="ag-pub-gate">
+              <span>Run and pass Evals on the latest saved draft before publishing.</span>
+              {onOpenEvals ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenEvals();
+                  }}
+                >
+                  Open Evals
+                </Button>
+              ) : null}
+              {canOverrideGate ? (
+                <label className="ag-pub-gate__check">
+                  <input
+                    type="checkbox"
+                    checked={overrideGate}
+                    onChange={(e) => setOverrideGate(e.target.checked)}
+                  />
+                  <span>Admin override: skip eval gate</span>
+                </label>
+              ) : null}
+            </output>
+          ) : null}
           <label className="ag-field">
             <span>What changed? (optional)</span>
             <input
@@ -97,7 +140,7 @@ export function PublishButton({
             <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" variant="primary">
+            <Button type="submit" size="sm" variant="primary" disabled={blocked}>
               {`Publish v${nextVersion}`}
             </Button>
           </div>

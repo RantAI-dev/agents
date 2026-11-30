@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::super::chat_context::ChatContext;
 use super::super::chat_replies::build_llm_request;
 use super::super::common::append_stream;
-use super::super::kb_tools::{SseEmitter, run_agentic_llm_loop};
+use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use super::super::stream_store::{ReplayFrame, publish_frames};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
@@ -69,13 +69,22 @@ pub(super) async fn run(request: RunRequest) {
     ) {
         Some((client, llm_request, family)) => {
             provider_family = family;
+            let loop_ctx = AgenticLoopContext {
+                kb_scope: &chat.kb_scope,
+                mcp_tools: &chat.mcp_tools,
+                bound_pipelines: &chat.bound_pipelines,
+                cite_sources: chat.cite_sources,
+                record_telemetry: !chat.is_incognito,
+                agent_id: chat.agent_id,
+                agent_version_id: chat.agent_version_id,
+                run_id: run_id.as_uuid(),
+            };
             let turn = run_agentic_llm_loop(
                 &state,
                 &principal,
                 &client,
                 llm_request,
-                &chat.kb_scope,
-                chat.cite_sources,
+                &loop_ctx,
                 chat.citations.clone(),
                 &mut emitter,
             )

@@ -90,6 +90,14 @@ export async function setServerEnabled(
   return swap(list, await api.updateMcpServer(id, { isEnabled }));
 }
 
+export async function syncServer(
+  api: RantaiApi,
+  list: readonly McpServerDto[],
+  id: string,
+): Promise<McpServerDto[]> {
+  return swap(list, await api.syncMcpServer(id));
+}
+
 export async function setToolDelegated(
   api: RantaiApi,
   list: readonly McpServerDto[],

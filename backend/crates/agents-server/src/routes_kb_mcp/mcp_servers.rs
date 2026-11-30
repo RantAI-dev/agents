@@ -67,8 +67,8 @@ const SERVER_COLUMNS: &str = "id, name, endpoint_url, credential_mode, is_enable
 
 async fn tools_for(tx: &mut TenantTx<'_>, server: Uuid) -> Result<Vec<McpToolDto>, ApiError> {
     sqlx::query_as(
-        "SELECT id, tool_name, description, schema_sha256, pinned_params, is_delegated_enabled,
-                approval_policy
+        "SELECT id, tool_name, description, schema_sha256, input_schema, pinned_params,
+                is_delegated_enabled, approval_policy
          FROM mcp_tools WHERE server_id = $1 ORDER BY tool_name, id",
     )
     .bind(server)
@@ -94,9 +94,11 @@ fn valid_approval_policy(value: Option<&str>) -> bool {
     value.is_none_or(|value| matches!(value, "automatic" | "ask" | "disabled"))
 }
 
-fn valid_endpoint(value: &str) -> bool {
+fn valid_endpoint(value: &str, allow_loopback_for_tests: bool) -> bool {
     value.parse::<Uri>().is_ok_and(|uri| {
-        matches!(uri.scheme_str(), Some("https"))
+        let scheme_ok = matches!(uri.scheme_str(), Some("https"))
+            || (allow_loopback_for_tests && matches!(uri.scheme_str(), Some("http")));
+        scheme_ok
             && uri.authority().is_some_and(|authority| {
                 if authority.as_str().contains('@') {
                     return false;
@@ -104,6 +106,9 @@ fn valid_endpoint(value: &str) -> bool {
                 let raw_host = authority.host().trim_matches(['[', ']']);
                 if raw_host.is_empty() {
                     return false;
+                }
+                if allow_loopback_for_tests && matches!(raw_host, "127.0.0.1" | "::1") {
+                    return true;
                 }
                 let lower = raw_host.to_ascii_lowercase();
                 if lower == "localhost"
@@ -181,7 +186,7 @@ async fn create_server(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let tools = body.tools.unwrap_or_default();
         if !valid_name(&body.name)
-            || !valid_endpoint(&body.endpoint_url)
+            || !valid_endpoint(&body.endpoint_url, state.allow_loopback_mcp_for_tests)
             || !matches!(
                 body.credential_mode.as_str(),
                 "personal" | "shared_individual" | "tenant_service"
@@ -234,9 +239,9 @@ async fn create_server(
             let schema = tool.input_schema.unwrap_or_else(|| json!({}));
             sqlx::query(
                 "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description,
-                                        schema_sha256, pinned_params, is_delegated_enabled,
-                                        approval_policy)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                                        schema_sha256, input_schema, pinned_params,
+                                        is_delegated_enabled, approval_policy)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(Uuid::now_v7())
             .bind(tenant)
@@ -244,6 +249,7 @@ async fn create_server(
             .bind(tool.tool_name.trim())
             .bind(tool.description.unwrap_or_default())
             .bind(agents_mcp::compute_schema_hash(&schema))
+            .bind(&schema)
             .bind(tool.pinned_params.unwrap_or_else(|| json!({})))
             .bind(tool.is_delegated_enabled.unwrap_or(false))
             .bind(tool.approval_policy.as_deref().unwrap_or("ask"))
@@ -441,9 +447,119 @@ async fn list_approvals(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+#[utoipa::path(
+    post, path = "/v1/mcp/servers/{id}/sync", tag = "mcp",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = McpServerDto), (status = 404), (status = 502))
+)]
+async fn sync_server_tools(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let endpoint_url: String = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            require_server(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+            let url: String =
+                sqlx::query_scalar("SELECT endpoint_url FROM mcp_servers WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(tx.conn())
+                    .await
+                    .map_err(|_| internal())?
+                    .ok_or_else(not_found)?;
+            tx.commit().await.map_err(|_| internal())?;
+            url
+        };
+
+        // Network tools/list call runs strictly OUTSIDE TenantTx with egress pinning.
+        let client = agents_mcp::McpHttpClient::connect(
+            &endpoint_url,
+            None,
+            state.allow_loopback_mcp_for_tests,
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let remote_tools = client
+            .list_tools()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_server(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+        let tenant = principal.tenant_id.as_uuid();
+        let existing = tools_for(&mut tx, id).await?;
+        for remote in remote_tools {
+            let schema = remote.input_schema.unwrap_or_else(|| json!({}));
+            let new_hash = agents_mcp::compute_schema_hash(&schema);
+            if let Some(cur) = existing.iter().find(|t| t.tool_name == remote.name) {
+                let drifted = cur.schema_sha256 != new_hash;
+                let next_delegated = if drifted {
+                    false
+                } else {
+                    cur.is_delegated_enabled
+                };
+                sqlx::query(
+                    "UPDATE mcp_tools \
+                     SET description = $2, schema_sha256 = $3, input_schema = $4, \
+                         is_delegated_enabled = $5, updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(cur.id)
+                .bind(
+                    remote
+                        .description
+                        .unwrap_or_else(|| cur.description.clone()),
+                )
+                .bind(&new_hash)
+                .bind(&schema)
+                .bind(next_delegated)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description, \
+                                            schema_sha256, input_schema, pinned_params, \
+                                            is_delegated_enabled, approval_policy) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb, false, 'ask')",
+                )
+                .bind(Uuid::now_v7())
+                .bind(tenant)
+                .bind(id)
+                .bind(remote.name.trim())
+                .bind(remote.description.unwrap_or_default())
+                .bind(&new_hash)
+                .bind(&schema)
+                .execute(tx.conn())
+                .await
+                .map_err(write_error)?;
+            }
+        }
+        let row: ServerRow = sqlx::query_as(&format!(
+            "SELECT {SERVER_COLUMNS} FROM mcp_servers WHERE id = $1"
+        ))
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let owned = server_owned_by(&mut tx, principal.user_id, id).await?;
+        let tools = tools_for(&mut tx, id).await?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(server_dto(row, tools, owned)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_servers, create_server))
         .routes(routes!(update_server, delete_server))
+        .routes(routes!(sync_server_tools))
         .routes(routes!(list_approvals))
 }

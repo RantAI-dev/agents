@@ -36,6 +36,10 @@ pub enum StreamEventKind {
         ok: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         elapsed_ms: Option<u64>,
+        /// Structured approval request metadata when an MCP tool with `approval_policy = 'ask'`
+        /// requires single-use human approval before execution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_request: Option<serde_json::Value>,
     },
     Heartbeat,
     Citations {

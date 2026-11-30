@@ -20,6 +20,7 @@ import {
   setToolDelegated,
   setToolPolicy,
   shortPin,
+  syncServer,
 } from "./tools";
 
 export function ConnectServerForm({
@@ -110,6 +111,8 @@ export function ConnectServerForm({
 export interface ServerCardProps {
   server: McpServerDto;
   busy: boolean;
+  syncing?: boolean;
+  onSync?: () => void;
   onToggle: (enabled: boolean) => void;
   onToggleTool: (tool: McpToolDto, enabled: boolean) => void;
   onPolicy: (tool: McpToolDto, policy: ApprovalPolicy) => void;
@@ -119,6 +122,8 @@ export interface ServerCardProps {
 export function ServerCard({
   server,
   busy,
+  syncing = false,
+  onSync,
   onToggle,
   onToggleTool,
   onPolicy,
@@ -135,6 +140,17 @@ export function ServerCard({
           <span className="tl-card__url rai-mono">{server.endpointUrl}</span>
         </div>
         <Badge tone="neutral">{credentialLabel(server.credentialMode)}</Badge>
+        {onSync ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || syncing}
+            aria-label={`Sync tools for ${server.name}`}
+            onClick={onSync}
+          >
+            {syncing ? "Syncing…" : "Sync tools"}
+          </Button>
+        ) : null}
         <Switch
           checked={server.isEnabled}
           disabled={busy}
@@ -208,6 +224,7 @@ export function McpServersPanel({
   const [servers, setServers] = useState<McpServerDto[] | null>(null);
   const [connecting, setConnecting] = useState(defaultConnecting);
   const [busy, setBusy] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [confirming, setConfirming] = useState<McpServerDto | null>(null);
@@ -293,6 +310,11 @@ export function McpServersPanel({
             key={s.id}
             server={s}
             busy={busy}
+            syncing={syncingId === s.id}
+            onSync={() => {
+              setSyncingId(s.id);
+              void run(() => syncServer(api, list, s.id)).finally(() => setSyncingId(null));
+            }}
             onToggle={(on) => void run(() => setServerEnabled(api, list, s.id, on))}
             onToggleTool={(tool, on) => void run(() => setToolDelegated(api, list, s.id, tool, on))}
             onPolicy={(tool, policy) =>

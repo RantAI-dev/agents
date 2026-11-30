@@ -5,15 +5,17 @@
 //! SECURITY`). No tenant query is made on the raw pool.
 
 mod agent_test;
-mod chat_context;
-mod chat_grounding;
+pub(crate) mod chat_context;
+pub(crate) mod chat_grounding;
 mod chat_replay;
-mod chat_replies;
+pub(crate) mod chat_replies;
 mod chats;
 pub(crate) mod common;
 pub(crate) mod file_extract;
 pub mod files;
-mod kb_tools;
+mod kb_tool_schemas;
+pub(crate) mod kb_tools;
+pub(crate) mod mcp_dispatch;
 mod memory;
 mod projects;
 mod stream_store;

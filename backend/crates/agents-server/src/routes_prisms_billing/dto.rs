@@ -168,6 +168,8 @@ pub struct AgentDto {
     pub status: String,
     pub kb_ids: Vec<Uuid>,
     pub tool_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub pipeline_ids: Vec<Uuid>,
     pub version: i32,
     #[serde(default)]
     pub published_version_id: Option<Uuid>,
@@ -201,6 +203,8 @@ pub struct AgentVersionDto {
     pub refused_topics: String,
     pub kb_ids: Vec<Uuid>,
     pub tool_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub pipeline_ids: Vec<Uuid>,
     pub is_live: bool,
     pub created_at: String,
 }
@@ -247,6 +251,8 @@ pub struct CreateAgentRequest {
     pub kb_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub tool_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub pipeline_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -283,7 +289,11 @@ pub struct UpdateAgentRequest {
     #[serde(default)]
     pub tool_ids: Option<Vec<Uuid>>,
     #[serde(default)]
+    pub pipeline_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
     pub publish: Option<bool>,
+    #[serde(default)]
+    pub skip_eval_gate: Option<bool>,
     #[serde(default)]
     pub expected_draft_revision: Option<i32>,
     #[serde(default)]

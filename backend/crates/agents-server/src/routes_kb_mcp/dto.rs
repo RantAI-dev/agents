@@ -266,6 +266,8 @@ pub(super) struct McpToolDto {
     pub tool_name: String,
     pub description: String,
     pub schema_sha256: String,
+    #[serde(default)]
+    pub input_schema: Value,
     pub pinned_params: Value,
     pub is_delegated_enabled: bool,
     /// Per-action approval policy: `automatic`, `ask` (default), or `disabled`.
@@ -396,6 +398,8 @@ pub(super) struct PipelineStepDto {
 pub(super) struct RunPipelineRequest {
     #[serde(default)]
     pub approved_step_indices: Option<Vec<usize>>,
+    #[serde(default)]
+    pub input: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

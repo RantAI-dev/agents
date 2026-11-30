@@ -17,7 +17,7 @@ use super::dto::{
     CreatePipelineRequest, DeckFieldError, PipelineDto, PipelineRunDto, PipelineStepDto,
     PipelinesPage, RunPipelineRequest, ValidateDeckRequest, ValidateDeckResponse,
 };
-use super::pipeline_execution::{definitions, execute, run_status, step_states};
+use super::pipeline_execution::{definitions, execute_real, run_status, step_states};
 use super::{grant_creator, invalid, not_found, valid_name, visible_resource_ids, write_error};
 use crate::AppState;
 use crate::http::request_id;
@@ -204,23 +204,42 @@ async fn run_pipeline(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(principal.user_id, "pipelines", "pipeline", id, "run", AccessLevel::Edit);
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-        let (steps, version): (Jsonb<Vec<PipelineStepDto>>, i32) = sqlx::query_as(
-            "SELECT steps_json, version FROM pipelines WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(id).fetch_optional(tx.conn()).await.map_err(|_| internal())?.ok_or_else(not_found)?;
+        let (steps, version): (Jsonb<Vec<PipelineStepDto>>, i32) = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let req = resource_request(principal.user_id, "pipelines", "pipeline", id, "run", AccessLevel::Edit);
+            authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+            let row = sqlx::query_as(
+                "SELECT steps_json, version FROM pipelines WHERE id = $1 AND deleted_at IS NULL",
+            )
+            .bind(id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(not_found)?;
+            tx.commit().await.map_err(|_| internal())?;
+            row
+        };
         let defs = definitions(&steps.0);
         let approved = body.approved_step_indices.unwrap_or_default();
         if approved.iter().any(|&index| index >= defs.len()) {
             return Err(invalid());
         }
         PipelineEngine::validate_definitions(&defs).map_err(|_| internal())?;
-        let run = execute(&mut tx, &principal, id, version, &defs, &approved).await?;
+        let run = execute_real(
+            &state,
+            &principal,
+            id,
+            version,
+            &defs,
+            &approved,
+            body.input.as_deref(),
+            AccessLevel::Edit,
+        )
+        .await?;
         let run_id = run.run_id.as_uuid();
         let status = run_status(run.status);
         let step_states = step_states(run);
+        let mut tx = tenant_tx(&state, &principal).await?;
         let (created_at, updated_at): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
             "INSERT INTO pipeline_runs (id, tenant_id, pipeline_id, actor_user_id, status, step_states_json)
              VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at, updated_at",

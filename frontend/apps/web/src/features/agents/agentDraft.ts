@@ -19,6 +19,7 @@ export interface AgentDraft {
   openingQuestions: string[];
   kbIds: string[];
   toolIds: string[];
+  pipelineIds: string[];
   citeSources: boolean;
   onlyFromSources: boolean;
   riskTier: RiskTier;
@@ -52,6 +53,7 @@ export function emptyDraft(): AgentDraft {
     openingQuestions: [],
     kbIds: [],
     toolIds: [],
+    pipelineIds: [],
     citeSources: false,
     onlyFromSources: false,
     riskTier: "low",
@@ -79,6 +81,7 @@ export function draftFromAgent(agent: AgentDto): AgentDraft {
     openingQuestions: [...agent.openingQuestions],
     kbIds: [...agent.kbIds],
     toolIds: [...agent.toolIds],
+    pipelineIds: [...(agent.pipelineIds ?? [])],
     citeSources: agent.citeSources,
     onlyFromSources: agent.onlyFromSources,
     riskTier: asRiskTier(agent.riskTier),
@@ -97,6 +100,7 @@ function fields(draft: AgentDraft) {
     openingQuestions: draft.openingQuestions.map((q) => q.trim()).filter(Boolean),
     kbIds: draft.kbIds,
     toolIds: draft.toolIds,
+    pipelineIds: draft.pipelineIds,
     citeSources: draft.citeSources,
     onlyFromSources: draft.onlyFromSources,
     riskTier: draft.riskTier,
@@ -115,6 +119,8 @@ export interface SaveOptions {
   expectedDraftRevision?: number | null | undefined;
   /** Short release note stored on the published version; ignored for draft saves. */
   changeSummary?: string | null | undefined;
+  /** Admin override to publish even when eval cases have not passed for this draft revision. */
+  skipEvalGate?: boolean | undefined;
 }
 
 // A draft save sends no `status`: the server keeps a published agent published and only moves
@@ -129,6 +135,7 @@ export function draftToUpdate(
     name: draft.name.trim() || "Untitled agent",
     ...fields(draft),
     ...(publish ? { status: "published", publish: true } : { publish: false }),
+    ...(publish && options.skipEvalGate ? { skipEvalGate: true } : {}),
     ...(typeof options.expectedDraftRevision === "number"
       ? { expectedDraftRevision: options.expectedDraftRevision }
       : {}),

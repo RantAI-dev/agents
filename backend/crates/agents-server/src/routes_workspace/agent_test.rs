@@ -26,12 +26,16 @@ use super::chat_context::{
     AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt,
 };
 use super::chat_grounding::{
-    LoadedAttachmentMeta, fetch_attachment_vision_parts, load_attachment_metadata, load_chat_tools,
+    LoadedAttachmentMeta, fetch_attachment_vision_parts, load_attachment_metadata,
     load_user_context,
 };
 use super::chat_replies::{build_llm_request, resolve_model_for_turn};
 use super::common::{ApiResult, internal, sse_stream_response};
-use super::kb_tools::{SseEmitter, kb_tool_definitions, run_agentic_llm_loop};
+use super::kb_tools::{AgenticLoopContext, SseEmitter, kb_tool_definitions, run_agentic_llm_loop};
+use super::mcp_dispatch::{
+    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines,
+    load_authorized_mcp_tools,
+};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
@@ -59,6 +63,8 @@ pub struct AgentDraftOverride {
     pub kb_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub tool_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub pipeline_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub cite_sources: Option<bool>,
     #[serde(default)]
@@ -90,6 +96,7 @@ struct DraftAgentRow {
     model_id: String,
     kb_ids: Vec<Uuid>,
     tool_ids: Vec<Uuid>,
+    pipeline_ids: Vec<Uuid>,
     cite_sources: bool,
     only_from_sources: bool,
     memory_enabled: bool,
@@ -142,7 +149,17 @@ async fn test_agent(
 
         // Short read-only transaction: authorize Edit access, load draft + overrides, resolve
         // authorized KB scope & attachment metadata, then commit BEFORE S3 / rantai-kb / LLM I/O.
-        let (mut system_prompt, kb_scope, cite_sources, tools, visual_refs, model_req, attachments_empty) = {
+        let (
+            mut system_prompt,
+            kb_scope,
+            mcp_tools,
+            bound_pipelines,
+            cite_sources,
+            tools,
+            visual_refs,
+            model_req,
+            attachments_empty,
+        ) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             let auth_req = resource_request(
                 principal.user_id,
@@ -155,7 +172,7 @@ async fn test_agent(
             authorize(&mut tx, &auth_req, ErrorCode::NotFound).await?;
 
             let row: DraftAgentRow = sqlx::query_as(
-                "SELECT intended_purpose, system_prompt, model_id, kb_ids, tool_ids, \
+                "SELECT intended_purpose, system_prompt, model_id, kb_ids, tool_ids, pipeline_ids, \
                         cite_sources, only_from_sources, memory_enabled, answer_length, refused_topics \
                  FROM agents WHERE id = $1 AND deleted_at IS NULL",
             )
@@ -176,6 +193,9 @@ async fn test_agent(
                 model_id: ov.and_then(|o| o.model_id.clone()).unwrap_or(row.model_id),
                 kb_ids: ov.and_then(|o| o.kb_ids.clone()).unwrap_or(row.kb_ids),
                 tool_ids: ov.and_then(|o| o.tool_ids.clone()).unwrap_or(row.tool_ids),
+                pipeline_ids: ov
+                    .and_then(|o| o.pipeline_ids.clone())
+                    .unwrap_or(row.pipeline_ids),
                 cite_sources: ov.and_then(|o| o.cite_sources).unwrap_or(row.cite_sources),
                 only_from_sources: ov
                     .and_then(|o| o.only_from_sources)
@@ -202,7 +222,18 @@ async fn test_agent(
                 }
                 _ => LoadedAttachmentMeta::default(),
             };
-            let mut tools = load_chat_tools(&mut tx, principal.user_id, &agent.tool_ids).await?;
+            let mcp_tools =
+                load_authorized_mcp_tools(&mut tx, principal.user_id, &agent.tool_ids).await?;
+            let bound_pipelines =
+                load_authorized_bound_pipelines(&mut tx, principal.user_id, &agent.pipeline_ids)
+                    .await?;
+            let mut tools: Vec<serde_json::Value> =
+                mcp_tools.iter().map(AuthorizedMcpTool::to_openai_tool).collect();
+            tools.extend(
+                bound_pipelines
+                    .iter()
+                    .map(AuthorizedBoundPipeline::to_openai_tool),
+            );
             let has_kb_tools = !kb_scope.is_empty();
             if has_kb_tools {
                 tools.extend(kb_tool_definitions());
@@ -225,6 +256,8 @@ async fn test_agent(
             (
                 prompt,
                 kb_scope,
+                mcp_tools,
+                bound_pipelines,
                 cite_sources,
                 tools,
                 meta.visual_refs,
@@ -295,13 +328,22 @@ async fn test_agent(
                 &vision_parts,
             ) {
                 Some((client, llm_request, _)) => {
+                    let loop_ctx = AgenticLoopContext {
+                        kb_scope: &kb_scope,
+                        mcp_tools: &mcp_tools,
+                        bound_pipelines: &bound_pipelines,
+                        cite_sources,
+                        record_telemetry: false,
+                        agent_id: Some(id),
+                        agent_version_id: None,
+                        run_id: run_id.as_uuid(),
+                    };
                     let turn = run_agentic_llm_loop(
                         &state_clone,
                         &principal,
                         &client,
                         llm_request,
-                        &kb_scope,
-                        cite_sources,
+                        &loop_ctx,
                         final_citations,
                         &mut emitter,
                     )

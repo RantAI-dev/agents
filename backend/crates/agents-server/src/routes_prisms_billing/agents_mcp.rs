@@ -26,8 +26,8 @@ use crate::routes_kb_mcp::visible_resource_ids;
 
 pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
     risk_tier, system_prompt, model_id, opening_questions, cite_sources, only_from_sources, \
-    memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, version, \
-    published_version_id, draft_revision, has_unpublished_changes, created_at";
+    memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, pipeline_ids, \
+    version, published_version_id, draft_revision, has_unpublished_changes, created_at";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentRow {
@@ -48,6 +48,7 @@ pub(super) struct AgentRow {
     pub(super) status: String,
     pub(super) kb_ids: Vec<Uuid>,
     pub(super) tool_ids: Vec<Uuid>,
+    pub(super) pipeline_ids: Vec<Uuid>,
     pub(super) version: i32,
     pub(super) published_version_id: Option<Uuid>,
     pub(super) draft_revision: i32,
@@ -75,6 +76,7 @@ pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> Agen
         status: row.status,
         kb_ids: row.kb_ids,
         tool_ids: row.tool_ids,
+        pipeline_ids: row.pipeline_ids,
         version: row.version,
         published_version_id: row.published_version_id,
         draft_revision: row.draft_revision,
@@ -227,12 +229,13 @@ async fn create_agent(
         "INSERT INTO agents
            (id, tenant_id, owner_user_id, name, description, intended_purpose, risk_tier,
             system_prompt, model_id, opening_questions, cite_sources, only_from_sources,
-            memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids,
+            memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, pipeline_ids,
             has_unpublished_changes)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, 'auto'),
                  COALESCE($10, '[]'::jsonb), COALESCE($11, true), COALESCE($12, false),
                  COALESCE($13, true), COALESCE($14, 'balanced'), COALESCE($15, ''),
-                 COALESCE($16, 'published'), COALESCE($17, '{{}}'), COALESCE($18, '{{}}'), $19)
+                 COALESCE($16, 'published'), COALESCE($17, '{{}}'), COALESCE($18, '{{}}'),
+                 COALESCE($19, '{{}}'), $20)
          RETURNING {AGENT_COLUMNS}"
     ))
     .bind(agent_uuid)
@@ -253,6 +256,7 @@ async fn create_agent(
     .bind(body.status)
     .bind(body.kb_ids)
     .bind(body.tool_ids)
+    .bind(body.pipeline_ids)
     .bind(is_draft)
     .fetch_one(tx.conn())
     .await
@@ -406,16 +410,17 @@ async fn update_agent(
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
 
         // Lock row to serialize concurrent draft saves/publishes and enforce optimistic concurrency.
-        let current: (Option<Uuid>, i32) = sqlx::query_as(
-            "SELECT published_version_id, draft_revision FROM agents \
+        let current: AgentRow = sqlx::query_as(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents \
              WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-        )
+        ))
         .bind(id)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-        let (existing_published_id, current_draft_rev) = current;
+        let existing_published_id = current.published_version_id;
+        let current_draft_rev = current.draft_revision;
         if let Some(expected) = body.expected_draft_revision
             && expected != current_draft_rev
         {
@@ -423,6 +428,75 @@ async fn update_agent(
         }
 
         let publish = body.publish == Some(true) || body.status.as_deref() == Some("published");
+        if publish {
+            let eval_case_count: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint FROM agent_eval_cases WHERE agent_id = $1",
+            )
+            .bind(id)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+            if eval_case_count > 0 {
+                if body.skip_eval_gate == Some(true) {
+                    let admin_req = resource_request(
+                        principal.user_id,
+                        "agents",
+                        "agent",
+                        id,
+                        "admin",
+                        AccessLevel::Admin,
+                    );
+                    authorize(&mut tx, &admin_req, ErrorCode::PermissionDenied).await?;
+                } else {
+                    let behavioral_changed = body
+                        .system_prompt
+                        .as_deref()
+                        .is_some_and(|v| v != current.system_prompt)
+                        || body.model_id.as_deref().is_some_and(|v| v != current.model_id)
+                        || body.kb_ids.as_ref().is_some_and(|v| v != &current.kb_ids)
+                        || body.tool_ids.as_ref().is_some_and(|v| v != &current.tool_ids)
+                        || body
+                            .pipeline_ids
+                            .as_ref()
+                            .is_some_and(|v| v != &current.pipeline_ids)
+                        || body
+                            .cite_sources
+                            .is_some_and(|v| v != current.cite_sources)
+                        || body
+                            .only_from_sources
+                            .is_some_and(|v| v != current.only_from_sources)
+                        || body
+                            .memory_enabled
+                            .is_some_and(|v| v != current.memory_enabled)
+                        || body
+                            .answer_length
+                            .as_deref()
+                            .is_some_and(|v| v != current.answer_length)
+                        || body
+                            .refused_topics
+                            .as_deref()
+                            .is_some_and(|v| v != current.refused_topics);
+                    if behavioral_changed {
+                        return Err(ApiError::new(ErrorCode::Conflict));
+                    }
+                    let passed_for_draft: bool = sqlx::query_scalar(
+                        "SELECT EXISTS( \
+                           SELECT 1 FROM agent_eval_runs \
+                           WHERE agent_id = $1 AND draft_revision = $2 AND status = 'passed' \
+                         )",
+                    )
+                    .bind(id)
+                    .bind(current_draft_rev)
+                    .fetch_one(tx.conn())
+                    .await
+                    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                    if !passed_for_draft {
+                        return Err(ApiError::new(ErrorCode::Conflict));
+                    }
+                }
+            }
+        }
         // Preserve the built-in default marker (`default:just-chat` / `default:knowledge-chat`).
         let intended_purpose = if default_agents::is_default_agent(principal.tenant_id.as_uuid(), id) {
             None
@@ -445,6 +519,7 @@ async fn update_agent(
               answer_length = COALESCE($12, answer_length), refused_topics = COALESCE($13, refused_topics),
               status = $15,
               kb_ids = COALESCE($16, kb_ids), tool_ids = COALESCE($17, tool_ids),
+              pipeline_ids = COALESCE($18, pipeline_ids),
               version = version + CASE WHEN $14 THEN 1 ELSE 0 END,
               draft_revision = draft_revision + 1,
               has_unpublished_changes = CASE WHEN $14 THEN false ELSE true END,
@@ -468,6 +543,7 @@ async fn update_agent(
         .bind(next_status)
         .bind(body.kb_ids)
         .bind(body.tool_ids)
+        .bind(body.pipeline_ids)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?

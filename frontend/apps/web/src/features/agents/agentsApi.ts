@@ -101,6 +101,7 @@ export function draftOverride(draft: AgentDraft): AgentDraftOverride {
     modelId: draft.modelId,
     kbIds: draft.kbIds,
     toolIds: draft.toolIds,
+    pipelineIds: draft.pipelineIds,
     citeSources: draft.citeSources,
     onlyFromSources: draft.onlyFromSources,
     memoryEnabled: draft.memoryEnabled,

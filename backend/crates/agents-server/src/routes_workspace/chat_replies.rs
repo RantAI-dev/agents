@@ -63,7 +63,7 @@ pub(super) fn resolve_model_id(state: &AppState, requested: Option<&str>) -> Str
 /// Resolves the model for a chat turn. When multimodal vision parts (images or rendered scanned
 /// PDF pages) are present and the user left model selection on an automatic/fast alias, routes to
 /// the configured vision flagship (`RANTAI_LLM_VISION_MODEL`, default `hy4`).
-pub(super) fn resolve_model_for_turn(
+pub(crate) fn resolve_model_for_turn(
     state: &AppState,
     requested: Option<&str>,
     has_vision: bool,
@@ -96,7 +96,7 @@ fn detect_provider_family(base_url: &str) -> &'static str {
     clippy::too_many_arguments,
     reason = "distinct turn inputs for OpenAI-compatible multimodal request assembly"
 )]
-pub(super) fn build_llm_request(
+pub(crate) fn build_llm_request(
     state: &AppState,
     content: &str,
     model: &str,

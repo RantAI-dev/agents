@@ -790,6 +790,246 @@
         ]
       }
     },
+    "/v1/agents/{id}/analytics": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "get_agent_analytics",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Privacy-preserving per-agent/per-version analytics (zero prompt text)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAnalyticsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Agent not found or not granted"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/evals": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "list_agent_evals",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent eval cases, recent runs, and publish gate state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvalsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Agent not found or not granted"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/evals/cases": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "create_eval_case",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEvalCaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Eval case created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvalCaseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid case payload or cap reached"
+          },
+          "404": {
+            "description": "Agent not found or caller lacks edit access"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/evals/cases/{caseId}": {
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "delete_eval_case",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "caseId",
+            "in": "path",
+            "description": "Eval case UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Eval case deleted"
+          },
+          "404": {
+            "description": "Agent or case not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/evals/run": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "run_agent_evals",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Eval suite run completed and persisted for current draft revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvalRunDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No eval cases configured for this agent"
+          },
+          "404": {
+            "description": "Agent not found or caller lacks edit access"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/agents/{id}/grants": {
       "get": {
         "tags": [
@@ -3167,6 +3407,51 @@
         ]
       }
     },
+    "/v1/mcp/servers/{id}/sync": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "sync_server_tools",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "502": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/me": {
       "get": {
         "tags": [
@@ -4682,6 +4967,151 @@
         },
         "additionalProperties": false
       },
+      "AgentAnalyticsDto": {
+        "type": "object",
+        "required": [
+          "totalRuns",
+          "failedRuns",
+          "failureRate",
+          "inputTokens",
+          "outputTokens",
+          "totalToolCalls",
+          "failedToolCalls",
+          "avgToolLatencyMs",
+          "byVersion",
+          "byTool"
+        ],
+        "properties": {
+          "avgToolLatencyMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "byTool": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentAnalyticsToolDto"
+            }
+          },
+          "byVersion": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentAnalyticsVersionDto"
+            }
+          },
+          "failedRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failedToolCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failureRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalToolCalls": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentAnalyticsToolDto": {
+        "type": "object",
+        "required": [
+          "toolKind",
+          "toolName",
+          "calls",
+          "failedCalls",
+          "approvalRequests",
+          "avgLatencyMs"
+        ],
+        "properties": {
+          "approvalRequests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "avgLatencyMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "calls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failedCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toolKind": {
+            "type": "string"
+          },
+          "toolName": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentAnalyticsVersionDto": {
+        "type": "object",
+        "required": [
+          "runs",
+          "failedRuns",
+          "inputTokens",
+          "outputTokens",
+          "toolCalls"
+        ],
+        "properties": {
+          "agentVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "failedRuns": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toolCalls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "AgentDraftOverride": {
         "type": "object",
         "properties": {
@@ -4724,6 +5154,16 @@
               "boolean",
               "null"
             ]
+          },
+          "pipelineIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           },
           "refusedTopics": {
             "type": [
@@ -4870,6 +5310,13 @@
           "ownedByMe": {
             "type": "boolean"
           },
+          "pipelineIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
           "publishedVersionId": {
             "type": [
               "string",
@@ -4899,6 +5346,145 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentEvalCaseDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "agentId",
+          "name",
+          "prompt",
+          "expectedContains",
+          "forbiddenContains",
+          "expectedTools",
+          "createdAt"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expectedContains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expectedTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "forbiddenContains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentEvalRunDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "agentId",
+          "draftRevision",
+          "status",
+          "passedCount",
+          "totalCount",
+          "durationMs",
+          "results",
+          "createdAt"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "draftRevision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "passedCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseOutcomeDto"
+            }
+          },
+          "status": {
+            "type": "string"
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentEvalsResponse": {
+        "type": "object",
+        "required": [
+          "cases",
+          "recentRuns",
+          "currentDraftRevision",
+          "latestPassedForCurrentDraft",
+          "gateRequired"
+        ],
+        "properties": {
+          "cases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEvalCaseDto"
+            }
+          },
+          "currentDraftRevision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "gateRequired": {
+            "type": "boolean"
+          },
+          "latestPassedForCurrentDraft": {
+            "type": "boolean"
+          },
+          "recentRuns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEvalRunDto"
+            }
           }
         },
         "additionalProperties": false
@@ -5017,6 +5603,13 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "pipelineIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
             }
           },
           "publishedBy": {
@@ -5753,6 +6346,16 @@
               "type": "string"
             }
           },
+          "pipelineIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
           "refusedTopics": {
             "type": [
               "string",
@@ -5882,6 +6485,49 @@
             "type": "string"
           },
           "tokensJson": {}
+        },
+        "additionalProperties": false
+      },
+      "CreateEvalCaseRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "prompt"
+        ],
+        "properties": {
+          "expectedContains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "expectedTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "forbiddenContains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          }
         },
         "additionalProperties": false
       },
@@ -6542,6 +7188,51 @@
           },
           "state": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EvalCaseOutcomeDto": {
+        "type": "object",
+        "required": [
+          "caseId",
+          "name",
+          "passed",
+          "failureReasons",
+          "toolsCalled",
+          "replyPreview",
+          "elapsedMs"
+        ],
+        "properties": {
+          "caseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "elapsedMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "failureReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "replyPreview": {
+            "type": "string"
+          },
+          "toolsCalled": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -7669,6 +8360,7 @@
             "type": "string",
             "format": "uuid"
           },
+          "inputSchema": {},
           "isDelegatedEnabled": {
             "type": "boolean"
           },
@@ -9105,6 +9797,12 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          "input": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -9450,6 +10148,16 @@
               "type": "string"
             }
           },
+          "pipelineIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
           "publish": {
             "type": [
               "boolean",
@@ -9470,6 +10178,12 @@
               {
                 "$ref": "#/components/schemas/RiskTier"
               }
+            ]
+          },
+          "skipEvalGate": {
+            "type": [
+              "boolean",
+              "null"
             ]
           },
           "status": {

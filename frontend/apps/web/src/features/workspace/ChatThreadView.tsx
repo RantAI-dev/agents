@@ -1,8 +1,9 @@
-import type { ChatAttachmentDto } from "@rantai/api-client";
+import type { ChatAttachmentDto, McpApprovalRequest } from "@rantai/api-client";
 import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { ApprovalRequestCard } from "./ApprovalRequestCard";
 import { ArtifactCard, type ArtifactCardState } from "./ArtifactCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageActions } from "./MessageActions";
@@ -51,6 +52,8 @@ export interface ChatThreadViewProps {
   artifacts?: ArtifactHandlers | undefined;
   /** The artifact canvas split pane; while it is open the citation viewer stays closed. */
   canvas?: ReactNode;
+  /** Mints a single-use MCP approval and resumes the turn when the user clicks Approve & Run. */
+  onApproveTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
 
 export interface ArtifactHandlers {
@@ -170,6 +173,7 @@ export function ChatThreadView({
   footer,
   artifacts,
   canvas,
+  onApproveTool,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
   const canvasOpen = Boolean(canvas);
@@ -248,6 +252,20 @@ export function ChatThreadView({
                       {m.toolCalls && m.toolCalls.length > 0 ? (
                         <ToolTrace calls={m.toolCalls} />
                       ) : null}
+                      {onApproveTool && m.toolCalls
+                        ? m.toolCalls
+                            .filter((c) => c.approvalRequest)
+                            .map((c) =>
+                              c.approvalRequest ? (
+                                <ApprovalRequestCard
+                                  key={`appr-${c.callId}`}
+                                  request={c.approvalRequest}
+                                  disabled={thread.streaming}
+                                  onApprove={onApproveTool}
+                                />
+                              ) : null,
+                            )
+                        : null}
                       {m.status === "streaming" && !m.content ? (
                         <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
                       ) : (

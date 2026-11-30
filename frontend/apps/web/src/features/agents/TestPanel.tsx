@@ -1,7 +1,14 @@
-import type { AgentDto, ChatCitationDto, RantaiApi, TestHistoryTurn } from "@rantai/api-client";
+import type {
+  AgentDto,
+  ChatCitationDto,
+  McpApprovalRequest,
+  RantaiApi,
+  TestHistoryTurn,
+} from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { ApprovalRequestCard } from "../workspace/ApprovalRequestCard";
 import { MarkdownBody } from "../workspace/MarkdownBody";
 import { ToolTrace } from "../workspace/ToolTrace";
 import type { ToolCallTrace } from "../workspace/toolCalls";
@@ -168,7 +175,21 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
           </li>
         ) : null}
         {log.map((m) => (
-          <TestMessage key={m.id} entry={m} />
+          <TestMessage
+            key={m.id}
+            entry={m}
+            disabled={busy}
+            onApproveTool={async (req) => {
+              await api.createMcpApproval({
+                serverId: req.serverId,
+                toolName: req.toolName,
+                resourceVersion: req.resourceVersion,
+                toolSchemaSha256: req.toolSchemaSha256,
+                args: req.args,
+              });
+              send("Proceed with the approved tool call.");
+            }}
+          />
         ))}
       </ol>
       <form className="ag-ask" onSubmit={submit}>
@@ -203,15 +224,39 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
   );
 }
 
-/** One sandbox turn; agent replies carry inline citation pills and a sources list. */
-export function TestMessage({ entry: m }: { entry: TestEntry }) {
+/** One sandbox turn; agent replies carry inline citation pills, tool traces, and MCP approvals. */
+export function TestMessage({
+  entry: m,
+  disabled = false,
+  onApproveTool,
+}: {
+  entry: TestEntry;
+  disabled?: boolean;
+  onApproveTool?: (req: McpApprovalRequest) => Promise<void>;
+}) {
   const [active, setActive] = useState<number | null>(null);
   if (m.role === "user") return <li className="ag-msg ag-msg--user">{m.text}</li>;
   const trace = m.toolCalls && m.toolCalls.length > 0 ? <ToolTrace calls={m.toolCalls} /> : null;
+  const approvals =
+    onApproveTool && m.toolCalls
+      ? m.toolCalls
+          .filter((c) => c.approvalRequest)
+          .map((c) =>
+            c.approvalRequest ? (
+              <ApprovalRequestCard
+                key={`appr-${c.callId}`}
+                request={c.approvalRequest}
+                disabled={disabled}
+                onApprove={onApproveTool}
+              />
+            ) : null,
+          )
+      : null;
   if (m.failed) {
     return (
       <li className="ag-msg ag-msg--failed">
         {trace}
+        {approvals}
         {m.text}
       </li>
     );
@@ -220,6 +265,7 @@ export function TestMessage({ entry: m }: { entry: TestEntry }) {
     return (
       <li className="ag-msg ag-msg--thinking">
         {trace}
+        {approvals}
         {m.pending ? (
           <output className="ag-test__thinking">
             <span className="ag-test__pulse" aria-hidden="true">
@@ -240,6 +286,7 @@ export function TestMessage({ entry: m }: { entry: TestEntry }) {
     <li className="ag-msg ag-msg--agent">
       <div className="ag-msg__body">
         {trace}
+        {approvals}
         {citations.length > 0 ? (
           <>
             <div className="ag-md">

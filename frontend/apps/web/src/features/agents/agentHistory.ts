@@ -20,6 +20,7 @@ export type ConfigSnapshot = Pick<
   | "refusedTopics"
   | "kbIds"
   | "toolIds"
+  | "pipelineIds"
 >;
 
 export function snapshotOf(source: AgentVersionDto | AgentDraft): ConfigSnapshot {
@@ -36,6 +37,7 @@ export function snapshotOf(source: AgentVersionDto | AgentDraft): ConfigSnapshot
     refusedTopics: source.refusedTopics,
     kbIds: source.kbIds,
     toolIds: source.toolIds,
+    pipelineIds: [...(source.pipelineIds ?? [])],
   };
 }
 
@@ -74,6 +76,7 @@ export function configChanges(from: ConfigSnapshot, to: ConfigSnapshot): DraftCh
   text("Answer length", from.answerLength, to.answerLength);
   ids("Knowledge", "KB", from.kbIds, to.kbIds);
   ids("Tools", "tool", from.toolIds, to.toolIds);
+  ids("Pipelines", "pipeline", from.pipelineIds ?? [], to.pipelineIds ?? []);
   flag("Cite sources", from.citeSources, to.citeSources);
   flag("Only from sources", from.onlyFromSources, to.onlyFromSources);
   flag("Memory", from.memoryEnabled, to.memoryEnabled);
