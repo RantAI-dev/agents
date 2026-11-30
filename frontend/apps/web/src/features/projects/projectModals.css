@@ -2,19 +2,20 @@
 
 .pw-modal {
   width: 640px;
-  height: auto;
+  height: fit-content;
   max-height: min(84vh, 680px);
 }
 .pw-modal--narrow {
   width: 560px;
-  height: auto;
+  height: fit-content;
   max-height: min(84vh, 640px);
 }
-.pw-modal .rai-modal__frame {
+.pw-modal .rai-modal__frame,
+.pw-modal--narrow .rai-modal__frame {
   height: auto;
 }
 .pw-modal .rai-empty {
-  padding: 24px 16px;
+  padding: 20px 16px;
 }
 
 .pw-modal-desc {
