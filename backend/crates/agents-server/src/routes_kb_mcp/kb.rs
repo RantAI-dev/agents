@@ -14,29 +14,54 @@ use uuid::Uuid;
 
 use super::dto::{
     CreateKbDocumentRequest, CreateKbRequest, KbDocumentDetailDto, KbDocumentDto, KbDocumentsPage,
-    KbDto, KbPage, KbSearchRequest, KbSearchResponse,
+    KbDto, KbPage, KbSearchRequest, KbSearchResponse, UpdateKbRequest,
 };
-use super::kb_remote::{HybridSearchOptions, hybrid_kb_search};
-use super::retrieval::{resolve_authorized_kb_scope, visible_kbs};
+use super::kb_grants::{KbAccess, evaluate_kb_access, kb_visibility_summary, require_kb_access};
+use super::kb_remote::{HybridSearchOptions, hybrid_kb_search, normalize_job_status};
+use super::retrieval::{caller_acl_principals, resolve_authorized_kb_scope, visible_kbs};
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
+use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 
-type KbRow = (Uuid, String, String, String, String, i64, DateTime<Utc>);
+/// P0 availability cap: a single document can never explode page rendering or FTS payloads.
+pub(super) const MAX_DOC_PAGES: i32 = 2000;
 
-fn kb_dto(
-    (id, external_kb_id, name, description, backend_kind, document_count, created_at): KbRow,
-) -> KbDto {
+fn full_access(owner_user_id: Option<Uuid>) -> KbAccess {
+    KbAccess {
+        owner_user_id,
+        can_view: true,
+        can_edit: true,
+        can_manage_access: true,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct KbListRow {
+    id: Uuid,
+    external_kb_id: String,
+    name: String,
+    description: String,
+    backend_kind: String,
+    document_count: i64,
+    created_at: DateTime<Utc>,
+    owner_user_id: Option<Uuid>,
+}
+
+fn kb_dto(row: KbListRow, access: KbAccess, owned_by_me: bool, visibility: String) -> KbDto {
     KbDto {
-        id,
-        external_kb_id,
-        name,
-        description,
-        document_count,
-        backend_kind,
-        created_at: format_iso_utc(created_at),
+        id: row.id,
+        external_kb_id: row.external_kb_id,
+        name: row.name,
+        description: row.description,
+        document_count: row.document_count,
+        backend_kind: row.backend_kind,
+        created_at: format_iso_utc(row.created_at),
+        owned_by_me,
+        can_edit: access.can_edit,
+        can_manage_access: access.can_manage_access,
+        visibility: Some(visibility),
     }
 }
 
@@ -91,7 +116,7 @@ impl From<DocumentRow> for KbDocumentDto {
 /// intact and packed towards `page_count` roughly equal character budgets; short inputs yield one
 /// page, and empty inputs still yield a single (empty) page.
 fn split_pages(content: &str, page_count: i32) -> Vec<String> {
-    let count = usize::try_from(page_count.max(1)).unwrap_or(1);
+    let count = usize::try_from(page_count.clamp(1, MAX_DOC_PAGES)).unwrap_or(1);
     let paragraphs: Vec<&str> = content
         .split("\n\n")
         .map(str::trim)
@@ -128,25 +153,14 @@ fn split_pages(content: &str, page_count: i32) -> Vec<String> {
     pages
 }
 
+/// Requires at least `level` on the KB through the single KB access evaluator.
 pub(super) async fn require_kb(
     tx: &mut TenantTx<'_>,
     user: UserId,
     id: Uuid,
-    action: &str,
     level: AccessLevel,
 ) -> Result<(), ApiError> {
-    let req = resource_request(user, "kb", "kb", id, action, level);
-    authorize(tx, &req, ErrorCode::NotFound).await?;
-    let found: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_base_refs WHERE id = $1)")
-            .bind(id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-    if !found {
-        return Err(not_found());
-    }
-    Ok(())
+    require_kb_access(tx, user, id, level).await.map(|_| ())
 }
 
 #[utoipa::path(
@@ -166,20 +180,43 @@ async fn list_kbs(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         let ids = visible_kbs(&mut tx, principal.user_id, &[]).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
         let limit = page_limit(query.limit);
-        let rows: Vec<KbRow> = sqlx::query_as(
-            "SELECT k.id, k.external_kb_id, k.name, k.description, k.backend_kind,
-                    (SELECT count(*) FROM kb_documents d WHERE d.tenant_id = k.tenant_id AND d.kb_id = k.id),
-                    k.created_at
-             FROM knowledge_base_refs k
-             WHERE k.id = ANY($1) AND ($2::uuid IS NULL OR k.id < $2)
+        let rows: Vec<KbListRow> = sqlx::query_as(
+            "SELECT k.id, k.external_kb_id, k.name, k.description, k.backend_kind, \
+                    (SELECT count(*) FROM kb_documents d \
+                      WHERE d.tenant_id = k.tenant_id AND d.kb_id = k.id \
+                        AND (cardinality(d.acl_principals) = 0 OR d.acl_principals && $4)) \
+                      AS document_count, \
+                    k.created_at, k.owner_user_id \
+             FROM knowledge_base_refs k \
+             WHERE k.id = ANY($1) AND ($2::uuid IS NULL OR k.id < $2) \
              ORDER BY k.id DESC LIMIT $3",
         )
-        .bind(ids).bind(query.cursor).bind(limit).fetch_all(tx.conn()).await.map_err(|_| internal())?;
-        let next_cursor = next_cursor(&rows, |row| row.0, limit);
+        .bind(ids)
+        .bind(query.cursor)
+        .bind(limit)
+        .bind(&principals)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let next_cursor = next_cursor(&rows, |row| row.id, limit);
+        let viewer = principal.user_id.as_uuid();
+        let mut data = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(access) = evaluate_kb_access(&mut tx, principal.user_id, row.id).await? else {
+                continue;
+            };
+            let visibility = kb_visibility_summary(&mut tx, row.id, row.owner_user_id).await?;
+            let owned_by_me = row.owner_user_id == Some(viewer);
+            data.push(kb_dto(row, access, owned_by_me, visibility));
+        }
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(KbPage { data: rows.into_iter().map(kb_dto).collect(), next_cursor }).into_response())
-    }.await;
+        Ok(Json(KbPage { data, next_cursor }).into_response())
+    }
+    .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
@@ -198,37 +235,35 @@ async fn create_kb(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if !valid_name(&body.name)
-            || body
-                .external_kb_id
-                .as_deref()
-                .is_some_and(|id| id.trim().is_empty())
-        {
+        if !valid_name(&body.name) {
             return Err(invalid());
         }
         let id = Uuid::now_v7();
         let name = body.name.trim().to_owned();
         let description = body.description.unwrap_or_default();
 
-        // Provision upstream rantai-kb collection strictly OUTSIDE TenantTx when configured.
-        let (external_id, backend_kind) = match (body.external_kb_id, state.rantai_kb.as_ref()) {
-            (Some(explicit), Some(_)) => (explicit, "rantai_kb".to_owned()),
-            (Some(explicit), None) => (explicit, "local".to_owned()),
-            (None, Some(rkb)) => {
-                let remote = rkb
-                    .create_kb(&name, &description)
-                    .await
-                    .map_err(|_| internal())?;
-                (remote.id, "rantai_kb".to_owned())
+        // The remote collection is server-owned: a client-supplied `externalKbId` can never point
+        // two tenants at the same `rantai-kb` collection. Provision strictly OUTSIDE `TenantTx`.
+        let (external_id, backend_kind) = if let Some(rkb) = state.rantai_kb.as_ref() {
+            let remote = rkb
+                .create_kb(&name, &description)
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
+            (remote.id, "rantai_kb".to_owned())
+        } else {
+            match body.external_kb_id {
+                Some(explicit) if !explicit.trim().is_empty() => (explicit, "local".to_owned()),
+                _ => (format!("kb_{id}"), "local".to_owned()),
             }
-            (None, None) => (format!("kb_{id}"), "local".to_owned()),
         };
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        let row: KbRow = sqlx::query_as(
-            "INSERT INTO knowledge_base_refs (id, tenant_id, external_kb_id, name, description, backend_kind)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             RETURNING id, external_kb_id, name, description, backend_kind, 0::bigint, created_at",
+        let row: KbListRow = sqlx::query_as(
+            "INSERT INTO knowledge_base_refs \
+               (id, tenant_id, external_kb_id, name, description, backend_kind, owner_user_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             RETURNING id, external_kb_id, name, description, backend_kind, 0::bigint AS document_count, \
+                       created_at, owner_user_id",
         )
         .bind(id)
         .bind(principal.tenant_id.as_uuid())
@@ -236,12 +271,86 @@ async fn create_kb(
         .bind(name)
         .bind(description)
         .bind(backend_kind)
+        .bind(principal.user_id.as_uuid())
         .fetch_one(tx.conn())
         .await
         .map_err(write_error)?;
         grant_creator(&mut tx, principal.user_id, "kb", id).await?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::CREATED, Json(kb_dto(row))).into_response())
+        Ok((
+            StatusCode::CREATED,
+            Json(kb_dto(
+                row,
+                full_access(Some(principal.user_id.as_uuid())),
+                true,
+                "private".to_owned(),
+            )),
+        )
+            .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    patch, path = "/v1/kb/{id}", tag = "kb",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UpdateKbRequest,
+    responses((status = 200, body = KbDto), (status = 400), (status = 403), (status = 404))
+)]
+async fn update_kb(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdateKbRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let name = body.name.as_deref().map(str::trim).map(ToOwned::to_owned);
+        if body.name.is_some() && name.as_deref().is_none_or(|n| !valid_name(n)) {
+            return Err(invalid());
+        }
+        let description = body.description.map(|d| d.trim().to_owned());
+        if description
+            .as_deref()
+            .is_some_and(|d| d.chars().count() > 2000)
+        {
+            return Err(invalid());
+        }
+        if name.is_none() && description.is_none() {
+            return Err(invalid());
+        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let access = require_kb_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
+        let row: KbListRow = sqlx::query_as(
+            "UPDATE knowledge_base_refs \
+             SET name = COALESCE($2, name), description = COALESCE($3, description) \
+             WHERE id = $1 \
+             RETURNING id, external_kb_id, name, description, backend_kind, \
+                       (SELECT count(*) FROM kb_documents d \
+                         WHERE d.kb_id = knowledge_base_refs.id \
+                           AND (cardinality(d.acl_principals) = 0 OR d.acl_principals && $4)) \
+                         AS document_count, \
+                       created_at, owner_user_id",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(description)
+        .bind(&principals)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(write_error)?
+        .ok_or_else(not_found)?;
+        let visibility = kb_visibility_summary(&mut tx, id, row.owner_user_id).await?;
+        let owned_by_me = row.owner_user_id == Some(principal.user_id.as_uuid());
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(kb_dto(row, access, owned_by_me, visibility)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -251,7 +360,7 @@ async fn create_kb(
     delete, path = "/v1/kb/{id}", tag = "kb",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204), (status = 404))
+    responses((status = 204), (status = 403), (status = 404))
 )]
 async fn delete_kb(
     State(state): State<AppState>,
@@ -262,34 +371,46 @@ async fn delete_kb(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (external_kb_id, backend_kind): (String, String) = {
+        let upstream = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "delete", AccessLevel::Admin).await?;
-            let deleted: Option<(String, String)> = sqlx::query_as(
-                "DELETE FROM knowledge_base_refs WHERE id = $1 RETURNING external_kb_id, backend_kind",
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+            let row: Option<(String, String)> = sqlx::query_as(
+                "SELECT external_kb_id, backend_kind FROM knowledge_base_refs WHERE id = $1",
             )
             .bind(id)
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
-            let Some(pair) = deleted else {
-                return Err(not_found());
-            };
-            sqlx::query(
-                "DELETE FROM resource_grants WHERE resource_kind = 'kb' AND resource_id = $1",
-            )
+            tx.commit().await.map_err(|_| internal())?;
+            row.ok_or_else(not_found)?
+        };
+        // Remote first: committing the local delete while leaving the upstream collection alive
+        // would make the KB unreachable from our side but still searchable by anyone holding the
+        // remote id. A `404` is already-deleted and is treated as success by the KB client.
+        if upstream.1 == "rantai_kb"
+            && let Some(rkb) = state.rantai_kb.as_ref()
+        {
+            rkb.delete_kb(&upstream.0)
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
+        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        let deleted: Option<(Uuid,)> =
+            sqlx::query_as("DELETE FROM knowledge_base_refs WHERE id = $1 RETURNING id")
+                .bind(id)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+        if deleted.is_none() {
+            return Err(not_found());
+        }
+        sqlx::query("DELETE FROM resource_grants WHERE resource_kind = 'kb' AND resource_id = $1")
             .bind(id)
             .execute(tx.conn())
             .await
             .map_err(|_| internal())?;
-            tx.commit().await.map_err(|_| internal())?;
-            pair
-        };
-        if backend_kind == "rantai_kb"
-            && let Some(rkb) = state.rantai_kb.as_ref()
-        {
-            let _ = rkb.delete_kb(&external_kb_id).await;
-        }
+        tx.commit().await.map_err(|_| internal())?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
@@ -313,15 +434,21 @@ async fn list_documents(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, "view", AccessLevel::View).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
         let limit = page_limit(query.limit);
         let rows: Vec<DocumentRow> = sqlx::query_as(&format!(
             "SELECT {DOCUMENT_COLUMNS} FROM kb_documents
-             WHERE kb_id = $1 AND ($2::uuid IS NULL OR id < $2) ORDER BY id DESC LIMIT $3"
+             WHERE kb_id = $1 AND ($2::uuid IS NULL OR id < $2)
+               AND (cardinality(acl_principals) = 0 OR acl_principals && $4)
+             ORDER BY id DESC LIMIT $3"
         ))
         .bind(id)
         .bind(query.cursor)
         .bind(limit)
+        .bind(&principals)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
@@ -353,12 +480,18 @@ async fn get_document(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, "view", AccessLevel::View).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
         let row: DocumentRow = sqlx::query_as::<_, DocumentRow>(&format!(
-            "SELECT {DOCUMENT_COLUMNS} FROM kb_documents WHERE kb_id = $1 AND id = $2"
+            "SELECT {DOCUMENT_COLUMNS} FROM kb_documents
+             WHERE kb_id = $1 AND id = $2
+               AND (cardinality(acl_principals) = 0 OR acl_principals && $3)"
         ))
         .bind(id)
         .bind(doc_id)
+        .bind(&principals)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?
@@ -412,7 +545,7 @@ async fn create_document(
         if !valid_name(&body.title)
             || body.content_text.trim().is_empty()
             || body.content_text.chars().count() > 500_000
-            || page_count < 1
+            || !(1..=MAX_DOC_PAGES).contains(&page_count)
             || !matches!(source_type, "document" | "markdown" | "web" | "note")
             || body.content_text.contains('\0')
         {
@@ -447,7 +580,7 @@ async fn create_document(
 
         let (external_kb_id, backend_kind): (String, String) = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
             let row = sqlx::query_as(
                 "SELECT external_kb_id, backend_kind FROM knowledge_base_refs WHERE id = $1",
             )
@@ -462,18 +595,17 @@ async fn create_document(
 
         let doc_id = Uuid::now_v7();
         let title = body.title.trim().to_owned();
-        let filename = body
-            .filename
-            .unwrap_or_else(|| {
-                if source_type == "markdown" {
-                    format!("{doc_id}.md")
-                } else {
-                    format!("{doc_id}.txt")
-                }
-            });
+        let filename = body.filename.unwrap_or_else(|| {
+            if source_type == "markdown" {
+                format!("{doc_id}.md")
+            } else {
+                format!("{doc_id}.txt")
+            }
+        });
 
         // Also index pasted documents into rantai-kb OUTSIDE TenantTx when the KB is remote.
-        let (external_doc_id, ingest_job_id) = if backend_kind == "rantai_kb"
+        // The local row mirrors what actually happened upstream instead of claiming `ready`.
+        let (external_doc_id, ingest_job_id, status, error_message) = if backend_kind == "rantai_kb"
             && let Some(rkb) = state.rantai_kb.as_ref()
         {
             let kb_ids = vec![external_kb_id];
@@ -492,7 +624,11 @@ async fn create_document(
                     title: Some(&title),
                     knowledge_base_ids: &kb_ids,
                     external_ref: Some(&ext_ref),
-                    doc_key: body.doc_key.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    doc_key: body
+                        .doc_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty()),
                     version: body
                         .doc_version
                         .as_deref()
@@ -505,20 +641,31 @@ async fn create_document(
                 })
                 .await
             {
-                Ok(ingest) => (Some(ingest.id), Some(ingest.job_id)),
-                Err(_) => (None, None),
+                Ok(ingest) => (
+                    Some(ingest.id),
+                    Some(ingest.job_id),
+                    normalize_job_status(&ingest.status).to_owned(),
+                    None,
+                ),
+                Err(_) => (
+                    None,
+                    None,
+                    "failed".to_owned(),
+                    Some("rantai-kb ingest failed".to_owned()),
+                ),
             }
         } else {
-            (None, None)
+            (None, None, "ready".to_owned(), None)
         };
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents (id, tenant_id, kb_id, title, source_type, filename,
-                                       content_text, page_count, status, external_doc_id,
-                                       ingest_job_id, doc_key, doc_version, effective_from, effective_to)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ready', $9, $10, $11, $12, $13, $14)
+                                       content_text, page_count, status, error_message,
+                                       external_doc_id, ingest_job_id, doc_key, doc_version,
+                                       effective_from, effective_to)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
              RETURNING {DOCUMENT_COLUMNS}",
         ))
         .bind(doc_id)
@@ -529,9 +676,16 @@ async fn create_document(
         .bind(filename)
         .bind(body.content_text)
         .bind(page_count)
+        .bind(status)
+        .bind(error_message)
         .bind(external_doc_id)
         .bind(ingest_job_id)
-        .bind(body.doc_key.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .bind(
+            body.doc_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        )
         .bind(
             body.doc_version
                 .as_deref()
@@ -554,7 +708,7 @@ async fn create_document(
     delete, path = "/v1/kb/{id}/documents/{docId}", tag = "kb",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path), ("docId" = Uuid, Path)),
-    responses((status = 204), (status = 404))
+    responses((status = 204), (status = 403), (status = 404))
 )]
 async fn delete_document(
     State(state): State<AppState>,
@@ -567,24 +721,38 @@ async fn delete_document(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let external_doc_id: Option<String> = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
-            let deleted: Option<(Option<String>,)> = sqlx::query_as(
-                "DELETE FROM kb_documents WHERE kb_id = $1 AND id = $2 RETURNING external_doc_id",
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            let row: Option<(Option<String>,)> = sqlx::query_as(
+                "SELECT external_doc_id FROM kb_documents WHERE kb_id = $1 AND id = $2",
             )
             .bind(id)
             .bind(doc_id)
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
-            let Some((ext,)) = deleted else {
-                return Err(not_found());
-            };
             tx.commit().await.map_err(|_| internal())?;
-            ext
+            row.ok_or_else(not_found)?.0
         };
+        // Upstream first (a `404` upstream is already-deleted); never commit a local delete that
+        // leaves an orphaned remote document behind.
         if let (Some(rkb), Some(ext_id)) = (state.rantai_kb.as_ref(), external_doc_id.as_deref()) {
-            let _ = rkb.delete_document(ext_id).await;
+            rkb.delete_document(ext_id)
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
         }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let deleted = sqlx::query("DELETE FROM kb_documents WHERE kb_id = $1 AND id = $2")
+            .bind(id)
+            .bind(doc_id)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?
+            .rows_affected();
+        if deleted == 0 {
+            return Err(not_found());
+        }
+        tx.commit().await.map_err(|_| internal())?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
@@ -653,7 +821,7 @@ async fn search_kbs(
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_kbs, create_kb))
-        .routes(routes!(delete_kb))
+        .routes(routes!(update_kb, delete_kb))
         .routes(routes!(list_documents, create_document))
         .routes(routes!(get_document, delete_document))
         .routes(routes!(search_kbs))

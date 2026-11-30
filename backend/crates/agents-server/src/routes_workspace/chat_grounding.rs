@@ -30,6 +30,47 @@ pub(crate) struct UserPromptContext {
     pub memory_block: Option<String>,
     /// Authoritative server-computed memory policy for this turn.
     pub policy: MemoryPolicyDecision,
+    /// Capability toggles the user switched off in Settings (all enabled by default).
+    pub prefs: UserCapabilityPrefs,
+}
+
+/// Capability toggles persisted in `user_personalization.preferences_json`.
+///
+/// Read one key at a time: the blob also holds unrelated preferences (`chatWidth`, notification
+/// flags, …) and one malformed value must not reset the other toggles to their defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UserCapabilityPrefs {
+    pub prisms: bool,
+    pub charts: bool,
+    pub create_files: bool,
+    pub suggest_tools: bool,
+}
+
+impl Default for UserCapabilityPrefs {
+    fn default() -> Self {
+        Self::all_enabled()
+    }
+}
+
+impl UserCapabilityPrefs {
+    fn all_enabled() -> Self {
+        Self {
+            prisms: true,
+            charts: true,
+            create_files: true,
+            suggest_tools: true,
+        }
+    }
+
+    fn from_json(value: &Value) -> Self {
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(true);
+        Self {
+            prisms: flag("prisms"),
+            charts: flag("charts"),
+            create_files: flag("createFiles"),
+            suggest_tools: flag("suggestTools"),
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -43,7 +84,17 @@ struct PromptMemoryRow {
     pinned: bool,
 }
 
-type UserPrefRow = (String, String, String, String, bool, bool, bool, bool);
+type UserPrefRow = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    bool,
+    bool,
+    Jsonb<Value>,
+);
 
 /// Evaluates the server-owned [`MemoryPolicyDecision`] and loads strictly scoped memory cards
 /// plus profile preferences wrapped in `<user_memory_data untrusted="true">`.
@@ -120,6 +171,8 @@ pub(crate) async fn load_user_context_scoped(
             display_name: "User".to_owned(),
             memory_block: None,
             policy,
+            // Incognito never reads `user_personalization`, so capability toggles are unknown here.
+            prefs: UserCapabilityPrefs::default(),
         });
     }
 
@@ -132,7 +185,8 @@ pub(crate) async fn load_user_context_scoped(
 
     let pref: Option<UserPrefRow> = sqlx::query_as(
         "SELECT nickname, work_type, display_role, style_preferences, memory_enabled, \
-                memory_paused, reference_past_chats_enabled, sensitive_topics_enabled \
+                memory_paused, reference_past_chats_enabled, sensitive_topics_enabled, \
+                preferences_json \
          FROM user_personalization WHERE user_id = $1",
     )
     .bind(user.as_uuid())
@@ -149,6 +203,7 @@ pub(crate) async fn load_user_context_scoped(
         user_memory_paused,
         user_reference_past_chats,
         user_sensitive_topics,
+        preferences_json,
     ) = pref.unwrap_or_else(|| {
         (
             String::new(),
@@ -159,6 +214,7 @@ pub(crate) async fn load_user_context_scoped(
             false,
             true,
             false,
+            Jsonb(Value::Object(serde_json::Map::new())),
         )
     });
 
@@ -250,6 +306,7 @@ pub(crate) async fn load_user_context_scoped(
         display_name: effective_name,
         memory_block,
         policy,
+        prefs: UserCapabilityPrefs::from_json(&preferences_json.0),
     })
 }
 

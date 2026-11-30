@@ -7,6 +7,7 @@ import { citedIndices, orderedSources, parseCitedText } from "./citations";
 
 interface CitePillProps {
   citation: ChatCitationDto;
+  occKey: string;
   open: boolean;
   active: boolean;
   onOpenChange: (open: boolean) => void;
@@ -34,8 +35,8 @@ export function CopyQuoteButton({ text, label = "Copy quote" }: { text: string; 
 }
 
 /** Inline `[N]` superscript; hover/focus previews the passage, click pins it open. */
-function CitePill({ citation, open, active, onOpenChange, onOpenSource }: CitePillProps) {
-  const popId = `cite-pop-${citation.docId}-${citation.index}`;
+function CitePill({ citation, occKey, open, active, onOpenChange, onOpenSource }: CitePillProps) {
+  const popId = `cite-pop-${occKey}-${citation.index}`;
   return (
     <span
       className="cite"
@@ -95,26 +96,29 @@ export interface CitedTextProps {
   defaultOpenCite?: number | null;
 }
 
-type PillState = [number | null, (update: (cur: number | null) => number | null) => void];
+type PillState = [string | null, (update: (cur: string | null) => string | null) => void];
 
-/** One text run with `[N]` markers swapped for pills; all runs of an answer share one open pill. */
+/** One text run with `[N]` markers swapped for pills; each occurrence gets its own DOM id. */
 function renderCitedRun(
   text: string,
   citations: readonly ChatCitationDto[],
-  [openCite, setOpenCite]: PillState,
+  [openKey, setOpenKey]: PillState,
   activeSource: number | null,
   onOpenSource: (index: number) => void,
+  runPrefix: string,
 ): ReactNode[] {
   return parseCitedText(text, citations).map((seg, i) => {
     if (seg.kind === "text") return <span key={`t${i.toString()}`}>{seg.text}</span>;
     const index = seg.citation.index;
+    const occKey = `${runPrefix}-${i.toString()}`;
     return (
       <CitePill
         key={`c${i.toString()}`}
         citation={seg.citation}
-        open={openCite === index}
+        occKey={occKey}
+        open={openKey === occKey}
         active={activeSource === index}
-        onOpenChange={(open) => setOpenCite((cur) => (open ? index : cur === index ? null : cur))}
+        onOpenChange={(open) => setOpenKey((cur) => (open ? occKey : cur === occKey ? null : cur))}
         onOpenSource={onOpenSource}
       />
     );
@@ -129,8 +133,15 @@ export function CitedText({
   onOpenSource,
   defaultOpenCite = null,
 }: CitedTextProps) {
-  const pill = useState<number | null>(defaultOpenCite);
-  return <>{renderCitedRun(text, citations, pill, activeSource, onOpenSource)}</>;
+  const initialKey = (() => {
+    if (defaultOpenCite === null) return null;
+    const idx = parseCitedText(text, citations).findIndex(
+      (s) => s.kind === "cite" && s.citation.index === defaultOpenCite,
+    );
+    return idx >= 0 ? `r0-${idx.toString()}` : null;
+  })();
+  const pill = useState<string | null>(initialKey);
+  return <>{renderCitedRun(text, citations, pill, activeSource, onOpenSource, "r0")}</>;
 }
 
 export interface CitedMarkdownProps extends Omit<CitedTextProps, "text"> {
@@ -145,11 +156,17 @@ export function CitedMarkdown({
   onOpenSource,
   defaultOpenCite = null,
 }: CitedMarkdownProps) {
-  const pill = useState<number | null>(defaultOpenCite);
+  const pill = useState<string | null>(
+    defaultOpenCite !== null ? `default-${defaultOpenCite}` : null,
+  );
+  let runSeq = 0;
   return (
     <MarkdownBody
       source={source}
-      renderText={(run) => renderCitedRun(run, citations, pill, activeSource, onOpenSource)}
+      renderText={(run) => {
+        const prefix = `m${(runSeq++).toString()}`;
+        return renderCitedRun(run, citations, pill, activeSource, onOpenSource, prefix);
+      }}
     />
   );
 }
@@ -161,19 +178,21 @@ export interface SourcesCardProps {
   onOpenSource: (index: number) => void;
 }
 
-/** Vertical list of cited sources; retrieved-but-unused passages fold into one quiet line. */
+/** Vertical list of cited sources; retrieved-but-uncited passages are labeled honestly. */
 export function SourcesCard({ text, citations, activeSource, onOpenSource }: SourcesCardProps) {
   const [showAll, setShowAll] = useState(false);
   const sources = orderedSources(citations);
   const used = citedIndices(text, citations);
-  // With no inline markers at all, every retrieved source is treated as cited.
-  const cited = used.size === 0 ? sources : sources.filter((s) => used.has(s.index));
-  const unused = sources.filter((s) => !cited.includes(s));
+  const hasInlineMarkers = used.size > 0;
+  const cited = hasInlineMarkers ? sources.filter((s) => used.has(s.index)) : sources;
+  const unused = hasInlineMarkers ? sources.filter((s) => !used.has(s.index)) : [];
   const rows = showAll ? sources : cited;
   if (sources.length === 0) return null;
   return (
-    <section className="srcs" aria-label="Sources">
-      <span className="srcs__label">Sources</span>
+    <section className="srcs" aria-label={hasInlineMarkers ? "Sources" : "Retrieved context"}>
+      <span className="srcs__label">
+        {hasInlineMarkers ? "Sources" : "Retrieved context (not cited inline)"}
+      </span>
       <ul className="src-list">
         {rows.map((s) => (
           <li key={s.index}>

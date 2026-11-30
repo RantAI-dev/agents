@@ -13,6 +13,7 @@ import {
   profilePatch,
   saveProfile,
   sessionDevice,
+  signOutOtherSessions,
   signOutSession,
 } from "../account";
 
@@ -74,13 +75,28 @@ function ProfileSection({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!saved || !draft || !dirty) return;
+    if (!saved || !draft) return;
+    if (!draft.displayName.trim()) {
+      setNote({ text: "Full name can't be blank.", tone: "danger" });
+      return;
+    }
+    if (!dirty) return;
+    const submitted = { ...draft };
     setBusy(true);
-    saveProfile(api, saved, draft)
+    saveProfile(api, saved, submitted)
       .then((next) => {
         if (next) {
           setMe({ kind: "ready", data: next });
-          setDraft(profileDraft(next));
+          const nextSaved = profileDraft(next);
+          setDraft((cur) => {
+            if (!cur) return nextSaved;
+            return {
+              displayName:
+                cur.displayName === submitted.displayName ? nextSaved.displayName : cur.displayName,
+              nickname: cur.nickname === submitted.nickname ? nextSaved.nickname : cur.nickname,
+              workType: cur.workType === submitted.workType ? nextSaved.workType : cur.workType,
+            };
+          });
         }
         setNote({ text: "Saved", tone: "muted" });
       })
@@ -186,11 +202,33 @@ function SessionsSection({
       .finally(() => setBusy(null));
   };
 
+  const otherCount =
+    sessions.kind === "ready" ? sessions.data.filter((s) => !s.isCurrent).length : 0;
+
+  const signOutAllOthers = () => {
+    if (sessions.kind !== "ready" || otherCount === 0) return;
+    setBusy("__all__");
+    setError(null);
+    signOutOtherSessions(api, sessions.data)
+      .then((res) => setSessions({ kind: "ready", data: res.sessions }))
+      .catch((err) => setError(failureOf(err).message))
+      .finally(() => setBusy(null));
+  };
+
   return (
     <Section
       title="Where you're signed in"
       description="Sign out of any device you don't recognize."
     >
+      {otherCount > 0 ? (
+        <div className="s-form__actions">
+          <Button size="sm" variant="danger" disabled={busy !== null} onClick={signOutAllOthers}>
+            {busy === "__all__"
+              ? "Signing out…"
+              : `Sign out ${otherCount} other ${otherCount === 1 ? "device" : "devices"}`}
+          </Button>
+        </div>
+      ) : null}
       {sessions.kind === "loading" ? <LiveNote>Loading sessions…</LiveNote> : null}
       {sessions.kind === "error" ? <LiveNote>{failureCopy(sessions.reason)}</LiveNote> : null}
       {sessions.kind === "ready" ? (

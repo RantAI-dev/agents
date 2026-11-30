@@ -74,6 +74,12 @@ export async function savePreferences(
   return saved.preferencesJson;
 }
 
+/** Applies chat width to the document root so `.thread` resizes immediately. */
+export function applyChatWidth(width: ChatWidth): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.chatWidth = width;
+}
+
 export interface PreferencesState {
   prefs: Preferences;
   /** False until the saved copy has loaded; panes disable their controls until then. */
@@ -81,24 +87,29 @@ export interface PreferencesState {
   status: "idle" | "saving" | "saved" | "error";
   error: string | null;
   set: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void;
+  retry: () => void;
 }
 
 /**
  * Loads saved preferences and writes each change straight back, optimistically. Saves run one at
- * a time and each sends the newest state, so quick toggles can't land on the server out of order.
+ * a time and revert to the last confirmed server snapshot if a write fails.
  */
 export function usePreferences(api: RantaiApi): PreferencesState {
   const [prefs, setPrefs] = useState<Preferences>(DEFAULT_PREFERENCES);
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<PreferencesState["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const stored = useRef<unknown>({});
   const latest = useRef(prefs);
   const pending = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
+    if (attempt < 0) return;
     let active = true;
+    setStatus("idle");
+    setError(null);
     api
       .getPersonalization()
       .then((p) => {
@@ -106,6 +117,7 @@ export function usePreferences(api: RantaiApi): PreferencesState {
         stored.current = p.preferencesJson;
         latest.current = readPreferences(p.preferencesJson);
         setPrefs(latest.current);
+        applyChatWidth(latest.current.chatWidth);
         setReady(true);
       })
       .catch((err) => {
@@ -116,14 +128,16 @@ export function usePreferences(api: RantaiApi): PreferencesState {
     return () => {
       active = false;
     };
-  }, [api]);
+  }, [api, attempt]);
 
   const set = useCallback(
     <K extends keyof Preferences>(key: K, value: Preferences[K]) => {
       const next = { ...latest.current, [key]: value };
       latest.current = next;
       setPrefs(next);
+      if (key === "chatWidth") applyChatWidth(value as ChatWidth);
       setStatus("saving");
+      setError(null);
       const ticket = ++pending.current;
       const save = chain.current.then(() => savePreferences(api, stored.current, latest.current));
       chain.current = save.catch(() => undefined);
@@ -134,6 +148,10 @@ export function usePreferences(api: RantaiApi): PreferencesState {
         })
         .catch((err) => {
           if (ticket !== pending.current) return;
+          const confirmed = readPreferences(stored.current);
+          latest.current = confirmed;
+          setPrefs(confirmed);
+          if (key === "chatWidth") applyChatWidth(confirmed.chatWidth);
           setError(failureOf(err).message);
           setStatus("error");
         });
@@ -141,5 +159,7 @@ export function usePreferences(api: RantaiApi): PreferencesState {
     [api],
   );
 
-  return { prefs, ready, status, error, set };
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  return { prefs, ready, status, error, set, retry };
 }

@@ -2,6 +2,7 @@
 
 mod dto;
 mod kb;
+mod kb_grants;
 pub(crate) mod kb_remote;
 mod mcp_servers;
 pub(crate) mod pipeline_execution;
@@ -21,6 +22,7 @@ use crate::routes_workspace::common::internal;
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(kb::router())
+        .merge(kb_grants::router())
         .merge(kb_remote::router())
         .merge(mcp_servers::router())
         .merge(pipelines_sandbox::router())

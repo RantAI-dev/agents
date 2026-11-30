@@ -167,14 +167,30 @@
   color: var(--rai-text-muted);
 }
 .kbi-query {
-  display: grid;
-  grid-template-columns: 110px auto minmax(0, 1fr);
-  gap: 10px;
-  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
 }
 .kbi-query__raw {
-  grid-column: 1 / -1;
-  order: -1;
+  width: 100%;
+}
+.kbi-builder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.kbi-builder > * {
+  flex: 1 1 130px;
+  min-width: 110px;
+}
+.kbi-reader__more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .kbi-result {
   display: flex;

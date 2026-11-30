@@ -11,13 +11,24 @@ import {
 } from "../personalization";
 import { MemoryStudioView } from "./MemoryStudioView";
 
-export function PersonalizationPane({ api }: { api: RantaiApi }) {
+export function PersonalizationPane({
+  api,
+  initialMemoryOpen = false,
+}: {
+  api: RantaiApi;
+  initialMemoryOpen?: boolean;
+}) {
   const [resource] = useResource(() => api.getPersonalization(), api);
   const [saved, setSaved] = useState<PersonalizationDto>(DEFAULT_PERSONALIZATION);
   const [draft, setDraft] = useState<PersonalizationDto>(DEFAULT_PERSONALIZATION);
   const [status, setStatus] = useState<string | null>(null);
+  const [memStatus, setMemStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [viewingMemory, setViewingMemory] = useState(false);
+  const [viewingMemory, setViewingMemory] = useState(initialMemoryOpen);
+
+  useEffect(() => {
+    if (initialMemoryOpen) setViewingMemory(true);
+  }, [initialMemoryOpen]);
 
   useEffect(() => {
     if (resource.kind !== "ready") return;
@@ -40,6 +51,37 @@ export function PersonalizationPane({ api }: { api: RantaiApi }) {
   const edit = (change: Partial<PersonalizationDto>) => {
     setDraft((d) => ({ ...d, ...change }));
     setStatus(null);
+  };
+
+  /** Memory switches save immediately so users never lose toggle changes below the Save button. */
+  const toggleMemoryPref = async (change: Partial<PersonalizationDto>) => {
+    const prev = saved;
+    const nextDraft = { ...draft, ...change };
+    setDraft(nextDraft);
+    setSaved((s) => ({ ...s, ...change }));
+    setMemStatus("Saving…");
+    try {
+      const updated = await savePersonalization(api, prev, { ...prev, ...change });
+      setSaved(updated);
+      setDraft((cur) => ({
+        ...cur,
+        referencePastChatsEnabled: updated.referencePastChatsEnabled,
+        memoryEnabled: updated.memoryEnabled,
+        memoryPaused: updated.memoryPaused,
+        sensitiveTopicsEnabled: updated.sensitiveTopicsEnabled,
+      }));
+      setMemStatus("Saved");
+    } catch (err) {
+      setSaved(prev);
+      setDraft((cur) => ({
+        ...cur,
+        referencePastChatsEnabled: prev.referencePastChatsEnabled,
+        memoryEnabled: prev.memoryEnabled,
+        memoryPaused: prev.memoryPaused,
+        sensitiveTopicsEnabled: prev.sensitiveTopicsEnabled,
+      }));
+      setMemStatus(failureOf(err).message);
+    }
   };
 
   const save = async () => {
@@ -110,29 +152,32 @@ export function PersonalizationPane({ api }: { api: RantaiApi }) {
           description="Let RantAI search relevant earlier non-incognito chats and link sources."
           checked={draft.referencePastChatsEnabled}
           disabled={!ready}
-          onChange={(referencePastChatsEnabled) => edit({ referencePastChatsEnabled })}
+          onChange={(referencePastChatsEnabled) =>
+            void toggleMemoryPref({ referencePastChatsEnabled })
+          }
         />
         <ToggleRow
           label="Generate memory from chats"
           description="Remember useful context across You, Topics, Areas, People, and Projects. Incognito chats are never used."
           checked={draft.memoryEnabled}
           disabled={!ready}
-          onChange={(memoryEnabled) => edit({ memoryEnabled })}
+          onChange={(memoryEnabled) => void toggleMemoryPref({ memoryEnabled })}
         />
         <ToggleRow
           label="Pause learning new memories"
           description="Keep existing memories active without auto-generating new ones."
           checked={draft.memoryPaused}
           disabled={!ready || !draft.memoryEnabled}
-          onChange={(memoryPaused) => edit({ memoryPaused })}
+          onChange={(memoryPaused) => void toggleMemoryPref({ memoryPaused })}
         />
         <ToggleRow
           label="Sensitive topics"
           description="Allow memory to store health, finance, and other sensitive personal details."
           checked={draft.sensitiveTopicsEnabled}
           disabled={!ready}
-          onChange={(sensitiveTopicsEnabled) => edit({ sensitiveTopicsEnabled })}
+          onChange={(sensitiveTopicsEnabled) => void toggleMemoryPref({ sensitiveTopicsEnabled })}
         />
+        {memStatus ? <LiveNote>{memStatus}</LiveNote> : null}
         <Row
           label="RantAI's memory"
           description="View, edit, pin, or tell RantAI what to change across You, Topics, Areas, People, and Projects."

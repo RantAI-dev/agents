@@ -753,7 +753,7 @@ export interface paths {
         delete: operations["delete_kb"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_kb"];
         trace?: never;
     };
     "/v1/kb/{id}/documents": {
@@ -852,6 +852,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/kb/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_kb_grants"];
+        put?: never;
+        post: operations["upsert_kb_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/grants/{principal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_kb_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/kb/{id}/jobs/{jobId}": {
         parameters: {
             query?: never;
@@ -878,6 +910,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["retry_kb_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/share-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_kb_share_directory"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1054,7 +1102,7 @@ export interface paths {
         get: operations["list_sessions"];
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["revoke_other_sessions"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2442,6 +2490,8 @@ export interface components {
         };
         KbDto: {
             backendKind?: string;
+            canEdit?: boolean;
+            canManageAccess?: boolean;
             createdAt: string;
             description: string;
             /** Format: int64 */
@@ -2450,6 +2500,25 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+            /** @description Caller capabilities resolved by the single KB access evaluator, not by the client. */
+            ownedByMe?: boolean;
+            visibility?: string | null;
+        };
+        KbGrantDto: {
+            accessLevel: string;
+            email?: string | null;
+            isOwner: boolean;
+            label: string;
+            /** Format: uuid */
+            principalId: string;
+            principalKind: string;
+        };
+        KbGrantsResponse: {
+            data: components["schemas"]["KbGrantDto"][];
+            /** Format: uuid */
+            ownerUserId?: string | null;
+            /** Format: uuid */
+            tenantId: string;
         };
         KbJobDto: {
             documentStatus: string;
@@ -2480,6 +2549,16 @@ export interface components {
             hits: components["schemas"]["ChatCitationDto"][];
             multiVersionWarning?: components["schemas"]["RemoteMultiVersionWarningDto"][];
             tables?: components["schemas"]["RemoteTableRefDto"][];
+        };
+        KbShareDirectoryEntryDto: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            label: string;
+            secondary?: string | null;
+        };
+        KbShareDirectoryResponse: {
+            data: components["schemas"]["KbShareDirectoryEntryDto"][];
         };
         KbTableQueryRequest: {
             query: unknown;
@@ -3158,6 +3237,10 @@ export interface components {
             tableId: string;
             title?: string | null;
         };
+        RevokeOtherSessionsResponse: {
+            /** Format: int64 */
+            revokedCount: number;
+        };
         /** @description One structured edit produced by a *Send to agent* comment annotation. */
         RidPatchOp: {
             replaceInnerHtml: string;
@@ -3297,6 +3380,10 @@ export interface components {
         UpdateChatRequest: {
             title: string;
         };
+        UpdateKbRequest: {
+            description?: string | null;
+            name?: string | null;
+        };
         UpdateMcpServerRequest: {
             isEnabled?: boolean | null;
             name?: string | null;
@@ -3368,6 +3455,13 @@ export interface components {
             slug: string;
             /** Format: int32 */
             version: number;
+        };
+        UpsertKbGrantRequest: {
+            accessLevel: string;
+            email?: string | null;
+            /** Format: uuid */
+            principalId?: string | null;
+            principalKind: string;
         };
         UpsertPrismGrantRequest: {
             accessLevel: string;
@@ -5535,6 +5629,55 @@ export interface operations {
                 };
                 content?: never;
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_kb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateKbRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5651,6 +5794,12 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5784,6 +5933,132 @@ export interface operations {
             };
         };
     };
+    list_kb_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbGrantsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsert_kb_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertKbGrantRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbGrantDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_kb_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                principal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_kb_job: {
         parameters: {
             query?: never;
@@ -5831,6 +6106,45 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["KbRetryJobResponse"];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_kb_share_directory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbShareDirectoryResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -6352,6 +6666,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserSessionsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_other_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All other session families revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokeOtherSessionsResponse"];
                 };
             };
             /** @description Authentication required */

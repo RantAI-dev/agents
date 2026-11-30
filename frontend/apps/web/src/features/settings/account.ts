@@ -50,6 +50,17 @@ export async function signOutSession(
   return list.filter((s) => s.id !== id);
 }
 
+export async function signOutOtherSessions(
+  api: RantaiApi,
+  list: readonly UserSessionDto[],
+): Promise<{ sessions: UserSessionDto[]; revokedCount: number }> {
+  const res = await api.revokeOtherMySessions();
+  return {
+    sessions: list.filter((s) => s.isCurrent),
+    revokedCount: res.revokedCount,
+  };
+}
+
 const CLIENT_LABEL: Record<string, string> = {
   web: "Web browser",
   mobile: "Mobile app",

@@ -66,6 +66,12 @@ pub struct UserSessionsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeOtherSessionsResponse {
+    pub revoked_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelUsageRow {
     pub model: String,
     pub requests: i64,
@@ -101,6 +107,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_me))
         .routes(routes!(patch_me))
         .routes(routes!(list_sessions))
+        .routes(routes!(revoke_other_sessions))
         .routes(routes!(revoke_session))
         .routes(routes!(usage_summary))
 }
@@ -222,12 +229,15 @@ async fn patch_me(
                 .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         }
         if body.nickname.is_some() || body.work_type.is_some() {
+            // Account `workType` and Personalization `displayRole` are one user-facing value; write
+            // both so either pane's save is visible in the other without a second round trip.
             sqlx::query(
-                "INSERT INTO user_personalization (tenant_id, user_id, nickname, work_type) \
-                 VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, '')) \
+                "INSERT INTO user_personalization (tenant_id, user_id, nickname, work_type, display_role) \
+                 VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, ''), COALESCE($4, '')) \
                  ON CONFLICT (tenant_id, user_id) DO UPDATE SET \
                    nickname = COALESCE($3, user_personalization.nickname), \
                    work_type = COALESCE($4, user_personalization.work_type), \
+                   display_role = COALESCE($4, user_personalization.display_role), \
                    updated_at = now()",
             )
             .bind(principal.tenant_id.as_uuid())
@@ -270,9 +280,12 @@ async fn list_sessions(
         let mut tx = tenant_tx(&state, &principal).await?;
         let rows =
             sqlx::query_as::<_, (Uuid, String, String, String, DateTime<Utc>, DateTime<Utc>)>(
+                // A mobile session keeps a renewable refresh token long after its 15-minute access
+                // token expired; listing only `access_expires_at > now()` hid every phone session.
                 "SELECT id, client_kind, device_label, transport, created_at, updated_at \
              FROM user_sessions \
-             WHERE user_id = $1 AND family_revoked_at IS NULL AND access_expires_at > now() \
+             WHERE user_id = $1 AND family_revoked_at IS NULL \
+               AND GREATEST(access_expires_at, COALESCE(refresh_expires_at, access_expires_at)) > now() \
              ORDER BY created_at DESC, id DESC",
             )
             .bind(principal.user_id.as_uuid())
@@ -296,6 +309,50 @@ async fn list_sessions(
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(UserSessionsResponse { data }).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/me/sessions",
+    tag = "identity",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "All other session families revoked", body = RevokeOtherSessionsResponse),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn revoke_other_sessions(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        // The caller's own session stays usable: "sign out everywhere else" must not sign them out.
+        let affected = sqlx::query(
+            "UPDATE user_sessions SET family_revoked_at = now(), updated_at = now() \
+             WHERE tenant_id = $1 AND user_id = $2 AND id <> $3 AND family_revoked_at IS NULL",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(principal.user_id.as_uuid())
+        .bind(principal.session_id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?
+        .rows_affected();
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(Json(RevokeOtherSessionsResponse {
+            revoked_count: i64::try_from(affected).unwrap_or(i64::MAX),
+        })
+        .into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))

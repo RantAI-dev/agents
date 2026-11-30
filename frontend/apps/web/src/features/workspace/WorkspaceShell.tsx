@@ -12,6 +12,7 @@ import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
+import { applyChatWidth, readPreferences } from "../settings/preferences";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { ChatThreadView } from "./ChatThreadView";
@@ -110,6 +111,7 @@ export function WorkspaceShell({
   const [openPrismId, setOpenPrismId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("account");
+  const [settingsMemoryOpen, setSettingsMemoryOpen] = useState(false);
   const [renamed, setRenamed] = useState<Record<string, string>>({});
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(new Set());
   const user = useCurrentUser(api, () => onNavigatePath?.("/login", true));
@@ -309,10 +311,18 @@ export function WorkspaceShell({
     });
   };
 
-  const openSettingsAt = (tab: SettingsTabId) => {
+  const openSettingsAt = (tab: SettingsTabId, opts?: { memory?: boolean }) => {
     setSettingsTab(tab);
+    setSettingsMemoryOpen(Boolean(opts?.memory));
     setSettingsOpen(true);
   };
+
+  useEffect(() => {
+    void api
+      .getPersonalization()
+      .then((p) => applyChatWidth(readPreferences(p.preferencesJson).chatWidth))
+      .catch(() => undefined);
+  }, [api]);
 
   const signOut = async () => {
     streamRef.current?.abort();
@@ -445,7 +455,7 @@ export function WorkspaceShell({
                 setProjectsOverride((prev) => removeProject(prev ?? live.projects, id));
                 if (selectedProjectId === id) setSelectedProjectId(null);
               }}
-              onOpenAccountMemory={() => openSettingsAt("personalization")}
+              onOpenAccountMemory={() => openSettingsAt("personalization", { memory: true })}
               onOpenAccountSettings={() => openSettingsAt("personalization")}
             />
           );
@@ -563,9 +573,16 @@ export function WorkspaceShell({
       </main>
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsMemoryOpen(false);
+        }}
         tab={settingsTab}
-        onTabChange={setSettingsTab}
+        onTabChange={(next) => {
+          setSettingsTab(next);
+          if (next !== "personalization") setSettingsMemoryOpen(false);
+        }}
+        initialMemoryOpen={settingsMemoryOpen}
         user={user}
         edition={edition}
         api={api}

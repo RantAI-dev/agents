@@ -2550,6 +2550,65 @@
           "204": {
             "description": ""
           },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "update_kb",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateKbRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
           "404": {
             "description": ""
           }
@@ -2754,6 +2813,9 @@
         ],
         "responses": {
           "204": {
+            "description": ""
+          },
+          "403": {
             "description": ""
           },
           "404": {
@@ -3034,6 +3096,163 @@
         ]
       }
     },
+    "/v1/kb/{id}/grants": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "list_kb_grants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbGrantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "upsert_kb_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertKbGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbGrantDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/grants/{principal_id}": {
+      "delete": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "delete_kb_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "principal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/kb/{id}/jobs/{jobId}": {
       "get": {
         "tags": [
@@ -3119,6 +3338,54 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/share-directory": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "list_kb_share_directory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbShareDirectoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
           },
           "404": {
             "description": ""
@@ -3805,6 +4072,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserSessionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "revoke_other_sessions",
+        "responses": {
+          "200": {
+            "description": "All other session families revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeOtherSessionsResponse"
                 }
               }
             }
@@ -9464,6 +9760,12 @@
           "backendKind": {
             "type": "string"
           },
+          "canEdit": {
+            "type": "boolean"
+          },
+          "canManageAccess": {
+            "type": "boolean"
+          },
           "createdAt": {
             "type": "string"
           },
@@ -9483,6 +9785,78 @@
           },
           "name": {
             "type": "string"
+          },
+          "ownedByMe": {
+            "type": "boolean",
+            "description": "Caller capabilities resolved by the single KB access evaluator, not by the client."
+          },
+          "visibility": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbGrantDto": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "principalId",
+          "accessLevel",
+          "label",
+          "isOwner"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isOwner": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "principalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbGrantsResponse": {
+        "type": "object",
+        "required": [
+          "tenantId",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KbGrantDto"
+            }
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -9629,6 +10003,48 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RemoteTableRefDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbShareDirectoryEntryDto": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "secondary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbShareDirectoryResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KbShareDirectoryEntryDto"
             }
           }
         },
@@ -12225,6 +12641,19 @@
           }
         }
       },
+      "RevokeOtherSessionsResponse": {
+        "type": "object",
+        "required": [
+          "revokedCount"
+        ],
+        "properties": {
+          "revokedCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "RidPatchOp": {
         "type": "object",
         "description": "One structured edit produced by a *Send to agent* comment annotation.",
@@ -12809,6 +13238,24 @@
         },
         "additionalProperties": false
       },
+      "UpdateKbRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateMcpServerRequest": {
         "type": "object",
         "properties": {
@@ -13120,6 +13567,35 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpsertKbGrantRequest": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "accessLevel"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principalId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
           }
         },
         "additionalProperties": false

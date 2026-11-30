@@ -6,7 +6,7 @@ use agents_kb::{DEFAULT_RRF_K, KbScope, rrf_merge};
 use agents_kernel::{ApiError, UserId};
 use uuid::Uuid;
 
-use super::visible_resource_ids;
+use super::kb_grants::evaluate_kb_access;
 use crate::routes_workspace::common::{ChatCitationDto, internal};
 
 /// One authorized knowledge base visible to the current caller inside this tenant.
@@ -58,12 +58,42 @@ impl AuthorizedKbScope {
     }
 }
 
+/// KBs the caller may read: owned, or reachable through a `user` / `org_unit` / `tenant` grant.
+/// Every candidate is re-checked by the single KB access evaluator, so a feature gate or a
+/// role/scope mismatch can never be bypassed by a stale grant row.
 pub(super) async fn visible_kbs(
     tx: &mut TenantTx<'_>,
     user: UserId,
     ids: &[Uuid],
 ) -> Result<Vec<Uuid>, ApiError> {
-    visible_resource_ids(tx, user, "kb", "kb", ids).await
+    let units = OrgUnitStore::user_org_unit_ancestors(tx, user)
+        .await
+        .map_err(|_| internal())?;
+    let candidates: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT k.id FROM knowledge_base_refs k \
+         WHERE (cardinality($1::uuid[]) = 0 OR k.id = ANY($1)) \
+           AND (k.owner_user_id = $2 OR EXISTS ( \
+             SELECT 1 FROM resource_grants g \
+             WHERE g.tenant_id = k.tenant_id AND g.resource_kind = 'kb' \
+               AND g.resource_id = k.id \
+               AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
+                    OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)) \
+                    OR g.principal_kind = 'tenant'))) \
+         ORDER BY k.id DESC",
+    )
+    .bind(ids)
+    .bind(user.as_uuid())
+    .bind(&units)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let mut visible = Vec::with_capacity(candidates.len());
+    for id in candidates {
+        if evaluate_kb_access(tx, user, id).await?.is_some() {
+            visible.push(id);
+        }
+    }
+    Ok(visible)
 }
 
 /// Resolves an explicit `KbScope` into visible KB UUIDs.
@@ -75,9 +105,9 @@ pub(crate) async fn visible_kbs_in_scope(
 ) -> Result<Vec<Uuid>, ApiError> {
     match scope {
         KbScope::Disabled => Ok(Vec::new()),
-        KbScope::AllVisible => visible_resource_ids(tx, user, "kb", "kb", &[]).await,
+        KbScope::AllVisible => visible_kbs(tx, user, &[]).await,
         KbScope::Only(ids) if ids.is_empty() => Ok(Vec::new()),
-        KbScope::Only(ids) => visible_resource_ids(tx, user, "kb", "kb", ids).await,
+        KbScope::Only(ids) => visible_kbs(tx, user, ids).await,
     }
 }
 
@@ -97,6 +127,21 @@ pub(crate) async fn caller_kb_principals(
     Ok(principals)
 }
 
+/// Computes the document-ACL principals `user:<id>` + `group:<org_unit>` for one caller.
+///
+/// A tenant mismatch yields no principals at all: the list becomes a serialized comparison key,
+/// so computing it under the wrong tenant would silently widen (or void) every ACL check.
+pub(crate) async fn caller_acl_principals(
+    tx: &mut TenantTx<'_>,
+    tenant_id: Uuid,
+    user_id: UserId,
+) -> Result<Vec<String>, ApiError> {
+    if tenant_id != tx.tenant_id().as_uuid() {
+        return Ok(Vec::new());
+    }
+    caller_kb_principals(tx, user_id).await
+}
+
 /// Resolves an explicit `KbScope` into an `AuthorizedKbScope` with KB metadata & caller principals.
 pub(crate) async fn resolve_authorized_kb_scope(
     tx: &mut TenantTx<'_>,
@@ -107,7 +152,7 @@ pub(crate) async fn resolve_authorized_kb_scope(
     if visible.is_empty() {
         return Ok(AuthorizedKbScope::default());
     }
-    let principals = caller_kb_principals(tx, user).await?;
+    let principals = caller_acl_principals(tx, tx.tenant_id().as_uuid(), user).await?;
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
         "SELECT id, external_kb_id, backend_kind \
          FROM knowledge_base_refs WHERE id = ANY($1) ORDER BY id DESC",
@@ -207,6 +252,7 @@ fn relaxed_or_tsquery(query: &str) -> Option<String> {
 pub(crate) async fn search_local_visible_kbs(
     tx: &mut TenantTx<'_>,
     visible: &[Uuid],
+    acl_principals: &[String],
     query: &str,
     limit: usize,
 ) -> Result<Vec<ChatCitationDto>, ApiError> {
@@ -224,21 +270,24 @@ pub(crate) async fn search_local_visible_kbs(
         "SELECT ARRAY(
             SELECT id FROM kb_documents
             WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
+              AND (cardinality(acl_principals) = 0 OR acl_principals && $5::text[])
               AND content_tsv @@ websearch_to_tsquery('simple', $3)
             ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('simple', $3)) DESC, id
-            LIMIT $5
+            LIMIT $6
          ), ARRAY(
             SELECT id FROM kb_documents
             WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
+              AND (cardinality(acl_principals) = 0 OR acl_principals && $5::text[])
               AND (title ILIKE $4 OR content_text ILIKE $4)
             ORDER BY (title ILIKE $4) DESC, id
-            LIMIT $5
+            LIMIT $6
          )",
     )
     .bind(tenant)
     .bind(visible)
     .bind(query)
     .bind(pattern)
+    .bind(acl_principals)
     .bind(probe_limit)
     .fetch_one(tx.conn())
     .await
@@ -249,13 +298,15 @@ pub(crate) async fn search_local_visible_kbs(
         let relaxed: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM kb_documents
              WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
+               AND (cardinality(acl_principals) = 0 OR acl_principals && $4::text[])
                AND content_tsv @@ to_tsquery('simple', $3)
              ORDER BY ts_rank_cd(content_tsv, to_tsquery('simple', $3)) DESC, id
-             LIMIT $4",
+             LIMIT $5",
         )
         .bind(tenant)
         .bind(visible)
         .bind(&or_query)
+        .bind(acl_principals)
         .bind(probe_limit)
         .fetch_all(tx.conn())
         .await
@@ -274,11 +325,13 @@ pub(crate) async fn search_local_visible_kbs(
     let rows: Vec<CitationRow> = sqlx::query_as(
         "SELECT id, kb_id, title, filename, content_text, page_count FROM kb_documents
          WHERE tenant_id = $1 AND kb_id = ANY($2) AND id = ANY($3) AND status = 'ready'
+           AND (cardinality(acl_principals) = 0 OR acl_principals && $4::text[])
          ORDER BY array_position($3, id)",
     )
     .bind(tenant)
     .bind(visible)
     .bind(ids)
+    .bind(acl_principals)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;

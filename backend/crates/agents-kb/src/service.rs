@@ -104,7 +104,11 @@ impl RantaiKbService {
         if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
             warn!(status = %status, body = %body.chars().take(240).collect::<String>(), "rantai-kb upstream error");
-            return Err(KnowledgeError::Upstream);
+            return Err(match status.as_u16() {
+                401 | 403 => KnowledgeError::Forbidden,
+                404 => KnowledgeError::NotFound,
+                _ => KnowledgeError::Upstream,
+            });
         }
         res.json::<T>().await.map_err(|err| {
             warn!(error = %err, "rantai-kb decode failed");
@@ -164,7 +168,10 @@ impl RantaiKbService {
         if res.status().is_success() || res.status().as_u16() == 404 {
             Ok(())
         } else {
-            Err(KnowledgeError::Upstream)
+            Err(match res.status().as_u16() {
+                401 | 403 => KnowledgeError::Forbidden,
+                _ => KnowledgeError::Upstream,
+            })
         }
     }
 
@@ -229,7 +236,10 @@ impl RantaiKbService {
         if res.status().is_success() || res.status().as_u16() == 404 {
             Ok(())
         } else {
-            Err(KnowledgeError::Upstream)
+            Err(match res.status().as_u16() {
+                401 | 403 => KnowledgeError::Forbidden,
+                _ => KnowledgeError::Upstream,
+            })
         }
     }
 

@@ -49,6 +49,10 @@ pub enum KnowledgeError {
     Transport,
     #[error("rantai-kb search returned an error status")]
     Upstream,
+    #[error("rantai-kb denied this principal access to the resource")]
+    Forbidden,
+    #[error("rantai-kb resource not found")]
+    NotFound,
     #[error("rantai-kb search response could not be decoded")]
     Decode,
 }
@@ -165,8 +169,13 @@ impl KnowledgePort for RantaiKbClient {
                 KnowledgeError::Transport
             })?;
         if !response.status().is_success() {
+            let status = response.status().as_u16();
             tracing::warn!(msg = "rantai_kb_upstream_failed", status = %response.status());
-            return Err(KnowledgeError::Upstream);
+            return Err(match status {
+                401 | 403 => KnowledgeError::Forbidden,
+                404 => KnowledgeError::NotFound,
+                _ => KnowledgeError::Upstream,
+            });
         }
         let payload: SearchResponse = response.json().await.map_err(|err| {
             tracing::warn!(msg = "rantai_kb_decode_failed", error = %err);

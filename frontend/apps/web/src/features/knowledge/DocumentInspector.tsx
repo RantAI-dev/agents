@@ -7,7 +7,7 @@ import type {
   RemoteTableQueryResult,
 } from "@rantai/api-client";
 import { Button, Modal, Segmented, cx } from "@rantai/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import "../../styles/kbInspector.css";
 import {
@@ -85,9 +85,13 @@ export function OutlineTree({
 export function Reader({
   content,
   heading,
+  loadingMore = false,
+  onLoadMore,
 }: {
   content: Load<RemoteContentResponse>;
   heading: string;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }) {
   if (content.kind !== "ready") return <Pending state={content} what="text" />;
   const text = content.data.text?.trim() ?? "";
@@ -96,7 +100,17 @@ export function Reader({
       <h3 className="kbi-reader__head">{heading}</h3>
       {text ? <pre className="kbi-reader__text">{text}</pre> : <p className="kb-note">No text.</p>}
       {content.data.truncated ? (
-        <p className="kb-note">Showing the first {READ_MAX_CHARS.toLocaleString()} characters.</p>
+        <div className="kbi-reader__more">
+          <p className="kb-note">
+            Showing {text.length.toLocaleString()} characters
+            {content.data.nextCursor ? "." : ` (first ${READ_MAX_CHARS.toLocaleString()}).`}
+          </p>
+          {content.data.nextCursor && onLoadMore ? (
+            <Button size="sm" variant="secondary" disabled={loadingMore} onClick={onLoadMore}>
+              {loadingMore ? "Loading…" : "Load more text"}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </article>
   );
@@ -107,11 +121,15 @@ export function OutlinePane({
   content,
   activeId,
   onSelect,
+  loadingMore = false,
+  onLoadMore,
 }: {
   structure: Load<RemoteStructureResponse>;
   content: Load<RemoteContentResponse>;
   activeId: string | null;
   onSelect: (sec: RemoteSectionDto) => void;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }) {
   if (structure.kind !== "ready") return <Pending state={structure} what="outline" />;
   const sections = structure.data.sections ?? [];
@@ -132,7 +150,12 @@ export function OutlinePane({
         {sections.length === 0 ? (
           <p className="kb-note">No outline for this document; showing its full text.</p>
         ) : null}
-        <Reader content={content} heading={active?.title ?? "Full document"} />
+        <Reader
+          content={content}
+          heading={active?.title ?? "Full document"}
+          loadingMore={loadingMore}
+          {...(onLoadMore ? { onLoadMore } : {})}
+        />
       </div>
     </div>
   );
@@ -191,7 +214,7 @@ export function QueryResultTable({ result }: { result: RemoteTableQueryResult })
   );
 }
 
-/** One extracted table: typed column chips, then a JSON TableQuery runner (never SQL). */
+/** One extracted table: visual filter/sort builder plus optional raw JSON TableQuery runner. */
 export function TableCard({
   table,
   index,
@@ -204,10 +227,36 @@ export function TableCard({
   onRun: (query: Record<string, unknown>) => void;
 }) {
   const [limit, setLimit] = useState("25");
+  const [filterCol, setFilterCol] = useState("");
+  const [filterOp, setFilterOp] = useState("=");
+  const [filterVal, setFilterVal] = useState("");
+  const [orderCol, setOrderCol] = useState("");
+  const [orderDir, setOrderDir] = useState<"asc" | "desc">("asc");
+  const [advanced, setAdvanced] = useState(false);
   const [raw, setRaw] = useState("");
   const [error, setError] = useState<string | null>(null);
   const columns = tableColumns(table);
   const rows = tableRowCount(table);
+
+  const runVisual = () => {
+    const parsedLimit = Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 25));
+    const q: Record<string, unknown> = { limit: parsedLimit };
+    if (filterCol && filterVal.trim()) {
+      const trimmed = filterVal.trim();
+      const num = Number(trimmed);
+      const val =
+        trimmed !== "" && !Number.isNaN(num) && (filterOp === ">" || filterOp === "<")
+          ? num
+          : trimmed;
+      q.filter = [{ column: filterCol, op: filterOp, value: val }];
+    }
+    if (orderCol) {
+      q.order_by = [{ column: orderCol, direction: orderDir }];
+    }
+    setError(null);
+    onRun(q);
+  };
+
   return (
     <section className="kbi-table" aria-label={tableTitle(table, index)}>
       <header className="kbi-table__head">
@@ -228,11 +277,90 @@ export function TableCard({
         className="kbi-query"
         onSubmit={(event) => {
           event.preventDefault();
-          const parsed = parseTableQuery(Number.parseInt(limit, 10), raw);
-          setError(parsed.ok ? null : parsed.error);
-          if (parsed.ok) onRun(parsed.query);
+          if (advanced) {
+            const parsed = parseTableQuery(Number.parseInt(limit, 10), raw);
+            setError(parsed.ok ? null : parsed.error);
+            if (parsed.ok) onRun(parsed.query);
+          } else {
+            runVisual();
+          }
         }}
       >
+        {advanced ? (
+          <label className="field kbi-query__raw">
+            <span className="field__label">Filter / aggregate (JSON, optional)</span>
+            <textarea
+              className="field__area kb-add__text"
+              rows={2}
+              value={raw}
+              placeholder='{ "filter": [{ "column": "quarter", "op": "=", "value": "Q4" }] }'
+              onChange={(e) => setRaw(e.target.value)}
+            />
+          </label>
+        ) : (
+          <div className="kbi-builder">
+            <select
+              className="field__input"
+              aria-label="Filter column"
+              value={filterCol}
+              onChange={(e) => setFilterCol(e.target.value)}
+            >
+              <option value="">All rows (no filter)</option>
+              {columns.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            {filterCol ? (
+              <>
+                <select
+                  className="field__input"
+                  aria-label="Filter operator"
+                  value={filterOp}
+                  onChange={(e) => setFilterOp(e.target.value)}
+                >
+                  <option value="=">=</option>
+                  <option value="!=">!=</option>
+                  <option value="contains">contains</option>
+                  <option value=">">&gt;</option>
+                  <option value="<">&lt;</option>
+                </select>
+                <input
+                  className="field__input"
+                  aria-label="Filter value"
+                  placeholder="Value…"
+                  value={filterVal}
+                  onChange={(e) => setFilterVal(e.target.value)}
+                />
+              </>
+            ) : null}
+            <select
+              className="field__input"
+              aria-label="Sort column"
+              value={orderCol}
+              onChange={(e) => setOrderCol(e.target.value)}
+            >
+              <option value="">Default order</option>
+              {columns.map((c) => (
+                <option key={c.name} value={c.name}>
+                  Sort: {c.name}
+                </option>
+              ))}
+            </select>
+            {orderCol ? (
+              <select
+                className="field__input"
+                aria-label="Sort direction"
+                value={orderDir}
+                onChange={(e) => setOrderDir(e.target.value as "asc" | "desc")}
+              >
+                <option value="asc">Asc</option>
+                <option value="desc">Desc</option>
+              </select>
+            ) : null}
+          </div>
+        )}
         <label className="field kbi-query__limit">
           <span className="field__label">Rows</span>
           <input
@@ -244,18 +372,11 @@ export function TableCard({
             onChange={(e) => setLimit(e.target.value)}
           />
         </label>
-        <label className="field kbi-query__raw">
-          <span className="field__label">Filter / aggregate (JSON, optional)</span>
-          <textarea
-            className="field__area kb-add__text"
-            rows={2}
-            value={raw}
-            placeholder='{ "filter": [{ "column": "quarter", "op": "=", "value": "Q4" }] }'
-            onChange={(e) => setRaw(e.target.value)}
-          />
-        </label>
         <Button type="submit" size="sm" variant="secondary" disabled={result.kind === "loading"}>
           {result.kind === "loading" ? "Running…" : "Run query"}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setAdvanced((v) => !v)}>
+          {advanced ? "Visual builder" : "Advanced JSON"}
         </Button>
       </form>
       {error ? <p className="kb-doc__error">{error}</p> : null}
@@ -311,10 +432,13 @@ export function DocumentInspector({
   const [structure, setStructure] = useState<Load<RemoteStructureResponse>>(LOADING);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [content, setContent] = useState<Load<RemoteContentResponse>>({ kind: "idle" });
+  const [loadingMore, setLoadingMore] = useState(false);
   const [tables, setTables] = useState<Load<RemoteTableDto[]>>({ kind: "idle" });
   const [results, setResults] = useState<Record<string, Load<RemoteTableQueryResult>>>({});
+  const readSeq = useRef(0);
 
   const read = (sectionId: string | null) => {
+    const seq = ++readSeq.current;
     setActiveId(sectionId);
     setContent(LOADING);
     void load(() =>
@@ -322,7 +446,38 @@ export function DocumentInspector({
         ...(sectionId ? { section: sectionId } : {}),
         maxChars: READ_MAX_CHARS,
       }),
-    ).then(setContent);
+    ).then((res) => {
+      if (readSeq.current === seq) setContent(res);
+    });
+  };
+
+  const loadMoreContent = () => {
+    if (content.kind !== "ready" || !content.data.nextCursor || loadingMore) return;
+    const seq = readSeq.current;
+    const cursor = content.data.nextCursor;
+    setLoadingMore(true);
+    void load(() =>
+      api.getKbDocumentContent(kbId, doc.id, {
+        ...(activeId ? { section: activeId } : {}),
+        cursor,
+        maxChars: READ_MAX_CHARS,
+      }),
+    )
+      .then((next) => {
+        if (readSeq.current !== seq || next.kind !== "ready") return;
+        setContent((cur) =>
+          cur.kind === "ready"
+            ? {
+                kind: "ready",
+                data: {
+                  ...next.data,
+                  text: `${cur.data.text ?? ""}${next.data.text ?? ""}`,
+                },
+              }
+            : next,
+        );
+      })
+      .finally(() => setLoadingMore(false));
   };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: loads once per opened document.
@@ -386,6 +541,8 @@ export function DocumentInspector({
           content={content}
           activeId={activeId}
           onSelect={(sec) => read(sec.id)}
+          loadingMore={loadingMore}
+          onLoadMore={loadMoreContent}
         />
       ) : (
         <TablesPane tables={tables} results={results} onRun={run} />

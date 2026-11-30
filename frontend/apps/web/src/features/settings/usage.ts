@@ -45,6 +45,36 @@ export function modelShares(summary: UsageSummaryDto): ModelShare[] {
     }));
 }
 
+export interface DailyUsageBar {
+  day: string;
+  label: string;
+  requests: number;
+  tokens: number;
+  cost: string;
+  /** Height 0–100 relative to the busiest day in the window. */
+  heightPct: number;
+}
+
+export function dailyUsageBars(summary: UsageSummaryDto): DailyUsageBar[] {
+  const rows = [...summary.byDay].sort((a, b) => a.day.localeCompare(b.day));
+  const peak = rows.reduce((max, r) => Math.max(max, r.inputTokens + r.outputTokens), 0);
+  return rows.map((r) => {
+    const tokens = r.inputTokens + r.outputTokens;
+    const d = new Date(`${r.day}T00:00:00Z`);
+    const label = Number.isNaN(d.getTime())
+      ? r.day
+      : d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+    return {
+      day: r.day,
+      label,
+      requests: r.requests,
+      tokens,
+      cost: formatCost(r.costMicroUsd),
+      heightPct: peak > 0 ? Math.max(tokens > 0 ? 6 : 0, Math.round((tokens / peak) * 100)) : 0,
+    };
+  });
+}
+
 /** Usage KPI tiles, shared by Settings → Usage and the admin Overview. */
 export function usageKpis(summary: UsageSummaryDto): Array<{ label: string; value: string }> {
   return [

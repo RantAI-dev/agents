@@ -56,11 +56,40 @@ export function DocumentRows({
     return <p className="kb-note">No documents yet. Paste text or upload a file to start.</p>;
   }
   return (
+    <DocumentRowList
+      docs={docs}
+      busy={busy}
+      onDelete={onDelete}
+      jobs={jobs}
+      onRetry={onRetry}
+      onInspect={onInspect}
+    />
+  );
+}
+
+function DocumentRowList({
+  docs,
+  busy,
+  onDelete,
+  jobs,
+  onRetry,
+  onInspect,
+}: {
+  docs: readonly KbDocumentDto[];
+  busy: boolean;
+  onDelete: (doc: KbDocumentDto) => void;
+  jobs: Readonly<Record<string, JobView>>;
+  onRetry?: ((doc: KbDocumentDto) => void) | undefined;
+  onInspect?: ((doc: KbDocumentDto) => void) | undefined;
+}) {
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  return (
     <ul className="kb-docs">
       {docs.map((d) => {
         const status = statusOf(d.status);
         const version = versionPill(d.docVersion);
         const indexing = d.status === "indexing";
+        const confirming = confirmId === d.id;
         return (
           <li key={d.id} className="kb-doc">
             <span className="kb-doc__tile" aria-hidden="true">
@@ -100,36 +129,57 @@ export function DocumentRows({
               ) : null}
             </div>
             <div className="kb-doc__acts">
-              {d.status === "failed" && d.ingestJobId && onRetry ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy}
-                  icon={<Icon name="history" size={13} />}
-                  onClick={() => onRetry(d)}
-                >
-                  Retry
-                </Button>
-              ) : null}
-              {onInspect ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  iconOnly
-                  aria-label={`Inspect ${d.title}`}
-                  icon={<Icon name="search" size={14} />}
-                  onClick={() => onInspect(d)}
-                />
-              ) : null}
-              <Button
-                size="sm"
-                variant="ghost"
-                iconOnly
-                disabled={busy}
-                aria-label={`Delete ${d.title}`}
-                icon={<Icon name="x" size={14} />}
-                onClick={() => onDelete(d)}
-              />
+              {confirming ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmId(null);
+                      onDelete(d);
+                    }}
+                  >
+                    Delete
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)}>
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {d.status === "failed" && d.ingestJobId && onRetry ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      icon={<Icon name="history" size={13} />}
+                      onClick={() => onRetry(d)}
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
+                  {onInspect ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      iconOnly
+                      aria-label={`Inspect ${d.title}`}
+                      icon={<Icon name="search" size={14} />}
+                      onClick={() => onInspect(d)}
+                    />
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    iconOnly
+                    disabled={busy}
+                    aria-label={`Delete ${d.title}`}
+                    icon={<Icon name="x" size={14} />}
+                    onClick={() => setConfirmId(d.id)}
+                  />
+                </>
+              )}
             </div>
           </li>
         );
@@ -142,7 +192,7 @@ type AddMode = "paste" | "upload";
 
 export type DocSubmission =
   | { kind: "paste"; draft: DocDraft; version: VersionDraft }
-  | { kind: "upload"; file: UploadSource; title: string; version: VersionDraft };
+  | { kind: "upload"; files: UploadSource[]; title: string; version: VersionDraft };
 
 /** Optional doc key, version and effective dates, folded away until asked for. */
 export function VersioningFields({
@@ -230,16 +280,18 @@ export function AddDocumentPanel({
 }) {
   const [mode, setMode] = useState<AddMode>(defaultMode);
   const [draft, setDraft] = useState<DocDraft>(EMPTY_DOC_DRAFT);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState("");
   const [version, setVersion] = useState<VersionDraft>(EMPTY_VERSION_DRAFT);
   const set = (patch: Partial<DocDraft>) => setDraft((d) => ({ ...d, ...patch }));
-  const tooBig = Boolean(file && maxFileBytes && file.size > maxFileBytes);
-  const ready = mode === "upload" ? file !== null && !tooBig : documentRequest(draft) !== null;
+  const oversized = maxFileBytes ? files.filter((f) => f.size > maxFileBytes) : [];
+  const tooBig = oversized.length > 0;
+  const ready = mode === "upload" ? files.length > 0 && !tooBig : documentRequest(draft) !== null;
 
   const submit = (): Promise<boolean> =>
-    mode === "upload" && file
-      ? onAdd({ kind: "upload", file, title, version })
+    mode === "upload" && files.length > 0
+      ? onAdd({ kind: "upload", files, title: files.length === 1 ? title : "", version })
       : onAdd({ kind: "paste", draft, version });
 
   return (
@@ -251,7 +303,7 @@ export function AddDocumentPanel({
         void submit().then((ok) => {
           if (!ok) return;
           setDraft(EMPTY_DOC_DRAFT);
-          setFile(null);
+          setFiles([]);
           setTitle("");
           setVersion(EMPTY_VERSION_DRAFT);
         });
@@ -265,52 +317,76 @@ export function AddDocumentPanel({
           onChange={setMode}
           options={[
             { value: "paste", label: "Paste text" },
-            { value: "upload", label: "Upload file" },
+            { value: "upload", label: "Upload files" },
           ]}
         />
       </div>
       {mode === "upload" ? (
         <>
-          <label className={cx("kb-drop", file && "has-file")}>
+          <label
+            className={cx("kb-drop", files.length > 0 && "has-file", dragging && "is-dragging")}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              const dropped = Array.from(e.dataTransfer.files ?? []);
+              if (dropped.length > 0) setFiles(dropped);
+            }}
+          >
             <Icon name="doc" size={18} />
-            {file ? (
+            {files.length === 1 && files[0] ? (
               <span className="kb-drop__file">
-                <span className="kb-drop__name">{file.name}</span>
-                <span className="kb-drop__size rai-mono">{formatBytes(file.size)}</span>
+                <span className="kb-drop__name">{files[0].name}</span>
+                <span className="kb-drop__size rai-mono">{formatBytes(files[0].size)}</span>
+              </span>
+            ) : files.length > 1 ? (
+              <span className="kb-drop__file">
+                <span className="kb-drop__name">{files.length} files selected</span>
+                <span className="kb-drop__size rai-mono">
+                  {formatBytes(files.reduce((sum, f) => sum + f.size, 0))}
+                </span>
               </span>
             ) : (
               <span>
-                Choose a file
+                Drop files here or click to browse
                 <span className="kb-drop__hint">
                   {formatCount ? ` · ${formatCount} formats` : ""}
-                  {maxFileBytes ? ` · up to ${formatBytes(maxFileBytes)}` : ""}
+                  {maxFileBytes ? ` · up to ${formatBytes(maxFileBytes)} each` : ""}
                 </span>
               </span>
             )}
             <input
               type="file"
+              multiple
               className="sr-only"
               accept={accept}
               onChange={(event) => {
-                const next = event.target.files?.[0] ?? null;
-                setFile(next);
+                setFiles(Array.from(event.target.files ?? []));
               }}
             />
           </label>
           {tooBig && maxFileBytes ? (
             <p className="kb-doc__error">
-              That file is over the {formatBytes(maxFileBytes)} limit.
+              Over the {formatBytes(maxFileBytes)} limit: {oversized.map((f) => f.name).join(", ")}.
             </p>
           ) : null}
-          <label className="field">
-            <span className="field__label">Title</span>
-            <input
-              className="field__input"
-              value={title}
-              placeholder={file ? file.name.replace(/\.[^.]+$/, "") : "Defaults to the filename"}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </label>
+          {files.length <= 1 ? (
+            <label className="field">
+              <span className="field__label">Title</span>
+              <input
+                className="field__input"
+                value={title}
+                placeholder={
+                  files[0] ? files[0].name.replace(/\.[^.]+$/, "") : "Defaults to the filename"
+                }
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+          ) : null}
         </>
       ) : (
         <>

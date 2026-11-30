@@ -10,6 +10,7 @@ import { DocumentInspector } from "./DocumentInspector";
 import { KbCollections } from "./KbCollections";
 import { AddDocumentPanel, type DocSubmission, DocumentRows } from "./KbDocuments";
 import { KbEnginePill } from "./KbEngine";
+import { KbShareModal } from "./KbShareModal";
 import { PassageHits, SearchInsightsStrip } from "./PassageHits";
 import { NO_FILTERS, type SearchFilters, type SearchInsights, searchKnowledge } from "./kbSearch";
 import { acceptFor, patchDoc, retryDocument, uploadDocument } from "./kbUpload";
@@ -161,6 +162,9 @@ function DocumentsPanel({
 }) {
   const [resource] = useResource((id: string) => api.listKbDocuments(id), kb.id);
   const [docs, setDocs] = useState<KbDocumentDto[] | null>(null);
+  const [docCursor, setDocCursor] = useState<string | null>(null);
+  const [docQuery, setDocQuery] = useState("");
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState<KbSearchState>(IDLE_SEARCH);
@@ -172,6 +176,7 @@ function DocumentsPanel({
 
   useEffect(() => {
     setDocs(resource.kind === "ready" ? resource.data.data : null);
+    setDocCursor(resource.kind === "ready" ? (resource.data.nextCursor ?? null) : null);
   }, [resource]);
 
   const mutate = async <T,>(change: () => Promise<T>): Promise<T | null> => {
@@ -205,6 +210,26 @@ function DocumentsPanel({
   };
 
   const list = docs ?? [];
+  const docNeedle = docQuery.trim().toLowerCase();
+  const visibleDocs = docNeedle
+    ? list.filter((d) =>
+        `${d.title} ${d.filename} ${d.status} ${d.docKey ?? ""}`.toLowerCase().includes(docNeedle),
+      )
+    : list;
+
+  const loadMoreDocs = async () => {
+    if (!docCursor || busy) return;
+    await mutate(async () => {
+      const page = await api.listKbDocuments(kb.id, docCursor);
+      setDocs((cur) => {
+        const base = cur ?? [];
+        const seen = new Set(base.map((d) => d.id));
+        return [...base, ...page.data.filter((d) => !seen.has(d.id))];
+      });
+      setDocCursor(page.nextCursor ?? null);
+    });
+  };
+
   return (
     <div className="kb-panel">
       <header className="kb-panel__head">
@@ -224,58 +249,103 @@ function DocumentsPanel({
         temporal={caps?.supportsTemporalSearch === true}
         onFiltersChange={(filters) => setSearch((s) => ({ ...s, filters }))}
       />
+      {list.length > 3 ? (
+        <label className="kb-filter">
+          <Icon name="search" size={13} />
+          <input
+            type="search"
+            aria-label="Filter documents"
+            placeholder="Filter documents by title, filename, or status…"
+            value={docQuery}
+            onChange={(e) => setDocQuery(e.target.value)}
+          />
+        </label>
+      ) : null}
       {resource.kind === "loading" ? <p className="kb-note">Loading documents…</p> : null}
       {resource.kind === "error" ? <p className="kb-note">{failureCopy(resource.reason)}</p> : null}
       {resource.kind === "ready" ? (
-        <DocumentRows
-          docs={list}
-          busy={busy}
-          jobs={jobs}
-          onInspect={setInspecting}
-          onRetry={(doc) =>
-            void mutate(() => retryDocument(api, kb, list, doc)).then((out) => {
-              if (out) setDocs(out);
-            })
-          }
-          onDelete={(doc) =>
-            void mutate(() => removeDocument(api, kb, list, doc.id)).then((out) => {
-              if (!out) return;
-              setDocs(out.docs);
-              onKbChange(out.kb);
-            })
-          }
-        />
+        <>
+          <DocumentRows
+            docs={visibleDocs}
+            busy={busy}
+            jobs={jobs}
+            onInspect={setInspecting}
+            onRetry={(doc) =>
+              void mutate(() => retryDocument(api, kb, list, doc)).then((out) => {
+                if (out) setDocs(out);
+              })
+            }
+            onDelete={(doc) =>
+              void mutate(() => removeDocument(api, kb, list, doc.id)).then((out) => {
+                if (!out) return;
+                setDocs(out.docs);
+                onKbChange(out.kb);
+              })
+            }
+          />
+          {docCursor ? (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void loadMoreDocs()}>
+              Load more documents
+            </Button>
+          ) : null}
+        </>
       ) : null}
+      {uploadProgress ? <p className="kb-note">{uploadProgress}</p> : null}
       {error ? (
         <p className="kb-doc__error" role="alert">
           {error}
         </p>
       ) : null}
-      <AddDocumentPanel
-        busy={busy}
-        accept={acceptFor(caps)}
-        {...(caps ? { formatCount: caps.extensions.length } : {})}
-        {...(caps?.maxFileBytes ? { maxFileBytes: caps.maxFileBytes } : {})}
-        onAdd={async (submission: DocSubmission) => {
-          const out = await mutate(() =>
-            submission.kind === "upload"
-              ? uploadDocument(
-                  api,
-                  kb,
-                  list,
-                  submission.file,
-                  submission.title,
-                  submission.version,
-                  caps?.maxFileBytes,
-                )
-              : addDocument(api, kb, list, submission.draft, submission.version),
-          );
-          if (!out) return false;
-          setDocs(out.docs);
-          onKbChange(out.kb);
-          return true;
-        }}
-      />
+      {kb.canEdit === false ? (
+        <p className="kb-note">You have view-only access to this knowledge base.</p>
+      ) : (
+        <AddDocumentPanel
+          busy={busy}
+          accept={acceptFor(caps)}
+          {...(caps ? { formatCount: caps.extensions.length } : {})}
+          {...(caps?.maxFileBytes ? { maxFileBytes: caps.maxFileBytes } : {})}
+          onAdd={async (submission: DocSubmission) => {
+            if (submission.kind === "upload") {
+              let curDocs = list;
+              let curKb = kb;
+              const total = submission.files.length;
+              let succeeded = 0;
+              for (let idx = 0; idx < total; idx += 1) {
+                const file = submission.files[idx];
+                if (!file) continue;
+                if (total > 1) setUploadProgress(`Uploading ${idx + 1} of ${total}: ${file.name}…`);
+                const out = await mutate(() =>
+                  uploadDocument(
+                    api,
+                    curKb,
+                    curDocs,
+                    file,
+                    total === 1 ? submission.title : "",
+                    submission.version,
+                    caps?.maxFileBytes,
+                  ),
+                );
+                if (out) {
+                  curDocs = out.docs;
+                  curKb = out.kb;
+                  succeeded += 1;
+                  setDocs(curDocs);
+                  onKbChange(curKb);
+                }
+              }
+              setUploadProgress(null);
+              return succeeded > 0;
+            }
+            const out = await mutate(() =>
+              addDocument(api, kb, list, submission.draft, submission.version),
+            );
+            if (!out) return false;
+            setDocs(out.docs);
+            onKbChange(out.kb);
+            return true;
+          }}
+        />
+      )}
       {viewer !== null && search.hits.length > 0 ? (
         <CitationViewer
           citations={search.hits}
@@ -308,13 +378,16 @@ export function KnowledgeView({
   const [capsResource] = useResource(() => api.getKbCapabilities(), api);
   const caps = capsResource.kind === "ready" ? capsResource.data : null;
   const [kbs, setKbs] = useState<KbDto[] | null>(null);
+  const [kbCursor, setKbCursor] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [sharingKb, setSharingKb] = useState<KbDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (resource.kind !== "ready") return;
     setKbs(resource.data.data);
+    setKbCursor(resource.data.nextCursor ?? null);
     setSelectedId((cur) => cur ?? resource.data.data[0]?.id ?? null);
   }, [resource]);
 
@@ -370,6 +443,19 @@ export function KnowledgeView({
               });
               return ok;
             }}
+            onRename={async (kb, draft) => {
+              let ok = false;
+              await guard(async () => {
+                const updated = await api.updateKb(kb.id, {
+                  name: draft.name.trim(),
+                  description: draft.description.trim(),
+                });
+                setKbs((cur) => replaceKb(cur ?? [], updated));
+                ok = true;
+              });
+              return ok;
+            }}
+            onShare={(kb) => setSharingKb(kb)}
             onDelete={(kb) =>
               void guard(async () => {
                 const next = await removeKnowledgeBase(api, list, kb.id);
@@ -377,6 +463,19 @@ export function KnowledgeView({
                 setSelectedId(next[0]?.id ?? null);
               })
             }
+            hasMore={Boolean(kbCursor)}
+            onLoadMore={() => {
+              if (!kbCursor || busy) return;
+              void guard(async () => {
+                const page = await api.listKbs(kbCursor);
+                setKbs((cur) => {
+                  const base = cur ?? [];
+                  const seen = new Set(base.map((k) => k.id));
+                  return [...base, ...page.data.filter((k) => !seen.has(k.id))];
+                });
+                setKbCursor(page.nextCursor ?? null);
+              });
+            }}
           />
           {selected ? (
             <DocumentsPanel
@@ -394,6 +493,16 @@ export function KnowledgeView({
             />
           )}
         </div>
+      ) : null}
+      {sharingKb ? (
+        <KbShareModal
+          api={api}
+          kb={sharingKb}
+          onClose={() => setSharingKb(null)}
+          onChanged={() => {
+            void api.listKbs().then((page) => setKbs(page.data));
+          }}
+        />
       ) : null}
     </div>
   );

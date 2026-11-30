@@ -9,9 +9,10 @@ use std::collections::HashMap;
 use agents_auth::sessions::Principal;
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
-    ContentSelector, RemoteConfidenceDto, RemoteContentRange, RemoteContentResponse,
-    RemoteMultiVersionWarningDto, RemotePageRangeDto, RemoteSearchRequest, RemoteSectionDto,
-    RemoteStructureResponse, RemoteTableQueryResult, RemoteTableRefDto, RemoteUploadOptions,
+    ContentSelector, KnowledgeError, RemoteConfidenceDto, RemoteContentRange,
+    RemoteContentResponse, RemoteMultiVersionWarningDto, RemotePageRangeDto, RemoteSearchRequest,
+    RemoteSectionDto, RemoteStructureResponse, RemoteTableQueryResult, RemoteTableRefDto,
+    RemoteUploadOptions,
 };
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
@@ -29,8 +30,8 @@ use super::dto::{
     KbCapabilitiesDto, KbContentQuery, KbDocumentDto, KbJobDto, KbRetryJobResponse,
     KbTableQueryRequest, KbTablesResponse, UploadKbFileRequest,
 };
-use super::kb::{DOCUMENT_COLUMNS, DocumentRow, require_kb};
-use super::retrieval::{AuthorizedKbScope, caller_kb_principals, search_local_visible_kbs};
+use super::kb::{DOCUMENT_COLUMNS, DocumentRow, MAX_DOC_PAGES, require_kb};
+use super::retrieval::{AuthorizedKbScope, caller_acl_principals, search_local_visible_kbs};
 use super::{invalid, not_found, write_error};
 use crate::AppState;
 use crate::http::request_id;
@@ -76,11 +77,26 @@ fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, Ap
         .map_err(|_| invalid())
 }
 
-fn normalize_job_status(remote_status: &str) -> &'static str {
+pub(super) fn normalize_job_status(remote_status: &str) -> &'static str {
     match remote_status {
         "success" | "succeeded" | "completed" | "ready" => "ready",
         "failed" | "cancelled" | "error" => "failed",
         _ => "indexing",
+    }
+}
+
+/// Maps a `rantai-kb` failure onto a caller-visible code without leaking upstream text.
+///
+/// `403`/`404` must stay distinguishable: the caller is told "not found / not allowed here",
+/// while a transport or decode failure is an upstream fault, never an empty result.
+pub(super) fn kb_upstream_error(err: KnowledgeError) -> ApiError {
+    match err {
+        KnowledgeError::Forbidden | KnowledgeError::NotFound => not_found(),
+        KnowledgeError::InvalidEndpoint
+        | KnowledgeError::Egress(_)
+        | KnowledgeError::Transport
+        | KnowledgeError::Upstream
+        | KnowledgeError::Decode => ApiError::new(ErrorCode::UpstreamFailed),
     }
 }
 
@@ -188,25 +204,13 @@ pub(crate) async fn hybrid_kb_search(
                         doc_map.insert(ext, (id, kb_id, title, filename));
                     }
                 }
-                let default_kb = scope
-                    .kbs
-                    .iter()
-                    .find(|k| k.backend_kind == "rantai_kb")
-                    .map_or(Uuid::nil(), |k| k.id);
                 for chunk in resp.chunks {
-                    let (doc_id, kb_id, title, filename) =
-                        doc_map.get(&chunk.document_id).cloned().unwrap_or_else(|| {
-                            (
-                                Uuid::parse_str(&chunk.document_id).unwrap_or_else(|_| Uuid::nil()),
-                                default_kb,
-                                if chunk.document_title.is_empty() {
-                                    "Knowledge document".to_owned()
-                                } else {
-                                    chunk.document_title.clone()
-                                },
-                                String::new(),
-                            )
-                        });
+                    // A remote chunk with no local mapping must be DROPPED: fabricating a nil or
+                    // first-KB UUID would attribute another collection's text to this tenant.
+                    let Some((doc_id, kb_id, title, filename)) = doc_map.get(&chunk.document_id)
+                    else {
+                        continue;
+                    };
                     let snippet: String = chunk
                         .content
                         .split_whitespace()
@@ -218,10 +222,10 @@ pub(crate) async fn hybrid_kb_search(
                     let next_idx = u32::try_from(out.hits.len().saturating_add(1)).unwrap_or(1);
                     out.hits.push(ChatCitationDto {
                         index: next_idx,
-                        doc_id,
-                        kb_id,
-                        title,
-                        filename,
+                        doc_id: *doc_id,
+                        kb_id: *kb_id,
+                        title: title.clone(),
+                        filename: filename.clone(),
                         snippet,
                         page: chunk.page.unwrap_or(1).max(1),
                         score: chunk.similarity.unwrap_or(0.0),
@@ -245,8 +249,14 @@ pub(crate) async fn hybrid_kb_search(
     if !fallback_local_ids.is_empty() && out.hits.len() < limit {
         let remaining = limit.saturating_sub(out.hits.len());
         let mut tx = tenant_tx(state, principal).await?;
-        let local_hits =
-            search_local_visible_kbs(&mut tx, &fallback_local_ids, query, remaining).await?;
+        let local_hits = search_local_visible_kbs(
+            &mut tx,
+            &fallback_local_ids,
+            &scope.principals,
+            query,
+            remaining,
+        )
+        .await?;
         tx.commit().await.map_err(|_| internal())?;
         for mut hit in local_hits {
             hit.index = u32::try_from(out.hits.len().saturating_add(1)).unwrap_or(1);
@@ -471,7 +481,7 @@ async fn upload_kb_file(
         // 1. Short auth tx: verify Edit permission & read KB backend kind.
         let (external_kb_id, backend_kind): (String, String) = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
             let row = sqlx::query_as(
                 "SELECT external_kb_id, backend_kind FROM knowledge_base_refs WHERE id = $1",
             )
@@ -511,7 +521,7 @@ async fn upload_kb_file(
                         table_privacy: body.table_privacy.as_deref(),
                     })
                     .await
-                    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                    .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
                 let local_status = normalize_job_status(&ingest.status);
                 let preview_text = std::str::from_utf8(&bytes)
                     .ok()
@@ -539,13 +549,13 @@ async fn upload_kb_file(
                     None,
                     "ready".to_owned(),
                     text,
-                    extracted.page_count.max(1),
+                    extracted.page_count.clamp(1, MAX_DOC_PAGES),
                 )
             };
 
         // 3. Short write tx: persist local document row.
         let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents \
              (id, tenant_id, kb_id, title, source_type, filename, content_text, page_count, status, \
@@ -594,38 +604,47 @@ async fn get_kb_job(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
-        let doc_id: Uuid = {
+        {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "view", AccessLevel::View).await?;
-            let row = sqlx::query_scalar(
-                "SELECT id FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2",
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2)",
             )
             .bind(id)
             .bind(&job_id)
-            .fetch_optional(tx.conn())
+            .fetch_one(tx.conn())
             .await
-            .map_err(|_| internal())?
-            .ok_or_else(not_found)?;
+            .map_err(|_| internal())?;
             tx.commit().await.map_err(|_| internal())?;
-            row
-        };
+            if !exists {
+                return Err(not_found());
+            }
+        }
 
-        let job = rkb.get_job(&job_id).await.map_err(|_| not_found())?;
+        let job = rkb.get_job(&job_id).await.map_err(kb_upstream_error)?;
         let document_status = normalize_job_status(&job.status).to_owned();
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        sqlx::query(
+        // Scope the status write to the exact job we just polled: a retry can swap
+        // `ingest_job_id` between the read above and this write, and an unscoped write by
+        // (kb_id, doc_id) would then mark the fresh job with the stale result.
+        let updated = sqlx::query(
             "UPDATE kb_documents SET status = $1, error_message = $2 \
-             WHERE kb_id = $3 AND id = $4",
+             WHERE tenant_id = $3 AND kb_id = $4 AND ingest_job_id = $5",
         )
         .bind(&document_status)
         .bind(job.error.as_deref())
+        .bind(principal.tenant_id.as_uuid())
         .bind(id)
-        .bind(doc_id)
+        .bind(&job_id)
         .execute(tx.conn())
         .await
-        .map_err(|_| internal())?;
+        .map_err(|_| internal())?
+        .rows_affected();
         tx.commit().await.map_err(|_| internal())?;
+        if updated == 0 {
+            return Err(not_found());
+        }
 
         Ok(Json(KbJobDto {
             job,
@@ -655,7 +674,7 @@ async fn retry_kb_job(
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
         let doc_id: Uuid = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "edit", AccessLevel::Edit).await?;
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
             let row = sqlx::query_scalar(
                 "SELECT id FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2",
             )
@@ -669,7 +688,7 @@ async fn retry_kb_job(
             row
         };
 
-        let new_job_id = rkb.retry_job(&job_id).await.map_err(|_| internal())?;
+        let new_job_id = rkb.retry_job(&job_id).await.map_err(kb_upstream_error)?;
 
         let mut tx = tenant_tx(&state, &principal).await?;
         sqlx::query(
@@ -710,14 +729,17 @@ async fn load_doc_for_read(
     doc_id: Uuid,
 ) -> Result<DocReadRef, ApiError> {
     let mut tx = tenant_tx(state, principal).await?;
-    require_kb(&mut tx, principal.user_id, kb_id, "view", AccessLevel::View).await?;
-    let principals = caller_kb_principals(&mut tx, principal.user_id).await?;
+    require_kb(&mut tx, principal.user_id, kb_id, AccessLevel::View).await?;
+    let principals =
+        caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
     let row: (Uuid, String, String, i32, Option<String>) = sqlx::query_as(
         "SELECT id, title, content_text, page_count, external_doc_id \
-         FROM kb_documents WHERE kb_id = $1 AND id = $2",
+         FROM kb_documents WHERE kb_id = $1 AND id = $2 \
+           AND (cardinality(acl_principals) = 0 OR acl_principals && $3)",
     )
     .bind(kb_id)
     .bind(doc_id)
+    .bind(&principals)
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?
@@ -755,7 +777,7 @@ async fn get_document_structure(
             let structure = rkb
                 .get_document_structure(ext_id, &doc.principals)
                 .await
-                .map_err(|_| not_found())?;
+                .map_err(kb_upstream_error)?;
             return Ok(Json(structure).into_response());
         }
         Ok(Json(build_local_structure(
@@ -814,7 +836,7 @@ async fn get_document_content(
             let content = rkb
                 .get_document_content(ext_id, &selector, query.max_chars, &doc.principals)
                 .await
-                .map_err(|_| not_found())?;
+                .map_err(kb_upstream_error)?;
             return Ok(Json(content).into_response());
         }
         Ok(Json(build_local_content(
@@ -850,7 +872,7 @@ async fn get_document_intelligence(
             let intel = rkb
                 .get_document_intelligence(ext_id, &doc.principals)
                 .await
-                .map_err(|_| not_found())?;
+                .map_err(kb_upstream_error)?;
             return Ok(Json(intel).into_response());
         }
         Ok(Json(json!({ "entities": [], "relations": [] })).into_response())
@@ -881,7 +903,7 @@ async fn list_document_tables(
             let tables = rkb
                 .list_tables(Some(ext_id), &doc.principals)
                 .await
-                .map_err(|_| internal())?;
+                .map_err(kb_upstream_error)?;
             return Ok(Json(KbTablesResponse { tables }).into_response());
         }
         Ok(Json(KbTablesResponse { tables: Vec::new() }).into_response())
@@ -910,8 +932,9 @@ async fn query_kb_table(
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
         let principals = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, "view", AccessLevel::View).await?;
-            let p = caller_kb_principals(&mut tx, principal.user_id).await?;
+            require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+            let p = caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
             tx.commit().await.map_err(|_| internal())?;
             p
         };
@@ -920,14 +943,16 @@ async fn query_kb_table(
         let table = rkb
             .get_table(&table_id, &principals)
             .await
-            .map_err(|_| not_found())?;
+            .map_err(kb_upstream_error)?;
         let owns_doc: bool = {
             let mut tx = tenant_tx(&state, &principal).await?;
             let exists = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE kb_id = $1 AND external_doc_id = $2)",
+                "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE kb_id = $1 AND external_doc_id = $2 \
+                  AND (cardinality(acl_principals) = 0 OR acl_principals && $3))",
             )
             .bind(id)
             .bind(&table.document_id)
+            .bind(&principals)
             .fetch_one(tx.conn())
             .await
             .map_err(|_| internal())?;
@@ -942,7 +967,7 @@ async fn query_kb_table(
         let res = rkb
             .query_table(&table_id, &normalized, &principals)
             .await
-            .map_err(|_| invalid())?;
+            .map_err(kb_upstream_error)?;
         Ok(Json(res).into_response())
     }
     .await;

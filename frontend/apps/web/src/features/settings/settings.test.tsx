@@ -57,8 +57,10 @@ describe("settings tabs", () => {
     expect(tabAfterKey("usage", "Enter")).toBeNull();
   });
 
-  test("search narrows the rail and unknown tabs fall back to Account", () => {
+  test("search narrows the rail by tab label and control keywords", () => {
     expect(filterTabs("noti").map((t) => t.id)).toEqual(["notifications"]);
+    expect(filterTabs("memory").map((t) => t.id)).toEqual(["personalization"]);
+    expect(filterTabs("invoice").map((t) => t.id)).toEqual(["billing"]);
     expect(filterTabs("  ")).toHaveLength(8);
     expect(settingsTabOrDefault("appearance")).toBe("appearance");
     expect(settingsTabOrDefault("voice")).toBe("account");
@@ -72,7 +74,7 @@ describe("settings tabs", () => {
       );
       expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
       expect(html).toContain(`aria-labelledby="settings-tab-${tab.id}"`);
-      expect(html).toContain(`<h2 class="s-content__title">${tab.label}</h2>`);
+      expect(html).toContain(`>${tab.label}</h2>`);
     }
   });
 
@@ -82,10 +84,15 @@ describe("settings tabs", () => {
     expect(html).not.toContain("API keys");
   });
 
-  test("billing shows a plan on Cloud and BYOK status on-prem", () => {
-    expect(modal("billing", "cloud")).toContain("Manage plan");
+  test("billing avoids fictional records on Cloud and shows honest on-prem copy", () => {
+    const cloud = modal("billing", "cloud");
+    expect(cloud).toContain("Current plan");
+    expect(cloud).toContain("Available plans");
+    expect(cloud).not.toContain("Visa •••• 5215");
+    expect(cloud).not.toContain("Manage plan");
     const onprem = modal("billing", "onprem");
     expect(onprem).toContain("Bring your own keys");
+    expect(onprem).toContain("Admin managed");
     expect(onprem).not.toContain("Manage plan");
     const unknown = modal("billing", null);
     expect(unknown).toContain("Billing details aren&#x27;t available right now");

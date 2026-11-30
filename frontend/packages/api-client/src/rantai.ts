@@ -73,7 +73,7 @@ export type RiskTier = Schemas["RiskTier"];
 export type * from "./prismTypes";
 import type * as PrismTypes from "./prismTypes";
 export type * from "./kbTypes";
-import type * as KbTypes from "./kbTypes";
+import { createKbMethods } from "./kbApi";
 export type McpServerDto = Schemas["McpServerDto"];
 export type McpServersPage = Schemas["McpServersPage"];
 export type McpToolDto = Schemas["McpToolDto"];
@@ -204,6 +204,7 @@ export function createRantaiApi(config: ApiClientConfig) {
     getMe: () => unwrap(client.GET("/v1/me")),
     updateMe: (body: UpdateMeRequest) => unwrap(client.PATCH("/v1/me", { body })),
     listMySessions: () => unwrap(client.GET("/v1/me/sessions")),
+    revokeOtherMySessions: () => unwrap(client.DELETE("/v1/me/sessions")),
     revokeMySession: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/me/sessions/{id}", { params: { path: { id } } })),
     getUsageSummary: () => unwrap(client.GET("/v1/usage/summary")),
@@ -361,70 +362,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrapEmpty(client.DELETE("/v1/design-systems/{id}", { params: { path: { id } } })),
 
     // Knowledge Base & RAG
-    getKbCapabilities: () => unwrap(client.GET("/v1/kb/capabilities")),
-    listKbs: (cursor?: string) =>
-      unwrap(client.GET("/v1/kb", { params: { query: pageQuery(cursor) } })),
-    createKb: (body: KbTypes.CreateKbRequest) => unwrap(client.POST("/v1/kb", { body })),
-    deleteKb: (id: string) =>
-      unwrapEmpty(client.DELETE("/v1/kb/{id}", { params: { path: { id } } })),
-    listKbDocuments: (id: string, cursor?: string) =>
-      unwrap(
-        client.GET("/v1/kb/{id}/documents", {
-          params: { path: { id }, query: pageQuery(cursor) },
-        }),
-      ),
-    getKbDocument: (id: string, docId: string) =>
-      unwrap(client.GET("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } })),
-    createKbDocument: (id: string, body: KbTypes.CreateKbDocumentRequest) =>
-      unwrap(client.POST("/v1/kb/{id}/documents", { params: { path: { id } }, body })),
-    uploadKbFile: (id: string, body: KbTypes.UploadKbFileRequest) =>
-      unwrap(client.POST("/v1/kb/{id}/upload", { params: { path: { id } }, body })),
-    getKbJob: (id: string, jobId: string) =>
-      unwrap(client.GET("/v1/kb/{id}/jobs/{jobId}", { params: { path: { id, jobId } } })),
-    retryKbJob: (id: string, jobId: string) =>
-      unwrap(client.POST("/v1/kb/{id}/jobs/{jobId}/retry", { params: { path: { id, jobId } } })),
-    getKbDocumentStructure: (id: string, docId: string) =>
-      unwrap(
-        client.GET("/v1/kb/{id}/documents/{docId}/structure", {
-          params: { path: { id, docId } },
-        }),
-      ),
-    getKbDocumentContent: (
-      id: string,
-      docId: string,
-      query?: {
-        section?: string;
-        pageStart?: number;
-        pageEnd?: number;
-        chunkStart?: number;
-        chunkEnd?: number;
-        cursor?: string;
-        maxChars?: number;
-      },
-    ) =>
-      unwrap(
-        client.GET("/v1/kb/{id}/documents/{docId}/content", {
-          params: { path: { id, docId }, query: query ?? {} },
-        }),
-      ),
-    listKbDocumentTables: (id: string, docId: string) =>
-      unwrap(
-        client.GET("/v1/kb/{id}/documents/{docId}/tables", {
-          params: { path: { id, docId } },
-        }),
-      ),
-    queryKbTable: (id: string, tableId: string, body: KbTypes.KbTableQueryRequest) =>
-      unwrap(
-        client.POST("/v1/kb/{id}/tables/{tableId}/query", {
-          params: { path: { id, tableId } },
-          body,
-        }),
-      ),
-    deleteKbDocument: (id: string, docId: string) =>
-      unwrapEmpty(
-        client.DELETE("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } }),
-      ),
-    searchKb: (body: KbTypes.KbSearchRequest) => unwrap(client.POST("/v1/kb/search", { body })),
+    ...createKbMethods(client, unwrap, unwrapEmpty, pageQuery),
 
     // MCP Servers, Tools & Approvals
     listMcpServers: (cursor?: string) =>

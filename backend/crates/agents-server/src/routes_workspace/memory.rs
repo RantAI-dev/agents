@@ -589,6 +589,20 @@ type PersonalizationRow = (
     Jsonb<Value>,
 );
 
+/// Cap on the serialized `preferencesJson` blob; it is merged on every PATCH, so an unbounded
+/// blob would grow the row (and every personalization read) without limit.
+const MAX_PREFERENCES_BYTES: usize = 4096;
+
+/// `preferencesJson` must be a JSON object: the PATCH path merges it into the stored blob with
+/// JSONB `||`, and a non-object (array, scalar) would replace the whole blob instead of merging.
+fn valid_preferences(value: Option<&Value>) -> bool {
+    value.is_none_or(|value| {
+        value.is_object()
+            && serde_json::to_string(value)
+                .is_ok_and(|encoded| encoded.len() <= MAX_PREFERENCES_BYTES)
+    })
+}
+
 const PERSONALIZATION_COLUMNS: &str = "display_role, style_preferences, memory_enabled, \
      memory_paused, reference_past_chats_enabled, sensitive_topics_enabled, updated_at, \
      nickname, work_type, preferences_json";
@@ -700,9 +714,7 @@ async fn patch_personalization(
                 .work_type
                 .as_deref()
                 .is_some_and(|value| value.chars().count() > 120)
-            || body.preferences_json.as_ref().is_some_and(|value| {
-                serde_json::to_string(value).is_ok_and(|encoded| encoded.len() > 4096)
-            })
+            || !valid_preferences(body.preferences_json.as_ref())
         {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
@@ -714,13 +726,18 @@ async fn patch_personalization(
             .await
             .map_err(|_| internal())?;
         sqlx::query(
+            // `preferencesJson` is merged in SQL, not replaced: two tabs (or a phone and a laptop)
+            // editing different keys concurrently must both survive. `|| '{}'` keeps the stored
+            // blob untouched when the request omits the field.
+            // `displayRole` and the account `workType` are one user-facing value, so each write
+            // fills the other when the request does not set it explicitly.
             "INSERT INTO user_personalization \
                (tenant_id, user_id, display_role, style_preferences, memory_enabled, \
                 memory_paused, reference_past_chats_enabled, sensitive_topics_enabled, \
                 nickname, work_type, preferences_json) \
              VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, ''), COALESCE($5, true), \
                      COALESCE($6, false), COALESCE($7, true), COALESCE($8, false), \
-                     COALESCE($9, ''), COALESCE($10, ''), COALESCE($11, '{}'::jsonb)) \
+                     COALESCE($9, ''), COALESCE($10, $3, ''), COALESCE($11, '{}'::jsonb)) \
              ON CONFLICT (tenant_id, user_id) DO UPDATE SET \
                display_role = COALESCE($3, user_personalization.display_role), \
                style_preferences = COALESCE($4, user_personalization.style_preferences), \
@@ -729,8 +746,9 @@ async fn patch_personalization(
                reference_past_chats_enabled = COALESCE($7, user_personalization.reference_past_chats_enabled), \
                sensitive_topics_enabled = COALESCE($8, user_personalization.sensitive_topics_enabled), \
                nickname = COALESCE($9, user_personalization.nickname), \
-               work_type = COALESCE($10, user_personalization.work_type), \
-               preferences_json = COALESCE($11, user_personalization.preferences_json), \
+               work_type = COALESCE($10, $3, user_personalization.work_type), \
+               preferences_json = COALESCE(user_personalization.preferences_json, '{}'::jsonb) \
+                                  || COALESCE($11::jsonb, '{}'::jsonb), \
                updated_at = now()",
         )
         .bind(principal.tenant_id.as_uuid())

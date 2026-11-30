@@ -23,6 +23,15 @@ pub(super) struct KbDto {
     #[serde(default = "default_local_backend")]
     pub backend_kind: String,
     pub created_at: String,
+    /// Caller capabilities resolved by the single KB access evaluator, not by the client.
+    #[serde(default)]
+    pub owned_by_me: bool,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_manage_access: bool,
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 fn default_local_backend() -> String {
@@ -44,6 +53,63 @@ pub(super) struct CreateKbRequest {
     pub description: Option<String>,
     #[serde(default)]
     pub external_kb_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UpdateKbRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbShareDirectoryEntryDto {
+    pub kind: String,
+    pub id: Uuid,
+    pub label: String,
+    #[serde(default)]
+    pub secondary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbShareDirectoryResponse {
+    pub data: Vec<KbShareDirectoryEntryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbGrantDto {
+    pub principal_kind: String,
+    pub principal_id: Uuid,
+    pub access_level: String,
+    pub label: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    pub is_owner: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbGrantsResponse {
+    #[serde(default)]
+    pub owner_user_id: Option<Uuid>,
+    pub tenant_id: Uuid,
+    pub data: Vec<KbGrantDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UpsertKbGrantRequest {
+    pub principal_kind: String,
+    #[serde(default)]
+    pub principal_id: Option<Uuid>,
+    #[serde(default)]
+    pub email: Option<String>,
+    pub access_level: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

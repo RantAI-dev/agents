@@ -80,10 +80,16 @@ export function DocumentPages({ doc, citation, page, onPage }: DocumentPagesProp
   const current = clampPage(page, pages.length);
   const text = pages[current - 1] ?? "";
   const hit = highlightPassage(text, citation.snippet);
+  const previewShort = citation.page > pages.length;
   const onCitedPage = current === clampPage(citation.page, pages.length);
 
   return (
     <>
+      {previewShort ? (
+        <p className="kb-note">
+          Showing preview excerpt — cited passage is on page {citation.page}.
+        </p>
+      ) : null}
       {onCitedPage && !hit ? (
         <blockquote className="src-paper__quote" data-cite={citation.index}>
           <span className="src-paper__qnum" aria-hidden="true">
@@ -187,7 +193,11 @@ export function CitationViewer({
           <span className="src-viewer__file rai-mono">{active.filename}</span>
         </div>
         <span className="src-viewer__page">
-          {doc ? `Page ${shownPage} of ${pageCount}` : `Page ${active.page}`}
+          {doc
+            ? active.page <= pageCount
+              ? `Page ${shownPage} of ${pageCount}`
+              : `Cited p.${active.page}`
+            : `Page ${active.page}`}
         </span>
         {doc ? (
           <Button

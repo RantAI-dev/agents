@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use std::time::Instant;
 
 use agents_auth::sessions::Principal;
-use agents_kb::{ContentSelector, RemotePageRangeDto};
+use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
 use agents_kernel::RunId;
 use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
@@ -122,6 +122,24 @@ fn truncate_json_for_model(val: &Value) -> String {
     .to_string()
 }
 
+/// Renumbers tool-emitted citations so their bracketed markers continue the caller's existing
+/// block (`[base + 1]`, `[base + 2]`, ...) and match the merged list persisted on the message.
+/// A failed tool result with no citations; keeps every error branch one line.
+fn tool_error(summary: &str, error: &str) -> ToolExecOutput {
+    ToolExecOutput {
+        ok: false,
+        summary: summary.to_owned(),
+        payload: json!({ "error": error }),
+        new_citations: Vec::new(),
+    }
+}
+
+fn renumber_citations(hits: &mut [ChatCitationDto], base: usize) {
+    for (offset, hit) in hits.iter_mut().enumerate() {
+        hit.index = u32::try_from(base.saturating_add(offset).saturating_add(1)).unwrap_or(1);
+    }
+}
+
 fn merge_citations(existing: &mut Vec<ChatCitationDto>, incoming: Vec<ChatCitationDto>) {
     for mut cite in incoming {
         let already = existing
@@ -155,21 +173,25 @@ async fn resolve_scoped_doc(
     let row = if let Ok(uuid) = Uuid::parse_str(trimmed) {
         sqlx::query_as::<_, (Uuid, Uuid, String, String, String, i32, Option<String>)>(
             "SELECT id, kb_id, title, filename, content_text, page_count, external_doc_id \
-             FROM kb_documents WHERE kb_id = ANY($1) AND (id = $2 OR external_doc_id = $3) LIMIT 1",
+             FROM kb_documents WHERE kb_id = ANY($1) AND (id = $2 OR external_doc_id = $3) \
+               AND (cardinality(acl_principals) = 0 OR acl_principals && $4) LIMIT 1",
         )
         .bind(&local_kbs)
         .bind(uuid)
         .bind(trimmed)
+        .bind(&scope.principals)
         .fetch_optional(tx.conn())
         .await
         .ok()?
     } else {
         sqlx::query_as::<_, (Uuid, Uuid, String, String, String, i32, Option<String>)>(
             "SELECT id, kb_id, title, filename, content_text, page_count, external_doc_id \
-             FROM kb_documents WHERE kb_id = ANY($1) AND external_doc_id = $2 LIMIT 1",
+             FROM kb_documents WHERE kb_id = ANY($1) AND external_doc_id = $2 \
+               AND (cardinality(acl_principals) = 0 OR acl_principals && $3) LIMIT 1",
         )
         .bind(&local_kbs)
         .bind(trimmed)
+        .bind(&scope.principals)
         .fetch_optional(tx.conn())
         .await
         .ok()?
@@ -184,6 +206,7 @@ async fn execute_kb_tool(
     scope: &AuthorizedKbScope,
     name: &str,
     args: &Value,
+    citation_offset: usize,
 ) -> ToolExecOutput {
     if scope.is_empty() {
         return ToolExecOutput {
@@ -276,7 +299,11 @@ async fn execute_kb_tool(
             .await
             {
                 Ok(res) => {
-                    let count = res.hits.len();
+                    // Renumber from the caller's existing citation block: the model sees the
+                    // same bracketed number that the merged, persisted citation list carries.
+                    let mut hits = res.hits;
+                    renumber_citations(&mut hits, citation_offset);
+                    let count = hits.len();
                     let band = res
                         .confidence
                         .as_ref()
@@ -285,7 +312,7 @@ async fn execute_kb_tool(
                     let summary = format!("{count} hits (confidence: {band})");
                     let payload = json!({
                         "backend": res.backend,
-                        "hits": res.hits,
+                        "hits": &hits,
                         "confidence": res.confidence,
                         "tables": res.tables,
                         "multiVersionWarning": res.multi_version_warning,
@@ -295,15 +322,10 @@ async fn execute_kb_tool(
                         ok: true,
                         summary,
                         payload,
-                        new_citations: res.hits,
+                        new_citations: hits,
                     }
                 }
-                Err(_) => ToolExecOutput {
-                    ok: false,
-                    summary: "Search failed".to_owned(),
-                    payload: json!({ "error": "kb_search_failed" }),
-                    new_citations: Vec::new(),
-                },
+                Err(_) => tool_error("Search failed", "kb_search_failed"),
             }
         }
         "kb_list_documents" => {
@@ -326,10 +348,13 @@ async fn execute_kb_tool(
                 let mut tx = tenant_tx(state, principal).await.map_err(|_| ())?;
                 let rows = sqlx::query_as(
                     "SELECT id, kb_id, title, filename, status, doc_key, doc_version \
-                     FROM kb_documents WHERE kb_id = ANY($1) ORDER BY id DESC LIMIT $2",
+                     FROM kb_documents WHERE kb_id = ANY($1) \
+                       AND (cardinality(acl_principals) = 0 OR acl_principals && $3) \
+                     ORDER BY id DESC LIMIT $2",
                 )
                 .bind(&local_kbs)
                 .bind(limit)
+                .bind(&scope.principals)
                 .fetch_all(tx.conn())
                 .await
                 .map_err(|_| ())?;
@@ -360,12 +385,7 @@ async fn execute_kb_tool(
                         new_citations: Vec::new(),
                     }
                 }
-                Err(()) => ToolExecOutput {
-                    ok: false,
-                    summary: "Failed to list documents".to_owned(),
-                    payload: json!({ "error": "list_documents_failed" }),
-                    new_citations: Vec::new(),
-                },
+                Err(()) => tool_error("Failed to list documents", "list_documents_failed"),
             }
         }
         "kb_outline" => {
@@ -430,51 +450,70 @@ async fn execute_kb_tool(
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .map(|v| v.clamp(500, 12_000));
-            let content =
-                if let (Some(rkb), Some(ext)) = (state.rantai_kb.as_ref(), ext_id.as_deref()) {
-                    let selector = if let Some(cursor) = args
-                        .get("cursor")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        ContentSelector::Cursor(cursor.to_owned())
-                    } else if let Some(sec) = args
-                        .get("section")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        ContentSelector::Section(sec.to_owned())
-                    } else if let (Some(start), Some(end)) = (
-                        args.get("pageStart")
-                            .and_then(Value::as_i64)
-                            .and_then(|v| i32::try_from(v).ok()),
-                        args.get("pageEnd")
-                            .and_then(Value::as_i64)
-                            .and_then(|v| i32::try_from(v).ok()),
-                    ) {
-                        ContentSelector::PageRange { start, end }
-                    } else if let (Some(start), Some(end)) = (
-                        args.get("chunkStart")
-                            .and_then(Value::as_i64)
-                            .and_then(|v| i32::try_from(v).ok()),
-                        args.get("chunkEnd")
-                            .and_then(Value::as_i64)
-                            .and_then(|v| i32::try_from(v).ok()),
-                    ) {
-                        ContentSelector::ChunkRange { start, end }
-                    } else {
-                        ContentSelector::Whole
-                    };
-                    match rkb
-                        .get_document_content(ext, &selector, max_chars, &scope.principals)
-                        .await
-                    {
-                        Ok(c) => c,
-                        Err(_) => build_local_content(doc_id, &content_text, max_chars),
-                    }
+            let content = if let (Some(rkb), Some(ext)) =
+                (state.rantai_kb.as_ref(), ext_id.as_deref())
+            {
+                let selector = if let Some(cursor) = args
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ContentSelector::Cursor(cursor.to_owned())
+                } else if let Some(sec) = args
+                    .get("section")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ContentSelector::Section(sec.to_owned())
+                } else if let (Some(start), Some(end)) = (
+                    args.get("pageStart")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                    args.get("pageEnd")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                ) {
+                    ContentSelector::PageRange { start, end }
+                } else if let (Some(start), Some(end)) = (
+                    args.get("chunkStart")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                    args.get("chunkEnd")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok()),
+                ) {
+                    ContentSelector::ChunkRange { start, end }
                 } else {
-                    build_local_content(doc_id, &content_text, max_chars)
+                    ContentSelector::Whole
                 };
+                match rkb
+                    .get_document_content(ext, &selector, max_chars, &scope.principals)
+                    .await
+                {
+                    Ok(c) => c,
+                    // The local row is a stale mirror, not an authorization source: it may
+                    // only stand in when upstream is unreachable, never when upstream said
+                    // "you may not read this" (403) or "this does not exist" (404).
+                    Err(KnowledgeError::Transport | KnowledgeError::Upstream) => {
+                        build_local_content(doc_id, &content_text, max_chars)
+                    }
+                    Err(KnowledgeError::Forbidden) => {
+                        return tool_error("Document access denied upstream", "document_forbidden");
+                    }
+                    Err(KnowledgeError::NotFound) => {
+                        return tool_error("Document not found upstream", "document_not_found");
+                    }
+                    Err(
+                        KnowledgeError::InvalidEndpoint
+                        | KnowledgeError::Egress(_)
+                        | KnowledgeError::Decode,
+                    ) => {
+                        return tool_error("Knowledge backend unavailable", "kb_unavailable");
+                    }
+                }
+            } else {
+                build_local_content(doc_id, &content_text, max_chars)
+            };
             let snippet: String = content
                 .text
                 .split_whitespace()
@@ -491,7 +530,7 @@ async fn execute_kb_tool(
                 .max(1);
             let chars_read = content.text.chars().count();
             let cite = ChatCitationDto {
-                index: 1,
+                index: u32::try_from(citation_offset.saturating_add(1)).unwrap_or(1),
                 doc_id,
                 kb_id,
                 title,
@@ -540,29 +579,31 @@ async fn execute_kb_tool(
                 };
             };
             let local_kbs = scope.all_local_ids();
-            let owns_table: bool = async {
+            let local_doc: Option<(Uuid, Uuid, String, String)> = async {
                 let mut tx = tenant_tx(state, principal).await.ok()?;
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE kb_id = ANY($1) AND external_doc_id = $2)",
+                let row: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
+                    "SELECT id, kb_id, title, filename FROM kb_documents \
+                     WHERE kb_id = ANY($1) AND external_doc_id = $2 \
+                       AND (cardinality(acl_principals) = 0 OR acl_principals && $3) LIMIT 1",
                 )
                 .bind(&local_kbs)
                 .bind(&table.document_id)
-                .fetch_one(tx.conn())
+                .bind(&scope.principals)
+                .fetch_optional(tx.conn())
                 .await
                 .ok()?;
                 let _ = tx.commit().await;
-                Some(exists)
+                row
             }
-            .await
-            .unwrap_or(false);
-            if !owns_table {
+            .await;
+            let Some((doc_id, kb_id, title, filename)) = local_doc else {
                 return ToolExecOutput {
                     ok: false,
                     summary: "Table outside authorized scope".to_owned(),
                     payload: json!({ "error": "table_not_in_scope" }),
                     new_citations: Vec::new(),
                 };
-            }
+            };
             let normalized = normalize_table_query(&query, &table.header);
             match rkb
                 .query_table(table_id, &normalized, &scope.principals)
@@ -574,19 +615,47 @@ async fn execute_kb_tool(
                         result.rows.len(),
                         result.rows_matched
                     );
+                    // Numeric answers produced from a table query must appear in Sources,
+                    // otherwise the prose can cite figures no receipt supports.
+                    let table_name = table
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or(table_id)
+                        .to_owned();
+                    let columns = if result.columns.is_empty() {
+                        table.header.clone()
+                    } else {
+                        result.columns.clone()
+                    };
+                    let snippet: String = format!(
+                        "Table \"{table_name}\": {} rows matched across {} columns ({})",
+                        result.rows_matched,
+                        columns.len(),
+                        columns.join(", ")
+                    )
+                    .chars()
+                    .take(360)
+                    .collect();
+                    let receipt = ChatCitationDto {
+                        index: u32::try_from(citation_offset.saturating_add(1)).unwrap_or(1),
+                        doc_id,
+                        kb_id,
+                        title,
+                        filename,
+                        snippet,
+                        page: 1,
+                        score: 1.0,
+                    };
                     ToolExecOutput {
                         ok: true,
                         summary,
                         payload: serde_json::to_value(&result).unwrap_or_else(|_| json!({})),
-                        new_citations: Vec::new(),
+                        new_citations: vec![receipt],
                     }
                 }
-                Err(_) => ToolExecOutput {
-                    ok: false,
-                    summary: "Table query failed".to_owned(),
-                    payload: json!({ "error": "table_query_failed" }),
-                    new_citations: Vec::new(),
-                },
+                Err(_) => tool_error("Table query failed", "table_query_failed"),
             }
         }
         _ => ToolExecOutput {
@@ -756,7 +825,15 @@ pub(crate) async fn run_agentic_llm_loop(
                 } else {
                     kb_calls_used = kb_calls_used.saturating_add(1);
                     total_calls_used = total_calls_used.saturating_add(1);
-                    execute_kb_tool(state, principal, ctx.kb_scope, &call.name, &parsed_args).await
+                    execute_kb_tool(
+                        state,
+                        principal,
+                        ctx.kb_scope,
+                        &call.name,
+                        &parsed_args,
+                        citations.len(),
+                    )
+                    .await
                 }
             } else if is_memory_tool(&call.name)
                 && let Some(policy) = ctx.memory_policy
@@ -905,5 +982,38 @@ pub(crate) async fn run_agentic_llm_loop(
         input_tokens: total_input_tokens,
         output_tokens: total_output_tokens,
         failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit() -> ChatCitationDto {
+        ChatCitationDto {
+            index: 1,
+            doc_id: Uuid::nil(),
+            kb_id: Uuid::nil(),
+            title: "Doc".to_owned(),
+            filename: "doc.md".to_owned(),
+            snippet: "snippet".to_owned(),
+            page: 1,
+            score: 1.0,
+        }
+    }
+
+    #[test]
+    fn tool_citations_continue_the_existing_block() {
+        let mut hits = vec![hit(), hit()];
+        renumber_citations(&mut hits, 3);
+        let indices: Vec<u32> = hits.iter().map(|hit| hit.index).collect();
+        assert_eq!(indices, vec![4, 5]);
+    }
+
+    #[test]
+    fn tool_citations_start_at_one_without_a_presearch_block() {
+        let mut hits = vec![hit()];
+        renumber_citations(&mut hits, 0);
+        assert_eq!(hits.first().map(|hit| hit.index), Some(1));
     }
 }

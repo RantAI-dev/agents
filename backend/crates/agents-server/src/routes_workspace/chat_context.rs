@@ -409,7 +409,8 @@ pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
                 .to_owned(),
         );
     }
-    parts.push(
+    if user_ctx.prefs.prisms {
+        parts.push(
         "When creating substantial interactive apps, build plans, architecture blueprints, roadmaps, landing pages, calculators, dashboards, SVG graphics, Mermaid diagrams, 16:9 slide decks, long-form editorial documents, or runnable Python/JS/TS scripts, wrap the deliverable in `<rantai-artifact id=\"kebab-slug\" kind=\"react|html|svg|mermaid|deck|code|markdown\" title=\"Concise Title\">...</rantai-artifact>` (reuse the exact same `id` when iterating on an existing artifact).\n\
          Visual craft standards (match art direction to the domain — NEVER force every deliverable into a generic white-card dashboard or a plain Markdown bullet wall):\n\
          - Choose `kind` automatically: use `react` for interactive apps, landing pages, dashboards, calculators, AND for **build plans, implementation plans, roadmaps, system architecture, database/API specs & technical blueprints** (turn plans into rich interactive visual blueprints, NOT plain Markdown!). Use `deck` for 16:9 presentations, `mermaid` for standalone quick diagrams, `svg` for bespoke illustrations/infographics, `code` for runnable scripts, and reserve `markdown` ONLY when the user explicitly asks for plain Markdown, a README, copywriting, or a text memo.\n\
@@ -422,7 +423,36 @@ pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
          - For `mermaid`: group services in `subgraph` blocks, keep labels short, and avoid harsh inline fill overrides so the editorial theme shines.\n\
          - For `deck`: emit valid JSON `{title, themeId, aspectRatio: \"16:9\", slides: [{slideNumber, layoutKind: \"title\"|\"bullets\"|\"two_column\"|\"metric\"|\"diagram\", heading, bullets, speakerNotes?}]}` with one crisp claim per slide, concise bullets (<= 14 words), and `Value: Label` on `metric` slides."
             .to_owned(),
-    );
+        );
+    } else {
+        // Prism canvases are off in Settings: answer as plain Markdown instead of artifacts.
+        parts.push(
+            "The user turned Prism canvases off. Answer in plain Markdown and do not emit \
+             `<rantai-artifact>` blocks unless they explicitly ask for a canvas."
+                .to_owned(),
+        );
+    }
+    if !user_ctx.prefs.charts {
+        parts.push(
+            "Do not include Mermaid diagrams, charts, or Recharts visuals unless the user \
+             explicitly asks for one."
+                .to_owned(),
+        );
+    }
+    if !user_ctx.prefs.create_files {
+        parts.push(
+            "Do not generate downloadable files or attachments unless the user explicitly asks \
+             for one."
+                .to_owned(),
+        );
+    }
+    if !user_ctx.prefs.suggest_tools {
+        parts.push(
+            "Do not proactively suggest connecting additional tools, MCP servers, or \
+             integrations; mention them only if the user asks."
+                .to_owned(),
+        );
+    }
     if let Some(agent) = agent {
         if !agent.system_prompt.trim().is_empty() {
             parts.push(interpolate_prompt(
@@ -486,4 +516,73 @@ pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
         parts.push(block);
     }
     parts.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes_workspace::chat_grounding::UserCapabilityPrefs;
+
+    /// The policy a turn with every memory capability switched off produces; the prompt tests only
+    /// care about capability prefs, so profile/memory content stays empty.
+    fn quiet_policy() -> MemoryPolicyDecision {
+        MemoryPolicyDecision {
+            read_profile: false,
+            read_facts: false,
+            search_past_chats: false,
+            write_explicit: false,
+            enqueue_extraction: false,
+            allow_sensitive: false,
+            active_scope: None,
+        }
+    }
+
+    fn prompt(prefs: UserCapabilityPrefs) -> String {
+        let user_ctx = UserPromptContext {
+            display_name: "User".to_owned(),
+            memory_block: None,
+            policy: quiet_policy(),
+            prefs,
+        };
+        build_system_prompt(&PromptInputs {
+            agent: None,
+            user_ctx: &user_ctx,
+            project_name: "",
+            instructions: "",
+            project_files: None,
+            design_system: None,
+            attached_prisms: None,
+            attached_files: None,
+            sources: &[],
+            cite_sources: false,
+            is_knowledge_chat: false,
+            has_kb_tools: false,
+        })
+    }
+
+    #[test]
+    fn default_capabilities_keep_the_artifact_guidance() {
+        let prompt = prompt(UserCapabilityPrefs::default());
+        assert!(prompt.contains("Visual craft standards"));
+        assert!(!prompt.contains("turned Prism canvases off"));
+        assert!(!prompt.contains("Do not include Mermaid diagrams"));
+        assert!(!prompt.contains("Do not generate downloadable files"));
+        assert!(!prompt.contains("Do not proactively suggest connecting additional tools"));
+    }
+
+    #[test]
+    fn disabled_capabilities_are_reflected_in_the_prompt() {
+        let prompt = prompt(UserCapabilityPrefs {
+            prisms: false,
+            charts: false,
+            create_files: false,
+            suggest_tools: false,
+        });
+        // Prism guidance is replaced by plain-Markdown instructions, never merely appended to.
+        assert!(!prompt.contains("Visual craft standards"));
+        assert!(prompt.contains("turned Prism canvases off"));
+        assert!(prompt.contains("Do not include Mermaid diagrams"));
+        assert!(prompt.contains("Do not generate downloadable files"));
+        assert!(prompt.contains("Do not proactively suggest connecting additional tools"));
+    }
 }

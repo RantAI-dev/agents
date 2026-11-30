@@ -14,6 +14,13 @@
   flex-direction: column;
   gap: 14px;
   padding: 28px 32px 8px;
+  transition: max-width 180ms var(--rai-ease);
+}
+:root[data-chat-width="narrow"] .thread {
+  max-width: 620px;
+}
+:root[data-chat-width="wide"] .thread {
+  max-width: 980px;
 }
 .thread__banner {
   align-self: center;
