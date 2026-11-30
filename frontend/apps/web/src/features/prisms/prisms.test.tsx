@@ -60,7 +60,7 @@ const DETAIL: PrismDetailDto = {
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 describe("prism gallery", () => {
-  test("loads the list and filters by kind and search", async () => {
+  test("loads the list with human-friendly labels, visual covers, and zero raw renderer pills", async () => {
     const deck = prism({ id: "d", title: "Board Review", kind: "deck" });
     const { api } = mockApi(() => json({ data: [prism(), deck], nextCursor: null }));
     const all = await loadPrisms(api);
@@ -75,14 +75,36 @@ describe("prism gallery", () => {
         onRetry={noop}
         onOpen={noop}
         onCreate={async () => undefined}
-        initialKind="deck"
       />,
     );
     expect(html).toContain("Board Review");
-    expect(html).not.toContain("Q3 Pricing Page");
-    for (const k of ["All", "HTML", "React", "Markdown", "Mermaid", "SVG", "Deck", "Code"]) {
-      expect(html).toContain(`>${k}</button>`);
+    expect(html).toContain("Q3 Pricing Page");
+    expect(html).toContain("Your Prisms");
+    expect(html).toContain("Templates");
+    expect(html).toContain("Design systems");
+    expect(html).toContain("Slide Deck");
+    expect(html).toContain("Interactive App");
+    // Raw technical renderer pills must NOT clutter the gallery bar.
+    for (const raw of ["HTML", "React", "Markdown", "Mermaid", "SVG"]) {
+      expect(html).not.toContain(`>${raw}</button>`);
     }
+  });
+
+  test("Templates section renders curated specimens with Remix actions", () => {
+    const html = renderToStaticMarkup(
+      <PrismsGallery
+        prisms={{ kind: "ready", data: [] }}
+        onRetry={noop}
+        onOpen={noop}
+        onCreate={async () => undefined}
+        initialSection="templates"
+      />,
+    );
+    expect(html).toContain("Weekly Business Review");
+    expect(html).toContain("Q3 Strategy Deck");
+    expect(html).toContain("System Architecture Map");
+    expect(html).toContain("Product Launch Brief");
+    expect(html).toContain(">Remix<");
   });
 
   test("New Prism posts a starter body with a real SHA-256 manifest", async () => {
@@ -116,19 +138,21 @@ describe("prism gallery", () => {
     expect(entry?.sizeBytes).toBe(Buffer.byteLength("# Harga — Rp"));
   });
 
-  test("the New Prism modal offers every kind", () => {
+  test("New Prism modal opens prompt-first when chat brief creation is wired, and empty gallery shows templates", () => {
     const html = renderToStaticMarkup(
       <PrismsGallery
         prisms={{ kind: "ready", data: [] }}
         onRetry={noop}
         onOpen={noop}
         onCreate={async () => undefined}
+        onCreateWithPrompt={noop}
         initialCreateOpen
       />,
     );
-    expect(html).toContain("New Prism");
-    expect(html.match(/name="prism-kind"/g)).toHaveLength(7);
-    expect(html).toContain("No Prisms yet");
+    expect(html).toContain("What would you like to make?");
+    expect(html).toContain("Create with AI");
+    expect(html).toContain("Start from a blank canvas");
+    expect(html).toContain("Weekly Business Review");
   });
 });
 

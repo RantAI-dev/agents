@@ -21,14 +21,15 @@ use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
 
+use crate::design_tokens::ResolvedDesignPalette;
 use crate::executor::{
     BuiltPreview, CodeLanguage, CodeRunResult, MAX_LOG_BYTES, MAX_OUTPUT_FILES,
     MAX_SINGLE_FILE_BYTES, REACT_BUILD_SCRIPT, SandboxExecError, SandboxOutputFile,
     detect_output_mime, truncate_utf8,
 };
 use crate::render::{
-    build_mermaid_entry_source, build_react_entry_harness, normalize_react_source,
-    wrap_mermaid_bundle_html, wrap_react_bundle_html,
+    build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
+    wrap_mermaid_bundle_html_with_palette, wrap_react_bundle_html_with_palette,
 };
 use crate::session::SandboxSessionPool;
 
@@ -616,6 +617,17 @@ impl CubeSandboxClient {
         source: &str,
         title: &str,
     ) -> Result<BuiltPreview, SandboxExecError> {
+        self.build_react_preview_with_palette(source, title, &ResolvedDesignPalette::default())
+            .await
+    }
+
+    /// Compiles React/TSX + Tailwind v4 inside a KVM microVM with resolved Design System tokens.
+    pub async fn build_react_preview_with_palette(
+        &self,
+        source: &str,
+        title: &str,
+        palette: &ResolvedDesignPalette,
+    ) -> Result<BuiltPreview, SandboxExecError> {
         let handle = self.create_sandbox(&self.config.web_template).await?;
         let res = async {
             self.ensure_work_dirs(&handle).await?;
@@ -665,14 +677,21 @@ impl CubeSandboxClient {
             let bundle_bytes = self.download_file(&handle, "/work/out/bundle.js").await?;
             let bundle_js = String::from_utf8(bundle_bytes)
                 .map_err(|e| SandboxExecError::BuildFailed(e.to_string()))?;
-            let compiled_css = self
+            let css_bytes = self
                 .download_file(&handle, "/work/out/styles.css")
                 .await
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-                .unwrap_or_default();
+                .map_err(|e| {
+                    SandboxExecError::BuildFailed(format!("Tailwind CSS output missing: {e}"))
+                })?;
+            let compiled_css = String::from_utf8(css_bytes)
+                .map_err(|e| SandboxExecError::BuildFailed(format!("Invalid UTF-8 CSS: {e}")))?;
             Ok(BuiltPreview {
-                html: wrap_react_bundle_html(title, &compiled_css, &bundle_js),
+                html: wrap_react_bundle_html_with_palette(
+                    title,
+                    &compiled_css,
+                    &bundle_js,
+                    palette,
+                ),
                 duration_ms: out.duration_ms,
             })
         }
@@ -687,10 +706,25 @@ impl CubeSandboxClient {
         diagram_source: &str,
         title: &str,
     ) -> Result<BuiltPreview, SandboxExecError> {
+        self.build_mermaid_preview_with_palette(
+            diagram_source,
+            title,
+            &ResolvedDesignPalette::default(),
+        )
+        .await
+    }
+
+    /// Compiles an offline Mermaid v11 viewer styled with resolved Design System tokens.
+    pub async fn build_mermaid_preview_with_palette(
+        &self,
+        diagram_source: &str,
+        title: &str,
+        palette: &ResolvedDesignPalette,
+    ) -> Result<BuiltPreview, SandboxExecError> {
         let handle = self.create_sandbox(&self.config.web_template).await?;
         let res = async {
             self.ensure_work_dirs(&handle).await?;
-            let entry = build_mermaid_entry_source(diagram_source);
+            let entry = build_mermaid_entry_source_with_palette(diagram_source, palette);
             self.upload_file(
                 &handle,
                 "/work/in/mermaid_entry.ts",
@@ -725,7 +759,7 @@ impl CubeSandboxClient {
             let bundle_js = String::from_utf8(bundle_bytes)
                 .map_err(|e| SandboxExecError::BuildFailed(e.to_string()))?;
             Ok(BuiltPreview {
-                html: wrap_mermaid_bundle_html(title, &bundle_js),
+                html: wrap_mermaid_bundle_html_with_palette(title, &bundle_js, palette),
                 duration_ms: out.duration_ms,
             })
         }

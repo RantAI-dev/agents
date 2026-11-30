@@ -4,12 +4,11 @@ import { useState } from "react";
 import { SharePanel } from "./StudioPanels";
 import { type ShareLinks, sharePrism } from "./prismModel";
 
-export const SHARE_TTLS: readonly { label: string; seconds: number | null }[] = [
+export const SHARE_TTLS: readonly { label: string; seconds: number }[] = [
   { label: "1 hour", seconds: 3600 },
   { label: "1 day", seconds: 86_400 },
   { label: "7 days", seconds: 604_800 },
   { label: "30 days", seconds: 2_592_000 },
-  { label: "No expiry", seconds: null },
 ];
 
 export interface SharePopoverProps {
@@ -23,7 +22,7 @@ export interface SharePopoverProps {
 
 /** Pick an expiry, mint a public link for exactly `version`, then copy it. */
 export function SharePopover({ api, prismId, version, onClose, initialLinks }: SharePopoverProps) {
-  const [ttl, setTtl] = useState<number | null>(604_800);
+  const [ttl, setTtl] = useState<number>(604_800);
   const [links, setLinks] = useState<ShareLinks | null>(initialLinks ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,12 +45,9 @@ export function SharePopover({ api, prismId, version, onClose, initialLinks }: S
       </span>
       <label className="pz-field">
         <span>Link expires</span>
-        <select
-          value={ttl === null ? "never" : String(ttl)}
-          onChange={(e) => setTtl(e.target.value === "never" ? null : Number(e.target.value))}
-        >
+        <select value={String(ttl)} onChange={(e) => setTtl(Number(e.target.value))}>
           {SHARE_TTLS.map((t) => (
-            <option key={t.label} value={t.seconds === null ? "never" : String(t.seconds)}>
+            <option key={t.label} value={String(t.seconds)}>
               {t.label}
             </option>
           ))}

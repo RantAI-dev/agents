@@ -44,7 +44,8 @@ async fn create_public_link(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let ttl = body.ttl_seconds.unwrap_or(3600).clamp(60, 604_800);
+    // Honest TTL bounds matching SharePopover: 1 minute .. 30 days (default 7 days).
+    let ttl = body.ttl_seconds.unwrap_or(604_800).clamp(60, 2_592_000);
     let (token, hash) = generate_public_share_token();
     let expires_at = Utc::now().checked_add_signed(Duration::seconds(ttl));
     let version: i32 = {

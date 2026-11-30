@@ -18,12 +18,25 @@ pub struct ListQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismListQuery {
+    pub cursor: Option<Uuid>,
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrismDto {
     pub id: Uuid,
     pub kind: String,
     pub title: String,
     pub latest_version: i32,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_system_id: Option<Uuid>,
     #[serde(default)]
     pub owned_by_me: bool,
 }
@@ -62,6 +75,8 @@ pub struct CreatePrismRequest {
     pub files: Vec<ManifestFileEntry>,
     #[serde(default)]
     pub body_content: Option<String>,
+    #[serde(default)]
+    pub design_system_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -76,6 +91,57 @@ pub struct CreatePrismVersionRequest {
     /// Optimistic lock: if provided and != current `latest_version`, server returns `409 Conflict`.
     #[serde(default)]
     pub expected_base_version: Option<i32>,
+    #[serde(default)]
+    pub design_system_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DuplicatePrismRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub version: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatPrismBindingDto {
+    pub slug: String,
+    pub prism_id: Uuid,
+    pub kind: String,
+    pub latest_version: i32,
+    pub latest_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatPrismOccurrenceDto {
+    pub message_id: String,
+    pub ordinal: i32,
+    pub slug: String,
+    pub prism_id: Uuid,
+    pub version: i32,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatPrismRegistryDto {
+    pub bindings: Vec<ChatPrismBindingDto>,
+    pub occurrences: Vec<ChatPrismOccurrenceDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpsertChatPrismOccurrenceRequest {
+    pub message_id: String,
+    pub ordinal: i32,
+    pub slug: String,
+    pub prism_id: Uuid,
+    pub kind: PrismKind,
+    pub version: i32,
+    pub content_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

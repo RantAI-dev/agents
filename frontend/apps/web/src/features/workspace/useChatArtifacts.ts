@@ -5,6 +5,7 @@ import { type ArtifactCardState, IDLE_CARD } from "./ArtifactCard";
 import {
   type ArtifactRegistry,
   EMPTY_REGISTRY,
+  hydrateRegistryFromServer,
   loadRegistry,
   occurrenceKey,
   persistArtifact,
@@ -84,8 +85,21 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     if (!chatId) {
       live.current.clear();
       handled.current.clear();
+      return;
     }
-  }, [chatId, incognito]);
+    if (!incognito) {
+      let active = true;
+      void hydrateRegistryFromServer(api, chatId, next).then((merged) => {
+        if (!active || chatRef.current !== chatId) return;
+        regRef.current = merged;
+        saveRegistry(chatId, merged);
+        setRegistry(merged);
+      });
+      return () => {
+        active = false;
+      };
+    }
+  }, [api, chatId, incognito]);
 
   const persist = useCallback(
     (items: readonly Pending[], openLast: boolean) => {
@@ -104,6 +118,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
               item.messageId,
               item.ordinal,
               item.artifact,
+              id,
             );
             regRef.current = r.registry;
             last = r.occurrence;

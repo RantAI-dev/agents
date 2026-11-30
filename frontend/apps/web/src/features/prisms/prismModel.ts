@@ -167,11 +167,12 @@ export function parseDeck(body: string): DeckDocument | null {
 
 // ---- Server calls ----
 
-export async function loadPrisms(api: RantaiApi): Promise<PrismDto[]> {
+export async function loadPrisms(api: RantaiApi, query?: string): Promise<PrismDto[]> {
   const out: PrismDto[] = [];
   let cursor: string | undefined;
+  const q = query?.trim() || undefined;
   for (let i = 0; i < 10; i++) {
-    const page = await api.listPrisms(cursor);
+    const page = await api.listPrisms(cursor, q);
     out.push(...page.data);
     if (!page.nextCursor) break;
     cursor = page.nextCursor;
@@ -181,7 +182,7 @@ export async function loadPrisms(api: RantaiApi): Promise<PrismDto[]> {
 
 export async function createPrismFrom(
   api: RantaiApi,
-  input: { title: string; kind: PrismKind },
+  input: { title: string; kind: PrismKind; designSystemId?: string | null },
 ): Promise<PrismDto> {
   const title = input.title.trim() || "Untitled";
   const bodyContent = starterBody(input.kind, title);
@@ -191,7 +192,16 @@ export async function createPrismFrom(
     bodyContent,
     entryFile: entryFileFor(input.kind),
     files: await manifestFor(input.kind, bodyContent),
+    ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
   });
+}
+
+export async function duplicatePrismFrom(
+  api: RantaiApi,
+  id: string,
+  options: { title?: string; version?: number } = {},
+): Promise<PrismDto> {
+  return api.duplicatePrism(id, options);
 }
 
 /** The Prism moved on since the editor's base version; the save was refused, nothing changed. */
@@ -231,14 +241,33 @@ export async function saveVersion(
   }
 }
 
-export function patchVersion(
+export async function patchVersion(
   api: RantaiApi,
   id: string,
   baseHtml: string,
   rid: string,
   replaceInnerHtml: string,
+  expectedBaseVersion?: number | null,
 ): Promise<PrismVersionDto> {
-  return api.createPrismVersion(id, { baseHtml, patch: [{ rid, replaceInnerHtml }] });
+  try {
+    return await api.createPrismVersion(id, {
+      baseHtml,
+      patch: [{ rid, replaceInnerHtml }],
+      ...(expectedBaseVersion !== null && expectedBaseVersion !== undefined
+        ? { expectedBaseVersion }
+        : {}),
+    });
+  } catch (err) {
+    if (
+      err instanceof ApiRequestError &&
+      err.status === 409 &&
+      expectedBaseVersion !== null &&
+      expectedBaseVersion !== undefined
+    ) {
+      throw new PrismConflictError(expectedBaseVersion);
+    }
+    throw err;
+  }
 }
 
 export interface ShareLinks {

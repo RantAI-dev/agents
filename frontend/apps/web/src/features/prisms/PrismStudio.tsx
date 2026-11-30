@@ -6,8 +6,9 @@ import "./prismStudio.css";
 import { AskPane } from "./AskPane";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { SourcePane } from "./SourcePane";
-import { KIND_LABELS, asPrismKind, latestVersion } from "./prismModel";
+import { asPrismKind, latestVersion } from "./prismModel";
 import type { FixRequest } from "./prismRuntime";
+import { HUMAN_KIND_LABELS } from "./prismTemplates";
 import { askAgentToEdit } from "./quickEdit";
 
 type StudioTab = "ask" | "source";
@@ -113,7 +114,7 @@ export function PrismStudio({
           onClick={onBack}
         />
         <span className="pz-topbar__title">{prism.title}</span>
-        <Badge tone="neutral">{KIND_LABELS[kind]}</Badge>
+        <Badge tone="neutral">{HUMAN_KIND_LABELS[kind]}</Badge>
         <span className="pz-spacer" />
         {notice ? <output className="pz-notice">{notice}</output> : null}
         <Button

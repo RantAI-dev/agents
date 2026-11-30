@@ -236,6 +236,42 @@ export function WorkspaceShell({
     setActiveKbs((prev) => (prev.some((x) => x.id === kb.id) ? prev : [...prev, kb]));
   };
 
+  /** Prompt-first creation from Prisms gallery/templates: starts a fresh chat and streams into the split canvas. */
+  const startPrismBrief = ({
+    prompt,
+    designSystemId,
+  }: {
+    prompt: string;
+    designSystemId: string | null;
+  }) => {
+    go({ type: "new-chat" });
+    const controller = new AbortController();
+    streamRef.current = controller;
+    const resolvedAgentId =
+      selectedAgentId ??
+      (chatMode === "knowledge-chat" ? defaultKnowledge?.id : defaultJustChat?.id) ??
+      null;
+    const input = {
+      chatId: null,
+      incognito: false,
+      text: prompt,
+      model,
+      mode: resolvedAgentId ? null : chatMode,
+      projectId: null,
+      agentId: resolvedAgentId,
+      kbIds: [],
+      prismIds: [],
+      attachments: [],
+      toolIds: chatCtx.toolIds,
+      designSystemId,
+      useMemory: chatCtx.useMemory,
+    };
+    void runChatTurn(api, input, threadDispatch, controller.signal, (chat) => {
+      setCreated((list) => withCreatedChat(list, chat));
+      if (!chat.isIncognito) onNavigatePath?.(pathForChat(chat.id), true);
+    });
+  };
+
   const openSettingsAt = (tab: SettingsTabId) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -374,7 +410,13 @@ export function WorkspaceShell({
           />
         );
       case "prisms":
-        return <PrismsView api={api} {...(openPrismId ? { initialPrismId: openPrismId } : {})} />;
+        return (
+          <PrismsView
+            api={api}
+            onStartPrismBrief={startPrismBrief}
+            {...(openPrismId ? { initialPrismId: openPrismId } : {})}
+          />
+        );
       case "tools":
         return <ToolsView api={api} />;
       case "knowledge":

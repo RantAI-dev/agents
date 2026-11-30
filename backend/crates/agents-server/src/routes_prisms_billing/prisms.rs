@@ -15,14 +15,15 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::dto::{
-    CreatePrismRequest, CreatePrismVersionRequest, ListQuery, PrismDetailDto, PrismDto,
+    CreatePrismRequest, CreatePrismVersionRequest, PrismDetailDto, PrismDto, PrismListQuery,
     PrismVersionDto, PrismsPage,
 };
+use super::prism_sync::resolve_design_snapshot;
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
-fn prism_kind_str(kind: PrismKind) -> &'static str {
+pub(super) fn prism_kind_str(kind: PrismKind) -> &'static str {
     match kind {
         PrismKind::Html => "html",
         PrismKind::React => "react",
@@ -34,7 +35,7 @@ fn prism_kind_str(kind: PrismKind) -> &'static str {
     }
 }
 
-fn parse_prism_kind(value: &str) -> Option<PrismKind> {
+pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
     match value {
         "html" => Some(PrismKind::Html),
         "react" => Some(PrismKind::React),
@@ -47,21 +48,28 @@ fn parse_prism_kind(value: &str) -> Option<PrismKind> {
     }
 }
 
-fn prism_dto(
+#[derive(sqlx::FromRow)]
+struct PrismRow {
     id: Uuid,
+    owner_user_id: Uuid,
     kind: String,
     title: String,
     latest_version: i32,
     created_at: DateTime<Utc>,
-    owned_by_me: bool,
-) -> PrismDto {
+    updated_at: DateTime<Utc>,
+    design_system_id: Option<Uuid>,
+}
+
+fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
     PrismDto {
-        id,
-        kind,
-        title,
-        latest_version,
-        created_at: format_iso_utc(created_at),
-        owned_by_me,
+        id: row.id,
+        kind: row.kind,
+        title: row.title,
+        latest_version: row.latest_version,
+        created_at: format_iso_utc(row.created_at),
+        updated_at: Some(format_iso_utc(row.updated_at)),
+        design_system_id: row.design_system_id,
+        owned_by_me: row.owner_user_id == viewer,
     }
 }
 
@@ -72,7 +80,8 @@ fn prism_dto(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(
         ("cursor" = Option<Uuid>, Query, description = "Keyset cursor (last prism id)"),
-        ("limit" = Option<i64>, Query, description = "Page size, capped at 200")
+        ("limit" = Option<i64>, Query, description = "Page size, capped at 200"),
+        ("q" = Option<String>, Query, description = "Optional server-side search query on Prism title")
     ),
     responses(
         (status = 200, description = "Granted prisms in the caller's tenant", body = PrismsPage),
@@ -84,7 +93,7 @@ async fn list_prisms(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<PrismListQuery>,
 ) -> Response {
     let req_id = request_id::current();
     let principal = match authenticate(&state, &method, &uri, &headers).await {
@@ -92,6 +101,12 @@ async fn list_prisms(
         Err(err) => return err.into_response(&req_id),
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let search_q = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect::<String>());
     let mut tx = match tenant_tx(&state, &principal).await {
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
@@ -100,11 +115,13 @@ async fn list_prisms(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let rows: Vec<(Uuid, Uuid, String, String, i32, DateTime<Utc>)> = match sqlx::query_as(
-        "SELECT p.id, p.owner_user_id, p.kind, p.title, p.latest_version, p.created_at \
+    let rows: Vec<PrismRow> = match sqlx::query_as(
+        "SELECT p.id, p.owner_user_id, p.kind, p.title, p.latest_version, p.created_at, p.updated_at, p.design_system_id \
          FROM prisms p \
          WHERE p.tenant_id = $1 AND p.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR p.id < $2::uuid) \
+           AND ($6::text IS NULL OR p.title ILIKE ('%' || $6 || '%') \
+                OR to_tsvector('simple', p.title) @@ plainto_tsquery('simple', $6)) \
            AND EXISTS ( \
              SELECT 1 FROM resource_grants g \
              WHERE g.tenant_id = $1 AND g.resource_kind = 'prism' AND g.resource_id = p.id \
@@ -119,6 +136,7 @@ async fn list_prisms(
     .bind(principal.user_id.as_uuid())
     .bind(units)
     .bind(limit)
+    .bind(search_q)
     .fetch_all(tx.conn())
     .await
     {
@@ -126,16 +144,14 @@ async fn list_prisms(
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
     let next_cursor = if i64::try_from(rows.len()).unwrap_or_default() == limit {
-        rows.last().map(|row| row.0)
+        rows.last().map(|row| row.id)
     } else {
         None
     };
     let viewer = principal.user_id.as_uuid();
     let data = rows
         .into_iter()
-        .map(|(id, owner, kind, title, version, created)| {
-            prism_dto(id, kind, title, version, created, owner == viewer)
-        })
+        .map(|row| prism_dto_from_row(row, viewer))
         .collect();
     match tx.commit().await {
         Ok(()) => Json(PrismsPage { data, next_cursor }).into_response(),
@@ -189,17 +205,23 @@ async fn create_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
+    let (design_system_id, design_snapshot) =
+        match resolve_design_snapshot(&mut tx, body.design_system_id).await {
+            Ok(v) => v,
+            Err(err) => return err.into_response(&req_id),
+        };
     let created = Utc::now();
     let inserted: Option<DateTime<Utc>> = match sqlx::query_scalar(
         "INSERT INTO prisms \
-           (id, tenant_id, owner_user_id, kind, title, latest_version, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, 1, $6, $6) RETURNING created_at",
+           (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7) RETURNING created_at",
     )
     .bind(prism_uuid)
     .bind(principal.tenant_id.as_uuid())
     .bind(principal.user_id.as_uuid())
     .bind(prism_kind_str(body.kind))
     .bind(body.title.trim())
+    .bind(design_system_id)
     .bind(created)
     .fetch_optional(tx.conn())
     .await
@@ -212,8 +234,8 @@ async fn create_prism(
     }
     if sqlx::query(
         "INSERT INTO prism_versions \
-           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6)",
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, design_snapshot_json) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7)",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -221,6 +243,7 @@ async fn create_prism(
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
     .bind(body.body_content.unwrap_or_default())
+    .bind(design_snapshot)
     .execute(tx.conn())
     .await
     .is_err()
@@ -241,14 +264,16 @@ async fn create_prism(
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
     match tx.commit().await {
-        Ok(()) => Json(prism_dto(
-            prism_uuid,
-            prism_kind_str(body.kind).to_owned(),
-            body.title.trim().to_owned(),
-            1,
-            created,
-            true,
-        ))
+        Ok(()) => Json(PrismDto {
+            id: prism_uuid,
+            kind: prism_kind_str(body.kind).to_owned(),
+            title: body.title.trim().to_owned(),
+            latest_version: 1,
+            created_at: format_iso_utc(created),
+            updated_at: Some(format_iso_utc(created)),
+            design_system_id,
+            owned_by_me: true,
+        })
         .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
     }
@@ -282,8 +307,8 @@ async fn get_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let row: Option<(Uuid, String, String, i32, DateTime<Utc>)> = match sqlx::query_as(
-        "SELECT owner_user_id, kind, title, latest_version, created_at FROM prisms \
+    let row: Option<PrismRow> = match sqlx::query_as(
+        "SELECT id, owner_user_id, kind, title, latest_version, created_at, updated_at, design_system_id FROM prisms \
          WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -294,7 +319,7 @@ async fn get_prism(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((owner, kind, title, latest_version, created)) = row else {
+    let Some(prism_row) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if authorize(
@@ -343,14 +368,7 @@ async fn get_prism(
         .collect();
     match tx.commit().await {
         Ok(()) => Json(PrismDetailDto {
-            prism: prism_dto(
-                id,
-                kind,
-                title,
-                latest_version,
-                created,
-                owner == principal.user_id.as_uuid(),
-            ),
+            prism: prism_dto_from_row(prism_row, principal.user_id.as_uuid()),
             versions,
         })
         .into_response(),
@@ -388,8 +406,8 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let row: Option<(String, i32)> = match sqlx::query_as(
-        "SELECT kind, latest_version FROM prisms \
+    let row: Option<(String, i32, Option<Uuid>)> = match sqlx::query_as(
+        "SELECT kind, latest_version, design_system_id FROM prisms \
          WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -400,7 +418,7 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((kind, latest_version)) = row else {
+    let Some((kind, latest_version, current_ds_id)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if authorize(
@@ -511,13 +529,18 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(err) => return ApiError::from(err).into_response(&req_id),
     };
+    let (_, design_snapshot) =
+        match resolve_design_snapshot(&mut tx, body.design_system_id.or(current_ds_id)).await {
+            Ok(v) => v,
+            Err(err) => return err.into_response(&req_id),
+        };
     let body_content = body_content.unwrap_or_default();
     let version_id = Uuid::now_v7();
     let created = Utc::now();
     if sqlx::query(
         "INSERT INTO prism_versions \
-           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, body_content) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, body_content, design_snapshot_json) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -527,6 +550,7 @@ async fn create_prism_version(
     .bind(&manifest.content_sha256)
     .bind(created)
     .bind(&body_content)
+    .bind(design_snapshot)
     .execute(tx.conn())
     .await
     .is_err()
@@ -601,4 +625,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_prism))
         .merge(super::prism_links::router())
         .merge(super::prism_runtime::router())
+        .merge(super::prism_sync::router())
 }

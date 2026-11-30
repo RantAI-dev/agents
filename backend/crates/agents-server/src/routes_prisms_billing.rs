@@ -13,6 +13,7 @@ pub mod dto;
 mod erasure;
 mod prism_links;
 pub(crate) mod prism_runtime;
+mod prism_sync;
 mod prisms;
 pub(crate) mod shared;
 

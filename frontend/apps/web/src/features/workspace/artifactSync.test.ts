@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { PrismConflictError, saveVersion } from "../prisms/prismModel";
-import { EMPTY_REGISTRY, persistArtifact, slugForPrism } from "./artifactSync";
+import {
+  EMPTY_REGISTRY,
+  hydrateRegistryFromServer,
+  persistArtifact,
+  slugForPrism,
+} from "./artifactSync";
 import type { ParsedArtifact } from "./artifacts";
 
 const PRISM = "0193b5c2-0000-7000-8000-0000000000b1";
@@ -169,5 +174,41 @@ describe("optimistic lock on saveVersion", () => {
     );
     await saveVersion(api, PRISM, "html", "<p>x</p>");
     expect(seen[0]?.body).not.toHaveProperty("expectedBaseVersion");
+  });
+
+  test("hydrateRegistryFromServer merges server bindings and occurrences across devices", async () => {
+    const { api } = mockApi((req) => {
+      if (req.method === "GET" && req.path === "/v1/chats/chat-1/prisms") {
+        return json({
+          bindings: [
+            {
+              slug: "kpi-board",
+              prismId: PRISM,
+              kind: "react",
+              latestVersion: 3,
+              latestSha256: "sha-v3",
+            },
+          ],
+          occurrences: [
+            {
+              messageId: "msg-9",
+              ordinal: 0,
+              slug: "kpi-board",
+              prismId: PRISM,
+              version: 3,
+              contentSha256: "sha-v3",
+            },
+          ],
+        });
+      }
+      return errorEnvelope(404, "not_found", "x");
+    });
+    const hydrated = await hydrateRegistryFromServer(api, "chat-1", EMPTY_REGISTRY);
+    expect(hydrated.slugs["kpi-board"]).toMatchObject({
+      prismId: PRISM,
+      latestVersion: 3,
+      sha: "sha-v3",
+    });
+    expect(hydrated.seen["msg-9#0"]).toEqual({ prismId: PRISM, version: 3 });
   });
 });

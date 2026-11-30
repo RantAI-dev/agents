@@ -9,7 +9,7 @@ import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
 import { downloadBlob, downloadText, printWithClass, svgToPngBlob } from "./canvasFiles";
 import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
-import { KIND_LABELS, asPrismKind, latestVersion } from "./prismModel";
+import { asPrismKind, latestVersion } from "./prismModel";
 import {
   type FixRequest,
   VIEWPORTS,
@@ -20,6 +20,7 @@ import {
   loadRenderedHtml,
   sourceExtension,
 } from "./prismRuntime";
+import { HUMAN_KIND_LABELS } from "./prismTemplates";
 
 export type CanvasTab = "preview" | "code" | "diff";
 
@@ -168,13 +169,17 @@ export function PrismCanvas({
     >
       <header className="pc-bar">
         <div className="pc-bar__id">
-          <span className="pc-kind" title={KIND_LABELS[kind]}>
-            <CanvasGlyph name={KIND_GLYPHS[kind]} size={14} />
-          </span>
-          <div className="pc-bar__titles">
-            <span className="pc-bar__title">{prism.title}</span>
-            <span className="pc-bar__kind">{KIND_LABELS[kind]}</span>
-          </div>
+          {mode === "pane" ? (
+            <>
+              <span className="pc-kind" title={HUMAN_KIND_LABELS[kind]}>
+                <CanvasGlyph name={KIND_GLYPHS[kind]} size={14} />
+              </span>
+              <div className="pc-bar__titles">
+                <span className="pc-bar__title">{prism.title}</span>
+                <span className="pc-bar__kind">{HUMAN_KIND_LABELS[kind]}</span>
+              </div>
+            </>
+          ) : null}
           <fieldset className="pc-stepper">
             <legend className="sr-only">Versions</legend>
             <button
@@ -321,7 +326,7 @@ export function PrismCanvas({
           <p className="pc-empty">This Prism has no saved versions yet.</p>
         ) : tab === "preview" ? (
           <PrismPreview
-            key={`${prism.id}:${version}`}
+            key={prism.id}
             api={api}
             prismId={prism.id}
             version={version}

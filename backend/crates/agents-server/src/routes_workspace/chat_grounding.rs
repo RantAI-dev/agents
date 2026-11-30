@@ -228,7 +228,8 @@ pub(super) fn interpolate_prompt(template: &str, user_name: &str, project_name: 
         .replace("{{project}}", project)
 }
 
-/// Loads a tenant-scoped design system's tokens & rules for prompt grounding.
+/// Loads a tenant-scoped design system's tokens & rules for prompt grounding using the
+/// deterministic `agents_prism::compile_design_prompt` compiler (never mid-token slicing).
 pub(super) async fn load_design_system_block(
     tx: &mut TenantTx<'_>,
     id: Uuid,
@@ -243,15 +244,29 @@ pub(super) async fn load_design_system_block(
     let Some((name, tokens, rules)) = row else {
         return Ok(None);
     };
-    let mut block = format!("Active design system ({name}):\n");
-    if let Ok(serialized) = serde_json::to_string_pretty(&tokens) {
-        let clipped: String = serialized.chars().take(4000).collect();
-        let _ = writeln!(block, "Tokens:\n{clipped}");
-    }
-    if !rules.trim().is_empty() {
-        let clipped: String = rules.trim().chars().take(3000).collect();
-        let _ = writeln!(block, "Rules:\n{clipped}");
-    }
+    let bounded_rules: String = rules
+        .trim()
+        .chars()
+        .take(agents_prism::design_system::MAX_RULES_BYTES.min(6000))
+        .collect();
+    let spec = agents_prism::DesignSystemSpec {
+        name: name.clone(),
+        tokens_json: tokens.clone(),
+        rules_markdown: bounded_rules.clone(),
+    };
+    let compiled = agents_prism::compile_design_prompt(&spec).unwrap_or_else(|_| {
+        let safe_name = name.replace(['\r', '\n'], " ");
+        let compact_tokens = serde_json::to_string(&tokens).unwrap_or_else(|_| "{}".to_owned());
+        format!(
+            "You are generating a Prism using design system \"{safe_name}\".\n\n\
+             Design tokens (JSON):\n{compact_tokens}\n\n\
+             Design rules:\n{bounded_rules}\n"
+        )
+    });
+    let mut block = compiled;
+    block.push_str(
+        "\nRuntime CSS variables `--ds-bg`, `--ds-surface`, `--ds-text`, `--ds-muted`, `--ds-accent`, `--ds-accent-soft`, `--ds-border`, `--ds-font-sans`, `--ds-font-display`, `--ds-radius` are automatically injected into the rendered preview from this design system; prefer them over hardcoded colors.\n",
+    );
     Ok(Some(block))
 }
 

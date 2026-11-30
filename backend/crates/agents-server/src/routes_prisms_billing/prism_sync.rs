@@ -1,0 +1,450 @@
+//! Wave 2 Prism endpoints: version-pinned Duplicate/Remix (fresh ownership, zero inherited share
+//! links), durable server-side Chat <-> Prism artifact bindings, and Design System snapshot helper.
+
+use agents_db::TenantTx;
+use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
+use agents_kernel::{ApiError, ErrorCode, PrismId, format_iso_utc};
+use agents_mcp::jcs::sha256_hex;
+use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use chrono::Utc;
+use serde_json::{Value, json};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use super::dto::{
+    ChatPrismBindingDto, ChatPrismOccurrenceDto, ChatPrismRegistryDto, DuplicatePrismRequest,
+    PrismDto, UpsertChatPrismOccurrenceRequest,
+};
+use super::prisms::{parse_prism_kind, prism_kind_str};
+use super::shared::{authenticate, authorize, tenant_tx};
+use crate::AppState;
+use crate::http::request_id;
+
+/// Loads a tenant-scoped Design System into a self-contained immutable snapshot JSON for a version.
+pub(super) async fn resolve_design_snapshot(
+    tx: &mut TenantTx<'_>,
+    design_system_id: Option<Uuid>,
+) -> Result<(Option<Uuid>, Option<Value>), ApiError> {
+    let Some(ds_id) = design_system_id else {
+        return Ok((None, None));
+    };
+    let row: Option<(String, Value, String)> = sqlx::query_as(
+        "SELECT name, tokens_json, design_rules_md FROM design_systems WHERE id = $1",
+    )
+    .bind(ds_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let Some((name, tokens_json, rules_markdown)) = row else {
+        return Err(ApiError::new(ErrorCode::NotFound));
+    };
+    Ok((
+        Some(ds_id),
+        Some(json!({
+            "id": ds_id,
+            "name": name,
+            "tokensJson": tokens_json,
+            "rulesMarkdown": rules_markdown,
+        })),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/prisms/{id}/duplicate",
+    tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Source Prism UUID v7")),
+    request_body = DuplicatePrismRequest,
+    responses(
+        (status = 200, description = "New owned Prism cloned from source version with zero inherited share links", body = PrismDto),
+        (status = 404, description = "Missing, ungranted, or cross-tenant prism/version")
+    )
+)]
+async fn duplicate_prism(
+    State(state): State<AppState>,
+    Path(source_id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<DuplicatePrismRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        authorize(
+            &mut tx,
+            &AuthzRequest {
+                user_id: principal.user_id,
+                feature_key: "prisms".to_owned(),
+                permission: "prism.view".to_owned(),
+                resource_kind: "prism".to_owned(),
+                resource_id: source_id,
+                required_level: AccessLevel::View,
+                target_org_unit_id: None,
+            },
+            ErrorCode::NotFound,
+        )
+        .await?;
+
+        let source_row: Option<(String, String, i32, Option<Uuid>)> = sqlx::query_as(
+            "SELECT kind, title, latest_version, design_system_id FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(source_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let Some((kind_str, source_title, latest_version, design_system_id)) = source_row else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let Some(kind) = parse_prism_kind(&kind_str) else {
+            return Err(ApiError::new(ErrorCode::Internal));
+        };
+        let target_version = body.version.unwrap_or(latest_version);
+        if target_version < 1 {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+
+        let ver_row: Option<(String, Option<Value>)> = sqlx::query_as(
+            "SELECT body_content, design_snapshot_json FROM prism_versions \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(source_id)
+        .bind(target_version)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let Some((body_content, design_snapshot)) = ver_row else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+
+        let new_title = body
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("{source_title} (Copy)"));
+        if new_title.chars().count() > 200 {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+
+        let new_id = Uuid::now_v7();
+        let (entry_file, content_type) = match kind {
+            PrismKind::Html => ("index.html", "text/html"),
+            PrismKind::React => ("App.tsx", "text/tsx"),
+            PrismKind::Svg => ("image.svg", "image/svg+xml"),
+            PrismKind::Mermaid => ("diagram.mmd", "text/vnd.mermaid"),
+            PrismKind::Deck => ("deck.json", "application/json"),
+            PrismKind::Markdown => ("README.md", "text/markdown"),
+            PrismKind::Code => ("main.py", "text/plain"),
+        };
+        let manifest = build_manifest(
+            PrismId::from_uuid(new_id),
+            principal.tenant_id,
+            1,
+            kind,
+            entry_file.to_owned(),
+            vec![ManifestFileEntry {
+                path: entry_file.to_owned(),
+                content_type: content_type.to_owned(),
+                size_bytes: u64::try_from(body_content.len()).unwrap_or_default(),
+                sha256_hex: sha256_hex(&body_content),
+            }],
+        )
+        .map_err(ApiError::from)?;
+
+        let created = Utc::now();
+        sqlx::query(
+            "INSERT INTO prisms \
+               (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7)",
+        )
+        .bind(new_id)
+        .bind(principal.tenant_id.as_uuid())
+        .bind(principal.user_id.as_uuid())
+        .bind(prism_kind_str(kind))
+        .bind(&new_title)
+        .bind(design_system_id)
+        .bind(created)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        sqlx::query(
+            "INSERT INTO prism_versions \
+               (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, design_snapshot_json, created_at) \
+             VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(principal.tenant_id.as_uuid())
+        .bind(new_id)
+        .bind(manifest.s3_object_key())
+        .bind(&manifest.content_sha256)
+        .bind(&body_content)
+        .bind(design_snapshot)
+        .bind(created)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        RbacStore::upsert_resource_grant(
+            &mut tx,
+            "prism",
+            new_id,
+            PrincipalKind::User,
+            principal.user_id.as_uuid(),
+            AccessLevel::Admin,
+        )
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let created_iso = format_iso_utc(created);
+        Ok(Json(PrismDto {
+            id: new_id,
+            kind: prism_kind_str(kind).to_owned(),
+            title: new_title,
+            latest_version: 1,
+            created_at: created_iso.clone(),
+            updated_at: Some(created_iso),
+            design_system_id,
+            owned_by_me: true,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/chats/{id}/prisms",
+    tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Chat session UUID v7")),
+    responses(
+        (status = 200, description = "Durable slug and message-occurrence bindings for this chat", body = ChatPrismRegistryDto),
+        (status = 404, description = "Missing or unauthorized chat")
+    )
+)]
+async fn get_chat_prism_registry(
+    State(state): State<AppState>,
+    Path(chat_id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let owns_chat: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_sessions \
+             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL)",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if !owns_chat {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+
+        let binding_rows: Vec<(String, Uuid, String, i32, String)> = sqlx::query_as(
+            "SELECT b.slug, b.prism_id, b.kind, b.latest_version, b.latest_sha256 \
+             FROM chat_prism_bindings b \
+             JOIN prisms p ON p.tenant_id = b.tenant_id AND p.id = b.prism_id AND p.deleted_at IS NULL \
+             WHERE b.tenant_id = $1 AND b.chat_id = $2 \
+             ORDER BY b.updated_at DESC",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        let occ_rows: Vec<(String, i32, String, Uuid, i32, String)> = sqlx::query_as(
+            "SELECT o.message_id, o.ordinal, o.slug, o.prism_id, o.version, o.content_sha256 \
+             FROM chat_prism_occurrences o \
+             JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id AND p.deleted_at IS NULL \
+             WHERE o.tenant_id = $1 AND o.chat_id = $2 \
+             ORDER BY o.created_at ASC",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        Ok(Json(ChatPrismRegistryDto {
+            bindings: binding_rows
+                .into_iter()
+                .map(
+                    |(slug, prism_id, kind, latest_version, latest_sha256)| ChatPrismBindingDto {
+                        slug,
+                        prism_id,
+                        kind,
+                        latest_version,
+                        latest_sha256,
+                    },
+                )
+                .collect(),
+            occurrences: occ_rows
+                .into_iter()
+                .map(
+                    |(message_id, ordinal, slug, prism_id, version, content_sha256)| {
+                        ChatPrismOccurrenceDto {
+                            message_id,
+                            ordinal,
+                            slug,
+                            prism_id,
+                            version,
+                            content_sha256,
+                        }
+                    },
+                )
+                .collect(),
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/chats/{id}/prisms/occurrences",
+    tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Chat session UUID v7")),
+    request_body = UpsertChatPrismOccurrenceRequest,
+    responses(
+        (status = 204, description = "Occurrence and slug binding persisted idempotently"),
+        (status = 404, description = "Missing or unauthorized chat/prism")
+    )
+)]
+async fn upsert_chat_prism_occurrence(
+    State(state): State<AppState>,
+    Path(chat_id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpsertChatPrismOccurrenceRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let slug = body.slug.trim();
+        let msg_id = body.message_id.trim();
+        if slug.is_empty()
+            || slug.len() > 128
+            || msg_id.is_empty()
+            || msg_id.len() > 128
+            || body.ordinal < 0
+            || body.version < 1
+        {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let owns_chat: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_sessions \
+             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL AND is_incognito = false)",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if !owns_chat {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        authorize(
+            &mut tx,
+            &AuthzRequest {
+                user_id: principal.user_id,
+                feature_key: "prisms".to_owned(),
+                permission: "prism.view".to_owned(),
+                resource_kind: "prism".to_owned(),
+                resource_id: body.prism_id,
+                required_level: AccessLevel::View,
+                target_org_unit_id: None,
+            },
+            ErrorCode::NotFound,
+        )
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO chat_prism_bindings \
+               (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+             ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
+               prism_id = EXCLUDED.prism_id, \
+               kind = EXCLUDED.kind, \
+               latest_version = GREATEST(chat_prism_bindings.latest_version, EXCLUDED.latest_version), \
+               latest_sha256 = CASE WHEN EXCLUDED.latest_version >= chat_prism_bindings.latest_version THEN EXCLUDED.latest_sha256 ELSE chat_prism_bindings.latest_sha256 END, \
+               updated_at = now()",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .bind(slug)
+        .bind(body.prism_id)
+        .bind(prism_kind_str(body.kind))
+        .bind(body.version)
+        .bind(&body.content_sha256)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        sqlx::query(
+            "INSERT INTO chat_prism_occurrences \
+               (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (tenant_id, chat_id, message_id, ordinal) DO NOTHING",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .bind(msg_id)
+        .bind(body.ordinal)
+        .bind(slug)
+        .bind(body.prism_id)
+        .bind(body.version)
+        .bind(&body.content_sha256)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(duplicate_prism))
+        .routes(routes!(get_chat_prism_registry))
+        .routes(routes!(upsert_chat_prism_occurrence))
+}

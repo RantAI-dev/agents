@@ -2,6 +2,7 @@
 
 pub mod cubesandbox;
 pub mod deck;
+pub mod design_tokens;
 pub mod executor;
 pub mod layout_guard;
 pub mod policy;
@@ -15,6 +16,7 @@ use utoipa::ToSchema;
 
 pub use cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 pub use deck::{DeckDocument, DeckSlide, SlideLayoutKind, validate_deck};
+pub use design_tokens::ResolvedDesignPalette;
 pub use executor::{
     BuiltPreview, CodeLanguage, CodeRunResult, DockerSandboxExecutor, SandboxBackendMode,
     SandboxExecError, SandboxOutputFile, SandboxRuntimeConfig, SandboxRuntimeStatus,
@@ -24,7 +26,10 @@ pub use policy::{
     QuotaPolicy, SandboxError, SandboxQuota, select_driver, validate_quota,
     validate_quota_with_policy,
 };
-pub use render::{render_deck_html, wrap_html_preview};
+pub use render::{
+    render_deck_html, render_deck_html_with_palette, wrap_html_preview,
+    wrap_html_preview_with_palette,
+};
 pub use session::SandboxSessionScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

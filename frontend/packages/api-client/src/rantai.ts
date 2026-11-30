@@ -80,22 +80,8 @@ export type TestAgentRequest = Schemas["TestAgentRequest"];
 export type TestHistoryTurn = Schemas["TestHistoryTurn"];
 export type AgentDraftOverride = Schemas["AgentDraftOverride"];
 export type RiskTier = Schemas["RiskTier"];
-export type PrismDto = Schemas["PrismDto"];
-export type PrismDetailDto = Schemas["PrismDetailDto"];
-export type PrismVersionDto = Schemas["PrismVersionDto"];
-export type PrismKind = Schemas["PrismKind"];
-export type PrismsPage = Schemas["PrismsPage"];
-export type CreatePrismRequest = Schemas["CreatePrismRequest"];
-export type CreatePrismVersionRequest = Schemas["CreatePrismVersionRequest"];
-export type CreatePublicLinkRequest = Schemas["CreatePublicLinkRequest"];
-export type PublicLinkResponse = Schemas["PublicLinkResponse"];
-export type PreviewUrlRequest = Schemas["PreviewUrlRequest"];
-export type PreviewUrlResponse = Schemas["PreviewUrlResponse"];
-export type CodeLanguage = Schemas["CodeLanguage"];
-export type RunPrismCodeRequest = Schemas["RunPrismCodeRequest"];
-export type PrismRunOutputDto = Schemas["PrismRunOutputDto"];
-export type RunPrismCodeResponse = Schemas["RunPrismCodeResponse"];
-export type SandboxRuntimeStatus = Schemas["SandboxRuntimeStatus"];
+export type * from "./prismTypes";
+import type * as PrismTypes from "./prismTypes";
 export type KbDto = Schemas["KbDto"];
 export type KbPage = Schemas["KbPage"];
 export type CreateKbRequest = Schemas["CreateKbRequest"];
@@ -525,11 +511,27 @@ export function createRantaiApi(config: ApiClientConfig) {
       ),
 
     // Prisms & billing
-    listPrisms: (cursor?: string) =>
-      unwrap(client.GET("/v1/prisms", { params: { query: pageQuery(cursor) } })),
-    createPrism: (body: CreatePrismRequest) => unwrap(client.POST("/v1/prisms", { body })),
+    listPrisms: (cursor?: string, q?: string) =>
+      unwrap(
+        client.GET("/v1/prisms", {
+          params: { query: { ...pageQuery(cursor), ...(q?.trim() ? { q: q.trim() } : {}) } },
+        }),
+      ),
+    createPrism: (body: PrismTypes.CreatePrismRequest) =>
+      unwrap(client.POST("/v1/prisms", { body })),
     getPrism: (id: string) => unwrap(client.GET("/v1/prisms/{id}", { params: { path: { id } } })),
-    createPrismVersion: (id: string, body: CreatePrismVersionRequest) =>
+    duplicatePrism: (id: string, body: PrismTypes.DuplicatePrismRequest = {}) =>
+      unwrap(client.POST("/v1/prisms/{id}/duplicate", { params: { path: { id } }, body })),
+    getChatPrismRegistry: (chatId: string) =>
+      unwrap(client.GET("/v1/chats/{id}/prisms", { params: { path: { id: chatId } } })),
+    upsertChatPrismOccurrence: (
+      chatId: string,
+      body: PrismTypes.UpsertChatPrismOccurrenceRequest,
+    ) =>
+      unwrapEmpty(
+        client.PUT("/v1/chats/{id}/prisms/occurrences", { params: { path: { id: chatId } }, body }),
+      ),
+    createPrismVersion: (id: string, body: PrismTypes.CreatePrismVersionRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/versions", { params: { path: { id } }, body })),
     renderPrismHtml: (id: string, version: number, signal?: AbortSignal) =>
       rawText(
@@ -539,11 +541,11 @@ export function createRantaiApi(config: ApiClientConfig) {
           ...(signal ? { signal } : {}),
         },
       ),
-    runPrismCode: (id: string, body: RunPrismCodeRequest) =>
+    runPrismCode: (id: string, body: PrismTypes.RunPrismCodeRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/run", { params: { path: { id } }, body })),
-    createPrismPreviewUrl: (id: string, body: PreviewUrlRequest) =>
+    createPrismPreviewUrl: (id: string, body: PrismTypes.PreviewUrlRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/preview-url", { params: { path: { id } }, body })),
-    createPrismPublicLink: (id: string, body: CreatePublicLinkRequest) =>
+    createPrismPublicLink: (id: string, body: PrismTypes.CreatePublicLinkRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/public-links", { params: { path: { id } }, body })),
     deletePrism: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/prisms/{id}", { params: { path: { id } } })),

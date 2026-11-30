@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::deck::{DeckDocument, SlideLayoutKind};
+use crate::design_tokens::ResolvedDesignPalette;
 
 /// Meta CSP embedded directly in compiled previews so both HTTP `/render` and opaque-origin
 /// `<iframe sandbox="allow-scripts" srcDoc=...>` enforce strict zero-egress policy.
@@ -75,17 +76,34 @@ pub fn escape_inline_script(js: &str) -> String {
 /// Injects the runtime error/console bridge into an HTML document or wraps a fragment cleanly.
 #[must_use]
 pub fn wrap_html_preview(raw_html: &str, title: &str) -> String {
+    wrap_html_preview_with_palette(raw_html, title, &ResolvedDesignPalette::default())
+}
+
+/// Injects runtime diagnostics bridge + resolved Design System variables into an HTML preview.
+#[must_use]
+pub fn wrap_html_preview_with_palette(
+    raw_html: &str,
+    title: &str,
+    palette: &ResolvedDesignPalette,
+) -> String {
     let trimmed = raw_html.trim();
     let lower = trimmed.to_ascii_lowercase();
+    let ds_style = format!("<style>{}</style>", palette.to_editorial_css());
     if lower.contains("<html") || lower.contains("<!doctype") {
         if let Some(pos) = lower.find("<head>") {
             let insert_at = pos + "<head>".len();
             let mut out = String::with_capacity(
-                trimmed.len() + PREVIEW_META_CSP.len() + RUNTIME_BRIDGE_SCRIPT.len() + 4,
+                trimmed.len()
+                    + PREVIEW_META_CSP.len()
+                    + ds_style.len()
+                    + RUNTIME_BRIDGE_SCRIPT.len()
+                    + 8,
             );
             out.push_str(&trimmed[..insert_at]);
             out.push('\n');
             out.push_str(PREVIEW_META_CSP);
+            out.push('\n');
+            out.push_str(&ds_style);
             out.push('\n');
             out.push_str(RUNTIME_BRIDGE_SCRIPT);
             out.push_str(&trimmed[insert_at..]);
@@ -93,26 +111,33 @@ pub fn wrap_html_preview(raw_html: &str, title: &str) -> String {
         }
         if let Some(pos) = lower.find("<body") {
             let mut out = String::with_capacity(
-                trimmed.len() + PREVIEW_META_CSP.len() + RUNTIME_BRIDGE_SCRIPT.len() + 4,
+                trimmed.len()
+                    + PREVIEW_META_CSP.len()
+                    + ds_style.len()
+                    + RUNTIME_BRIDGE_SCRIPT.len()
+                    + 8,
             );
             out.push_str(&trimmed[..pos]);
             out.push_str(PREVIEW_META_CSP);
+            out.push('\n');
+            out.push_str(&ds_style);
             out.push('\n');
             out.push_str(RUNTIME_BRIDGE_SCRIPT);
             out.push('\n');
             out.push_str(&trimmed[pos..]);
             return out;
         }
-        return format!("{PREVIEW_META_CSP}\n{RUNTIME_BRIDGE_SCRIPT}\n{trimmed}");
+        return format!("{PREVIEW_META_CSP}\n{ds_style}\n{RUNTIME_BRIDGE_SCRIPT}\n{trimmed}");
     }
     let safe_title = escape_html_text(title);
+    let editorial = palette.to_editorial_css();
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          {PREVIEW_META_CSP}\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{safe_title}</title>\
-         <style>*,*::before,*::after{{box-sizing:border-box}}body{{margin:0;padding:24px;\
-         font:15px/1.6 system-ui,-apple-system,sans-serif;color:#0f172a;background:#ffffff}}</style>\
+         <style>*,*::before,*::after{{box-sizing:border-box}}{editorial}\
+         body{{padding:28px;font-size:15px;line-height:1.65}}</style>\
          {RUNTIME_BRIDGE_SCRIPT}</head><body>{trimmed}</body></html>"
     )
 }
@@ -120,17 +145,32 @@ pub fn wrap_html_preview(raw_html: &str, title: &str) -> String {
 /// Wraps a compiled React/Tailwind IIFE bundle into a single offline HTML document.
 #[must_use]
 pub fn wrap_react_bundle_html(title: &str, compiled_css: &str, bundle_js: &str) -> String {
+    wrap_react_bundle_html_with_palette(
+        title,
+        compiled_css,
+        bundle_js,
+        &ResolvedDesignPalette::default(),
+    )
+}
+
+/// Wraps a compiled React/Tailwind bundle with resolved editorial + Design System CSS tokens.
+#[must_use]
+pub fn wrap_react_bundle_html_with_palette(
+    title: &str,
+    compiled_css: &str,
+    bundle_js: &str,
+    palette: &ResolvedDesignPalette,
+) -> String {
     let safe_title = escape_html_text(title);
     let safe_css = compiled_css.replace("</style", "<\\/style");
     let safe_js = escape_inline_script(bundle_js);
+    let editorial = palette.to_editorial_css();
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          {PREVIEW_META_CSP}\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{safe_title}</title>\
-         <style>{safe_css}\nhtml,body,#root{{min-height:100%;margin:0}}\
-         body{{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;\
-         background:#ffffff;color:#0f172a;-webkit-font-smoothing:antialiased}}</style>\
+         <style>{editorial}\n{safe_css}</style>\
          {RUNTIME_BRIDGE_SCRIPT}</head><body><div id=\"root\"></div>\
          <script>{safe_js}</script></body></html>"
     )
@@ -221,17 +261,28 @@ pub fn normalize_react_source(source: &str) -> String {
 /// Wraps a compiled offline Mermaid v11 renderer bundle into a crisp, zero-network HTML page.
 #[must_use]
 pub fn wrap_mermaid_bundle_html(title: &str, bundle_js: &str) -> String {
+    wrap_mermaid_bundle_html_with_palette(title, bundle_js, &ResolvedDesignPalette::default())
+}
+
+/// Wraps a compiled offline Mermaid v11 bundle using the resolved Design System palette.
+#[must_use]
+pub fn wrap_mermaid_bundle_html_with_palette(
+    title: &str,
+    bundle_js: &str,
+    palette: &ResolvedDesignPalette,
+) -> String {
     let safe_title = escape_html_text(title);
     let safe_js = escape_inline_script(bundle_js);
+    let editorial = palette.to_editorial_css();
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          {PREVIEW_META_CSP}\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{safe_title}</title>\
-         <style>html,body{{margin:0;padding:0;width:100%;height:100%;background:#ffffff;color:#0f172a;\
-         font-family:system-ui,-apple-system,sans-serif;overflow:auto}}\
-         #stage{{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}}\
-         #stage svg{{max-width:100%;height:auto}}\
+         <style>{editorial}\
+         html,body{{width:100%;height:100%;overflow:auto}}\
+         #stage{{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px;box-sizing:border-box}}\
+         #stage svg{{max-width:100%;height:auto;border-radius:var(--ds-radius)}}\
          #err{{display:none;margin:24px;padding:16px 20px;border-radius:12px;border:1px solid #fecaca;\
          background:#fef2f2;color:#991b1b;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}}</style>\
          {RUNTIME_BRIDGE_SCRIPT}</head><body><div id=\"stage\"></div><pre id=\"err\"></pre>\
@@ -242,15 +293,30 @@ pub fn wrap_mermaid_bundle_html(title: &str, bundle_js: &str) -> String {
 /// Builds the TypeScript source bundled with offline `mermaid@11` in `rantai-sandbox-web:v1`.
 #[must_use]
 pub fn build_mermaid_entry_source(diagram_source: &str) -> String {
+    build_mermaid_entry_source_with_palette(diagram_source, &ResolvedDesignPalette::default())
+}
+
+/// Builds Mermaid v11 entry source with curated warm-editorial / Design System `themeVariables`.
+#[must_use]
+pub fn build_mermaid_entry_source_with_palette(
+    diagram_source: &str,
+    palette: &ResolvedDesignPalette,
+) -> String {
     let encoded = serde_json::to_string(diagram_source).unwrap_or_else(|_| "\"\"".to_owned());
+    let theme_vars =
+        serde_json::to_string(&palette.to_mermaid_theme_vars()).unwrap_or_else(|_| "{}".to_owned());
+    let font =
+        serde_json::to_string(&palette.font_sans).unwrap_or_else(|_| "\"sans-serif\"".to_owned());
     format!(
         r#"import mermaid from "mermaid";
 const DIAGRAM = {encoded};
 mermaid.initialize({{
   startOnLoad: false,
   securityLevel: "strict",
-  theme: "default",
-  fontFamily: "system-ui, -apple-system, sans-serif",
+  theme: "base",
+  themeVariables: {theme_vars},
+  fontFamily: {font},
+  flowchart: {{ curve: "basis", padding: 16 }},
 }});
 async function run() {{
   const stage = document.getElementById("stage");
@@ -280,6 +346,16 @@ void run();
 /// (with all 5 layout kinds, keyboard navigation, slide counter, and print-to-PDF `@media print`).
 #[must_use]
 pub fn render_deck_html(deck: &DeckDocument, include_notes: bool) -> String {
+    render_deck_html_with_palette(deck, include_notes, &ResolvedDesignPalette::default())
+}
+
+/// Renders a validated `DeckDocument` styled with the resolved editorial / Design System palette.
+#[must_use]
+pub fn render_deck_html_with_palette(
+    deck: &DeckDocument,
+    include_notes: bool,
+    palette: &ResolvedDesignPalette,
+) -> String {
     let safe_title = escape_html_text(&deck.title);
     let total = deck.slides.len();
     let mut slides_html = String::new();
@@ -366,37 +442,41 @@ pub fn render_deck_html(deck: &DeckDocument, include_notes: bool) -> String {
         }
         slides_html.push_str("</div></section>");
     }
+    let editorial = palette.to_editorial_css();
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          {PREVIEW_META_CSP}\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{safe_title}</title>\
          <style>\
-         *,*::before,*::after{{box-sizing:border-box}}\
-         body{{margin:0;background:#0b1020;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;\
-         display:flex;flex-direction:column;min-height:100vh;align-items:center;justify-content:center;padding:20px}}\
-         .deck{{width:100%;max-width:1120px;aspect-ratio:16/9;position:relative;border-radius:16px;\
-         overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.45);background:linear-gradient(145deg,#111827,#0f172a)}}\
-         .slide{{display:none;width:100%;height:100%;padding:48px 56px}}\
+         *,*::before,*::after{{box-sizing:border-box}}{editorial}\
+         body{{margin:0;background:var(--ds-bg);color:var(--ds-text);font-family:var(--ds-font-sans);\
+         display:flex;flex-direction:column;min-height:100vh;align-items:center;justify-content:center;padding:24px}}\
+         .deck{{width:100%;max-width:1120px;aspect-ratio:16/9;position:relative;border-radius:18px;\
+         overflow:hidden;border:1px solid var(--ds-border);box-shadow:0 20px 50px rgba(24,24,27,.08);background:var(--ds-surface)}}\
+         .deck::before{{content:'';position:absolute;top:0;left:0;right:0;height:4px;background:var(--ds-accent)}}\
+         .slide{{display:none;width:100%;height:100%;padding:52px 64px}}\
          .slide.is-active{{display:flex;flex-direction:column}}\
-         .slide__inner{{display:flex;flex-direction:column;height:100%;gap:24px}}\
-         .slide__meta{{display:flex;justify-content:space-between;font-size:13px;letter-spacing:.04em;\
-         text-transform:uppercase;color:#94a3b8}}\
-         .slide__heading{{margin:0;font-size:38px;line-height:1.18;font-weight:700;color:#f8fafc}}\
+         .slide__inner{{display:flex;flex-direction:column;height:100%;gap:26px}}\
+         .slide__meta{{display:flex;justify-content:space-between;font-size:12px;font-weight:600;letter-spacing:.08em;\
+         text-transform:uppercase;color:var(--ds-muted)}}\
+         .slide__heading{{margin:0;font-family:var(--ds-font-display);font-size:40px;line-height:1.15;font-weight:600;color:var(--ds-text);letter-spacing:-.025em}}\
          .slide--title .slide__inner{{justify-content:center}}\
-         .slide--title .slide__heading{{font-size:52px}}\
-         .slide__subtitle{{margin:0;font-size:22px;color:#cbd5e1;max-width:720px}}\
-         .slide__list,.slide__cols ul{{margin:0;padding-left:24px;display:flex;flex-direction:column;gap:14px;\
-         font-size:22px;line-height:1.45;color:#e2e8f0}}\
-         .slide__cols{{display:grid;grid-template-columns:1fr 1fr;gap:36px}}\
+         .slide--title .slide__heading{{font-size:56px;max-width:860px}}\
+         .slide__subtitle{{margin:0;font-size:21px;line-height:1.5;color:var(--ds-muted);max-width:700px}}\
+         .slide__list,.slide__cols ul{{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:14px;\
+         font-size:20px;line-height:1.5;color:var(--ds-text)}}\
+         .slide__list li::marker,.slide__cols li::marker{{color:var(--ds-accent)}}\
+         .slide__cols{{display:grid;grid-template-columns:1fr 1fr;gap:40px}}\
          .slide__metrics{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:20px}}\
-         .metric-card{{padding:24px;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12)}}\
-         .metric-card__val{{font-size:36px;font-weight:700;color:#38bdf8}}\
-         .metric-card__label{{margin-top:8px;font-size:15px;color:#cbd5e1}}\
-         .slide__notes{{margin-top:auto;padding-top:12px;border-top:1px solid rgba(255,255,255,.1);font-size:13px;color:#94a3b8}}\
-         .nav{{margin-top:14px;display:flex;gap:10px;align-items:center}}\
-         .nav button{{background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:6px 14px;cursor:pointer;font-size:13px}}\
-         @media print{{body{{background:#fff;padding:0}}.nav{{display:none}}.deck{{max-width:none;aspect-ratio:auto;box-shadow:none}}\
+         .metric-card{{padding:26px;border-radius:var(--ds-radius);background:var(--ds-bg);border:1px solid var(--ds-border)}}\
+         .metric-card__val{{font-size:40px;font-weight:700;color:var(--ds-accent);font-variant-numeric:tabular-nums;letter-spacing:-.03em}}\
+         .metric-card__label{{margin-top:8px;font-size:15px;line-height:1.4;color:var(--ds-muted)}}\
+         .slide__notes{{margin-top:auto;padding-top:14px;border-top:1px solid var(--ds-border);font-size:13px;color:var(--ds-muted)}}\
+         .nav{{margin-top:16px;display:flex;gap:10px;align-items:center;font-size:13px;color:var(--ds-muted)}}\
+         .nav button{{background:var(--ds-surface);color:var(--ds-text);border:1px solid var(--ds-border);border-radius:999px;padding:6px 16px;cursor:pointer;font-size:13px;font-weight:500}}\
+         .nav button:hover{{border-color:var(--ds-accent);color:var(--ds-accent)}}\
+         @media print{{body{{background:#fff;padding:0}}.nav{{display:none}}.deck{{max-width:none;aspect-ratio:auto;box-shadow:none;border:0}}\
          .slide{{display:flex!important;page-break-after:always;height:100vh}}}}\
          </style>{RUNTIME_BRIDGE_SCRIPT}</head><body>\
          <main class=\"deck\">{slides_html}</main>\

@@ -102,6 +102,7 @@ export function FramePreview({
   initialHtml,
 }: FramePreviewProps) {
   const [html, setHtml] = useState<string | null>(initialHtml ?? null);
+  const [lastGoodHtml, setLastGoodHtml] = useState<string | null>(initialHtml ?? null);
   const [failed, setFailed] = useState(false);
   const [reloads, setReloads] = useState(0);
   const [log, dispatch] = useReducer(consoleReducer, EMPTY_CONSOLE);
@@ -116,7 +117,11 @@ export function FramePreview({
     setFailed(false);
     dispatch("reset");
     loadRenderedHtml(api, prismId, version).then(
-      (doc) => active && setHtml(doc),
+      (doc) => {
+        if (!active) return;
+        setHtml(doc);
+        setLastGoodHtml(doc);
+      },
       () => active && setFailed(true),
     );
     return () => {
@@ -142,6 +147,8 @@ export function FramePreview({
     setReloads((n) => n + 1);
   };
   const loading = html === null && !failed;
+  const visibleHtml = html ?? lastGoodHtml;
+  const updatingOverLastGood = loading && lastGoodHtml !== null;
   return (
     <div className="pc-live">
       <div className={cx("pc-stage", width !== null && "pc-stage--device")}>
@@ -157,9 +164,13 @@ export function FramePreview({
             title={`${title} preview`}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
-            srcDoc={html ?? ""}
+            srcDoc={visibleHtml ?? ""}
           />
-          {loading ? (
+          {updatingOverLastGood ? (
+            <output className="pc-updating-pill" aria-live="polite">
+              Updating preview…
+            </output>
+          ) : loading ? (
             <output className="pc-skeleton">
               <span className="pc-skeleton__bar" />
               <span className="pc-skeleton__bar pc-skeleton__bar--short" />

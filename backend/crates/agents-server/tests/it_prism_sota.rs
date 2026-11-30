@@ -1,0 +1,421 @@
+//! Live PostgreSQL 18 integration tests for SOTA Prisms (Wave 1 + Wave 2):
+//! 1. Direct `/render` enforces `sandbox allow-scripts;` in HTTP CSP (opaque-origin isolation).
+//! 2. Pinned `design_snapshot_json` keeps immutable versions & public share links stable even after
+//!    the workspace Design System is updated or deleted.
+//! 3. `POST /v1/prisms/{id}/duplicate` creates a fresh owned copy with zero inherited share links
+//!    and denies ungranted/cross-tenant callers with 404.
+//! 4. `GET /v1/prisms?q=...` performs server-side title search strictly within authorized prisms.
+//! 5. `PUT/GET /v1/chats/{id}/prisms` persists durable `(chat, slug)` + `(messageId, ordinal)`
+//!    bindings idempotently and denies cross-tenant/unowned chats.
+//! 6. Public share link TTL round-trips 30 days honestly and renders RantAI warm-minimal viewer.
+
+use std::error::Error;
+
+use agents_auth::sessions::{ClientKind, SessionService};
+use agents_db::DbPool;
+use agents_kernel::{TenantId, UserId};
+use agents_mcp::jcs::sha256_hex;
+use agents_server::routes_prisms_billing::dto::{
+    ChatPrismRegistryDto, PrismDto, PrismsPage, PublicLinkResponse,
+};
+use agents_server::{AppState, build_router_and_openapi};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn urls() -> Option<(String, String)> {
+    let migrator = std::env::var("MIGRATOR_DATABASE_URL").ok()?;
+    let app = std::env::var("DATABASE_URL").ok()?;
+    Some((migrator, app))
+}
+
+fn request(
+    method: Method,
+    uri: impl AsRef<str>,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> Result<Request<Body>, Box<dyn Error>> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri.as_ref())
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let bytes = body
+        .map(|v| serde_json::to_vec(&v))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(builder.body(Body::from(bytes))?)
+}
+
+async fn body_text(response: Response) -> Result<String, Box<dyn Error>> {
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok(String::from_utf8(bytes.to_vec())?)
+}
+
+async fn parse<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, Box<dyn Error>> {
+    let text = body_text(response).await?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+#[tokio::test]
+async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings()
+-> Result<(), Box<dyn Error>> {
+    let Some((migrator_url, app_url)) = urls() else {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(());
+    };
+
+    let migrator = DbPool::connect(&migrator_url, 2).await?;
+    migrator.migrate().await?;
+    let pool = DbPool::connect(&app_url, 4).await?;
+
+    let tenant_a = TenantId::new();
+    let tenant_b = TenantId::new();
+    let owner_a = UserId::new();
+    let outsider_b = UserId::new();
+
+    sqlx::query("INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'A'), ($3, $4, 'B')")
+        .bind(tenant_a.as_uuid())
+        .bind(format!("prism-sota-a-{}", tenant_a.as_uuid().simple()))
+        .bind(tenant_b.as_uuid())
+        .bind(format!("prism-sota-b-{}", tenant_b.as_uuid().simple()))
+        .execute(migrator.raw_pool())
+        .await?;
+
+    sqlx::query(
+        "INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Owner A'), ($3, $4, 'Outsider B')",
+    )
+    .bind(owner_a.as_uuid())
+    .bind(format!("owner-a-{}@prism.local", owner_a.as_uuid().simple()))
+    .bind(outsider_b.as_uuid())
+    .bind(format!("outsider-b-{}@prism.local", outsider_b.as_uuid().simple()))
+    .execute(migrator.raw_pool())
+    .await?;
+
+    for (tid, uid) in [(tenant_a, owner_a), (tenant_b, outsider_b)] {
+        let mut tx = migrator.begin_tenant(tid, Some(uid)).await?;
+        sqlx::query(
+            "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
+             VALUES ($1, $2, $3, 'admin', 'active')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tid.as_uuid())
+        .bind(uid.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        let role_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO org_roles (id, tenant_id, slug, name, permissions) \
+             VALUES ($1, $2, 'admin', 'Admin', ARRAY['*'])",
+        )
+        .bind(role_id)
+        .bind(tid.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO role_assignments (id, tenant_id, user_id, role_id) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tid.as_uuid())
+        .bind(uid.as_uuid())
+        .bind(role_id)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    let ds_id = Uuid::now_v7();
+    {
+        let mut tx = migrator.begin_tenant(tenant_a, Some(owner_a)).await?;
+        sqlx::query(
+            "INSERT INTO design_systems (id, tenant_id, name, tokens_json, design_rules_md) \
+             VALUES ($1, $2, 'Editorial Terracotta', $3, '- Calm contrast')",
+        )
+        .bind(ds_id)
+        .bind(tenant_a.as_uuid())
+        .bind(json!({
+            "color": { "primary": "#b45309", "background": "#fefcf8" },
+            "typography": { "bodyFont": "Plus Jakarta Sans" }
+        }))
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    let tok_a = SessionService::issue_bearer_session(
+        &pool,
+        tenant_a,
+        owner_a,
+        ClientKind::Mobile,
+        "test-a",
+    )
+    .await?
+    .access_token;
+    let tok_b = SessionService::issue_bearer_session(
+        &pool,
+        tenant_b,
+        outsider_b,
+        ClientKind::Mobile,
+        "test-b",
+    )
+    .await?
+    .access_token;
+
+    let (app, _) = build_router_and_openapi(AppState {
+        db: Some(pool.clone()),
+        ..AppState::default()
+    });
+
+    // 1. Create Prism bound to Design System -> pins design_snapshot_json on v1.
+    let html_body = "<h1>Executive Revenue Review</h1>";
+    let res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/prisms",
+            Some(&tok_a),
+            Some(json!({
+                "kind": "html",
+                "title": "Executive Revenue Review",
+                "entryFile": "index.html",
+                "designSystemId": ds_id,
+                "bodyContent": html_body,
+                "files": [{
+                    "path": "index.html",
+                    "contentType": "text/html",
+                    "sizeBytes": html_body.len(),
+                    "sha256Hex": sha256_hex(html_body),
+                }]
+            })),
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let created: PrismDto = parse(res).await?;
+    assert_eq!(created.design_system_id, Some(ds_id));
+    assert!(created.updated_at.is_some());
+
+    // Mutate the workspace Design System AFTER v1 was saved -> v1 MUST retain `#b45309`!
+    {
+        let mut tx = migrator.begin_tenant(tenant_a, Some(owner_a)).await?;
+        sqlx::query("UPDATE design_systems SET tokens_json = $2 WHERE id = $1")
+            .bind(ds_id)
+            .bind(json!({
+                "color": { "primary": "#16a34a", "background": "#ecfdf5" },
+                "typography": { "bodyFont": "Inter" }
+            }))
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+
+    // 2. Direct /render enforces `sandbox allow-scripts;` in CSP AND renders the pinned `#b45309`!
+    let render_res = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/versions/1/render", created.id),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(render_res.status(), StatusCode::OK);
+    let csp = render_res
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        csp.contains("sandbox allow-scripts"),
+        "direct /render MUST enforce opaque origin via CSP sandbox directive: {csp}"
+    );
+    let rendered_html = body_text(render_res).await?;
+    assert!(
+        rendered_html.contains("--ds-accent:#b45309"),
+        "v1 must keep pinned design snapshot accent #b45309 after DS update"
+    );
+    assert!(!rendered_html.contains("#16a34a"));
+
+    // 3. Public share link supports honest 30-day TTL and warm-minimal viewer with pinned palette.
+    let share_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/public-links", created.id),
+            Some(&tok_a),
+            Some(json!({ "version": 1, "ttlSeconds": 2_592_000 })),
+        )?)
+        .await?;
+    assert_eq!(share_res.status(), StatusCode::OK);
+    let share: PublicLinkResponse = parse(share_res).await?;
+    assert_eq!(share.version, 1);
+    assert!(share.expires_at.is_some());
+
+    let pub_res = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/s/{}", share.token),
+            None,
+            None,
+        )?)
+        .await?;
+    assert_eq!(pub_res.status(), StatusCode::OK);
+    let pub_html = body_text(pub_res).await?;
+    assert!(pub_html.contains("Interactive App &middot; v1"));
+    assert!(pub_html.contains("--ds-accent:#b45309"));
+
+    // 4. Duplicate/Remix: owner succeeds, cross-tenant gets 404.
+    let dup_denied = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/duplicate", created.id),
+            Some(&tok_b),
+            Some(json!({})),
+        )?)
+        .await?;
+    assert_eq!(dup_denied.status(), StatusCode::NOT_FOUND);
+
+    let dup_ok = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/duplicate", created.id),
+            Some(&tok_a),
+            Some(json!({ "title": "Revenue Remix", "version": 1 })),
+        )?)
+        .await?;
+    assert_eq!(dup_ok.status(), StatusCode::OK);
+    let copied: PrismDto = parse(dup_ok).await?;
+    assert_ne!(copied.id, created.id);
+    assert_eq!(copied.title, "Revenue Remix");
+    assert!(copied.owned_by_me);
+
+    // 5. Server-side search `?q=` finds only matching authorized prisms.
+    let search_hit = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/v1/prisms?q=Remix",
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(search_hit.status(), StatusCode::OK);
+    let page: PrismsPage = parse(search_hit).await?;
+    assert_eq!(page.data.len(), 1);
+    assert_eq!(page.data.first().map(|p| p.id), Some(copied.id));
+
+    let search_b = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/v1/prisms?q=Remix",
+            Some(&tok_b),
+            None,
+        )?)
+        .await?;
+    let page_b: PrismsPage = parse(search_b).await?;
+    assert!(page_b.data.is_empty());
+
+    // 6. Durable server-side Chat <-> Prism bindings & occurrences + cross-tenant isolation.
+    let chat_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/chats",
+            Some(&tok_a),
+            Some(json!({ "title": "Revenue Chat" })),
+        )?)
+        .await?;
+    assert_eq!(chat_res.status(), StatusCode::CREATED);
+    let chat_json: Value = parse(chat_res).await?;
+    let chat_id = chat_json
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing chat id")?;
+
+    let put_occ = app
+        .clone()
+        .oneshot(request(
+            Method::PUT,
+            format!("/v1/chats/{chat_id}/prisms/occurrences"),
+            Some(&tok_a),
+            Some(json!({
+                "messageId": "msg-1",
+                "ordinal": 0,
+                "slug": "rev-review",
+                "prismId": created.id,
+                "kind": "html",
+                "version": 1,
+                "contentSha256": sha256_hex(html_body),
+            })),
+        )?)
+        .await?;
+    assert_eq!(put_occ.status(), StatusCode::NO_CONTENT);
+
+    // Idempotent replay from a second device succeeds without duplicating.
+    let put_replay = app
+        .clone()
+        .oneshot(request(
+            Method::PUT,
+            format!("/v1/chats/{chat_id}/prisms/occurrences"),
+            Some(&tok_a),
+            Some(json!({
+                "messageId": "msg-1",
+                "ordinal": 0,
+                "slug": "rev-review",
+                "prismId": created.id,
+                "kind": "html",
+                "version": 1,
+                "contentSha256": sha256_hex(html_body),
+            })),
+        )?)
+        .await?;
+    assert_eq!(put_replay.status(), StatusCode::NO_CONTENT);
+
+    let reg_ok = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/chats/{chat_id}/prisms"),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(reg_ok.status(), StatusCode::OK);
+    let reg: ChatPrismRegistryDto = parse(reg_ok).await?;
+    assert_eq!(reg.bindings.len(), 1);
+    assert_eq!(
+        reg.bindings.first().map(|b| b.slug.as_str()),
+        Some("rev-review")
+    );
+    assert_eq!(reg.occurrences.len(), 1);
+    assert_eq!(
+        reg.occurrences.first().map(|o| o.prism_id),
+        Some(created.id)
+    );
+
+    // Cross-tenant outsider cannot read or write chat bindings.
+    let reg_denied = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/chats/{chat_id}/prisms"),
+            Some(&tok_b),
+            None,
+        )?)
+        .await?;
+    assert_eq!(reg_denied.status(), StatusCode::NOT_FOUND);
+
+    Ok(())
+}

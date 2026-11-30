@@ -20,10 +20,11 @@ use uuid::Uuid;
 
 use crate::cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 use crate::deck::DeckDocument;
+use crate::design_tokens::ResolvedDesignPalette;
 use crate::layout_guard::LayoutAuditReport;
 use crate::render::{
-    build_mermaid_entry_source, build_react_entry_harness, normalize_react_source,
-    render_deck_html, wrap_mermaid_bundle_html, wrap_react_bundle_html,
+    build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
+    render_deck_html, wrap_mermaid_bundle_html_with_palette, wrap_react_bundle_html_with_palette,
 };
 use crate::session::SandboxSessionScope;
 
@@ -395,8 +396,22 @@ impl DockerSandboxExecutor {
         source: &str,
         title: &str,
     ) -> Result<BuiltPreview, SandboxExecError> {
+        self.build_react_preview_with_palette(source, title, &ResolvedDesignPalette::default())
+            .await
+    }
+
+    /// Compiles React/TSX + Tailwind v4 with a resolved editorial / Design System palette.
+    pub async fn build_react_preview_with_palette(
+        &self,
+        source: &str,
+        title: &str,
+        palette: &ResolvedDesignPalette,
+    ) -> Result<BuiltPreview, SandboxExecError> {
         if let Some(cube) = self.cube.as_ref() {
-            match cube.build_react_preview(source, title).await {
+            match cube
+                .build_react_preview_with_palette(source, title, palette)
+                .await
+            {
                 Ok(preview) => return Ok(preview),
                 Err(SandboxExecError::Unavailable(_))
                     if self.config.mode == SandboxBackendMode::Auto => {}
@@ -449,8 +464,11 @@ impl DockerSandboxExecutor {
                 .map_err(|e| SandboxExecError::BuildFailed(e.to_string()))?;
             let compiled_css = fs::read_to_string(out_dir.join("styles.css"))
                 .await
-                .unwrap_or_default();
-            let html = wrap_react_bundle_html(title, &compiled_css, &bundle_js);
+                .map_err(|e| {
+                    SandboxExecError::BuildFailed(format!("Tailwind CSS output missing: {e}"))
+                })?;
+            let html =
+                wrap_react_bundle_html_with_palette(title, &compiled_css, &bundle_js, palette);
             Ok(BuiltPreview {
                 html,
                 duration_ms: out.duration_ms,
@@ -468,8 +486,26 @@ impl DockerSandboxExecutor {
         diagram_source: &str,
         title: &str,
     ) -> Result<BuiltPreview, SandboxExecError> {
+        self.build_mermaid_preview_with_palette(
+            diagram_source,
+            title,
+            &ResolvedDesignPalette::default(),
+        )
+        .await
+    }
+
+    /// Compiles an offline Mermaid v11 viewer styled with the resolved editorial / Design System palette.
+    pub async fn build_mermaid_preview_with_palette(
+        &self,
+        diagram_source: &str,
+        title: &str,
+        palette: &ResolvedDesignPalette,
+    ) -> Result<BuiltPreview, SandboxExecError> {
         if let Some(cube) = self.cube.as_ref() {
-            match cube.build_mermaid_preview(diagram_source, title).await {
+            match cube
+                .build_mermaid_preview_with_palette(diagram_source, title, palette)
+                .await
+            {
                 Ok(preview) => return Ok(preview),
                 Err(SandboxExecError::Unavailable(_))
                     if self.config.mode == SandboxBackendMode::Auto => {}
@@ -482,7 +518,7 @@ impl DockerSandboxExecutor {
         }
         let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
         let result = async {
-            let entry = build_mermaid_entry_source(diagram_source);
+            let entry = build_mermaid_entry_source_with_palette(diagram_source, palette);
             fs::write(in_dir.join("mermaid_entry.ts"), entry)
                 .await
                 .map_err(|e| SandboxExecError::Io(e.to_string()))?;
@@ -517,7 +553,7 @@ impl DockerSandboxExecutor {
                 .await
                 .map_err(|e| SandboxExecError::BuildFailed(e.to_string()))?;
             Ok(BuiltPreview {
-                html: wrap_mermaid_bundle_html(title, &bundle_js),
+                html: wrap_mermaid_bundle_html_with_palette(title, &bundle_js, palette),
                 duration_ms: out.duration_ms,
             })
         }
@@ -828,7 +864,8 @@ try {
   const css = compiler.build(Array.from(candidateSet));
   writeFileSync("/work/out/styles.css", css);
 } catch (err) {
-  writeFileSync("/work/out/styles.css", "");
+  console.error("Tailwind CSS compilation failed:", err instanceof Error ? err.message : String(err));
+  process.exit(1);
 }
 
 // 3. Bundle TSX + React 19 + Lucide + Recharts into one offline IIFE bundle.

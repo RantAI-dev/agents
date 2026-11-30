@@ -532,6 +532,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chats/{id}/prisms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_chat_prism_registry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/prisms/occurrences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["upsert_chat_prism_occurrence"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/runs/{runId}/stream": {
         parameters: {
             query?: never;
@@ -1156,6 +1188,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["duplicate_prism"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/preview-url": {
         parameters: {
             query?: never;
@@ -1725,6 +1773,30 @@ export interface components {
             /** Format: uuid */
             nextCursor?: string | null;
         };
+        ChatPrismBindingDto: {
+            kind: string;
+            latestSha256: string;
+            /** Format: int32 */
+            latestVersion: number;
+            /** Format: uuid */
+            prismId: string;
+            slug: string;
+        };
+        ChatPrismOccurrenceDto: {
+            contentSha256: string;
+            messageId: string;
+            /** Format: int32 */
+            ordinal: number;
+            /** Format: uuid */
+            prismId: string;
+            slug: string;
+            /** Format: int32 */
+            version: number;
+        };
+        ChatPrismRegistryDto: {
+            bindings: components["schemas"]["ChatPrismBindingDto"][];
+            occurrences: components["schemas"]["ChatPrismOccurrenceDto"][];
+        };
         ChatSessionDto: {
             /** Format: uuid */
             agentId?: string | null;
@@ -1873,6 +1945,8 @@ export interface components {
         };
         CreatePrismRequest: {
             bodyContent?: string | null;
+            /** Format: uuid */
+            designSystemId?: string | null;
             entryFile: string;
             files: components["schemas"]["ManifestFileEntry"][];
             kind: components["schemas"]["PrismKind"];
@@ -1881,6 +1955,8 @@ export interface components {
         CreatePrismVersionRequest: {
             baseHtml?: string | null;
             bodyContent?: string | null;
+            /** Format: uuid */
+            designSystemId?: string | null;
             entryFile?: string | null;
             /**
              * Format: int32
@@ -1971,6 +2047,11 @@ export interface components {
             draft: components["schemas"]["AgentDraftPayload"];
             summary: string;
             usedLlm: boolean;
+        };
+        DuplicatePrismRequest: {
+            title?: string | null;
+            /** Format: int32 */
+            version?: number | null;
         };
         /** @enum {string} */
         Edition: "cloud" | "onprem";
@@ -2486,12 +2567,15 @@ export interface components {
         PrismDto: {
             createdAt: string;
             /** Format: uuid */
+            designSystemId?: string | null;
+            /** Format: uuid */
             id: string;
             kind: string;
             /** Format: int32 */
             latestVersion: number;
             ownedByMe?: boolean;
             title: string;
+            updatedAt?: string | null;
         };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
@@ -2839,6 +2923,18 @@ export interface components {
             /** Format: uuid */
             principalId: string;
             principalKind: string;
+        };
+        UpsertChatPrismOccurrenceRequest: {
+            contentSha256: string;
+            kind: components["schemas"]["PrismKind"];
+            messageId: string;
+            /** Format: int32 */
+            ordinal: number;
+            /** Format: uuid */
+            prismId: string;
+            slug: string;
+            /** Format: int32 */
+            version: number;
         };
         UsageSummaryDto: {
             byDay: components["schemas"]["DayUsageRow"][];
@@ -4506,6 +4602,68 @@ export interface operations {
             };
         };
     };
+    get_chat_prism_registry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Durable slug and message-occurrence bindings for this chat */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatPrismRegistryDto"];
+                };
+            };
+            /** @description Missing or unauthorized chat */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsert_chat_prism_occurrence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertChatPrismOccurrenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Occurrence and slug binding persisted idempotently */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or unauthorized chat/prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     replay_chat_stream: {
         parameters: {
             query?: never;
@@ -6083,6 +6241,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Page size, capped at 200 */
                 limit?: number;
+                /** @description Optional server-side search query on Prism title */
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -6202,6 +6362,40 @@ export interface operations {
                 content?: never;
             };
             /** @description Prism not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    duplicate_prism: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Source Prism UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DuplicatePrismRequest"];
+            };
+        };
+        responses: {
+            /** @description New owned Prism cloned from source version with zero inherited share links */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismDto"];
+                };
+            };
+            /** @description Missing, ungranted, or cross-tenant prism/version */
             404: {
                 headers: {
                     [name: string]: unknown;

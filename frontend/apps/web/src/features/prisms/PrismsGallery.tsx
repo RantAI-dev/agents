@@ -1,27 +1,44 @@
-import type { PrismDto, PrismKind } from "@rantai/api-client";
+import type { DesignSystemDto, PrismDto, PrismKind, RantaiApi } from "@rantai/api-client";
 import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type OwnershipScope,
   OwnershipTabs,
   filterByOwnership,
 } from "../../components/OwnershipTabs";
 import { type Resource, failureCopy } from "../../lib/resource";
+import "./prismGallery.css";
+import { SharePopover } from "./SharePopover";
+import { PRISM_KINDS, asPrismKind } from "./prismModel";
 import {
-  KIND_FILTERS,
-  KIND_LABELS,
-  type KindFilter,
-  PRISM_KINDS,
-  asPrismKind,
-  filterPrisms,
-} from "./prismModel";
+  HUMAN_KIND_LABELS,
+  PRISM_TEMPLATES,
+  PrismCardCover,
+  type PrismTemplate,
+  QUICK_INTENTS,
+} from "./prismTemplates";
+
+export interface PromptBriefInput {
+  prompt: string;
+  designSystemId: string | null;
+}
 
 export interface PrismsGalleryProps {
   prisms: Resource<PrismDto[]>;
   onRetry: () => void;
   onOpen: (prism: PrismDto) => void;
-  onCreate: (input: { title: string; kind: PrismKind }) => Promise<void>;
-  initialKind?: KindFilter;
+  onCreate: (input: {
+    title: string;
+    kind: PrismKind;
+    designSystemId?: string | null;
+  }) => Promise<void>;
+  /** Prompt-first creation routed into Chat -> split Prism Canvas. */
+  onCreateWithPrompt?: ((input: PromptBriefInput) => void) | undefined;
+  onDuplicate?: ((prism: PrismDto) => Promise<void>) | undefined;
+  onDelete?: ((prism: PrismDto) => Promise<void>) | undefined;
+  onSearchChange?: ((query: string) => void) | undefined;
+  api?: RantaiApi | undefined;
+  designSystemChoices?: readonly DesignSystemDto[] | undefined;
   initialScope?: OwnershipScope;
   initialCreateOpen?: boolean;
   /** The Design systems tab's content; owned by the caller because it loads its own data. */
@@ -29,14 +46,25 @@ export interface PrismsGalleryProps {
   initialSection?: GallerySection;
 }
 
-export type GallerySection = "prisms" | "design-systems";
+export type GallerySection = "prisms" | "templates" | "design-systems";
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
 
 export function PrismsGallery({
   prisms,
   onRetry,
   onOpen,
   onCreate,
-  initialKind = "all",
+  onCreateWithPrompt,
+  onDuplicate,
+  onDelete,
+  onSearchChange,
+  api,
+  designSystemChoices = [],
   initialScope = "all",
   initialCreateOpen = false,
   designSystems,
@@ -44,22 +72,52 @@ export function PrismsGallery({
 }: PrismsGalleryProps) {
   const [section, setSection] = useState<GallerySection>(initialSection);
   const [scope, setScope] = useState<OwnershipScope>(initialScope);
-  const [kind, setKind] = useState<KindFilter>(initialKind);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(initialCreateOpen);
+  const [prefillBrief, setPrefillBrief] = useState("");
+  const [prefillTitle, setPrefillTitle] = useState("");
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [sharingPrism, setSharingPrism] = useState<PrismDto | null>(null);
+  const [deletingPrism, setDeletingPrism] = useState<PrismDto | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
   const all = prisms.kind === "ready" ? prisms.data : [];
   const scoped = filterByOwnership(all, scope);
-  const shown = filterPrisms(scoped, kind, query);
+  const q = query.trim().toLowerCase();
+  const shown = q ? scoped.filter((p) => p.title.toLowerCase().includes(q)) : scoped;
+
+  const updateQuery = (next: string) => {
+    setQuery(next);
+    onSearchChange?.(next);
+  };
+
+  const openComposer = (template?: PrismTemplate) => {
+    setPrefillBrief(template?.brief ?? "");
+    setPrefillTitle(template?.title ?? "");
+    setCreating(true);
+  };
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onDocClick = () => setOpenMenuId(null);
+    window.addEventListener("click", onDocClick);
+    return () => window.removeEventListener("click", onDocClick);
+  }, [openMenuId]);
 
   return (
     <section className="pz-page" aria-label="Prisms">
       <header className="pz-head">
-        <h1 className="pz-title">Prisms</h1>
-        {section === "prisms" ? (
+        <div>
+          <h1 className="pz-title">Prisms</h1>
+          <p className="pz-subtitle">
+            Interactive apps, decks, diagrams, and documents built with RantAI.
+          </p>
+        </div>
+        {section !== "design-systems" ? (
           <Button
             variant="primary"
             icon={<Icon name="plus" size={15} />}
-            onClick={() => setCreating(true)}
+            onClick={() => openComposer()}
           >
             New Prism
           </Button>
@@ -69,7 +127,8 @@ export function PrismsGallery({
       <div className="pz-sections" role="tablist" aria-label="Prisms sections">
         {(
           [
-            ["prisms", "Prisms"],
+            ["prisms", "Your Prisms"],
+            ["templates", "Templates"],
             ["design-systems", "Design systems"],
           ] as const
         ).map(([id, label]) => (
@@ -89,6 +148,8 @@ export function PrismsGallery({
 
       {section === "design-systems" ? (
         designSystems
+      ) : section === "templates" ? (
+        <TemplateGrid onRemix={openComposer} />
       ) : (
         <>
           <div className="own-bar">
@@ -98,20 +159,6 @@ export function PrismsGallery({
               ariaLabel="Filter Prisms by ownership"
             />
             <div className="own-bar__right">
-              <div className="pz-pills" role="tablist" aria-label="Filter by kind">
-                {KIND_FILTERS.map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    role="tab"
-                    aria-selected={kind === k}
-                    className="pz-pill"
-                    onClick={() => setKind(k)}
-                  >
-                    {k === "all" ? "All" : KIND_LABELS[k]}
-                  </button>
-                ))}
-              </div>
               <label className="own-search">
                 <Icon name="search" size={14} />
                 <input
@@ -119,7 +166,7 @@ export function PrismsGallery({
                   placeholder="Search Prisms"
                   aria-label="Search Prisms"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => updateQuery(e.target.value)}
                 />
               </label>
             </div>
@@ -127,7 +174,7 @@ export function PrismsGallery({
 
           {prisms.kind === "loading" ? (
             <ul className="pz-grid" aria-busy="true" aria-label="Loading Prisms">
-              {[0, 1, 2].map((i) => (
+              {[0, 1, 2, 3].map((i) => (
                 <li key={i} className="pz-card pz-card--skeleton" aria-hidden="true" />
               ))}
             </ul>
@@ -141,64 +188,259 @@ export function PrismsGallery({
               />
             </div>
           ) : shown.length === 0 ? (
-            <div className="pz-state">
-              <EmptyState
-                icon="prism"
-                title={all.length === 0 ? "No Prisms yet" : "No matching Prisms"}
-                description={
-                  all.length === 0 ? "Pages, decks and diagrams you make live here." : undefined
-                }
-              />
+            <div className="pz-empty-showcase">
+              {all.length === 0 && !q ? (
+                <>
+                  <div className="pz-empty-hero">
+                    <h2>Start from a template or describe what you need</h2>
+                    <p>
+                      Pick a curated specimen below to remix, or create something from scratch with
+                      AI.
+                    </p>
+                  </div>
+                  <TemplateGrid onRemix={openComposer} />
+                </>
+              ) : (
+                <div className="pz-state">
+                  <EmptyState
+                    icon="prism"
+                    title="No matching Prisms"
+                    description="Try a different search term or ownership filter."
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <ul className="pz-grid">
-              {shown.map((p) => (
-                <li key={p.id}>
-                  <button type="button" className="pz-card" onClick={() => onOpen(p)}>
-                    <span className="pz-thumb" aria-hidden="true">
-                      <Icon name="prism" size={22} />
-                    </span>
-                    <span className="pz-card__body">
-                      <b className="pz-card__title">{p.title}</b>
-                      <span className="pz-card__meta">
-                        <span className="pz-kind">{KIND_LABELS[asPrismKind(p.kind)]}</span>
-                        <span>v{p.latestVersion}</span>
-                        <span>{new Date(p.createdAt).toLocaleDateString()}</span>
+              {shown.map((p) => {
+                const kind = asPrismKind(p.kind);
+                const dateLabel = formatShortDate(p.updatedAt ?? p.createdAt);
+                const menuOpen = openMenuId === p.id;
+                const hasMenu = Boolean(onDuplicate || onDelete || api);
+                return (
+                  <li key={p.id} className="pz-card-wrap">
+                    <button type="button" className="pz-card" onClick={() => onOpen(p)}>
+                      <PrismCardCover kind={kind} />
+                      <span className="pz-card__body">
+                        <b className="pz-card__title">{p.title}</b>
+                        <span className="pz-card__meta">
+                          <span>{HUMAN_KIND_LABELS[kind]}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>v{p.latestVersion}</span>
+                          {dateLabel ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{dateLabel}</span>
+                            </>
+                          ) : null}
+                        </span>
                       </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    </button>
+                    {hasMenu ? (
+                      <div className="pz-card-menu">
+                        <button
+                          type="button"
+                          className="pz-card-menu__btn"
+                          aria-label={`Actions for ${p.title}`}
+                          aria-expanded={menuOpen}
+                          aria-haspopup="menu"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuId(menuOpen ? null : p.id);
+                          }}
+                        >
+                          <Icon name="more" size={14} />
+                        </button>
+                        {menuOpen ? (
+                          <div className="pz-card-menu__pop" role="menu">
+                            {onDuplicate ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  void onDuplicate(p);
+                                }}
+                              >
+                                Duplicate
+                              </button>
+                            ) : null}
+                            {api ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setSharingPrism(p);
+                                }}
+                              >
+                                Share link
+                              </button>
+                            ) : null}
+                            {onDelete && p.ownedByMe ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="is-danger"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setDeletingPrism(p);
+                                }}
+                              >
+                                Delete
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </>
       )}
 
-      <NewPrismModal open={creating} onClose={() => setCreating(false)} onCreate={onCreate} />
+      <NewPrismModal
+        open={creating}
+        initialBrief={prefillBrief}
+        initialTitle={prefillTitle}
+        designSystemChoices={designSystemChoices}
+        onClose={() => setCreating(false)}
+        onCreate={onCreate}
+        onCreateWithPrompt={onCreateWithPrompt}
+      />
+
+      {api && sharingPrism ? (
+        <Modal open onClose={() => setSharingPrism(null)} title={`Share "${sharingPrism.title}"`}>
+          <SharePopover
+            api={api}
+            prismId={sharingPrism.id}
+            version={sharingPrism.latestVersion}
+            onClose={() => setSharingPrism(null)}
+          />
+        </Modal>
+      ) : null}
+
+      {deletingPrism && onDelete ? (
+        <Modal open onClose={() => setDeletingPrism(null)} title="Delete Prism?">
+          <p className="pz-note">
+            <b>{deletingPrism.title}</b> and all its versions and public links will be removed.
+          </p>
+          <div className="pz-form__actions">
+            <Button onClick={() => setDeletingPrism(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              disabled={actionBusy}
+              onClick={() => {
+                setActionBusy(true);
+                void onDelete(deletingPrism).finally(() => {
+                  setActionBusy(false);
+                  setDeletingPrism(null);
+                });
+              }}
+            >
+              {actionBusy ? "Deleting…" : "Delete"}
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
     </section>
   );
 }
 
+function TemplateGrid({ onRemix }: { onRemix: (template: PrismTemplate) => void }) {
+  return (
+    <ul className="pz-grid pz-grid--templates" aria-label="Prism templates">
+      {PRISM_TEMPLATES.map((t) => (
+        <li key={t.id} className="pz-template-card">
+          <PrismCardCover kind={t.coverKind} variant="template" />
+          <div className="pz-template-card__body">
+            <span className="pz-template-card__cat">{t.category}</span>
+            <b className="pz-card__title">{t.title}</b>
+            <p className="pz-template-card__desc">{t.summary}</p>
+            <div className="pz-template-card__foot">
+              <Button size="sm" variant="secondary" onClick={() => onRemix(t)}>
+                Remix
+              </Button>
+            </div>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const BLANK_FORMATS: readonly { kind: PrismKind; label: string }[] = [
+  { kind: "react", label: "Interactive App" },
+  { kind: "deck", label: "Slide Deck" },
+  { kind: "mermaid", label: "Diagram" },
+  { kind: "markdown", label: "Document" },
+  { kind: "svg", label: "Visual Graphic" },
+  { kind: "code", label: "Runnable Script" },
+  { kind: "html", label: "Static Web Page" },
+];
+
 function NewPrismModal({
   open,
+  initialBrief,
+  initialTitle,
+  designSystemChoices,
   onClose,
   onCreate,
+  onCreateWithPrompt,
 }: {
   open: boolean;
+  initialBrief: string;
+  initialTitle: string;
+  designSystemChoices: readonly DesignSystemDto[];
   onClose: () => void;
-  onCreate: (input: { title: string; kind: PrismKind }) => Promise<void>;
+  onCreate: (input: {
+    title: string;
+    kind: PrismKind;
+    designSystemId?: string | null;
+  }) => Promise<void>;
+  onCreateWithPrompt?: ((input: PromptBriefInput) => void) | undefined;
 }) {
-  const [title, setTitle] = useState("");
-  const [kind, setKind] = useState<PrismKind>("html");
+  const [mode, setMode] = useState<"prompt" | "blank">(onCreateWithPrompt ? "prompt" : "blank");
+  const [brief, setBrief] = useState(initialBrief);
+  const [title, setTitle] = useState(initialTitle);
+  const [kind, setKind] = useState<PrismKind>("react");
+  const [designSystemId, setDesignSystemId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const submit = (e: FormEvent) => {
+  useEffect(() => {
+    if (!open) return;
+    setBrief(initialBrief);
+    setTitle(initialTitle);
+    setMode(onCreateWithPrompt ? "prompt" : "blank");
+    setError(null);
+  }, [open, initialBrief, initialTitle, onCreateWithPrompt]);
+
+  const submitPrompt = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = brief.trim();
+    if (!cleaned || !onCreateWithPrompt) return;
+    onClose();
+    onCreateWithPrompt({
+      prompt: cleaned,
+      designSystemId: designSystemId || null,
+    });
+  };
+
+  const submitBlank = (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
     setBusy(true);
     setError(null);
-    onCreate({ title, kind })
+    onCreate({
+      title,
+      kind,
+      designSystemId: designSystemId || null,
+    })
       .then(() => {
         setTitle("");
         onClose();
@@ -208,46 +450,136 @@ function NewPrismModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="New Prism">
-      <form className="cmodal" onSubmit={submit}>
-        <label className="cmodal__field">
-          <span>Title</span>
-          <input
-            className="cmodal__input"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Q3 pricing page"
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={mode === "prompt" ? "What would you like to make?" : "New blank Prism"}
+    >
+      {mode === "prompt" && onCreateWithPrompt ? (
+        <form className="cmodal pz-prompt-modal" onSubmit={submitPrompt}>
+          <textarea
+            ref={textareaRef}
+            className="pz-prompt-modal__input"
+            rows={4}
+            value={brief}
+            onChange={(e) => setBrief(e.target.value)}
+            placeholder="Describe a dashboard, slide deck, architecture diagram, calculator, or launch brief…"
           />
-        </label>
-        <fieldset className="pz-field pz-kinds">
-          <legend>Kind</legend>
-          {PRISM_KINDS.map((k) => (
-            <label key={k} className="pz-kind-opt">
-              <input
-                type="radio"
-                name="prism-kind"
-                value={k}
-                checked={kind === k}
-                onChange={() => setKind(k)}
-              />
-              {KIND_LABELS[k]}
+          <div className="pz-intent-chips" aria-label="Quick ideas">
+            {QUICK_INTENTS.map((q) => (
+              <button
+                key={q.label}
+                type="button"
+                className="pz-intent-chip"
+                onClick={() => {
+                  setBrief(q.prompt);
+                  textareaRef.current?.focus();
+                }}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+          {designSystemChoices.length > 0 ? (
+            <label className="cmodal__field">
+              <span>Design system (optional)</span>
+              <select
+                className="cmodal__input"
+                value={designSystemId}
+                onChange={(e) => setDesignSystemId(e.target.value)}
+              >
+                <option value="">Default editorial theme</option>
+                {designSystemChoices.map((ds) => (
+                  <option key={ds.id} value={ds.id}>
+                    {ds.name}
+                  </option>
+                ))}
+              </select>
             </label>
-          ))}
-        </fieldset>
-        {error ? (
-          <p className="cmodal__error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        <div className="cmodal__actions">
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" size="sm" disabled={busy || !title.trim()}>
-            {busy ? "Creating…" : "Create"}
-          </Button>
-        </div>
-      </form>
+          ) : null}
+          <div className="pz-prompt-modal__foot">
+            <button type="button" className="pz-link-btn" onClick={() => setMode("blank")}>
+              Start from a blank canvas
+            </button>
+            <div className="cmodal__actions">
+              <Button variant="ghost" size="sm" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={!brief.trim()}>
+                Create with AI
+              </Button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <form className="cmodal" onSubmit={submitBlank}>
+          <label className="cmodal__field">
+            <span>Title</span>
+            <input
+              className="cmodal__input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Q3 pricing overview"
+            />
+          </label>
+          <label className="cmodal__field">
+            <span>Deliverable type</span>
+            <select
+              className="cmodal__input"
+              value={kind}
+              onChange={(e) => {
+                const v = e.target.value;
+                if ((PRISM_KINDS as readonly string[]).includes(v)) setKind(v as PrismKind);
+              }}
+            >
+              {BLANK_FORMATS.map((f) => (
+                <option key={f.kind} value={f.kind}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {designSystemChoices.length > 0 ? (
+            <label className="cmodal__field">
+              <span>Design system (optional)</span>
+              <select
+                className="cmodal__input"
+                value={designSystemId}
+                onChange={(e) => setDesignSystemId(e.target.value)}
+              >
+                <option value="">Default editorial theme</option>
+                {designSystemChoices.map((ds) => (
+                  <option key={ds.id} value={ds.id}>
+                    {ds.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {error ? (
+            <p className="cmodal__error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <div className="pz-prompt-modal__foot">
+            {onCreateWithPrompt ? (
+              <button type="button" className="pz-link-btn" onClick={() => setMode("prompt")}>
+                Describe with AI instead
+              </button>
+            ) : (
+              <span />
+            )}
+            <div className="cmodal__actions">
+              <Button variant="ghost" size="sm" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={busy || !title.trim()}>
+                {busy ? "Creating…" : "Create"}
+              </Button>
+            </div>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 }

@@ -110,7 +110,9 @@ export function SourcePane({
             <Button
               size="sm"
               disabled={busy || !rid || !replacement.trim()}
-              onClick={() => run(() => patchVersion(api, prismId, body, rid, replacement))}
+              onClick={() =>
+                run(() => patchVersion(api, prismId, body, rid, replacement, nextVersion - 1))
+              }
             >
               Apply patch as v{nextVersion}
             </Button>

@@ -119,6 +119,7 @@ export async function persistArtifact(
   messageId: string,
   ordinal: number,
   artifact: ParsedArtifact,
+  chatId?: string | null,
 ): Promise<PersistResult> {
   const occ = occurrenceKey(messageId, ordinal);
   const known = registry.seen[occ];
@@ -142,6 +143,19 @@ export async function persistArtifact(
     }
   }
   const occurrence = { prismId: binding.prismId, version: version ?? binding.latestVersion };
+  if (chatId) {
+    void api
+      .upsertChatPrismOccurrence(chatId, {
+        messageId,
+        ordinal,
+        slug: key,
+        prismId: occurrence.prismId,
+        kind: artifact.kind,
+        version: occurrence.version,
+        contentSha256: sha,
+      })
+      .catch(() => undefined);
+  }
   return {
     occurrence,
     registry: {
@@ -149,6 +163,46 @@ export async function persistArtifact(
       seen: { ...registry.seen, [occ]: occurrence },
     },
   };
+}
+
+/** Hydrates durable server-side `(chat, slug)` and occurrence bindings so reopening a chat on
+ * another device re-links every artifact card without creating duplicate Prisms. */
+export async function hydrateRegistryFromServer(
+  api: RantaiApi,
+  chatId: string,
+  local: ArtifactRegistry,
+): Promise<ArtifactRegistry> {
+  try {
+    const remote = await api.getChatPrismRegistry(chatId);
+    const slugs: Record<string, ArtifactBinding> = { ...local.slugs };
+    for (const b of remote.bindings) {
+      const existing = slugs[b.slug];
+      if (!existing || b.latestVersion >= existing.latestVersion) {
+        slugs[b.slug] = {
+          prismId: b.prismId,
+          kind: b.kind as ParsedArtifact["kind"],
+          latestVersion: b.latestVersion,
+          sha: b.latestSha256,
+          shas: {
+            ...existing?.shas,
+            ...(b.latestSha256 ? { [b.latestSha256]: b.latestVersion } : {}),
+          },
+        };
+      }
+    }
+    const seen: Record<string, ArtifactOccurrence> = { ...local.seen };
+    for (const o of remote.occurrences) {
+      const k = occurrenceKey(o.messageId, o.ordinal);
+      seen[k] = { prismId: o.prismId, version: o.version };
+      const bound = slugs[o.slug];
+      if (bound && o.contentSha256) {
+        bound.shas = { ...bound.shas, [o.contentSha256]: o.version };
+      }
+    }
+    return { slugs, seen };
+  } catch {
+    return local;
+  }
 }
 
 const STORAGE_PREFIX = "rantai.artifacts.";

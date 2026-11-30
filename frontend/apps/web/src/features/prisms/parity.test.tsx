@@ -92,7 +92,7 @@ describe("design systems", () => {
         />,
       );
     const tabs = [...render("prisms").matchAll(/id="pz-section-([\w-]+)"/g)].map((m) => m[1]);
-    expect(tabs).toEqual(["prisms", "design-systems"]);
+    expect(tabs).toEqual(["prisms", "templates", "design-systems"]);
     expect(render("prisms")).toContain("Q3 Pricing Page");
     expect(render("prisms")).not.toContain("DS-SLOT");
     expect(render("design-systems")).toContain("DS-SLOT");

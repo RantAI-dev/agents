@@ -9,12 +9,14 @@ use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode};
 use agents_mcp::jcs::sha256_hex;
 use agents_sandbox::{
-    CodeLanguage, DeckDocument, SandboxSessionScope, render_deck_html, wrap_html_preview,
+    CodeLanguage, DeckDocument, ResolvedDesignPalette, SandboxSessionScope,
+    render_deck_html_with_palette, wrap_html_preview_with_palette,
 };
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
+use serde_json::Value;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -26,12 +28,14 @@ use crate::http::request_id;
 use crate::routes_workspace::common::internal;
 
 const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
+const RENDER_CACHE_REVISION: &str = "v2";
 
-/// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox="allow-scripts"`
-/// WITHOUT `allow-same-origin`). Blocks all network fetches, forms, objects, and base-URI tricks.
-pub(crate) const ISOLATED_PREVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
-    style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; \
-    base-uri 'none'; form-action 'none'; object-src 'none'";
+/// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox allow-scripts`
+/// WITHOUT `allow-same-origin`). Forces an opaque origin even on direct browser navigation to
+/// `/render`, and blocks all network fetches, forms, objects, and base-URI tricks.
+pub(crate) const ISOLATED_PREVIEW_CSP: &str = "default-src 'none'; sandbox allow-scripts; \
+    script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; \
+    connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 fn cache_get(state: &AppState, key: &str) -> Option<String> {
     state
@@ -54,24 +58,39 @@ fn cache_put(state: &AppState, key: String, html: String) {
 
 /// Compiles any Prism kind (`react`, `mermaid`, `html`, `svg`, `deck`, `markdown`, `code`) into a
 /// self-contained zero-network HTML document suitable for `<iframe sandbox="allow-scripts">`.
+/// Build errors are returned as diagnostic HTML with `postMessage` error telemetry and are NEVER
+/// cached.
 pub(crate) async fn compile_prism_html(
     state: &AppState,
     kind: &str,
     title: &str,
     body: &str,
     content_sha256: &str,
+    design_snapshot: Option<&Value>,
 ) -> Result<String, ApiError> {
-    let cache_key = format!("v1:{kind}:{content_sha256}:{}", sha256_hex(body));
+    let palette = ResolvedDesignPalette::from_snapshot(design_snapshot);
+    let design_hash = design_snapshot
+        .and_then(|v| serde_json::to_string(v).ok())
+        .map_or_else(|| "default".to_owned(), |s| sha256_hex(&s));
+    let cache_key = format!(
+        "{RENDER_CACHE_REVISION}:{kind}:{content_sha256}:{}:{}:{design_hash}",
+        sha256_hex(title),
+        sha256_hex(body),
+    );
     if let Some(cached) = cache_get(state, &cache_key) {
         return Ok(cached);
     }
 
-    let html = match kind {
-        "react" => match state.sandbox.build_react_preview(body, title).await {
-            Ok(built) => built.html,
+    let (html, cacheable) = match kind {
+        "react" => match state
+            .sandbox
+            .build_react_preview_with_palette(body, title, &palette)
+            .await
+        {
+            Ok(built) => (built.html, true),
             Err(err) => {
                 let escaped = crate::escape_html(&err.to_string());
-                wrap_html_preview(
+                let doc = wrap_html_preview_with_palette(
                     &format!(
                         "<div style=\"margin:24px;padding:18px 20px;border-radius:12px;\
                          border:1px solid #fecaca;background:#fef2f2;color:#991b1b;\
@@ -83,53 +102,83 @@ pub(crate) async fn compile_prism_html(
                             .unwrap_or_else(|_| "\"React build failed\"".to_owned())
                     ),
                     title,
-                )
+                    &palette,
+                );
+                (doc, false)
             }
         },
-        "mermaid" => match state.sandbox.build_mermaid_preview(body, title).await {
-            Ok(built) => built.html,
+        "mermaid" => match state
+            .sandbox
+            .build_mermaid_preview_with_palette(body, title, &palette)
+            .await
+        {
+            Ok(built) => (built.html, true),
             Err(err) => {
                 let escaped = crate::escape_html(&err.to_string());
-                wrap_html_preview(
+                let doc = wrap_html_preview_with_palette(
                     &format!(
                         "<div style=\"margin:24px;padding:18px 20px;border-radius:12px;\
                          border:1px solid #fecaca;background:#fef2f2;color:#991b1b;\
                          font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap\">\
-                         <strong>Mermaid build failed</strong>\n\n{escaped}</div>"
+                         <strong>Mermaid build failed</strong>\n\n{escaped}</div>\
+                         <script>try{{window.parent.postMessage({{source:'rantai-prism',type:'error',\
+                         message:{}}},'*')}}catch(_){{}}</script>",
+                        serde_json::to_string(&err.to_string())
+                            .unwrap_or_else(|_| "\"Mermaid build failed\"".to_owned())
                     ),
                     title,
-                )
+                    &palette,
+                );
+                (doc, false)
             }
         },
-        "html" => wrap_html_preview(body, title),
-        "svg" => wrap_html_preview(
-            &format!(
-                "<div style=\"min-height:100vh;display:flex;align-items:center;\
-                 justify-content:center;padding:24px;background:#ffffff\">{body}</div>"
-            ),
-            title,
-        ),
-        "deck" => match serde_json::from_str::<DeckDocument>(body) {
-            Ok(deck) => render_deck_html(&deck, false),
-            Err(err) => wrap_html_preview(
+        "html" => (wrap_html_preview_with_palette(body, title, &palette), true),
+        "svg" => (
+            wrap_html_preview_with_palette(
                 &format!(
-                    "<pre style=\"padding:24px;color:#991b1b\">Invalid deck JSON: {}</pre>",
-                    crate::escape_html(&err.to_string())
+                    "<div style=\"min-height:100vh;display:flex;align-items:center;\
+                     justify-content:center;padding:24px;background:var(--ds-bg)\">{body}</div>"
                 ),
                 title,
+                &palette,
+            ),
+            true,
+        ),
+        "deck" => match serde_json::from_str::<DeckDocument>(body) {
+            Ok(deck) => (render_deck_html_with_palette(&deck, false, &palette), true),
+            Err(err) => (
+                wrap_html_preview_with_palette(
+                    &format!(
+                        "<pre style=\"padding:24px;color:#991b1b\">Invalid deck JSON: {}</pre>\
+                         <script>try{{window.parent.postMessage({{source:'rantai-prism',type:'error',\
+                         message:{}}},'*')}}catch(_){{}}</script>",
+                        crate::escape_html(&err.to_string()),
+                        serde_json::to_string(&format!("Invalid deck JSON: {err}"))
+                            .unwrap_or_else(|_| "\"Invalid deck JSON\"".to_owned())
+                    ),
+                    title,
+                    &palette,
+                ),
+                false,
             ),
         },
-        _ => wrap_html_preview(
-            &format!(
-                "<pre style=\"margin:0;padding:24px;font:13px/1.6 ui-monospace,monospace;\
-                 white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
-                crate::escape_html(body)
+        _ => (
+            wrap_html_preview_with_palette(
+                &format!(
+                    "<pre style=\"margin:0;padding:24px;font:13px/1.6 var(--ds-font-mono);\
+                     white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre>",
+                    crate::escape_html(body)
+                ),
+                title,
+                &palette,
             ),
-            title,
+            true,
         ),
     };
 
-    cache_put(state, cache_key, html.clone());
+    if cacheable {
+        cache_put(state, cache_key, html.clone());
+    }
     Ok(html)
 }
 
@@ -215,7 +264,13 @@ async fn render_prism_version(
     let req_id = request_id::current();
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (kind, title, body_content, content_sha256): (String, String, String, String) = {
+        let (kind, title, body_content, content_sha256, design_snapshot): (
+            String,
+            String,
+            String,
+            String,
+            Option<Value>,
+        ) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             authorize(
                 &mut tx,
@@ -232,7 +287,7 @@ async fn render_prism_version(
             )
             .await?;
             let row = sqlx::query_as(
-                "SELECT p.kind, p.title, v.body_content, v.content_sha256 \
+                "SELECT p.kind, p.title, v.body_content, v.content_sha256, v.design_snapshot_json \
                  FROM prisms p \
                  JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
                  WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND v.version = $3",
@@ -248,8 +303,15 @@ async fn render_prism_version(
             row
         };
 
-        let html =
-            compile_prism_html(&state, &kind, &title, &body_content, &content_sha256).await?;
+        let html = compile_prism_html(
+            &state,
+            &kind,
+            &title,
+            &body_content,
+            &content_sha256,
+            design_snapshot.as_ref(),
+        )
+        .await?;
         Ok(isolated_html_response(html, "private, max-age=300"))
     }
     .await;
