@@ -3,23 +3,18 @@ import { Icon, cx } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Popover } from "./CanvasMenus";
 import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
-import { VIEWPORTS, type ViewportId, hasViewports } from "./prismRuntime";
 import { HUMAN_KIND_LABELS } from "./prismTemplates";
 import "./prismTitleMenu.css";
-
-const VIEWPORT_GLYPH = { desktop: "monitor", tablet: "tablet", mobile: "phone" } as const;
 
 export interface PrismTitleMenuProps {
   title: string;
   kind: PrismKind;
   version: number;
   versions: readonly PrismVersionDto[];
-  viewport: ViewportId;
   activeTab: "preview" | "code" | "diff";
   copied: boolean;
   onRename: (nextTitle: string) => Promise<void>;
   onSelectVersion: (v: number) => void;
-  onSelectViewport: (vp: ViewportId) => void;
   onSelectDiff: () => void;
   onOpenShare: (tab: "share" | "export") => void;
   onCopySource: () => void;
@@ -35,12 +30,10 @@ export function PrismTitleMenu({
   kind,
   version,
   versions,
-  viewport,
   activeTab,
   copied,
   onRename,
   onSelectVersion,
-  onSelectViewport,
   onSelectDiff,
   onOpenShare,
   onCopySource,
@@ -255,33 +248,6 @@ export function PrismTitleMenu({
                   >
                     v{v.version}
                     {v.version === latestNum ? " · Latest" : ""}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </>
-        ) : null}
-
-        {hasViewports(kind) ? (
-          <>
-            <hr className="pc-tmenu__sep" />
-            <div className="pc-tmenu__sec">
-              <span className="pc-tmenu__label">Viewport</span>
-              <div className="pc-tmenu__pills">
-                {VIEWPORTS.map((vp) => (
-                  <button
-                    key={vp.id}
-                    type="button"
-                    className="pc-tmenu__pill"
-                    aria-pressed={viewport === vp.id}
-                    aria-label={vp.label}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onSelectViewport(vp.id);
-                    }}
-                  >
-                    <CanvasGlyph name={VIEWPORT_GLYPH[vp.id]} size={12} />
-                    <span>{vp.id.charAt(0).toUpperCase() + vp.id.slice(1)}</span>
                   </button>
                 ))}
               </div>

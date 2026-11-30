@@ -111,8 +111,9 @@ describe("PrismCanvas toolbar and tabs", () => {
     expect(canvas("html", ["x"], { viewport: "tablet" })).toContain("width:768px");
     const mobile = canvas("react", ["x"], { viewport: "mobile" });
     expect(mobile).toContain("width:390px");
-    // Viewports are consolidated inside the title dropdown, keeping the navbar minimal.
-    expect(mobile).not.toContain("pc-viewports");
+    expect(mobile).toContain('aria-pressed="true" aria-label="Mobile · 390px"');
+    expect(canvas("deck", ['{"title":"d","slides":[]}'])).not.toContain('aria-label="Viewport"');
+    expect(canvas("code", ["print(1)"])).not.toContain("Mobile · 390px");
   });
 
   test("the chat pane shows a skeleton until the Prism loads", () => {

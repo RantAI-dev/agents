@@ -20,9 +20,11 @@ import {
 import { asPrismKind, latestVersion } from "./prismModel";
 import {
   type FixRequest,
+  VIEWPORTS,
   type ViewportId,
   codeLanguageOf,
   downloadName,
+  hasViewports,
   isFrameKind,
   loadRenderedHtml,
   sourceExtension,
@@ -35,6 +37,8 @@ const PRIMARY_TABS: readonly { id: CanvasTab; label: string }[] = [
   { id: "preview", label: "Preview" },
   { id: "code", label: "Code" },
 ];
+
+const VIEWPORT_GLYPH = { desktop: "monitor", tablet: "tablet", mobile: "phone" } as const;
 
 export interface PrismCanvasProps {
   api: RantaiApi;
@@ -242,12 +246,10 @@ export function PrismCanvas({
             kind={kind}
             version={version}
             versions={versions}
-            viewport={viewport}
             activeTab={tab}
             copied={copied}
             onRename={renamePrism}
             onSelectVersion={onSelect}
-            onSelectViewport={setViewport}
             onSelectDiff={() => setTab("diff")}
             onOpenShare={openShareTab}
             onCopySource={() => void copyText(body).then(setCopied)}
@@ -276,6 +278,24 @@ export function PrismCanvas({
         </div>
 
         <div className="pc-bar__tools">
+          {hasViewports(kind) && tab === "preview" ? (
+            <fieldset className="pc-seg pc-viewports">
+              <legend className="sr-only">Viewport</legend>
+              {VIEWPORTS.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  aria-pressed={viewport === v.id}
+                  aria-label={v.label}
+                  title={v.label}
+                  className="pc-seg__btn pc-seg__btn--icon"
+                  onClick={() => setViewport(v.id)}
+                >
+                  <CanvasGlyph name={VIEWPORT_GLYPH[v.id]} size={14} />
+                </button>
+              ))}
+            </fieldset>
+          ) : null}
           <Button
             size="sm"
             variant={commentsOpen || commentMode ? "secondary" : "ghost"}
