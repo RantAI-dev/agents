@@ -255,15 +255,27 @@ export function svgDataUrl(svg: string): string {
 // ---- Render cache ----
 
 const rendered = new Map<string, Promise<string>>();
+const renderedSync = new Map<string, string>();
+
+/** Synchronous cache read so remounting a preview never flashes or races an empty `srcDoc=""`. */
+export function peekRenderedHtml(prismId: string, version: number): string | null {
+  return renderedSync.get(`${prismId}:${version}`) ?? null;
+}
 
 /** Compiled HTML per immutable `prismId:version`; a failed compile is retried next time. */
 export function loadRenderedHtml(api: RantaiApi, prismId: string, version: number) {
   const key = `${prismId}:${version}`;
   let hit = rendered.get(key);
   if (!hit) {
-    hit = api.renderPrismHtml(prismId, version);
+    hit = api.renderPrismHtml(prismId, version).then((doc) => {
+      renderedSync.set(key, doc);
+      return doc;
+    });
     rendered.set(key, hit);
-    hit.catch(() => rendered.delete(key));
+    hit.catch(() => {
+      rendered.delete(key);
+      renderedSync.delete(key);
+    });
   }
   return hit;
 }

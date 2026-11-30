@@ -81,6 +81,7 @@ export function PrismCanvas({
   actions,
 }: PrismCanvasProps) {
   const [tab, setTab] = useState<CanvasTab>(initialTab);
+  const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
   const [viewport, setViewport] = useState<ViewportId>(initialViewport);
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -229,7 +230,10 @@ export function PrismCanvas({
               role="tab"
               aria-selected={tab === t.id}
               className="pc-tab"
-              onClick={() => setTab(t.id)}
+              onClick={() => {
+                if (t.id === "preview") setPreviewMounted(true);
+                setTab(t.id);
+              }}
             >
               {t.label}
             </button>
@@ -324,30 +328,40 @@ export function PrismCanvas({
       <div className="pc-body" role="tabpanel" aria-label={TABS.find((t) => t.id === tab)?.label}>
         {!current ? (
           <p className="pc-empty">This Prism has no saved versions yet.</p>
-        ) : tab === "preview" ? (
-          <PrismPreview
-            key={prism.id}
-            api={api}
-            prismId={prism.id}
-            version={version}
-            kind={kind}
-            title={prism.title}
-            body={body}
-            language={language ?? undefined}
-            viewport={viewport}
-            onFix={fix}
-            onSvg={(drawn) => setCaptured({ key: svgKey, svg: drawn })}
-            fileUrl={fileUrl}
-          />
-        ) : tab === "code" ? (
-          <CodeView body={body} label={`${prism.title} v${version} source`} />
         ) : (
-          <DiffView
-            before={prev?.bodyContent ?? null}
-            after={body}
-            fromLabel={prev ? `v${prev.version}` : ""}
-            toLabel={`v${version}`}
-          />
+          <>
+            {previewMounted ? (
+              <div
+                className={cx("pc-preview-host", tab !== "preview" && "pc-preview-host--hidden")}
+                aria-hidden={tab !== "preview" || undefined}
+              >
+                <PrismPreview
+                  key={prism.id}
+                  api={api}
+                  prismId={prism.id}
+                  version={version}
+                  kind={kind}
+                  title={prism.title}
+                  body={body}
+                  language={language ?? undefined}
+                  viewport={viewport}
+                  onFix={fix}
+                  onSvg={(drawn) => setCaptured({ key: svgKey, svg: drawn })}
+                  fileUrl={fileUrl}
+                />
+              </div>
+            ) : null}
+            {tab === "code" ? (
+              <CodeView body={body} label={`${prism.title} v${version} source`} />
+            ) : tab === "diff" ? (
+              <DiffView
+                before={prev?.bodyContent ?? null}
+                after={body}
+                fromLabel={prev ? `v${prev.version}` : ""}
+                toLabel={`v${version}`}
+              />
+            ) : null}
+          </>
         )}
       </div>
     </section>

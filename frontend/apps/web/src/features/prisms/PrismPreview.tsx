@@ -14,6 +14,7 @@ import {
   consoleReducer,
   loadRenderedHtml,
   parseBridgeMessage,
+  peekRenderedHtml,
   viewportWidth,
 } from "./prismRuntime";
 import "./prismRenderers.css";
@@ -101,8 +102,11 @@ export function FramePreview({
   onSvg,
   initialHtml,
 }: FramePreviewProps) {
-  const [html, setHtml] = useState<string | null>(initialHtml ?? null);
-  const [lastGoodHtml, setLastGoodHtml] = useState<string | null>(initialHtml ?? null);
+  const cachedInitial = initialHtml ?? peekRenderedHtml(prismId, version);
+  const [html, setHtml] = useState<string | null>(cachedInitial);
+  const [lastGood, setLastGood] = useState<{ version: number; html: string } | null>(
+    cachedInitial !== null ? { version, html: cachedInitial } : null,
+  );
   const [failed, setFailed] = useState(false);
   const [reloads, setReloads] = useState(0);
   const [log, dispatch] = useReducer(consoleReducer, EMPTY_CONSOLE);
@@ -112,6 +116,13 @@ export function FramePreview({
 
   useEffect(() => {
     if (initialHtml !== undefined) return;
+    const syncHit = peekRenderedHtml(prismId, version);
+    if (syncHit !== null) {
+      setHtml(syncHit);
+      setLastGood({ version, html: syncHit });
+      setFailed(false);
+      return;
+    }
     let active = true;
     setHtml(null);
     setFailed(false);
@@ -120,7 +131,7 @@ export function FramePreview({
       (doc) => {
         if (!active) return;
         setHtml(doc);
-        setLastGoodHtml(doc);
+        setLastGood({ version, html: doc });
       },
       () => active && setFailed(true),
     );
@@ -147,8 +158,12 @@ export function FramePreview({
     setReloads((n) => n + 1);
   };
   const loading = html === null && !failed;
-  const visibleHtml = html ?? lastGoodHtml;
-  const updatingOverLastGood = loading && lastGoodHtml !== null;
+  const visibleHtml = html ?? lastGood?.html ?? null;
+  const visibleVersion = html !== null ? version : (lastGood?.version ?? null);
+  const updatingOverLastGood = loading && lastGood !== null;
+  // Mount a fresh iframe whenever the rendered document transitions from empty or changes version
+  // so Chromium never races mutating `srcDoc=""` -> full HTML on an in-flight `about:srcdoc` frame.
+  const frameKey = `${reloads}:${visibleVersion === null ? "empty" : visibleVersion}`;
   return (
     <div className="pc-live">
       <div className={cx("pc-stage", width !== null && "pc-stage--device")}>
@@ -158,7 +173,7 @@ export function FramePreview({
           data-width={width ?? "full"}
         >
           <iframe
-            key={reloads}
+            key={frameKey}
             ref={frame}
             className="pc-frame"
             title={`${title} preview`}

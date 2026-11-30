@@ -16,7 +16,9 @@ import {
   codeLanguageOf,
   consoleReducer,
   fixPrompt,
+  loadRenderedHtml,
   parseBridgeMessage,
+  peekRenderedHtml,
   runCode,
   runSummary,
   svgSize,
@@ -368,5 +370,30 @@ describe("SVG viewer", () => {
     expect(zoomStep(4, 1)).toBe(4);
     expect(svgSize('<svg width="64" height="32">')).toEqual({ width: 64, height: 32 });
     expect(svgSize('<svg width="100%" viewBox="0 0 10 20">')).toEqual({ width: 10, height: 20 });
+  });
+});
+
+describe("tab-switch blank-preview prevention", () => {
+  test("peekRenderedHtml hydrates FramePreview synchronously on remount without srcDoc='' race", async () => {
+    const pid = "0193b5c2-0000-7000-8000-0000000000f9";
+    const expectedHtml = "<!doctype html><html><body><h1>Taichan Solo</h1></body></html>";
+    const { api } = mockApi(() => new Response(expectedHtml, { status: 200 }));
+    expect(peekRenderedHtml(pid, 1)).toBeNull();
+    await loadRenderedHtml(api, pid, 1);
+    expect(peekRenderedHtml(pid, 1)).toBe(expectedHtml);
+
+    const html = renderToStaticMarkup(
+      <FramePreview
+        api={api}
+        prismId={pid}
+        version={1}
+        kind="react"
+        title="Taichan Solo"
+        width={null}
+      />,
+    );
+    expect(html).toContain("Taichan Solo");
+    expect(html).not.toContain('srcDoc=""');
+    expect(html).not.toContain("Compiling React");
   });
 });
