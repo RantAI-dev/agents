@@ -435,6 +435,13 @@ async fn session_scoped_microvm_reuses_auto_pauses_resumes_and_recovers_from_evi
         Some(true)
     );
     assert_eq!(first_req.get("timeout").and_then(Value::as_u64), Some(180));
+    assert_eq!(
+        first_req
+            .get("allow_internet_access")
+            .and_then(Value::as_bool),
+        Some(false),
+        "every microVM must enforce zero-egress"
+    );
 
     // Pause explicitly -> RAM snapshot freed, then trigger transient 503 on resume -> retries & resumes!
     assert_eq!(exec.pause_session(&scope).await, 1);
@@ -587,5 +594,111 @@ async fn concurrent_same_session_runs_serialize_without_double_spawn_and_lru_cap
         "LRU must destroy oldest session"
     );
     assert_eq!(exec.probe_status().await.cubesandbox_active_sessions, 2);
+    Ok(())
+}
+
+/// Live KVM microVM end-to-end verification against a local CubeSandbox cluster.
+/// Runs automatically when `RANTAI_CUBESANDBOX_API_URL` is set; skips cleanly otherwise.
+#[tokio::test]
+async fn live_cubesandbox_kvm_react_mermaid_python_session_pause_resume_and_zero_egress()
+-> Result<(), Box<dyn std::error::Error>> {
+    let Some(cfg) = CubeSandboxConfig::from_env() else {
+        return Ok(());
+    };
+    let exec = DockerSandboxExecutor::new(SandboxRuntimeConfig {
+        mode: SandboxBackendMode::CubeSandbox,
+        cubesandbox: Some(cfg),
+        ..SandboxRuntimeConfig::default()
+    });
+    let status = exec.probe_status().await;
+    if !status.cubesandbox_available
+        || !status.cubesandbox_web_template_ready
+        || !status.cubesandbox_python_template_ready
+    {
+        return Ok(());
+    }
+
+    // 1. Offline React + Tailwind v4 build inside `rantai-web` KVM microVM.
+    let react = exec
+        .build_react_preview(
+            r#"import { useState } from "react";
+import { Calculator } from "lucide-react";
+export default function App() {
+  const [n, setN] = useState(1);
+  return <div className="p-6 bg-slate-900 text-white"><button onClick={() => setN(n+1)}><Calculator size={16}/> {n}</button></div>;
+}"#,
+            "Live KVM React",
+        )
+        .await?;
+    assert!(react.html.contains("bg-slate-900"));
+    assert!(react.html.contains("rantai-prism"));
+
+    // 2. Offline Mermaid v11 build inside `rantai-web` KVM microVM.
+    let mermaid = exec
+        .build_mermaid_preview("graph TD; A[User]-->B[CubeSandbox KVM];", "Live KVM Arch")
+        .await?;
+    assert!(mermaid.html.contains("CubeSandbox KVM"));
+
+    // 3. Session-scoped Python KVM microVM: Turn 1 (PNG + persistent file + zero-egress check),
+    //    explicit pause to memory snapshot, Turn 2 transparent resume reading Turn 1's file!
+    let scope = SandboxSessionScope::new(TenantId::new(), UserId::new(), "live-kvm-e2e")
+        .ok_or("valid scope")?;
+    let t1 = exec
+        .run_code_in_session(
+            &scope,
+            CodeLanguage::Python,
+            r#"import matplotlib.pyplot as plt, numpy as np, socket
+open('/work/out/state.txt', 'w').write('SURVIVED_KVM_PAUSE_99')
+plt.plot([1, 2, 3], [1, 4, 9])
+plt.savefig('/work/out/plot.png')
+try:
+    socket.create_connection(('1.1.1.1', 443), timeout=1.5)
+    egress = 'LEAKED'
+except Exception:
+    egress = 'BLOCKED'
+print(f'KVM_T1 mean={np.mean([2,4,6])} egress={egress}')
+"#,
+            false,
+        )
+        .await?;
+    assert_eq!(t1.exit_code, 0, "stderr: {}", t1.stderr);
+    assert!(!t1.session_reused);
+    assert_eq!(t1.backend, "cubesandbox");
+    assert!(
+        t1.stdout.contains("KVM_T1 mean=4.0 egress=BLOCKED"),
+        "stdout: {}",
+        t1.stdout
+    );
+    assert!(
+        t1.outputs.iter().any(|f| {
+            f.filename == "plot.png"
+                && f.mime_type == "image/png"
+                && f.bytes.starts_with(b"\x89PNG")
+        }),
+        "expected valid PNG output from KVM microVM"
+    );
+
+    assert_eq!(exec.pause_session(&scope).await, 1);
+
+    let t2 = exec
+        .run_code_in_session(
+            &scope,
+            CodeLanguage::Python,
+            "print('KVM_T2:', open('/work/out/state.txt').read())",
+            false,
+        )
+        .await?;
+    assert_eq!(t2.exit_code, 0, "stderr: {}", t2.stderr);
+    assert!(
+        t2.session_reused,
+        "Turn 2 must reuse/resume the same KVM microVM"
+    );
+    assert!(
+        t2.stdout.contains("KVM_T2: SURVIVED_KVM_PAUSE_99"),
+        "stdout: {}",
+        t2.stdout
+    );
+
+    assert_eq!(exec.destroy_session(&scope).await, 1);
     Ok(())
 }

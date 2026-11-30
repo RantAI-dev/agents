@@ -1,0 +1,18 @@
+# CubeSandbox KVM microVM image for offline React/Tailwind/Mermaid/TS/JS builds (`rantai-web` template).
+# Wraps the pre-built offline `rantai-sandbox-web:v1` runtime with Tencent CubeSandbox's
+# static `envd` guest daemon listening on :49983.
+FROM ghcr.io/tencentcloud/cubesandbox-base:2026.16 AS cube-base
+
+FROM rantai-sandbox-web:v1
+USER root
+# rantai-sandbox-web:v1 is Alpine (musl); envd is a static binary so run cube-entrypoint.sh directly
+# without Debian's glibc tini.
+COPY --from=cube-base /usr/bin/envd /usr/bin/envd
+COPY --from=cube-base /usr/local/bin/cube-entrypoint.sh /usr/local/bin/cube-entrypoint.sh
+RUN mkdir -p /work/in /work/out /var/log \
+    && chmod 1777 /tmp /work /work/in /work/out \
+    && ([ -e /usr/bin/nice ] || ln -sf /bin/nice /usr/bin/nice)
+ENV ENVD_PORT=49983
+EXPOSE 49983
+ENTRYPOINT ["/usr/local/bin/cube-entrypoint.sh"]
+CMD []

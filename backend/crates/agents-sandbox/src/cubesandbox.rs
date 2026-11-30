@@ -301,6 +301,9 @@ impl CubeSandboxClient {
         let mut body = json!({
             "templateID": template,
             "timeout": timeout_secs,
+            // Defense in depth: always enforce zero-egress on every microVM even if the template
+            // was registered without a deny-all network policy.
+            "allow_internet_access": false,
         });
         if let Some(obj) = body.as_object_mut() {
             if auto_pause {

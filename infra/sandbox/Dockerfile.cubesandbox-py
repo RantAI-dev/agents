@@ -1,0 +1,16 @@
+# CubeSandbox KVM microVM image for Python data/chart execution (`rantai-py` template).
+# Wraps the pre-built offline `rantai-sandbox-py:v1` runtime with Tencent CubeSandbox's
+# static `envd` guest daemon listening on :49983.
+FROM ghcr.io/tencentcloud/cubesandbox-base:2026.16 AS cube-base
+
+FROM rantai-sandbox-py:v1
+USER root
+COPY --from=cube-base /usr/bin/envd /usr/bin/envd
+COPY --from=cube-base /usr/bin/tini /usr/bin/tini
+COPY --from=cube-base /usr/local/bin/cube-entrypoint.sh /usr/local/bin/cube-entrypoint.sh
+RUN mkdir -p /work/in /work/out /tmp/mpl /var/log \
+    && chmod 1777 /tmp /tmp/mpl /work /work/in /work/out
+ENV ENVD_PORT=49983
+EXPOSE 49983
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/cube-entrypoint.sh"]
+CMD []

@@ -258,9 +258,16 @@ async fn prism_versioned_share_optimistic_lock_deck_honesty_and_real_sandbox() -
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(
-        status.get("isolation").and_then(Value::as_str),
-        Some("docker-rootless-none-ro-capdrop")
+    let isolation = status
+        .get("isolation")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        matches!(
+            isolation,
+            "cubesandbox-kvm-microvm" | "docker-rootless-none-ro-capdrop"
+        ),
+        "unexpected sandbox isolation: {isolation}"
     );
     let web_ready = status
         .get("webImageReady")
