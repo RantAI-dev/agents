@@ -57,6 +57,16 @@ type UserPrefRow = (String, String, String, String, bool, bool, bool, bool);
     clippy::too_many_arguments,
     reason = "distinct authorization and user-consent inputs for single policy evaluation"
 )]
+pub(crate) struct UserContextRequest {
+    pub user: UserId,
+    pub project_id: Option<Uuid>,
+    pub project_authorized: bool,
+    pub use_account_memory: bool,
+    pub is_incognito: bool,
+    pub agent_memory_enabled: bool,
+    pub turn_use_memory: bool,
+}
+
 pub(crate) async fn load_user_context(
     tx: &mut TenantTx<'_>,
     user: UserId,
@@ -66,6 +76,34 @@ pub(crate) async fn load_user_context(
     agent_memory_enabled: bool,
     turn_use_memory: bool,
 ) -> Result<UserPromptContext, ApiError> {
+    load_user_context_scoped(
+        tx,
+        UserContextRequest {
+            user,
+            project_id,
+            project_authorized,
+            use_account_memory: false,
+            is_incognito,
+            agent_memory_enabled,
+            turn_use_memory,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn load_user_context_scoped(
+    tx: &mut TenantTx<'_>,
+    req: UserContextRequest,
+) -> Result<UserPromptContext, ApiError> {
+    let UserContextRequest {
+        user,
+        project_id,
+        project_authorized,
+        use_account_memory,
+        is_incognito,
+        agent_memory_enabled,
+        turn_use_memory,
+    } = req;
     if is_incognito {
         let policy = MemoryPolicyDecision::evaluate(MemoryPolicyInputs {
             is_incognito: true,
@@ -149,13 +187,16 @@ pub(crate) async fn load_user_context(
             MemoryScope::UserGeneral => None,
             MemoryScope::ProjectSiloed(pid) => Some(pid.as_uuid()),
         };
-        // Strict exact-scope silo: General reads ONLY project_id IS NULL; Project reads ONLY
-        // project_id = P. Never blends general memories into a siloed project.
+        // Default strict silo: General reads ONLY project_id IS NULL; Project reads ONLY
+        // project_id = P. When the project explicitly enables `use_account_memory`, also include
+        // general account memories (`project_id IS NULL`) alongside the project's own cards.
         let rows = sqlx::query_as::<_, PromptMemoryRow>(
             "SELECT section, slug, title, summary, content, source, pinned \
              FROM memory_entries \
              WHERE user_id = $1 AND superseded_at IS NULL \
-               AND (($2::uuid IS NULL AND project_id IS NULL) OR project_id = $2::uuid) \
+               AND (($2::uuid IS NULL AND project_id IS NULL) \
+                    OR project_id = $2::uuid \
+                    OR ($4::bool AND $2::uuid IS NOT NULL AND project_id IS NULL)) \
                AND ($3::bool OR NOT is_sensitive) \
              ORDER BY (CASE WHEN section = 'you' THEN 0 ELSE 1 END), \
                       pinned DESC, updated_at DESC \
@@ -164,6 +205,7 @@ pub(crate) async fn load_user_context(
         .bind(user.as_uuid())
         .bind(scope_pid)
         .bind(policy.allow_sensitive)
+        .bind(use_account_memory)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;

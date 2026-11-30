@@ -1,0 +1,546 @@
+//! Reusable Project Context: uploaded files (PDF/DOCX/TXT/code/images), pasted text snippets,
+//! and linked workspace Knowledge Bases.
+
+use agents_db::rbac::AccessLevel;
+use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Utc};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
+
+use super::common::{ApiResult, internal};
+use super::file_extract::{MAX_FILE_BYTES, extract_file};
+use super::project_access::require_project_access;
+use super::project_dto::{
+    CreateProjectTextRequest, LinkProjectKbRequest, PROJECT_CAPACITY_TOKENS, ProjectFileDto,
+    ProjectFilesResponse, ProjectKbDto, ProjectKbsResponse, UploadProjectFileRequest,
+    compute_capacity_percent,
+};
+use crate::AppState;
+use crate::http::request_id;
+use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
+
+const MAX_TEXT_SNIPPET_BYTES: usize = 512 * 1024;
+const PREVIEW_CHARS: usize = 240;
+
+type ProjectFileRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    String,
+    i64,
+    i32,
+    String,
+    String,
+    DateTime<Utc>,
+);
+
+fn safe_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("document").trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\'')
+        .take(160)
+        .collect();
+    if cleaned.is_empty() {
+        "document.txt".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn key_slug(filename: &str) -> String {
+    let s: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    if s.is_empty() { "file".to_owned() } else { s }
+}
+
+fn estimate_tokens(text: &str) -> i32 {
+    let chars = text.chars().count();
+    if chars == 0 {
+        return 0;
+    }
+    i32::try_from(chars.div_ceil(4)).unwrap_or(i32::MAX)
+}
+
+fn row_to_file_dto(r: ProjectFileRow) -> ProjectFileDto {
+    let preview = (!r.8.trim().is_empty()).then(|| r.8.chars().take(PREVIEW_CHARS).collect());
+    ProjectFileDto {
+        id: r.0,
+        project_id: r.1,
+        filename: r.2,
+        content_type: r.3,
+        source_kind: r.4,
+        size_bytes: r.5,
+        token_estimate: r.6,
+        status: r.7,
+        preview_text: preview,
+        content_url: format!("/v1/projects/{}/files/{}/content", r.1, r.0),
+        created_at: format_iso_utc(r.9),
+    }
+}
+
+#[utoipa::path(
+    get, path = "/v1/projects/{id}/files", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = ProjectFilesResponse), (status = 401), (status = 404))
+)]
+async fn list_project_files(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_project_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let rows: Vec<ProjectFileRow> = sqlx::query_as(
+            "SELECT id, project_id, filename, content_type, source_kind, size_bytes, \
+                    token_estimate, status, extracted_text, created_at \
+             FROM project_files \
+             WHERE tenant_id = $1 AND project_id = $2 \
+             ORDER BY created_at DESC LIMIT 200",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+        let total_tokens: i64 = rows.iter().map(|r| i64::from(r.6)).sum();
+        Ok(Json(ProjectFilesResponse {
+            data: rows.into_iter().map(row_to_file_dto).collect(),
+            total_tokens,
+            capacity_limit_tokens: PROJECT_CAPACITY_TOKENS,
+            capacity_percent: compute_capacity_percent(total_tokens),
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/projects/{id}/files", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UploadProjectFileRequest,
+    responses((status = 201, body = ProjectFileDto), (status = 400), (status = 401), (status = 404))
+)]
+async fn upload_project_file(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UploadProjectFileRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        // Short authz check before heavy file extraction and S3 I/O.
+        {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            tx.commit().await.map_err(|_| internal())?;
+        }
+
+        let filename = safe_filename(&body.filename);
+        let raw = STANDARD
+            .decode(body.data_base64.trim())
+            .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?;
+        if raw.is_empty() || raw.len() > MAX_FILE_BYTES {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let extracted = extract_file(&filename, &raw)
+            .await
+            .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
+
+        let file_id = Uuid::now_v7();
+        let tenant = principal.tenant_id.as_uuid();
+        let object_key = format!(
+            "tenants/{tenant}/projects/{id}/files/{file_id}/{}",
+            key_slug(&filename)
+        );
+        state
+            .storage
+            .put(&object_key, &raw, &extracted.mime_type)
+            .await?;
+
+        let size_bytes = i64::try_from(raw.len()).unwrap_or(0);
+        let token_estimate = estimate_tokens(&extracted.extracted_text);
+
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let row: ProjectFileRow = sqlx::query_as(
+            "INSERT INTO project_files \
+               (id, tenant_id, project_id, uploaded_by_user_id, filename, content_type, \
+                source_kind, size_bytes, object_key, extracted_text, token_estimate, status) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'file', $7, $8, $9, $10, 'ready') \
+             RETURNING id, project_id, filename, content_type, source_kind, size_bytes, \
+                       token_estimate, status, extracted_text, created_at",
+        )
+        .bind(file_id)
+        .bind(tenant)
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .bind(&filename)
+        .bind(&extracted.mime_type)
+        .bind(size_bytes)
+        .bind(&object_key)
+        .bind(&extracted.extracted_text)
+        .bind(token_estimate)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+
+        Ok((StatusCode::CREATED, Json(row_to_file_dto(row))).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/projects/{id}/texts", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = CreateProjectTextRequest,
+    responses((status = 201, body = ProjectFileDto), (status = 400), (status = 401), (status = 404))
+)]
+async fn create_project_text(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<CreateProjectTextRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let title = safe_filename(body.title.trim());
+        let content = body.content.trim();
+        if content.is_empty() || content.len() > MAX_TEXT_SNIPPET_BYTES {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            tx.commit().await.map_err(|_| internal())?;
+        }
+
+        let file_id = Uuid::now_v7();
+        let tenant = principal.tenant_id.as_uuid();
+        let raw = content.as_bytes();
+        let object_key = format!(
+            "tenants/{tenant}/projects/{id}/texts/{file_id}/{}.txt",
+            key_slug(&title)
+        );
+        state
+            .storage
+            .put(&object_key, raw, "text/plain; charset=utf-8")
+            .await?;
+
+        let size_bytes = i64::try_from(raw.len()).unwrap_or(0);
+        let token_estimate = estimate_tokens(content);
+
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let row: ProjectFileRow = sqlx::query_as(
+            "INSERT INTO project_files \
+               (id, tenant_id, project_id, uploaded_by_user_id, filename, content_type, \
+                source_kind, size_bytes, object_key, extracted_text, token_estimate, status) \
+             VALUES ($1, $2, $3, $4, $5, 'text/plain', 'text', $6, $7, $8, $9, 'ready') \
+             RETURNING id, project_id, filename, content_type, source_kind, size_bytes, \
+                       token_estimate, status, extracted_text, created_at",
+        )
+        .bind(file_id)
+        .bind(tenant)
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .bind(&title)
+        .bind(size_bytes)
+        .bind(&object_key)
+        .bind(content)
+        .bind(token_estimate)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+
+        Ok((StatusCode::CREATED, Json(row_to_file_dto(row))).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    get, path = "/v1/projects/{id}/files/{file_id}/content", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path), ("file_id" = Uuid, Path)),
+    responses((status = 200), (status = 401), (status = 404))
+)]
+async fn get_project_file_content(
+    State(state): State<AppState>,
+    Path((id, file_id)): Path<(Uuid, Uuid)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let (filename, content_type, object_key): (String, String, String) = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            require_project_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+            let row: Option<(String, String, String)> = sqlx::query_as(
+                "SELECT filename, content_type, object_key FROM project_files \
+                 WHERE tenant_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(file_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            tx.commit().await.map_err(|_| internal())?;
+            row.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
+        };
+
+        let bytes = state.storage.get(&object_key).await?;
+        let mut resp = (StatusCode::OK, bytes).into_response();
+        let hdrs = resp.headers_mut();
+        if let Ok(v) = HeaderValue::from_str(&content_type) {
+            hdrs.insert(header::CONTENT_TYPE, v);
+        }
+        hdrs.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        if let Ok(disp) = HeaderValue::from_str(&format!(
+            "attachment; filename=\"{}\"",
+            safe_filename(&filename)
+        )) {
+            hdrs.insert(header::CONTENT_DISPOSITION, disp);
+        }
+        Ok(resp)
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    delete, path = "/v1/projects/{id}/files/{file_id}", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path), ("file_id" = Uuid, Path)),
+    responses((status = 204), (status = 401), (status = 404))
+)]
+async fn delete_project_file(
+    State(state): State<AppState>,
+    Path((id, file_id)): Path<(Uuid, Uuid)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let object_key: String = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            let deleted: Option<String> = sqlx::query_scalar(
+                "DELETE FROM project_files \
+                 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 \
+                 RETURNING object_key",
+            )
+            .bind(principal.tenant_id.as_uuid())
+            .bind(id)
+            .bind(file_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            tx.commit().await.map_err(|_| internal())?;
+            deleted.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
+        };
+        let _ = state.storage.delete(&object_key).await;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    get, path = "/v1/projects/{id}/kbs", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = ProjectKbsResponse), (status = 401), (status = 404))
+)]
+async fn list_project_kbs(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_project_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT kb.id, kb.name, kb.description, pkb.created_at \
+             FROM project_knowledge_bases pkb \
+             JOIN knowledge_base_refs kb ON kb.tenant_id = pkb.tenant_id AND kb.id = pkb.kb_id \
+             WHERE pkb.tenant_id = $1 AND pkb.project_id = $2 \
+             ORDER BY pkb.created_at DESC",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+        let data = rows
+            .into_iter()
+            .map(|(kb_id, name, description, linked_at)| ProjectKbDto {
+                id: kb_id,
+                name,
+                description,
+                linked_at: format_iso_utc(linked_at),
+            })
+            .collect();
+        Ok(Json(ProjectKbsResponse { data }).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/projects/{id}/kbs", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = LinkProjectKbRequest,
+    responses((status = 201, body = ProjectKbDto), (status = 401), (status = 404))
+)]
+async fn link_project_kb(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<LinkProjectKbRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let kb_req = resource_request(
+            principal.user_id,
+            "kb",
+            "kb",
+            body.kb_id,
+            "view",
+            AccessLevel::View,
+        );
+        authorize(&mut tx, &kb_req, ErrorCode::NotFound).await?;
+        let kb: Option<(String, String)> = sqlx::query_as(
+            "SELECT name, description FROM knowledge_base_refs WHERE id = $1",
+        )
+        .bind(body.kb_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let Some((name, description)) = kb else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        let linked_at: DateTime<Utc> = sqlx::query_scalar(
+            "INSERT INTO project_knowledge_bases (tenant_id, project_id, kb_id, linked_by_user_id) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (tenant_id, project_id, kb_id) DO UPDATE SET linked_by_user_id = EXCLUDED.linked_by_user_id \
+             RETURNING created_at",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(body.kb_id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+
+        Ok((
+            StatusCode::CREATED,
+            Json(ProjectKbDto {
+                id: body.kb_id,
+                name,
+                description,
+                linked_at: format_iso_utc(linked_at),
+            }),
+        )
+            .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    delete, path = "/v1/projects/{id}/kbs/{kb_id}", tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path), ("kb_id" = Uuid, Path)),
+    responses((status = 204), (status = 401), (status = 404))
+)]
+async fn unlink_project_kb(
+    State(state): State<AppState>,
+    Path((id, kb_id)): Path<(Uuid, Uuid)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let deleted = sqlx::query(
+            "DELETE FROM project_knowledge_bases \
+             WHERE tenant_id = $1 AND project_id = $2 AND kb_id = $3",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(kb_id)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .rows_affected();
+        tx.commit().await.map_err(|_| internal())?;
+        if deleted == 0 {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+pub(super) fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_project_files, upload_project_file))
+        .routes(routes!(create_project_text))
+        .routes(routes!(get_project_file_content))
+        .routes(routes!(delete_project_file))
+        .routes(routes!(list_project_kbs, link_project_kb))
+        .routes(routes!(unlink_project_kb))
+}

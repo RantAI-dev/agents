@@ -1,4 +1,4 @@
-import type { ProjectDto, RantaiApi } from "@rantai/api-client";
+import type { OrgUnitRow, ProjectDto, RantaiApi } from "@rantai/api-client";
 import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
 import {
@@ -6,24 +6,32 @@ import {
   OwnershipTabs,
   filterByOwnership,
 } from "../../components/OwnershipTabs";
+import { visibilityLabel } from "../projects/projectHelpers";
 
 export interface ProjectForm {
   name: string;
   description: string;
   instructions: string;
+  orgUnitId?: string;
 }
 
-const EMPTY_FORM: ProjectForm = { name: "", description: "", instructions: "" };
+const EMPTY_FORM: ProjectForm = { name: "", description: "", instructions: "", orgUnitId: "" };
 
 export function formFromProject(p: ProjectDto): ProjectForm {
-  return { name: p.name, description: p.description, instructions: p.instructions };
+  return {
+    name: p.name,
+    description: p.description,
+    instructions: p.instructions,
+    orgUnitId: p.orgUnitId ?? "",
+  };
 }
 
-function body(form: ProjectForm): ProjectForm {
+function body(form: ProjectForm) {
   return {
     name: form.name.trim(),
     description: form.description.trim(),
     instructions: form.instructions,
+    ...(form.orgUnitId ? { orgUnitId: form.orgUnitId } : {}),
   };
 }
 
@@ -32,7 +40,8 @@ export function createProjectFrom(api: RantaiApi, form: ProjectForm): Promise<Pr
 }
 
 export function saveProject(api: RantaiApi, id: string, form: ProjectForm): Promise<ProjectDto> {
-  return api.updateProject(id, body(form));
+  const { orgUnitId: _, ...rest } = body(form);
+  return api.updateProject(id, rest);
 }
 
 /** Newest-first upsert, so a created project lands on top and an edit stays in place. */
@@ -51,6 +60,7 @@ export interface ProjectsViewProps {
   /** Without an API the view is read-only (no create, edit or delete). */
   api?: RantaiApi;
   onProjectsChange?: (projects: ProjectDto[]) => void;
+  onOpenProject?: (project: ProjectDto) => void;
   onStartChatInProject?: (project: ProjectDto) => void;
   /** Opens a dialog on first render (tests, deep links). */
   initialEditing?: Editing;
@@ -62,6 +72,7 @@ export function ProjectsView({
   projects,
   api,
   onProjectsChange,
+  onOpenProject,
   onStartChatInProject,
   initialEditing = null,
   initialScope = "all",
@@ -135,31 +146,57 @@ export function ProjectsView({
         </div>
       ) : (
         <ul className="pj-grid">
-          {shown.map((p) => (
-            <li key={p.id} className="pj-card">
-              <button
-                type="button"
-                className="pj-card__main"
-                disabled={!canEdit}
-                aria-label={canEdit ? `Edit ${p.name}` : p.name}
-                onClick={() => setEditing({ kind: "edit", project: p })}
-              >
-                <span className="pj-card__icon" aria-hidden="true">
-                  <Icon name="projects" size={16} />
-                </span>
-                <b className="pj-card__name">{p.name}</b>
-                {p.description ? <span className="pj-card__desc">{p.description}</span> : null}
-                {p.instructions ? <span className="pj-card__meta">Shared instructions</span> : null}
-              </button>
-              {onStartChatInProject ? (
-                <div className="pj-card__foot">
-                  <Button variant="primary" size="sm" onClick={() => onStartChatInProject(p)}>
-                    New chat in project
-                  </Button>
-                </div>
-              ) : null}
-            </li>
-          ))}
+          {shown.map((p) => {
+            const clickable = Boolean(onOpenProject) || (canEdit && p.canEdit !== false);
+            return (
+              <li key={p.id} className="pj-card">
+                <button
+                  type="button"
+                  className="pj-card__main"
+                  disabled={!clickable}
+                  aria-label={
+                    onOpenProject ? `Open ${p.name}` : canEdit ? `Edit ${p.name}` : p.name
+                  }
+                  onClick={() => {
+                    if (onOpenProject) onOpenProject(p);
+                    else if (canEdit) setEditing({ kind: "edit", project: p });
+                  }}
+                >
+                  <span className="pj-card__icon" aria-hidden="true">
+                    <Icon name="projects" size={16} />
+                  </span>
+                  <b className="pj-card__name">{p.name}</b>
+                  {p.description ? <span className="pj-card__desc">{p.description}</span> : null}
+                  <div className="pj-card__meta-row">
+                    {p.visibility ? (
+                      <span className="pj-card__pill">{visibilityLabel(p)}</span>
+                    ) : null}
+                    {p.orgUnitId ? <span className="pj-card__pill">Group</span> : null}
+                    {p.fileCount ? (
+                      <span className="pj-card__pill">
+                        {p.fileCount} {p.fileCount === 1 ? "file" : "files"}
+                      </span>
+                    ) : null}
+                    {p.kbCount ? (
+                      <span className="pj-card__pill">
+                        {p.kbCount} {p.kbCount === 1 ? "KB" : "KBs"}
+                      </span>
+                    ) : null}
+                    {p.instructions ? (
+                      <span className="pj-card__meta">Shared instructions</span>
+                    ) : null}
+                  </div>
+                </button>
+                {onStartChatInProject ? (
+                  <div className="pj-card__foot">
+                    <Button variant="primary" size="sm" onClick={() => onStartChatInProject(p)}>
+                      New chat in project
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -200,10 +237,25 @@ function ProjectDialog({
 }) {
   const existing = editing.kind === "edit" ? editing.project : null;
   const [form, setForm] = useState<ProjectForm>(existing ? formFromProject(existing) : EMPTY_FORM);
+  const [orgUnits, setOrgUnits] = useState<OrgUnitRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (key: keyof ProjectForm, value: string) => setForm((f) => ({ ...f, [key]: value }));
+
+  useEffect(() => {
+    if (existing) return;
+    let cancelled = false;
+    void api
+      .listAdminOrgUnits()
+      .then((res) => {
+        if (!cancelled) setOrgUnits(res.data);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, existing]);
 
   const run = <T,>(work: () => Promise<T>, done: (v: T) => void, failure: string) => {
     setBusy(true);
@@ -246,6 +298,23 @@ function ProjectDialog({
             onChange={(e) => set("description", e.target.value)}
           />
         </label>
+        {!existing && orgUnits.length > 0 ? (
+          <label className="cmodal__field">
+            <span>Group project (optional)</span>
+            <select
+              className="cmodal__input"
+              value={form.orgUnitId ?? ""}
+              onChange={(e) => set("orgUnitId", e.target.value)}
+            >
+              <option value="">Personal project (private by default)</option>
+              {orgUnits.map((ou) => (
+                <option key={ou.id} value={ou.id}>
+                  Group: {ou.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className="cmodal__field">
           <span>Instructions</span>
           <div className="cmodal__box">

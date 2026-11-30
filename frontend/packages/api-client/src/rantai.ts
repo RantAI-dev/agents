@@ -6,6 +6,7 @@ import createClient from "openapi-fetch";
 import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./chatStream";
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
 import type { ApiClientConfig } from "./index";
+import { createProjectMethods } from "./projectApi";
 import { readSseStream } from "./sse";
 
 type Schemas = components["schemas"];
@@ -31,10 +32,7 @@ export type DraftAgentResponse = Schemas["DraftAgentResponse"];
 export type AgentGrantDto = Schemas["AgentGrantDto"];
 export type AgentGrantsResponse = Schemas["AgentGrantsResponse"];
 export type UpsertAgentGrantRequest = Schemas["UpsertAgentGrantRequest"];
-export type ProjectPage = Schemas["ProjectPage"];
-export type ProjectDto = Schemas["ProjectDto"];
-export type CreateProjectRequest = Schemas["CreateProjectRequest"];
-export type UpdateProjectRequest = Schemas["UpdateProjectRequest"];
+export type * from "./projectTypes";
 export type ChatPage = Schemas["ChatPage"];
 export type ChatSessionDto = Schemas["ChatSessionDto"];
 export type ChatDetailDto = Schemas["ChatDetailDto"];
@@ -211,17 +209,19 @@ export function createRantaiApi(config: ApiClientConfig) {
     getUsageSummary: () => unwrap(client.GET("/v1/usage/summary")),
 
     // Workspace
-    listProjects: (cursor?: string) =>
-      unwrap(client.GET("/v1/projects", { params: { query: pageQuery(cursor) } })),
-    createProject: (body: CreateProjectRequest) => unwrap(client.POST("/v1/projects", { body })),
-    updateProject: (id: string, body: UpdateProjectRequest) =>
-      unwrap(client.PATCH("/v1/projects/{id}", { params: { path: { id } }, body })),
-    deleteProject: (id: string) =>
-      unwrapEmpty(client.DELETE("/v1/projects/{id}", { params: { path: { id } } })),
-    listChats: (cursor?: string, projectId?: string) =>
+    ...createProjectMethods(client, unwrap, unwrapEmpty, pageQuery, (p) =>
+      joinUrl(config.baseUrl, p),
+    ),
+    listChats: (cursor?: string, projectId?: string, q?: string) =>
       unwrap(
         client.GET("/v1/chats", {
-          params: { query: { ...pageQuery(cursor), ...(projectId ? { projectId } : {}) } },
+          params: {
+            query: {
+              ...pageQuery(cursor),
+              ...(projectId ? { projectId } : {}),
+              ...(q?.trim() ? { q: q.trim() } : {}),
+            },
+          },
         }),
       ),
     createChat: (body: CreateChatRequest) => unwrap(client.POST("/v1/chats", { body })),

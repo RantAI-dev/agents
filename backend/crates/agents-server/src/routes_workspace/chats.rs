@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 
+use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, RunId, format_iso_utc};
 use agents_memory::guard::MemoryAccessContext;
 use agents_memory::guard::{guard_memory_read, guard_memory_write};
@@ -28,6 +29,8 @@ use super::common::{
     ChatPage, ChatRow, ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest,
     UpdateChatRequest, chat_dto, memory_scope, next_cursor, page_limit, sse_stream_response,
 };
+use super::project_access::require_project_access;
+use super::project_dto::MoveChatProjectRequest;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
@@ -39,6 +42,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_chat))
         .routes(routes!(get_chat))
         .routes(routes!(update_chat))
+        .routes(routes!(move_chat_project))
         .routes(routes!(delete_chat))
         .routes(routes!(post_chat_message))
         .merge(super::chat_replay::router())
@@ -52,7 +56,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     params(
         ("limit" = Option<i64>, Query, description = "Page size (1-100)"),
         ("cursor" = Option<Uuid>, Query, description = "Last session id from the previous page"),
-        ("projectId" = Option<Uuid>, Query, description = "Only chats bound to this project")
+        ("projectId" = Option<Uuid>, Query, description = "Only chats bound to this project"),
+        ("q" = Option<String>, Query, description = "Case-insensitive title filter")
     ),
     responses(
         (status = 200, description = "Caller's non-deleted, non-incognito chat recents", body = ChatPage),
@@ -70,18 +75,26 @@ async fn list_chats(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        let needle = query
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s.replace('%', "\\%").replace('_', "\\_")));
         let rows = sqlx::query_as::<_, ChatRow>(
             "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
              FROM chat_sessions \
              WHERE user_id = $1 AND deleted_at IS NULL AND NOT is_incognito \
                AND ($2::uuid IS NULL OR id < $2::uuid) \
                AND ($4::uuid IS NULL OR project_id = $4::uuid) \
+               AND ($5::text IS NULL OR title ILIKE $5 ESCAPE '\\') \
              ORDER BY id DESC LIMIT $3",
         )
         .bind(principal.user_id.as_uuid())
         .bind(query.cursor)
         .bind(page_limit(query.limit))
         .bind(query.project_id)
+        .bind(needle.as_deref())
         .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -121,6 +134,10 @@ async fn create_chat(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let is_incognito = body.is_incognito.unwrap_or(false);
+        if is_incognito && body.project_id.is_some() {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
         let mut tx = tenant_tx(&state, &principal).await?;
         if let Some(project_id) = body.project_id {
             project_instructions(&mut tx, principal.user_id, project_id).await?;
@@ -128,7 +145,6 @@ async fn create_chat(
         if let Some(agent_id) = body.agent_id {
             load_agent(&mut tx, principal.user_id, agent_id).await?;
         }
-        let is_incognito = body.is_incognito.unwrap_or(false);
         let expires_at = is_incognito.then(|| Utc::now() + chrono::TimeDelta::hours(INCOGNITO_TTL));
         let id = Uuid::now_v7();
         sqlx::query(
@@ -285,6 +301,71 @@ async fn update_chat(
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(Json(chat_dto(row)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/chats/{id}/project",
+    tag = "workspace",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Chat session UUID v7")),
+    request_body = MoveChatProjectRequest,
+    responses(
+        (status = 200, description = "Moved chat into or out of a project", body = ChatSessionDto),
+        (status = 400, description = "Incognito chats cannot be assigned to a project"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Chat or destination project not found")
+    )
+)]
+async fn move_chat_project(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<MoveChatProjectRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let is_incognito: Option<bool> = sqlx::query_scalar(
+            "SELECT is_incognito FROM chat_sessions \
+             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
+               AND (expires_at IS NULL OR expires_at > now())",
+        )
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let Some(is_incognito) = is_incognito else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        if is_incognito && body.project_id.is_some() {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        if let Some(pid) = body.project_id {
+            require_project_access(&mut tx, principal.user_id, pid, AccessLevel::View).await?;
+        }
+        let row = sqlx::query_as::<_, ChatRow>(
+            "UPDATE chat_sessions SET project_id = $3, updated_at = now() \
+             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
+             RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .bind(body.project_id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(chat_dto(row)).into_response())
     }
     .await;

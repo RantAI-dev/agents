@@ -11,6 +11,7 @@ import "./styles/agents.css";
 import "./features/agents/agentEditor.css";
 import "./styles/prisms.css";
 import "./styles/projects.css";
+import "./features/projects/projectWorkspace.css";
 import "./styles/knowledge.css";
 import "./styles/tools.css";
 import "./styles/citations.css";

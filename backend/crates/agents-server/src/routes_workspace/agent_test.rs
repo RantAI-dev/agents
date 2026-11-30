@@ -252,6 +252,7 @@ async fn test_agent(
                 user_ctx: &user_ctx,
                 project_name: "",
                 instructions: "",
+                project_files: None,
                 design_system: None,
                 attached_prisms: None,
                 attached_files: meta.text_block.as_deref(),

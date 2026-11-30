@@ -19,6 +19,11 @@ pub(crate) mod mcp_dispatch;
 mod memory;
 pub(crate) mod memory_engine;
 pub(crate) mod memory_tools;
+pub(crate) mod project_access;
+pub mod project_dto;
+mod project_grants;
+pub(crate) mod project_grounding;
+mod project_knowledge;
 mod projects;
 mod stream_store;
 

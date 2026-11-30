@@ -564,6 +564,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chats/{id}/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["move_chat_project"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/runs/{runId}/stream": {
         parameters: {
             query?: never;
@@ -1387,13 +1403,157 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_project"];
         put?: never;
         post?: never;
         delete: operations["delete_project"];
         options?: never;
         head?: never;
         patch: operations["update_project"];
+        trace?: never;
+    };
+    "/v1/projects/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_project_files"];
+        put?: never;
+        post: operations["upload_project_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/files/{file_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_project_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/files/{file_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_project_file_content"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_project_grants"];
+        put?: never;
+        post: operations["upsert_project_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/grants/{principal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_project_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/kbs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_project_kbs"];
+        put?: never;
+        post: operations["link_project_kb"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/kbs/{kb_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["unlink_project_kb"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/share-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_project_share_directory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/texts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_project_text"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/sandbox/sessions/{session_id}": {
@@ -2059,6 +2219,13 @@ export interface components {
             description?: string | null;
             instructions?: string | null;
             name: string;
+            /** Format: uuid */
+            orgUnitId?: string | null;
+            useAccountMemory?: boolean | null;
+        };
+        CreateProjectTextRequest: {
+            content: string;
+            title: string;
         };
         CreatePublicLinkRequest: {
             /** Format: int64 */
@@ -2339,6 +2506,10 @@ export interface components {
         } | {
             clipped_element: string;
         };
+        LinkProjectKbRequest: {
+            /** Format: uuid */
+            kbId: string;
+        };
         ListResponse_AdminUserRow: {
             data: {
                 /** Format: int32 */
@@ -2534,6 +2705,10 @@ export interface components {
             /** Format: int64 */
             amount: number;
             currency: components["schemas"]["Currency"];
+        };
+        MoveChatProjectRequest: {
+            /** Format: uuid */
+            projectId?: string | null;
         };
         OkResponse: {
             ok: boolean;
@@ -2735,20 +2910,120 @@ export interface components {
             /** Format: uuid */
             nextCursor?: string | null;
         };
-        ProjectDto: {
+        ProjectDetailDto: {
+            canEdit: boolean;
+            canManageAccess: boolean;
+            canView: boolean;
+            /** Format: int64 */
+            capacityLimitTokens: number;
+            /** Format: int32 */
+            capacityPercent: number;
             createdAt: string;
             description: string;
+            /** Format: int64 */
+            fileCount: number;
             /** Format: uuid */
             id: string;
             instructions: string;
+            /** Format: int64 */
+            kbCount: number;
             name: string;
+            /** Format: uuid */
+            orgUnitId?: string | null;
+            orgUnitName?: string | null;
+            ownedByMe: boolean;
+            /** Format: int64 */
+            totalTokens: number;
+            updatedAt: string;
+            useAccountMemory: boolean;
+            visibility: string;
+        };
+        ProjectDto: {
+            canEdit?: boolean;
+            canManageAccess?: boolean;
+            createdAt: string;
+            description: string;
+            /** Format: int64 */
+            fileCount?: number;
+            /** Format: uuid */
+            id: string;
+            instructions: string;
+            /** Format: int64 */
+            kbCount?: number;
+            name: string;
+            /** Format: uuid */
+            orgUnitId?: string | null;
             ownedByMe?: boolean;
             updatedAt: string;
+            useAccountMemory?: boolean;
+            visibility?: string | null;
+        };
+        ProjectFileDto: {
+            contentType: string;
+            contentUrl: string;
+            createdAt: string;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            previewText?: string | null;
+            /** Format: uuid */
+            projectId: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            sourceKind: string;
+            status: string;
+            /** Format: int32 */
+            tokenEstimate: number;
+        };
+        ProjectFilesResponse: {
+            /** Format: int64 */
+            capacityLimitTokens: number;
+            /** Format: int32 */
+            capacityPercent: number;
+            data: components["schemas"]["ProjectFileDto"][];
+            /** Format: int64 */
+            totalTokens: number;
+        };
+        ProjectGrantDto: {
+            accessLevel: string;
+            email?: string | null;
+            isOwner: boolean;
+            label: string;
+            /** Format: uuid */
+            principalId: string;
+            principalKind: string;
+        };
+        ProjectGrantsResponse: {
+            data: components["schemas"]["ProjectGrantDto"][];
+            /** Format: uuid */
+            ownerUserId: string;
+            /** Format: uuid */
+            tenantId: string;
+        };
+        ProjectKbDto: {
+            description: string;
+            /** Format: uuid */
+            id: string;
+            linkedAt: string;
+            name: string;
+        };
+        ProjectKbsResponse: {
+            data: components["schemas"]["ProjectKbDto"][];
         };
         ProjectPage: {
             data: components["schemas"]["ProjectDto"][];
             /** Format: uuid */
             nextCursor?: string | null;
+        };
+        ProjectShareDirectoryEntryDto: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            label: string;
+            secondary?: string | null;
+        };
+        ProjectShareDirectoryResponse: {
+            data: components["schemas"]["ProjectShareDirectoryEntryDto"][];
         };
         PublicLinkResponse: {
             expiresAt?: string | null;
@@ -3051,6 +3326,9 @@ export interface components {
             description?: string | null;
             instructions?: string | null;
             name?: string | null;
+            /** Format: uuid */
+            orgUnitId?: string | null;
+            useAccountMemory?: boolean | null;
         };
         UploadFileRequest: {
             dataBase64: string;
@@ -3068,6 +3346,10 @@ export interface components {
             tablePrivacy?: string | null;
             title?: string | null;
             version?: string | null;
+        };
+        UploadProjectFileRequest: {
+            dataBase64: string;
+            filename: string;
         };
         UpsertAgentGrantRequest: {
             accessLevel: string;
@@ -3088,6 +3370,13 @@ export interface components {
             version: number;
         };
         UpsertPrismGrantRequest: {
+            accessLevel: string;
+            email?: string | null;
+            /** Format: uuid */
+            principalId?: string | null;
+            principalKind: string;
+        };
+        UpsertProjectGrantRequest: {
             accessLevel: string;
             email?: string | null;
             /** Format: uuid */
@@ -4522,6 +4811,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Only chats bound to this project */
                 projectId?: string;
+                /** @description Case-insensitive title filter */
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -4814,6 +5105,54 @@ export interface operations {
                 content?: never;
             };
             /** @description Missing or unauthorized chat/prism */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    move_chat_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveChatProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Moved chat into or out of a project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSessionDto"];
+                };
+            };
+            /** @description Incognito chats cannot be assigned to a project */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat or destination project not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7141,7 +7480,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Non-deleted projects in the caller's tenant */
+            /** @description Authorized projects visible to the caller */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7172,7 +7511,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created project with an Admin resource grant for the creator */
+            /** @description Created project with Admin creator grant (and optional Group grant) */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -7190,6 +7529,50 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Projects feature disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Project workspace details and capabilities */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDetailDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7264,6 +7647,438 @@ export interface operations {
                 content?: never;
             };
             /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_project_files: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFilesResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upload_project_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadProjectFileRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFileDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_project_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_project_file_content: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_project_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectGrantsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsert_project_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertProjectGrantRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectGrantDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_project_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                principal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_project_kbs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectKbsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    link_project_kb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkProjectKbRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectKbDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    unlink_project_kb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_project_share_directory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectShareDirectoryResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_project_text: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectTextRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFileDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

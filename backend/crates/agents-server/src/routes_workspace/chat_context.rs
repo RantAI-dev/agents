@@ -11,8 +11,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::chat_grounding::{
-    LoadedAttachmentMeta, UserPromptContext, interpolate_prompt, load_attached_prisms_block,
-    load_attachment_metadata, load_design_system_block, load_user_context,
+    LoadedAttachmentMeta, UserContextRequest, UserPromptContext, interpolate_prompt,
+    load_attached_prisms_block, load_attachment_metadata, load_design_system_block,
+    load_user_context_scoped,
 };
 use super::common::{ChatAttachmentDto, ChatCitationDto, PostMessageRequest, internal};
 use super::kb_tools::kb_tool_definitions;
@@ -21,6 +22,8 @@ use super::mcp_dispatch::{
     load_authorized_mcp_tools,
 };
 use super::memory_tools::memory_tool_definitions;
+use super::project_access::require_project_access;
+use super::project_grounding::{ProjectGrounding, load_project_grounding};
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use crate::routes_prisms_billing::default_agents::{
     DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
@@ -32,19 +35,13 @@ pub(super) async fn project_instructions(
     user: UserId,
     id: Uuid,
 ) -> Result<(String, String), ApiError> {
-    let (owner, name, instructions): (Uuid, String, String) = sqlx::query_as(
-        "SELECT owner_user_id, name, instructions FROM projects WHERE id = $1 AND deleted_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?
-    .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    if owner != user.as_uuid() {
-        let req = resource_request(user, "projects", "project", id, "view", AccessLevel::View);
-        authorize(tx, &req, ErrorCode::NotFound).await?;
-    }
-    Ok((name, instructions))
+    require_project_access(tx, user, id, AccessLevel::View).await?;
+    sqlx::query_as("SELECT name, instructions FROM projects WHERE id = $1 AND deleted_at IS NULL")
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))
 }
 
 #[derive(sqlx::FromRow)]
@@ -178,9 +175,33 @@ impl ChatContext {
             None | Some("" | "auto") => agent.as_ref().map(|agent| agent.model_id.clone()),
             Some(explicit) => Some(explicit.to_owned()),
         };
+        let project_grounding = if !is_incognito && project_authorized {
+            match project_id {
+                Some(pid) => load_project_grounding(tx, pid).await?,
+                None => ProjectGrounding::default(),
+            }
+        } else {
+            ProjectGrounding::default()
+        };
         // Enforce scope ceiling with explicit `KbScope` so a disjoint intersection (`Only([])`)
         // returns empty locally with ZERO DB or outbound HTTP calls (never widens to all KBs).
         // Incognito always disables retrieval and KB tools unconditionally.
+        let merged_requested_kbs: Vec<Uuid> = {
+            let mut list = Vec::new();
+            if let Some(req_kbs) = body.kb_ids.as_deref() {
+                list.extend(req_kbs.iter().copied());
+            } else if let Some(a) = agent.as_ref()
+                && !is_custom_agent
+            {
+                list.extend(a.kb_ids.iter().copied());
+            }
+            for &pkb in &project_grounding.kb_ids {
+                if !list.contains(&pkb) {
+                    list.push(pkb);
+                }
+            }
+            list
+        };
         let kb_scope_req = if is_incognito {
             KbScope::Disabled
         } else {
@@ -189,26 +210,24 @@ impl ChatContext {
             } else {
                 &[]
             };
-            let requested: Option<&[Uuid]> = match (body.kb_ids.as_deref(), agent.as_ref()) {
-                (Some(req_kbs), _) if !req_kbs.is_empty() => Some(req_kbs),
-                (_, Some(a)) if !is_custom_agent && !a.kb_ids.is_empty() => {
-                    Some(a.kb_ids.as_slice())
-                }
-                _ => None,
-            };
+            let requested: Option<&[Uuid]> =
+                (!merged_requested_kbs.is_empty()).then_some(merged_requested_kbs.as_slice());
             KbScope::narrow(ceiling, requested, is_knowledge_chat)
         };
         let kb_scope = resolve_authorized_kb_scope(tx, user, &kb_scope_req).await?;
         let agent_memory_enabled = agent.as_ref().is_none_or(|a| a.memory_enabled);
         let turn_use_memory = body.use_memory.unwrap_or(true);
-        let user_ctx = load_user_context(
+        let user_ctx = load_user_context_scoped(
             tx,
-            user,
-            project_id,
-            project_authorized,
-            is_incognito,
-            agent_memory_enabled,
-            turn_use_memory,
+            UserContextRequest {
+                user,
+                project_id,
+                project_authorized,
+                use_account_memory: project_grounding.use_account_memory,
+                is_incognito,
+                agent_memory_enabled,
+                turn_use_memory,
+            },
         )
         .await?;
         let design_system_block = match body.design_system_id {
@@ -287,6 +306,7 @@ impl ChatContext {
             user_ctx: &user_ctx,
             project_name: &project_name,
             instructions: &instructions,
+            project_files: project_grounding.context_block.as_deref(),
             design_system: design_system_block.as_deref(),
             attached_prisms: prisms_block.as_deref(),
             attached_files: loaded_attachments.text_block.as_deref(),
@@ -322,6 +342,7 @@ pub(crate) struct PromptInputs<'a> {
     pub user_ctx: &'a UserPromptContext,
     pub project_name: &'a str,
     pub instructions: &'a str,
+    pub project_files: Option<&'a str>,
     pub design_system: Option<&'a str>,
     pub attached_prisms: Option<&'a str>,
     pub attached_files: Option<&'a str>,
@@ -366,6 +387,7 @@ pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
         user_ctx,
         project_name,
         instructions,
+        project_files,
         design_system,
         attached_prisms,
         attached_files,
@@ -427,6 +449,9 @@ pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     // `<user_memory_data>` profile/index block, then turn-specific attachments and sources at tail.
     if !instructions.trim().is_empty() {
         parts.push(format!("Project instructions:\n{instructions}"));
+    }
+    if let Some(proj_files) = project_files {
+        parts.push(proj_files.to_owned());
     }
     if let Some(mem_block) = user_ctx.memory_block.as_deref()
         && !mem_block.trim().is_empty()

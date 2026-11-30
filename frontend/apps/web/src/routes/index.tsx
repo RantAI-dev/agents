@@ -10,6 +10,7 @@ export function IndexRoute() {
     <WorkspaceShell
       routeView={target.view}
       routeChatId={target.chatId}
+      routeProjectId={target.projectId}
       onNavigatePath={(to, replace) => void navigate({ to, ...(replace ? { replace } : {}) })}
     />
   );

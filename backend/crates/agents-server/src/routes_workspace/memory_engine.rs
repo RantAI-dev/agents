@@ -197,8 +197,10 @@ pub(crate) async fn run_memory_command(
                     m.source_chat_id, m.created_at, m.updated_at \
              FROM memory_entries m \
              LEFT JOIN projects p ON p.tenant_id = m.tenant_id AND p.id = m.project_id \
+               AND p.deleted_at IS NULL \
              WHERE m.user_id = $1 AND m.superseded_at IS NULL \
                AND ($2::uuid IS NULL OR m.project_id = $2::uuid) \
+               AND (m.project_id IS NULL OR p.id IS NOT NULL) \
              ORDER BY m.updated_at DESC LIMIT 80",
         )
         .bind(principal.user_id.as_uuid())
@@ -206,11 +208,19 @@ pub(crate) async fn run_memory_command(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
+        let mut authorized_rows = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(pid) = row.project_id
+                && verify_project_access(&mut tx, principal.user_id, pid)
+                    .await?
+                    .is_none()
+            {
+                continue;
+            }
+            authorized_rows.push(row_to_dto(row));
+        }
         tx.commit().await.map_err(|_| internal())?;
-        (
-            rows.into_iter().map(row_to_dto).collect::<Vec<_>>(),
-            allow_sensitive,
-        )
+        (authorized_rows, allow_sensitive)
     };
 
     // 2. Plan mutations outside DB tx (LLM when configured, deterministic parser otherwise).
@@ -258,10 +268,14 @@ pub(crate) async fn run_memory_command(
                 });
                 let Some(id) = target_id else { continue };
                 let deleted: Option<(String, String)> = sqlx::query_as(
-                    "DELETE FROM memory_entries WHERE id = $1 AND user_id = $2 RETURNING section, title",
+                    "DELETE FROM memory_entries \
+                     WHERE id = $1 AND user_id = $2 \
+                       AND ($3::uuid IS NULL OR project_id = $3::uuid) \
+                     RETURNING section, title",
                 )
                 .bind(id)
                 .bind(principal.user_id.as_uuid())
+                .bind(body.project_id)
                 .fetch_optional(tx.conn())
                 .await
                 .map_err(|_| internal())?;
@@ -615,8 +629,19 @@ pub(crate) async fn process_memory_extraction_job(
     .fetch_one(tx.conn())
     .await
     .unwrap_or(false);
+    let project_still_allowed = match project_id {
+        Some(pid) => verify_project_access(&mut tx, principal.user_id, pid)
+            .await
+            .ok()
+            .flatten()
+            .is_some(),
+        None => true,
+    };
 
-    if still_allowed && let Some(plan) = planned {
+    if still_allowed
+        && project_still_allowed
+        && let Some(plan) = planned
+    {
         for op in plan.ops.into_iter().take(3) {
             if !op.action.eq_ignore_ascii_case("upsert") {
                 continue;

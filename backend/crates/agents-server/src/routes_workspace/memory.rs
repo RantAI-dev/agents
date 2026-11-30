@@ -89,25 +89,22 @@ pub(crate) fn row_to_dto(row: MemoryRow) -> MemoryDto {
     }
 }
 
-/// Checks whether the caller owns or holds an active grant on `project_id`, returning its name.
+/// Checks whether the caller holds active View access on `project_id`, returning its name.
 pub(crate) async fn verify_project_access(
     tx: &mut TenantTx<'_>,
     user: UserId,
     project_id: Uuid,
 ) -> Result<Option<String>, ApiError> {
+    if super::project_access::evaluate_project_access(tx, user, project_id)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
     sqlx::query_scalar::<_, String>(
-        "SELECT p.name FROM projects p \
-         WHERE p.id = $1 AND p.deleted_at IS NULL \
-           AND (p.owner_user_id = $2 OR EXISTS ( \
-             SELECT 1 FROM resource_grants g \
-             WHERE g.tenant_id = p.tenant_id \
-               AND g.resource_kind = 'project' \
-               AND g.resource_id = p.id \
-               AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
-                    OR g.principal_kind = 'tenant')))",
+        "SELECT name FROM projects WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(project_id)
-    .bind(user.as_uuid())
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())

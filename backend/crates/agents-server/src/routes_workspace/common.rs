@@ -43,6 +43,20 @@ pub struct ProjectDto {
     pub updated_at: String,
     #[serde(default)]
     pub owned_by_me: bool,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_manage_access: bool,
+    #[serde(default)]
+    pub use_account_memory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_unit_id: Option<Uuid>,
+    #[serde(default)]
+    pub file_count: i64,
+    #[serde(default)]
+    pub kb_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -60,6 +74,10 @@ pub struct CreateProjectRequest {
     pub description: Option<String>,
     #[serde(default)]
     pub instructions: Option<String>,
+    #[serde(default)]
+    pub org_unit_id: Option<Uuid>,
+    #[serde(default)]
+    pub use_account_memory: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -71,6 +89,10 @@ pub struct UpdateProjectRequest {
     pub description: Option<String>,
     #[serde(default)]
     pub instructions: Option<String>,
+    #[serde(default)]
+    pub use_account_memory: Option<bool>,
+    #[serde(default)]
+    pub org_unit_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -86,6 +108,7 @@ pub struct ChatListQuery {
     pub limit: Option<i64>,
     pub cursor: Option<Uuid>,
     pub project_id: Option<Uuid>,
+    pub q: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -338,15 +361,6 @@ pub struct PatchPersonalizationRequest {
 // ---------------------------------------------------------------------------
 
 pub(crate) type ApiResult = Result<Response, ApiError>;
-pub(crate) type ProjectRow = (
-    Uuid,
-    Uuid,
-    String,
-    String,
-    String,
-    DateTime<Utc>,
-    DateTime<Utc>,
-);
 pub(crate) type ChatRow = (
     Uuid,
     String,
@@ -371,18 +385,6 @@ pub(crate) fn next_cursor<T>(rows: &[T], id_of: impl Fn(&T) -> Uuid, limit: i64)
         rows.last().map(id_of)
     } else {
         None
-    }
-}
-
-pub(crate) fn project_dto(row: ProjectRow, viewer_id: Uuid) -> ProjectDto {
-    ProjectDto {
-        id: row.0,
-        name: row.2,
-        description: row.3,
-        instructions: row.4,
-        created_at: format_iso_utc(row.5),
-        updated_at: format_iso_utc(row.6),
-        owned_by_me: row.1 == viewer_id,
     }
 }
 

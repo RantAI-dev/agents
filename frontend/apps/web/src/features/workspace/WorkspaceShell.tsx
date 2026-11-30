@@ -9,13 +9,14 @@ import { KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import { PrismsView } from "../prisms/PrismsView";
 import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
+import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { ChatThreadView } from "./ChatThreadView";
 import { Composer, type SendExtras } from "./Composer";
-import { ProjectsView } from "./ProjectsView";
+import { ProjectsView, removeProject, upsertProject } from "./ProjectsView";
 import { Sidebar } from "./Sidebar";
 import { ViewStage } from "./ViewStage";
 import { WorkspaceHeader } from "./WorkspaceHeader";
@@ -40,7 +41,7 @@ import {
 } from "./incognito";
 import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
 import { useChatArtifacts } from "./useChatArtifacts";
-import { pathForChat, pathForView } from "./workspaceUrl";
+import { pathForChat, pathForProject, pathForView } from "./workspaceUrl";
 
 /** Phones start with the sidebar folded so the composer is visible. */
 function startsCollapsed(): boolean {
@@ -73,6 +74,8 @@ export interface WorkspaceShellProps {
   routeView?: WorkspaceView;
   /** Route-driven chat session ID (e.g. `/chat/:chatId`). */
   routeChatId?: string | null;
+  /** Route-driven project ID (e.g. `/projects/:projectId`). */
+  routeProjectId?: string | null;
   /** Syncs workspace navigation into the URL router. */
   onNavigatePath?: (to: string, replace?: boolean) => void;
 }
@@ -81,6 +84,7 @@ export function WorkspaceShell({
   api = liveApi,
   routeView,
   routeChatId = null,
+  routeProjectId = null,
   onNavigatePath,
 }: WorkspaceShellProps) {
   const health = useHealth();
@@ -161,8 +165,10 @@ export function WorkspaceShell({
     streamRef.current?.abort();
     streamRef.current = null;
     const next = workspaceReducer({ incognito, view: activeView }, action);
-    if (next.incognito) {
+    if (next.incognito || action.type === "new-chat") {
       setSelectedProjectId(null);
+    }
+    if (next.incognito) {
       setActiveKbs([]);
     }
     threadDispatch({ type: "reset", incognito: next.incognito });
@@ -227,6 +233,37 @@ export function WorkspaceShell({
   const startChatInProject = (project: ProjectDto) => {
     go({ type: "new-chat" });
     setSelectedProjectId(project.id);
+  };
+
+  /** Starts a live chat directly from the inline composer inside `/projects/:id`. */
+  const startChatInProjectWithPrompt = (project: ProjectDto, prompt: string) => {
+    go({ type: "new-chat" });
+    setSelectedProjectId(project.id);
+    const controller = new AbortController();
+    streamRef.current = controller;
+    const resolvedAgentId =
+      selectedAgentId ??
+      (chatMode === "knowledge-chat" ? defaultKnowledge?.id : defaultJustChat?.id) ??
+      null;
+    const input = {
+      chatId: null,
+      incognito: false,
+      text: prompt,
+      model,
+      mode: resolvedAgentId ? null : chatMode,
+      projectId: project.id,
+      agentId: resolvedAgentId,
+      kbIds: [],
+      prismIds: [],
+      attachments: [],
+      toolIds: chatCtx.toolIds,
+      designSystemId: chatCtx.designSystem?.id ?? null,
+      useMemory: chatCtx.useMemory,
+    };
+    void runChatTurn(api, input, threadDispatch, controller.signal, (chat) => {
+      setCreated((list) => withCreatedChat(list, chat));
+      if (!chat.isIncognito) onNavigatePath?.(pathForChat(chat.id), true);
+    });
   };
 
   const askKnowledge = (kb: KbDto) => {
@@ -393,11 +430,32 @@ export function WorkspaceShell({
           />
         );
       case "projects":
+        if (routeProjectId) {
+          return (
+            <ProjectWorkspace
+              api={api}
+              projectId={routeProjectId}
+              onBack={() => onNavigatePath?.(pathForView("projects"))}
+              onOpenChat={openRecent}
+              onStartChat={startChatInProjectWithPrompt}
+              onProjectUpdated={(updated) =>
+                setProjectsOverride((prev) => upsertProject(prev ?? live.projects, updated))
+              }
+              onProjectDeleted={(id) => {
+                setProjectsOverride((prev) => removeProject(prev ?? live.projects, id));
+                if (selectedProjectId === id) setSelectedProjectId(null);
+              }}
+              onOpenAccountMemory={() => openSettingsAt("personalization")}
+              onOpenAccountSettings={() => openSettingsAt("personalization")}
+            />
+          );
+        }
         return (
           <ProjectsView
             projects={projects}
             api={api}
             onProjectsChange={setProjectsOverride}
+            onOpenProject={(p) => onNavigatePath?.(pathForProject(p.id))}
             onStartChatInProject={startChatInProject}
           />
         );
