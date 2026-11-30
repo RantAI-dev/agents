@@ -8,6 +8,7 @@ export type PrismVersionDto = Schemas["PrismVersionDto"];
 export type PrismKind = Schemas["PrismKind"];
 export type PrismsPage = Schemas["PrismsPage"];
 export type CreatePrismRequest = Schemas["CreatePrismRequest"];
+export type UpdatePrismRequest = Schemas["UpdatePrismRequest"];
 export type CreatePrismVersionRequest = Schemas["CreatePrismVersionRequest"];
 export type DuplicatePrismRequest = Schemas["DuplicatePrismRequest"];
 export type ChatPrismRegistryDto = Schemas["ChatPrismRegistryDto"];

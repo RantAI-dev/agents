@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::dto::{
     CreatePrismRequest, CreatePrismVersionRequest, PrismDetailDto, PrismDto, PrismListQuery,
-    PrismVersionDto, PrismsPage,
+    PrismVersionDto, PrismsPage, UpdatePrismRequest,
 };
 use super::prism_sync::resolve_design_snapshot;
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
@@ -584,6 +584,83 @@ async fn create_prism_version(
     }
 }
 
+type UpdatedPrismRow = (
+    Uuid,
+    String,
+    String,
+    i32,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<Uuid>,
+    Uuid,
+);
+
+#[utoipa::path(
+    patch, path = "/v1/prisms/{id}", tag = "prisms",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UpdatePrismRequest,
+    responses((status = 200, body = PrismDto), (status = 400), (status = 401), (status = 404))
+)]
+async fn update_prism(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdatePrismRequest>,
+) -> Response {
+    let result: Result<_, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let title = body.title.trim();
+        if title.is_empty() || title.chars().count() > 200 {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(
+            principal.user_id,
+            "prisms",
+            "prism",
+            id,
+            "edit",
+            AccessLevel::Edit,
+        );
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let row: Option<UpdatedPrismRow> = sqlx::query_as(
+            "UPDATE prisms SET title = $3, updated_at = now() \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
+             RETURNING id, kind, title, latest_version, created_at, updated_at, design_system_id, owner_user_id",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(title)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let Some((pid, kind, saved_title, latest_version, created_at, updated_at, ds_id, owner_uid)) =
+            row
+        else {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        };
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        Ok(Json(PrismDto {
+            id: pid,
+            kind,
+            title: saved_title,
+            latest_version,
+            created_at: format_iso_utc(created_at),
+            updated_at: updated_at.map(format_iso_utc),
+            design_system_id: ds_id,
+            owned_by_me: owner_uid == principal.user_id.as_uuid(),
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 #[utoipa::path(
     delete, path = "/v1/prisms/{id}", tag = "prisms",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
@@ -621,6 +698,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_prisms))
         .routes(routes!(create_prism))
         .routes(routes!(get_prism))
+        .routes(routes!(update_prism))
         .routes(routes!(create_prism_version))
         .routes(routes!(delete_prism))
         .merge(super::prism_grants::router())

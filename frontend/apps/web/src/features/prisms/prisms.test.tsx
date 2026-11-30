@@ -175,7 +175,7 @@ describe("prism studio", () => {
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).not.toContain("allow-same-origin");
     expect(html).toContain('title="Q3 Pricing Page preview"');
-    expect(html).toContain('aria-label="Version"');
+    expect(html).toContain('aria-label="Prism menu"');
     expect(html).toContain(">v2<");
     expect(html).not.toContain("<select");
     expect(html).toContain(">Share<");

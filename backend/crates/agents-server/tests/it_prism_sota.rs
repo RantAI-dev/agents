@@ -867,5 +867,30 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         .await?;
     assert_eq!(after_revoke_inv_cmts.status(), StatusCode::NOT_FOUND);
 
+    // 11. Inline rename via PATCH /v1/prisms/{id}: owner succeeds, cross-tenant gets 404.
+    let rename_denied = app
+        .clone()
+        .oneshot(request(
+            Method::PATCH,
+            format!("/v1/prisms/{}", created.id),
+            Some(&tok_b),
+            Some(json!({ "title": "Hijacked Title" })),
+        )?)
+        .await?;
+    assert_eq!(rename_denied.status(), StatusCode::NOT_FOUND);
+
+    let rename_ok = app
+        .clone()
+        .oneshot(request(
+            Method::PATCH,
+            format!("/v1/prisms/{}", created.id),
+            Some(&tok_a),
+            Some(json!({ "title": "Revenue Dashboard Renamed" })),
+        )?)
+        .await?;
+    assert_eq!(rename_ok.status(), StatusCode::OK);
+    let renamed: PrismDto = parse(rename_ok).await?;
+    assert_eq!(renamed.title, "Revenue Dashboard Renamed");
+
     Ok(())
 }

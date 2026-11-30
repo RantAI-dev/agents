@@ -2,14 +2,15 @@ import type { PrismDetailDto, PrismVersionDto, RantaiApi } from "@rantai/api-cli
 import { Button, Icon, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import "./prismCanvas.css";
-import { DownloadMenu, type MenuItem, Popover } from "./CanvasMenus";
+import { type MenuItem, Popover } from "./CanvasMenus";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
+import { PrismTitleMenu } from "./PrismTitleMenu";
 import { SharePopover } from "./SharePopover";
 import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
 import { downloadBlob, downloadText, printWithClass, svgToPngBlob } from "./canvasFiles";
-import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
+import { CanvasGlyph } from "./canvasGlyphs";
 import {
   type CommentThread,
   buildCommentsFixPayload,
@@ -19,27 +20,21 @@ import {
 import { asPrismKind, latestVersion } from "./prismModel";
 import {
   type FixRequest,
-  VIEWPORTS,
   type ViewportId,
   codeLanguageOf,
   downloadName,
-  hasViewports,
   isFrameKind,
   loadRenderedHtml,
   sourceExtension,
 } from "./prismRuntime";
-import { HUMAN_KIND_LABELS } from "./prismTemplates";
 import { usePrismComments } from "./usePrismComments";
 
 export type CanvasTab = "preview" | "code" | "diff";
 
-const TABS: readonly { id: CanvasTab; label: string }[] = [
+const PRIMARY_TABS: readonly { id: CanvasTab; label: string }[] = [
   { id: "preview", label: "Preview" },
   { id: "code", label: "Code" },
-  { id: "diff", label: "Diff" },
 ];
-
-const VIEWPORT_GLYPH = { desktop: "monitor", tablet: "tablet", mobile: "phone" } as const;
 
 export interface PrismCanvasProps {
   api: RantaiApi;
@@ -92,8 +87,8 @@ export function PrismCanvas({
   const [tab, setTab] = useState<CanvasTab>(initialTab);
   const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
   const [viewport, setViewport] = useState<ViewportId>(initialViewport);
-  const [versionsOpen, setVersionsOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [shareTab, setShareTab] = useState<"share" | "export">("share");
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentMode, setCommentMode] = useState(false);
   const [consoleErrors, setConsoleErrors] = useState<readonly string[]>([]);
@@ -101,6 +96,10 @@ export function PrismCanvas({
   const [captured, setCaptured] = useState<{ key: string; svg: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const { prism } = detail;
+  const [displayTitle, setDisplayTitle] = useState(prism.title);
+  useEffect(() => {
+    setDisplayTitle(prism.title);
+  }, [prism.title]);
   const kind = asPrismKind(prism.kind);
   const versions = sortedVersions(detail);
   const latest = latestVersion(detail);
@@ -110,7 +109,6 @@ export function PrismCanvas({
   const prev = current ? previousVersion(versions, current.version) : null;
   const language = kind === "code" ? codeLanguageOf(body) : null;
   const ext = sourceExtension(kind, language);
-  const index = versions.findIndex((v) => v.version === version);
   // A captured Mermaid SVG belongs to the one version that drew it.
   const svgKey = `${prism.id}:${version}`;
   const svg = captured?.key === svgKey ? captured.svg : null;
@@ -199,105 +197,68 @@ export function PrismCanvas({
     });
   }
 
+  const renamePrism = async (nextTitle: string) => {
+    const prevTitle = displayTitle;
+    setDisplayTitle(nextTitle);
+    try {
+      const saved = await api.updatePrism(prism.id, { title: nextTitle });
+      setDisplayTitle(saved.title);
+      setNotice(`Renamed to "${saved.title}".`);
+    } catch {
+      setDisplayTitle(prevTitle);
+      setNotice("Couldn't rename this Prism.");
+    }
+  };
+
+  const duplicateThisPrism = () => {
+    void api
+      .duplicatePrism(prism.id, { title: `${displayTitle} (Copy)`, version })
+      .then((copy) => {
+        setNotice(`Duplicated as "${copy.title}".`);
+        onExpand?.();
+      })
+      .catch(() => setNotice("Couldn't duplicate this Prism."));
+  };
+
+  const openShareTab = (next: "share" | "export") => {
+    setShareTab(next);
+    setSharing(true);
+  };
+
+  const visibleTabs =
+    tab === "diff" ? [...PRIMARY_TABS, { id: "diff" as const, label: "Diff" }] : PRIMARY_TABS;
+
   return (
     <section
       className={cx("pc", `pc--${mode}`)}
-      aria-label={`${prism.title} canvas`}
+      aria-label={`${displayTitle} canvas`}
       data-kind={kind}
       data-version={version}
     >
       <header className="pc-bar">
         <div className="pc-bar__id">
-          {mode === "pane" ? (
-            <>
-              <span className="pc-kind" title={HUMAN_KIND_LABELS[kind]}>
-                <CanvasGlyph name={KIND_GLYPHS[kind]} size={14} />
-              </span>
-              <div className="pc-bar__titles">
-                <span className="pc-bar__title">{prism.title}</span>
-                <span className="pc-bar__kind">{HUMAN_KIND_LABELS[kind]}</span>
-              </div>
-            </>
-          ) : null}
-          <fieldset className="pc-stepper">
-            <legend className="sr-only">Versions</legend>
-            <button
-              type="button"
-              className="pc-stepper__btn"
-              aria-label="Previous version"
-              disabled={index <= 0}
-              onClick={() => {
-                const v = versions[index - 1];
-                if (v) onSelect(v.version);
-              }}
-            >
-              <Icon name="chevron-left" size={13} />
-            </button>
-            <Popover
-              open={versionsOpen}
-              onClose={() => setVersionsOpen(false)}
-              className="pc-stepper__pop"
-              anchor={
-                <button
-                  type="button"
-                  className="pc-stepper__trigger rai-mono"
-                  aria-label="Version"
-                  aria-haspopup="menu"
-                  aria-expanded={versionsOpen}
-                  onClick={() => setVersionsOpen((v) => !v)}
-                >
-                  <span>v{version}</span>
-                  <Icon name="chevron-down" size={12} />
-                </button>
-              }
-            >
-              <div
-                className="pc-menu pc-menu--left pc-menu--versions"
-                role="menu"
-                aria-label="Versions"
-              >
-                {[...versions].reverse().map((v) => {
-                  const isCurrent = v.version === version;
-                  const isLatest = v.version === latest?.version;
-                  return (
-                    <button
-                      key={v.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={isCurrent}
-                      className={cx("pc-menu__item", isCurrent && "pc-menu__item--active")}
-                      onClick={() => {
-                        setVersionsOpen(false);
-                        onSelect(v.version);
-                      }}
-                    >
-                      <span className="pc-menu__ver">
-                        <span className="rai-mono">v{v.version}</span>
-                        {isLatest ? <span className="pc-menu__badge">Latest</span> : null}
-                      </span>
-                      {isCurrent ? <Icon name="check" size={13} /> : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </Popover>
-            <button
-              type="button"
-              className="pc-stepper__btn"
-              aria-label="Next version"
-              disabled={index < 0 || index >= versions.length - 1}
-              onClick={() => {
-                const v = versions[index + 1];
-                if (v) onSelect(v.version);
-              }}
-            >
-              <Icon name="chevron-right" size={13} />
-            </button>
-          </fieldset>
+          <PrismTitleMenu
+            title={displayTitle}
+            kind={kind}
+            version={version}
+            versions={versions}
+            viewport={viewport}
+            activeTab={tab}
+            copied={copied}
+            onRename={renamePrism}
+            onSelectVersion={onSelect}
+            onSelectViewport={setViewport}
+            onSelectDiff={() => setTab("diff")}
+            onOpenShare={openShareTab}
+            onCopySource={() => void copyText(body).then(setCopied)}
+            onDuplicate={duplicateThisPrism}
+            onExpand={onExpand}
+            onClose={onClose}
+          />
         </div>
 
         <div className="pc-tabs" role="tablist" aria-label="View">
-          {TABS.map((t) => (
+          {visibleTabs.map((t) => (
             <button
               key={t.id}
               type="button"
@@ -315,33 +276,6 @@ export function PrismCanvas({
         </div>
 
         <div className="pc-bar__tools">
-          {hasViewports(kind) && tab === "preview" ? (
-            <fieldset className="pc-seg pc-viewports">
-              <legend className="sr-only">Viewport</legend>
-              {VIEWPORTS.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  aria-pressed={viewport === v.id}
-                  aria-label={v.label}
-                  title={v.label}
-                  className="pc-seg__btn pc-seg__btn--icon"
-                  onClick={() => setViewport(v.id)}
-                >
-                  <CanvasGlyph name={VIEWPORT_GLYPH[v.id]} size={14} />
-                </button>
-              ))}
-            </fieldset>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            iconOnly
-            aria-label={copied ? "Copied" : "Copy source"}
-            title="Copy source"
-            icon={<Icon name={copied ? "check" : "copy"} size={14} />}
-            onClick={() => void copyText(body).then(setCopied)}
-          />
           <Button
             size="sm"
             variant={commentsOpen || commentMode ? "secondary" : "ghost"}
@@ -358,7 +292,6 @@ export function PrismCanvas({
           >
             {cmt.openCount > 0 ? <span className="pc-cmt__badge">{cmt.openCount}</span> : null}
           </Button>
-          <DownloadMenu items={downloads} />
           <Popover
             open={sharing}
             onClose={() => setSharing(false)}
@@ -370,34 +303,27 @@ export function PrismCanvas({
                 disabled={!current}
                 aria-expanded={sharing}
                 icon={<CanvasGlyph name="share" size={13} />}
-                onClick={() => setSharing((v) => !v)}
+                onClick={() => {
+                  setShareTab("share");
+                  setSharing((v) => !v);
+                }}
               >
                 Share
               </Button>
             }
           >
             <SharePopover
-              key={`${prism.id}:${version}`}
+              key={`${prism.id}:${version}:${shareTab}`}
               api={api}
               prismId={prism.id}
               version={version}
-              title={prism.title}
+              title={displayTitle}
               kind={kind}
               exports={downloads}
+              initialTab={shareTab}
               onClose={() => setSharing(false)}
             />
           </Popover>
-          {onExpand ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              iconOnly
-              aria-label="Expand to Studio"
-              title="Expand to Studio"
-              icon={<CanvasGlyph name="expand" size={14} />}
-              onClick={onExpand}
-            />
-          ) : null}
           {actions}
           {onClose ? (
             <Button
@@ -418,7 +344,11 @@ export function PrismCanvas({
         </output>
       ) : null}
 
-      <div className="pc-body" role="tabpanel" aria-label={TABS.find((t) => t.id === tab)?.label}>
+      <div
+        className="pc-body"
+        role="tabpanel"
+        aria-label={visibleTabs.find((t) => t.id === tab)?.label ?? "View"}
+      >
         {!current ? (
           <p className="pc-empty">This Prism has no saved versions yet.</p>
         ) : (

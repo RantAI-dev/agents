@@ -28,6 +28,9 @@ const PATHS = {
     "M12 21s-6-5.2-6-10a6 6 0 1 1 12 0c0 4.8-6 10-6 10z",
     "M12 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
   ],
+  pencil: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"],
+  trash: ["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6", "M10 11v6", "M14 11v6"],
+  diff: ["M12 5v14", "M5 12h14", "M5 19h14"],
 } as const;
 
 export type CanvasGlyphName = keyof typeof PATHS;

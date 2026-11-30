@@ -1185,7 +1185,7 @@ export interface paths {
         delete: operations["delete_prism"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_prism"];
         trace?: never;
     };
     "/v1/prisms/{id}/comments": {
@@ -3043,6 +3043,9 @@ export interface components {
             /** Format: int32 */
             resolvedInVersion?: number | null;
             status?: string | null;
+        };
+        UpdatePrismRequest: {
+            title: string;
         };
         UpdateProjectRequest: {
             description?: string | null;
@@ -6517,6 +6520,49 @@ export interface operations {
                 content?: never;
             };
             /** @description Prism not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_prism: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePrismRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -97,6 +97,12 @@ pub struct CreatePrismVersionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdatePrismRequest {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DuplicatePrismRequest {
     #[serde(default)]
     pub title: Option<String>,

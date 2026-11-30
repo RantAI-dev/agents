@@ -64,19 +64,18 @@ function canvas(
 }
 
 describe("PrismCanvas toolbar and tabs", () => {
-  test("shows kind, title, version stepper, Preview | Code | Diff and pane controls", () => {
+  test("shows minimal Claude-style title pill, Preview | Code tabs, Comments, Share, and Close", () => {
     const html = canvas("react", ["a", "b", "c"], { selected: 2 });
     expect(html).toContain('data-version="2"');
-    expect(html).toContain('aria-label="Version"');
-    expect(html).toContain("<span>v2</span>");
+    expect(html).toContain('aria-label="Rename Demo"');
+    expect(html).toContain('aria-label="Prism menu"');
+    expect(html).toContain(">v2</span>");
     expect(html).not.toContain("<select");
-    expect(html).toContain('aria-label="Previous version"');
-    for (const t of ["Preview", "Code", "Diff"]) expect(html).toContain(`>${t}</button>`);
+    for (const t of ["Preview", "Code"]) expect(html).toContain(`>${t}</button>`);
     expect(html).toContain('aria-selected="true" class="pc-tab">Preview');
-    expect(html).toContain('aria-label="Expand to Studio"');
-    expect(html).toContain('aria-label="Close canvas"');
-    expect(html).toContain('aria-label="Download"');
+    expect(html).toContain('aria-label="Comments"');
     expect(html).toContain(">Share</button>");
+    expect(html).toContain('aria-label="Close canvas"');
   });
 
   test("the live preview is a script-only sandbox, never same-origin", () => {
@@ -112,10 +111,8 @@ describe("PrismCanvas toolbar and tabs", () => {
     expect(canvas("html", ["x"], { viewport: "tablet" })).toContain("width:768px");
     const mobile = canvas("react", ["x"], { viewport: "mobile" });
     expect(mobile).toContain("width:390px");
-    expect(mobile).toContain('aria-pressed="true" aria-label="Mobile · 390px"');
-    // Viewports are for page-like kinds only.
-    expect(canvas("deck", ['{"title":"d","slides":[]}'])).not.toContain('aria-label="Viewport"');
-    expect(canvas("code", ["print(1)"])).not.toContain("Mobile · 390px");
+    // Viewports are consolidated inside the title dropdown, keeping the navbar minimal.
+    expect(mobile).not.toContain("pc-viewports");
   });
 
   test("the chat pane shows a skeleton until the Prism loads", () => {
