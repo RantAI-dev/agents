@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::http::request_id;
 
 type LinkRow = (Uuid, String, String, i32, String, Option<Value>);
+type InviteRow = (Uuid, String, String, i32, String, Option<Value>, String);
 
 /// Strict zero-egress CSP for public shared Prism viewer: inline scripts/styles for compiled
 /// offline React/Mermaid/Deck/HTML inside `sandbox="allow-scripts"` (NO `allow-same-origin`!),
@@ -35,45 +36,48 @@ fn human_kind_label(kind: &str) -> &'static str {
     }
 }
 
-pub(super) async fn render(state: &AppState, token: &str) -> Response {
-    let req_id = request_id::current();
-    let Some(pool) = &state.db else {
-        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-    };
+struct SharedPrism<'a> {
+    prism_id: Uuid,
+    title: &'a str,
+    kind: &'a str,
+    version: i32,
+    body: &'a str,
+    design_snapshot: Option<&'a Value>,
+    invited_email: Option<&'a str>,
+}
 
-    // generate_public_share_token() hashes the base64url token's raw bytes with SHA-256.
-    let digest_hex = agents_mcp::sha256_hex(token);
-    let digest = crate::routes_prisms_billing::shared::hex_to_bytes(&digest_hex);
-
-    let row: Option<LinkRow> = match sqlx::query_as(
-        "SELECT prism_id, title, kind, version, body_content, design_snapshot_json \
-         FROM resolve_prism_public_link_v2($1)",
-    )
-    .bind(digest.as_slice())
-    .fetch_optional(pool.raw_pool())
-    .await
-    {
-        Ok(row) => row,
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-    };
-    let Some((prism_id, title, kind, version, body, design_snapshot)) = row else {
-        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-    };
-
+async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
+    let SharedPrism {
+        prism_id,
+        title,
+        kind,
+        version,
+        body,
+        design_snapshot,
+        invited_email,
+    } = shared;
     let compiled = crate::routes_prisms_billing::prism_runtime::compile_prism_html(
         state,
-        &kind,
-        &title,
-        &body,
+        kind,
+        title,
+        body,
         &format!("pub-{prism_id}-v{version}"),
-        design_snapshot.as_ref(),
+        design_snapshot,
     )
     .await
-    .unwrap_or_else(|_| body.clone());
+    .unwrap_or_else(|_| body.to_owned());
 
-    let safe_title = crate::escape_html(&title);
-    let safe_kind = human_kind_label(&kind);
+    let safe_title = crate::escape_html(title);
+    let safe_kind = human_kind_label(kind);
     let safe_body = crate::escape_html(&compiled);
+    let invited_badge = invited_email
+        .map(|email| {
+            format!(
+                "<span class=\"badge\">Invited &middot; {}</span>",
+                crate::escape_html(email)
+            )
+        })
+        .unwrap_or_default();
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -99,7 +103,7 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
          @media (max-width:640px){{main{{padding:8px}}iframe{{border-radius:10px}}}}\
          </style></head><body>\
          <header><div class=\"brand\"><span class=\"dot\" aria-hidden=\"true\"></span><h1>{safe_title}</h1></div>\
-         <div class=\"meta\"><span class=\"badge\">{safe_kind} &middot; v{version}</span></div></header>\
+         <div class=\"meta\">{invited_badge}<span class=\"badge\">{safe_kind} &middot; v{version}</span></div></header>\
          <main><iframe sandbox=\"allow-scripts\" srcdoc=\"{safe_body}\" title=\"Shared Prism content\" \
          data-prism-id=\"{prism_id}\"></iframe></main></body></html>"
     );
@@ -125,4 +129,82 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+pub(super) async fn render(state: &AppState, token: &str) -> Response {
+    let req_id = request_id::current();
+    let Some(pool) = &state.db else {
+        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    };
+
+    let digest_hex = agents_mcp::sha256_hex(token);
+    let digest = crate::routes_prisms_billing::shared::hex_to_bytes(&digest_hex);
+
+    let row: Option<LinkRow> = match sqlx::query_as(
+        "SELECT prism_id, title, kind, version, body_content, design_snapshot_json \
+         FROM resolve_prism_public_link_v2($1)",
+    )
+    .bind(digest.as_slice())
+    .fetch_optional(pool.raw_pool())
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    };
+    let Some((prism_id, title, kind, version, body, design_snapshot)) = row else {
+        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    };
+
+    render_shell(
+        state,
+        SharedPrism {
+            prism_id,
+            title: &title,
+            kind: &kind,
+            version,
+            body: &body,
+            design_snapshot: design_snapshot.as_ref(),
+            invited_email: None,
+        },
+    )
+    .await
+}
+
+pub(super) async fn render_invite(state: &AppState, token: &str) -> Response {
+    let req_id = request_id::current();
+    let Some(pool) = &state.db else {
+        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    };
+
+    let digest_hex = agents_mcp::sha256_hex(token);
+    let digest = crate::routes_prisms_billing::shared::hex_to_bytes(&digest_hex);
+
+    let row: Option<InviteRow> = match sqlx::query_as(
+        "SELECT prism_id, title, kind, version, body_content, design_snapshot_json, invited_email \
+         FROM resolve_prism_email_invite($1)",
+    )
+    .bind(digest.as_slice())
+    .fetch_optional(pool.raw_pool())
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    };
+    let Some((prism_id, title, kind, version, body, design_snapshot, invited_email)) = row else {
+        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    };
+
+    render_shell(
+        state,
+        SharedPrism {
+            prism_id,
+            title: &title,
+            kind: &kind,
+            version,
+            body: &body,
+            design_snapshot: design_snapshot.as_ref(),
+            invited_email: Some(&invited_email),
+        },
+    )
+    .await
 }

@@ -4813,6 +4813,51 @@
         ]
       }
     },
+    "/v1/prisms/{id}/share-directory": {
+      "get": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "list_share_directory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareDirectoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/prisms/{id}/versions": {
       "post": {
         "tags": [
@@ -9942,6 +9987,12 @@
               "null"
             ]
           },
+          "inviteUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "isOwner": {
             "type": "boolean"
           },
@@ -9954,6 +10005,12 @@
           },
           "principalKind": {
             "type": "string"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -10895,6 +10952,48 @@
         "type": "string",
         "format": "uuid",
         "description": "Unique session or chat session identifier (UUID v7)."
+      },
+      "ShareDirectoryEntryDto": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "secondary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ShareDirectoryResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShareDirectoryEntryDto"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "SlideLayoutKind": {
         "type": "string",

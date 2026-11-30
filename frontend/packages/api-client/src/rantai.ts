@@ -22,7 +22,6 @@ export type UsageSummaryDto = Schemas["UsageSummaryDto"];
 export type ModelUsageRow = Schemas["ModelUsageRow"];
 export type DayUsageRow = Schemas["DayUsageRow"];
 export type UpdateChatRequest = Schemas["UpdateChatRequest"];
-export type KbDocumentDetailDto = Schemas["KbDocumentDetailDto"];
 export type DesignSystemDto = Schemas["DesignSystemDto"];
 export type DesignSystemsPage = Schemas["DesignSystemsPage"];
 export type CreateDesignSystemRequest = Schemas["CreateDesignSystemRequest"];
@@ -82,27 +81,8 @@ export type AgentDraftOverride = Schemas["AgentDraftOverride"];
 export type RiskTier = Schemas["RiskTier"];
 export type * from "./prismTypes";
 import type * as PrismTypes from "./prismTypes";
-export type KbDto = Schemas["KbDto"];
-export type KbPage = Schemas["KbPage"];
-export type CreateKbRequest = Schemas["CreateKbRequest"];
-export type KbCapabilitiesDto = Schemas["KbCapabilitiesDto"];
-export type KbDocumentDto = Schemas["KbDocumentDto"];
-export type KbDocumentsPage = Schemas["KbDocumentsPage"];
-export type CreateKbDocumentRequest = Schemas["CreateKbDocumentRequest"];
-export type UploadKbFileRequest = Schemas["UploadKbFileRequest"];
-export type KbJobDto = Schemas["KbJobDto"];
-export type KbRetryJobResponse = Schemas["KbRetryJobResponse"];
-export type RemoteStructureResponse = Schemas["RemoteStructureResponse"];
-export type RemoteSectionDto = Schemas["RemoteSectionDto"];
-export type RemoteContentResponse = Schemas["RemoteContentResponse"];
-export type RemoteTableDto = Schemas["RemoteTableDto"];
-export type KbTablesResponse = Schemas["KbTablesResponse"];
-export type KbTableQueryRequest = Schemas["KbTableQueryRequest"];
-export type RemoteTableQueryResult = Schemas["RemoteTableQueryResult"];
-export type RemoteConfidenceDto = Schemas["RemoteConfidenceDto"];
-export type RemoteMultiVersionWarningDto = Schemas["RemoteMultiVersionWarningDto"];
-export type KbSearchRequest = Schemas["KbSearchRequest"];
-export type KbSearchResponse = Schemas["KbSearchResponse"];
+export type * from "./kbTypes";
+import type * as KbTypes from "./kbTypes";
 export type McpServerDto = Schemas["McpServerDto"];
 export type McpServersPage = Schemas["McpServersPage"];
 export type McpToolDto = Schemas["McpToolDto"];
@@ -406,7 +386,7 @@ export function createRantaiApi(config: ApiClientConfig) {
     getKbCapabilities: () => unwrap(client.GET("/v1/kb/capabilities")),
     listKbs: (cursor?: string) =>
       unwrap(client.GET("/v1/kb", { params: { query: pageQuery(cursor) } })),
-    createKb: (body: CreateKbRequest) => unwrap(client.POST("/v1/kb", { body })),
+    createKb: (body: KbTypes.CreateKbRequest) => unwrap(client.POST("/v1/kb", { body })),
     deleteKb: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/kb/{id}", { params: { path: { id } } })),
     listKbDocuments: (id: string, cursor?: string) =>
@@ -417,9 +397,9 @@ export function createRantaiApi(config: ApiClientConfig) {
       ),
     getKbDocument: (id: string, docId: string) =>
       unwrap(client.GET("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } })),
-    createKbDocument: (id: string, body: CreateKbDocumentRequest) =>
+    createKbDocument: (id: string, body: KbTypes.CreateKbDocumentRequest) =>
       unwrap(client.POST("/v1/kb/{id}/documents", { params: { path: { id } }, body })),
-    uploadKbFile: (id: string, body: UploadKbFileRequest) =>
+    uploadKbFile: (id: string, body: KbTypes.UploadKbFileRequest) =>
       unwrap(client.POST("/v1/kb/{id}/upload", { params: { path: { id } }, body })),
     getKbJob: (id: string, jobId: string) =>
       unwrap(client.GET("/v1/kb/{id}/jobs/{jobId}", { params: { path: { id, jobId } } })),
@@ -455,7 +435,7 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id, docId } },
         }),
       ),
-    queryKbTable: (id: string, tableId: string, body: KbTableQueryRequest) =>
+    queryKbTable: (id: string, tableId: string, body: KbTypes.KbTableQueryRequest) =>
       unwrap(
         client.POST("/v1/kb/{id}/tables/{tableId}/query", {
           params: { path: { id, tableId } },
@@ -466,7 +446,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrapEmpty(
         client.DELETE("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } }),
       ),
-    searchKb: (body: KbSearchRequest) => unwrap(client.POST("/v1/kb/search", { body })),
+    searchKb: (body: KbTypes.KbSearchRequest) => unwrap(client.POST("/v1/kb/search", { body })),
 
     // MCP Servers, Tools & Approvals
     listMcpServers: (cursor?: string) =>
@@ -549,6 +529,8 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.POST("/v1/prisms/{id}/public-links", { params: { path: { id } }, body })),
     listPrismGrants: (id: string) =>
       unwrap(client.GET("/v1/prisms/{id}/grants", { params: { path: { id } } })),
+    listPrismShareDirectory: (id: string) =>
+      unwrap(client.GET("/v1/prisms/{id}/share-directory", { params: { path: { id } } })),
     upsertPrismGrant: (id: string, body: PrismTypes.UpsertPrismGrantRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/grants", { params: { path: { id } }, body })),
     deletePrismGrant: (id: string, principalId: string) =>

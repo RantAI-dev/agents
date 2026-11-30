@@ -349,6 +349,15 @@ describe("exact-version sharing", () => {
               label: "Engineering",
               isOwner: false,
             },
+            {
+              principalKind: "email_invite",
+              principalId: "inv1",
+              accessLevel: "view",
+              label: "partner@external.example",
+              email: "partner@external.example",
+              status: "pending",
+              isOwner: false,
+            },
           ],
         }}
         onClose={() => undefined}
@@ -359,6 +368,10 @@ describe("exact-version sharing", () => {
     expect(before).toContain("People &amp; groups with access");
     expect(before).toContain("Shiro Demo");
     expect(before).toContain("Engineering");
+    expect(before).toContain("partner@external.example");
+    expect(before).toContain("Pending");
+    expect(before).toContain('aria-label="Invite permission"');
+    expect(before).toContain('aria-label="Send invite"');
     expect(before).toContain("Restricted");
     expect(before).toContain('aria-label="General access"');
     expect(before).toContain('aria-haspopup="menu"');

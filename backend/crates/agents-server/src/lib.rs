@@ -224,6 +224,20 @@ async fn public_share_shell(
         .into_response()
 }
 
+async fn public_invite_shell(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path(token): Path<String>,
+) -> Response {
+    let valid = (1..=128).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if !valid {
+        return ApiError::new(ErrorCode::NotFound).into_response(&http::request_id::current());
+    }
+    routes_parity::render_prism_email_invite(&state, &token).await
+}
+
 /// Builds the full axum router and its synchronized OpenAPI 3.1 document.
 pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::OpenApi) {
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
@@ -236,6 +250,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .merge(routes_me::router())
         .merge(routes_parity::router())
         .route("/s/{token}", axum::routing::get(public_share_shell))
+        .route("/s/invite/{token}", axum::routing::get(public_invite_shell))
         .with_state(state)
         .split_for_parts();
     let router = router.layer(middleware::from_fn(http::request_id::middleware));

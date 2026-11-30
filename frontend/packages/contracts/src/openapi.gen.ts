@@ -1284,6 +1284,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/share-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_share_directory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/versions": {
         parameters: {
             query?: never;
@@ -2612,11 +2628,13 @@ export interface components {
         PrismGrantDto: {
             accessLevel: string;
             email?: string | null;
+            inviteUrl?: string | null;
             isOwner?: boolean;
             label: string;
             /** Format: uuid */
             principalId: string;
             principalKind: string;
+            status?: string | null;
         };
         PrismGrantsResponse: {
             data: components["schemas"]["PrismGrantDto"][];
@@ -2867,6 +2885,16 @@ export interface components {
          * @description Unique session or chat session identifier (UUID v7).
          */
         SessionId: string;
+        ShareDirectoryEntryDto: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            label: string;
+            secondary?: string | null;
+        };
+        ShareDirectoryResponse: {
+            data: components["schemas"]["ShareDirectoryEntryDto"][];
+        };
         /** @enum {string} */
         SlideLayoutKind: "title" | "bullets" | "two_column" | "metric" | "diagram";
         SsoDiscoverRequest: {
@@ -6704,6 +6732,39 @@ export interface operations {
             };
             /** @description Sandbox container runtime unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_share_directory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareDirectoryResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

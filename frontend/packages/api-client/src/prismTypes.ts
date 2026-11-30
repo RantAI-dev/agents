@@ -24,3 +24,5 @@ export type SandboxRuntimeStatus = Schemas["SandboxRuntimeStatus"];
 export type PrismGrantDto = Schemas["PrismGrantDto"];
 export type PrismGrantsResponse = Schemas["PrismGrantsResponse"];
 export type UpsertPrismGrantRequest = Schemas["UpsertPrismGrantRequest"];
+export type ShareDirectoryEntryDto = Schemas["ShareDirectoryEntryDto"];
+export type ShareDirectoryResponse = Schemas["ShareDirectoryResponse"];

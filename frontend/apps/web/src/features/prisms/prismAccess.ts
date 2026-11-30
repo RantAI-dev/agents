@@ -1,9 +1,10 @@
-// Real RBAC access state & helpers for Prism SharePopover (users, org-unit groups, workspace-wide).
+// Real RBAC access state & helpers for Prism SharePopover (users, org-unit groups, email invites).
 
 import type { PrismGrantDto, RantaiApi } from "@rantai/api-client";
 
 export type GeneralAccessMode = "restricted" | "workspace" | "public";
 export type GrantRole = "view" | "edit" | "admin";
+export type GrantPrincipalKind = "user" | "org_unit" | "tenant" | "email_invite";
 
 export interface DirectoryPrincipal {
   kind: "user" | "org_unit";
@@ -29,26 +30,39 @@ export const EMPTY_ACCESS: PrismAccessState = {
 };
 
 export async function loadPrismAccess(api: RantaiApi, prismId: string): Promise<PrismAccessState> {
-  const [grantsRes, me, users, units] = await Promise.all([
+  const [grantsRes, me, shareDir] = await Promise.all([
     api.listPrismGrants(prismId),
     api.getMe().catch(() => null),
-    api.listAdminUsers().catch(() => null),
-    api.listAdminOrgUnits().catch(() => null),
+    api.listPrismShareDirectory(prismId).catch(() => null),
   ]);
-  const directory: DirectoryPrincipal[] = [
-    ...(users?.data ?? []).map((u) => ({
-      kind: "user" as const,
-      id: u.userId,
-      label: u.displayName || u.email,
-      secondary: u.email,
-    })),
-    ...(units?.data ?? []).map((o) => ({
-      kind: "org_unit" as const,
-      id: o.id,
-      label: o.name,
-      secondary: "Group",
-    })),
-  ];
+  let directory: DirectoryPrincipal[];
+  if (shareDir?.data) {
+    directory = shareDir.data.map((entry) => ({
+      kind: entry.kind === "org_unit" ? "org_unit" : "user",
+      id: entry.id,
+      label: entry.label,
+      secondary: entry.secondary ?? undefined,
+    }));
+  } else {
+    const [users, units] = await Promise.all([
+      api.listAdminUsers().catch(() => null),
+      api.listAdminOrgUnits().catch(() => null),
+    ]);
+    directory = [
+      ...(users?.data ?? []).map((u) => ({
+        kind: "user" as const,
+        id: u.userId,
+        label: u.displayName || u.email,
+        secondary: u.email,
+      })),
+      ...(units?.data ?? []).map((o) => ({
+        kind: "org_unit" as const,
+        id: o.id,
+        label: o.name,
+        secondary: "Group",
+      })),
+    ];
+  }
   return {
     grants: grantsRes.data,
     ownerUserId: grantsRes.ownerUserId,
@@ -60,6 +74,14 @@ export async function loadPrismAccess(api: RantaiApi, prismId: string): Promise<
 
 export function initialFrom(label: string): string {
   return (label.trim().charAt(0) || "?").toUpperCase();
+}
+
+export function isLikelyEmail(raw: string): boolean {
+  const t = raw.trim();
+  const at = t.indexOf("@");
+  if (at <= 0 || t.includes(" ")) return false;
+  const domain = t.slice(at + 1);
+  return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
 }
 
 export function roleLabel(level: string): string {
@@ -78,10 +100,14 @@ export function filterDirectory(
   grants: readonly PrismGrantDto[],
   query: string,
 ): DirectoryPrincipal[] {
-  const granted = new Set(grants.map((g) => g.principalId));
+  const grantedIds = new Set(grants.map((g) => g.principalId));
+  const grantedEmails = new Set(
+    grants.map((g) => g.email?.trim().toLowerCase()).filter((v): v is string => Boolean(v)),
+  );
   const q = query.trim().toLowerCase();
   return directory
-    .filter((d) => !granted.has(d.id))
+    .filter((d) => !grantedIds.has(d.id))
+    .filter((d) => !d.secondary || !grantedEmails.has(d.secondary.toLowerCase()))
     .filter(
       (d) =>
         !q || d.label.toLowerCase().includes(q) || (d.secondary ?? "").toLowerCase().includes(q),

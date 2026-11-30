@@ -309,6 +309,14 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) ->
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    // Auto-claim any pending Prism email invites addressed to this user's email.
+    crate::routes_prisms_billing::prism_grants::claim_pending_prism_invites(
+        pool,
+        row.default_tenant_id,
+        row.user_id,
+        &body.email,
+    )
+    .await;
     let headers = match cookie_headers(Some(&cookie), state.dev_insecure_cookie) {
         Ok(headers) => headers,
         Err(error) => return error.into_response(&req_id),

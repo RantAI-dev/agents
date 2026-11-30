@@ -1,4 +1,4 @@
-import type { PrismKind, RantaiApi } from "@rantai/api-client";
+import type { PrismGrantDto, PrismKind, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
 import type { MenuItem } from "./CanvasMenus";
@@ -8,6 +8,7 @@ import { CanvasGlyph } from "./canvasGlyphs";
 import {
   EMPTY_ACCESS,
   type GeneralAccessMode,
+  type GrantPrincipalKind,
   type GrantRole,
   type PrismAccessState,
   loadPrismAccess,
@@ -142,11 +143,11 @@ export function SharePopover({
   const tenantGrant = access.grants.find((g) => g.principalKind === "tenant") ?? null;
 
   const upsertGrant = async (body: {
-    principalKind: "user" | "org_unit" | "tenant";
+    principalKind: GrantPrincipalKind;
     principalId?: string;
     email?: string;
     accessLevel: GrantRole;
-  }) => {
+  }): Promise<PrismGrantDto | null> => {
     setError(null);
     setBusy(true);
     try {
@@ -155,10 +156,10 @@ export function SharePopover({
         ...prev,
         grants: [...prev.grants.filter((g) => g.principalId !== saved.principalId), saved],
       }));
-      return true;
+      return saved;
     } catch {
-      setError("Couldn't update access. Check that the user or group is in this workspace.");
-      return false;
+      setError("Enter a valid email address or pick a workspace member/group.");
+      return null;
     } finally {
       setBusy(false);
     }

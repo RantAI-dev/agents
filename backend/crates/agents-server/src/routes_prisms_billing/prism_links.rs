@@ -20,7 +20,7 @@ use crate::{AppState, Edition};
 
 const DEFAULT_CONTENT_ORIGIN: &str = "https://rantaiusercontent.com";
 
-fn resolve_public_link_base(state: &AppState, headers: &HeaderMap) -> String {
+pub(super) fn resolve_public_link_base(state: &AppState, headers: &HeaderMap) -> String {
     let configured = state.content_origin_base.trim_end_matches('/');
     if configured != DEFAULT_CONTENT_ORIGIN || state.edition != Edition::Onprem {
         return configured.to_owned();

@@ -1,11 +1,14 @@
 import type { PrismGrantDto } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
 import { type FormEvent, type RefObject, useState } from "react";
+import { copyText } from "./StudioPanels";
 import {
   type DirectoryPrincipal,
+  type GrantPrincipalKind,
   type GrantRole,
   filterDirectory,
   initialFrom,
+  isLikelyEmail,
   roleLabel,
 } from "./prismAccess";
 
@@ -22,15 +25,15 @@ export interface ShareAccessListProps {
   busy: boolean;
   inviteRef: RefObject<HTMLInputElement | null>;
   onGrant: (body: {
-    principalKind: "user" | "org_unit" | "tenant";
+    principalKind: GrantPrincipalKind;
     principalId?: string;
     email?: string;
     accessLevel: GrantRole;
-  }) => Promise<boolean>;
+  }) => Promise<PrismGrantDto | null>;
   onRevoke: (principalId: string) => Promise<void>;
 }
 
-/** Invite input (people by email + org-unit groups autocomplete) and People & groups RBAC list. */
+/** Invite input (any email, workspace user, or org-unit group) and People & groups RBAC list. */
 export function ShareAccessList({
   grants,
   directory,
@@ -41,51 +44,135 @@ export function ShareAccessList({
   onRevoke,
 }: ShareAccessListProps) {
   const [inviteQuery, setInviteQuery] = useState("");
+  const [inviteRole, setInviteRole] = useState<GrantRole>("view");
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteRoleOpen, setInviteRoleOpen] = useState(false);
   const [openRoleId, setOpenRoleId] = useState<string | null>(null);
+  const [lastInvite, setLastInvite] = useState<{ email: string; url: string } | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
 
   const peopleAndGroups = grants
     .filter((g) => g.principalKind !== "tenant")
     .sort((a, b) => Number(Boolean(b.isOwner)) - Number(Boolean(a.isOwner)));
   const suggestions = filterDirectory(directory, grants, inviteQuery);
+  const trimmed = inviteQuery.trim();
+  const hasExactEmailMatch = suggestions.some(
+    (s) => s.secondary?.toLowerCase() === trimmed.toLowerCase(),
+  );
+  const showDirectEmailOption = isLikelyEmail(trimmed) && !hasExactEmailMatch;
 
-  const invitePrincipal = async (p: DirectoryPrincipal) => {
+  const handleSaved = (saved: PrismGrantDto | null) => {
+    if (!saved) return;
     setInviteQuery("");
     setInviteOpen(false);
-    await onGrant({ principalKind: p.kind, principalId: p.id, accessLevel: "view" });
+    if (saved.inviteUrl) {
+      setLastInvite({ email: saved.email ?? saved.label, url: saved.inviteUrl });
+      setInviteCopied(false);
+    }
+  };
+
+  const invitePrincipal = async (p: DirectoryPrincipal) => {
+    setInviteOpen(false);
+    const saved = await onGrant({
+      principalKind: p.kind,
+      principalId: p.id,
+      accessLevel: inviteRole,
+    });
+    handleSaved(saved);
+  };
+
+  const inviteByEmail = async (email: string) => {
+    setInviteOpen(false);
+    const saved = await onGrant({
+      principalKind: "user",
+      email,
+      accessLevel: inviteRole,
+    });
+    handleSaved(saved);
   };
 
   const submitInvite = async (e: FormEvent) => {
     e.preventDefault();
-    const q = inviteQuery.trim();
-    if (!q) return;
+    if (!trimmed) return;
     const exact = suggestions[0];
-    if (exact && !q.includes("@")) {
+    if (exact && !trimmed.includes("@")) {
       await invitePrincipal(exact);
       return;
     }
-    setInviteOpen(false);
-    const ok = await onGrant({ principalKind: "user", email: q, accessLevel: "view" });
-    if (ok) setInviteQuery("");
+    await inviteByEmail(trimmed);
   };
 
   return (
     <>
       <form className="pz-sh-invite" onSubmit={(e) => void submitInvite(e)}>
-        <input
-          ref={inviteRef}
-          type="text"
-          className="pz-sh-invite__input"
-          placeholder="Invite people by email or add a group…"
-          aria-label="Invite people or groups"
-          value={inviteQuery}
-          onFocus={() => setInviteOpen(true)}
-          onChange={(e) => {
-            setInviteQuery(e.target.value);
-            setInviteOpen(true);
-          }}
-        />
-        {inviteOpen && suggestions.length > 0 ? (
+        <div className="pz-sh-invite__row">
+          <input
+            ref={inviteRef}
+            type="text"
+            className="pz-sh-invite__input"
+            placeholder="Invite by email, user, or group…"
+            aria-label="Invite people or groups"
+            value={inviteQuery}
+            onFocus={() => {
+              setInviteOpen(true);
+              setInviteRoleOpen(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setInviteOpen(false);
+            }}
+            onChange={(e) => {
+              setInviteQuery(e.target.value);
+              setInviteOpen(true);
+            }}
+          />
+          <div className="pz-sh-drop">
+            <button
+              type="button"
+              className="pz-sh-rolebtn pz-sh-rolebtn--invite"
+              aria-label="Invite permission"
+              aria-haspopup="menu"
+              aria-expanded={inviteRoleOpen}
+              disabled={busy}
+              onClick={() => {
+                setInviteRoleOpen((v) => !v);
+                setInviteOpen(false);
+              }}
+            >
+              <span>{roleLabel(inviteRole)}</span>
+              <Icon name="chevron-down" size={12} />
+            </button>
+            {inviteRoleOpen ? (
+              <div className="pz-sh-menu pz-sh-menu--right" role="menu">
+                {GRANT_ROLES.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={inviteRole === r.id}
+                    className="pz-sh-menu__row"
+                    onClick={() => {
+                      setInviteRole(r.id);
+                      setInviteRoleOpen(false);
+                    }}
+                  >
+                    <span>{r.label}</span>
+                    {inviteRole === r.id ? <Icon name="check" size={13} /> : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+          <button
+            type="submit"
+            className="pz-sh-invite__btn"
+            disabled={busy || !trimmed}
+            aria-label="Send invite"
+          >
+            Invite
+          </button>
+        </div>
+
+        {inviteOpen && (suggestions.length > 0 || showDirectEmailOption) ? (
           <div className="pz-sh-menu pz-sh-menu--full" role="menu" aria-label="People and groups">
             {suggestions.map((p) => (
               <button
@@ -110,9 +197,54 @@ export function ShareAccessList({
                 <span className="pz-sh-menu__tag">Add</span>
               </button>
             ))}
+            {showDirectEmailOption ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="pz-sh-menu__row"
+                onClick={() => void inviteByEmail(trimmed)}
+              >
+                <span className="pz-sh-avatar pz-sh-avatar--sm pz-sh-avatar--pending">
+                  {initialFrom(trimmed)}
+                </span>
+                <span className="pz-sh-person__text">
+                  <span className="pz-sh-person__name">Invite {trimmed}</span>
+                  <span className="pz-sh-person__sub">Send personal invite link</span>
+                </span>
+                <span className="pz-sh-menu__tag">Invite</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
       </form>
+
+      {lastInvite ? (
+        <output className="pz-sh-invited">
+          <div className="pz-sh-invited__text">
+            <span className="pz-sh-invited__title">Invite ready for {lastInvite.email}</span>
+            <span className="pz-sh-invited__sub">
+              Works immediately via personal link &amp; auto-links on sign-in.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="pz-sh-invited__copy"
+            onClick={() => {
+              void copyText(lastInvite.url).then(() => setInviteCopied(true));
+            }}
+          >
+            {inviteCopied ? "Copied!" : "Copy invite"}
+          </button>
+          <button
+            type="button"
+            className="pz-sh__iconbtn"
+            aria-label="Dismiss invite banner"
+            onClick={() => setLastInvite(null)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </output>
+      ) : null}
 
       {peopleAndGroups.length > 0 ? (
         <div className="pz-sh-sec">
@@ -120,13 +252,21 @@ export function ShareAccessList({
           <ul className="pz-sh-people">
             {peopleAndGroups.map((g) => {
               const isYou = g.principalKind === "user" && g.principalId === currentUserId;
+              const isPending = g.principalKind === "email_invite" || g.status === "pending";
               const roleMenuOpen = openRoleId === g.principalId;
+              const principalKind: GrantPrincipalKind =
+                g.principalKind === "org_unit"
+                  ? "org_unit"
+                  : g.principalKind === "email_invite"
+                    ? "email_invite"
+                    : "user";
               return (
                 <li key={`${g.principalKind}:${g.principalId}`} className="pz-sh-person">
                   <span
                     className={cx(
                       "pz-sh-avatar",
                       g.principalKind === "org_unit" && "pz-sh-avatar--group",
+                      isPending && "pz-sh-avatar--pending",
                     )}
                     aria-hidden="true"
                   >
@@ -140,9 +280,14 @@ export function ShareAccessList({
                     <span className="pz-sh-person__name">
                       {g.label}
                       {isYou ? <span className="pz-sh-you"> (you)</span> : null}
+                      {isPending ? <span className="pz-sh-pill">Pending</span> : null}
                     </span>
                     <span className="pz-sh-person__sub">
-                      {g.principalKind === "org_unit" ? "Group" : (g.email ?? "Workspace member")}
+                      {g.principalKind === "org_unit"
+                        ? "Group"
+                        : isPending
+                          ? "Email invite · pending sign-in"
+                          : (g.email ?? "Workspace member")}
                     </span>
                   </div>
                   {g.isOwner ? (
@@ -172,8 +317,7 @@ export function ShareAccessList({
                               onClick={() => {
                                 setOpenRoleId(null);
                                 void onGrant({
-                                  principalKind:
-                                    g.principalKind === "org_unit" ? "org_unit" : "user",
+                                  principalKind,
                                   principalId: g.principalId,
                                   accessLevel: r.id,
                                 });
@@ -193,7 +337,7 @@ export function ShareAccessList({
                               void onRevoke(g.principalId);
                             }}
                           >
-                            Remove access
+                            {isPending ? "Revoke invite" : "Remove access"}
                           </button>
                         </div>
                       ) : null}

@@ -155,6 +155,26 @@ pub struct PrismGrantDto {
     pub email: Option<String>,
     #[serde(default)]
     pub is_owner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareDirectoryEntryDto {
+    pub kind: String,
+    pub id: Uuid,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareDirectoryResponse {
+    pub data: Vec<ShareDirectoryEntryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

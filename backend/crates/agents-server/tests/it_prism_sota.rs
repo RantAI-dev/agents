@@ -17,7 +17,7 @@ use agents_kernel::{TenantId, UserId};
 use agents_mcp::jcs::sha256_hex;
 use agents_server::routes_prisms_billing::dto::{
     ChatPrismRegistryDto, PrismDto, PrismGrantDto, PrismGrantsResponse, PrismsPage,
-    PublicLinkResponse,
+    PublicLinkResponse, ShareDirectoryResponse,
 };
 use agents_server::{AppState, build_router_and_openapi};
 use axum::body::Body;
@@ -581,6 +581,133 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         )?)
         .await?;
     assert_eq!(after_revoke.status(), StatusCode::NOT_FOUND);
+
+    // 8. Non-admin share directory returns workspace members + org units for owner, 404 cross-tenant.
+    let dir_denied = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/share-directory", created.id),
+            Some(&tok_b),
+            None,
+        )?)
+        .await?;
+    assert_eq!(dir_denied.status(), StatusCode::NOT_FOUND);
+
+    let dir_ok = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/share-directory", created.id),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(dir_ok.status(), StatusCode::OK);
+    let dir: ShareDirectoryResponse = parse(dir_ok).await?;
+    assert!(
+        dir.data
+            .iter()
+            .any(|e| e.kind == "user" && e.id == teammate_a.as_uuid()),
+        "share directory must include workspace teammate"
+    );
+    assert!(
+        dir.data
+            .iter()
+            .any(|e| e.kind == "org_unit" && e.id == group_id),
+        "share directory must include org_unit group"
+    );
+
+    // 9. External/not-yet-joined email invite mints personal `/s/invite/{token}` link, lists as
+    //    pending, supports role updates, and revoking immediately returns 404 on `/s/invite/{token}`.
+    let invite_email = "partner@external.example";
+    let invite_res = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            Some(json!({
+                "principalKind": "user",
+                "email": invite_email,
+                "accessLevel": "view"
+            })),
+        )?)
+        .await?;
+    assert_eq!(invite_res.status(), StatusCode::OK);
+    let invited: PrismGrantDto = parse(invite_res).await?;
+    assert_eq!(invited.principal_kind, "email_invite");
+    assert_eq!(invited.status.as_deref(), Some("pending"));
+    let invite_url = invited
+        .invite_url
+        .as_deref()
+        .ok_or("missing inviteUrl for external email invite")?;
+    let invite_token = invite_url
+        .rsplit("/s/invite/")
+        .next()
+        .filter(|s| !s.is_empty() && *s != invite_url)
+        .ok_or("inviteUrl did not contain /s/invite/<token>")?;
+
+    let open_invite = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/s/invite/{invite_token}"),
+            None,
+            None,
+        )?)
+        .await?;
+    assert_eq!(open_invite.status(), StatusCode::OK);
+    let invite_csp = open_invite
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(invite_csp.contains("connect-src 'none'"));
+    let invite_html = body_text(open_invite).await?;
+    assert!(invite_html.contains("sandbox=\"allow-scripts\""));
+    assert!(invite_html.contains("Invited &middot; partner@external.example"));
+
+    // Updating pending invite role works.
+    let update_invite = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            format!("/v1/prisms/{}/grants", created.id),
+            Some(&tok_a),
+            Some(json!({
+                "principalKind": "email_invite",
+                "principalId": invited.principal_id,
+                "accessLevel": "edit"
+            })),
+        )?)
+        .await?;
+    assert_eq!(update_invite.status(), StatusCode::OK);
+    let updated_inv: PrismGrantDto = parse(update_invite).await?;
+    assert_eq!(updated_inv.access_level, "edit");
+
+    // Revoking pending invite invalidates `/s/invite/{token}` immediately.
+    let revoke_inv = app
+        .clone()
+        .oneshot(request(
+            Method::DELETE,
+            format!("/v1/prisms/{}/grants/{}", created.id, invited.principal_id),
+            Some(&tok_a),
+            None,
+        )?)
+        .await?;
+    assert_eq!(revoke_inv.status(), StatusCode::NO_CONTENT);
+
+    let after_revoke_inv = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/s/invite/{invite_token}"),
+            None,
+            None,
+        )?)
+        .await?;
+    assert_eq!(after_revoke_inv.status(), StatusCode::NOT_FOUND);
 
     Ok(())
 }

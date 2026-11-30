@@ -11,7 +11,7 @@ mod billing;
 pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
-mod prism_grants;
+pub(crate) mod prism_grants;
 mod prism_links;
 pub(crate) mod prism_runtime;
 mod prism_sync;

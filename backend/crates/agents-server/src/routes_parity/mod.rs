@@ -25,3 +25,8 @@ pub fn router() -> OpenApiRouter<AppState> {
 pub async fn render_public_prism(state: &AppState, token: &str) -> Response {
     public_share::render(state, token).await
 }
+
+/// Called by `lib.rs::public_invite_shell` once it has validated the token's shape.
+pub async fn render_prism_email_invite(state: &AppState, token: &str) -> Response {
+    public_share::render_invite(state, token).await
+}
