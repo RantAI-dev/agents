@@ -17,6 +17,10 @@ use super::super::chat_context::ChatContext;
 use super::super::chat_replies::build_llm_request;
 use super::super::common::append_stream;
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
+use super::super::memory_engine::{
+    enqueue_memory_extraction, process_memory_extraction_job, should_spawn_memory_synthesis,
+    update_session_summary_index,
+};
 use super::super::stream_store::{ReplayFrame, publish_frames};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
@@ -73,6 +77,8 @@ pub(super) async fn run(request: RunRequest) {
                 kb_scope: &chat.kb_scope,
                 mcp_tools: &chat.mcp_tools,
                 bound_pipelines: &chat.bound_pipelines,
+                memory_policy: Some(chat.memory_policy),
+                session_id: Some(session_id),
                 cite_sources: chat.cite_sources,
                 record_telemetry: !chat.is_incognito,
                 agent_id: chat.agent_id,
@@ -113,7 +119,7 @@ pub(super) async fn run(request: RunRequest) {
         }
     };
 
-    if persist(
+    let extraction_job = match persist(
         &state,
         principal,
         session_id,
@@ -128,9 +134,21 @@ pub(super) async fn run(request: RunRequest) {
         failed,
     )
     .await
-    .is_err()
     {
-        failed = true;
+        Ok(job_id) => job_id,
+        Err(()) => {
+            failed = true;
+            None
+        }
+    };
+    if let Some(job_id) = extraction_job
+        && should_spawn_memory_synthesis(&state, &safe_user_text)
+    {
+        tokio::spawn(process_memory_extraction_job(
+            state.clone(),
+            principal,
+            job_id,
+        ));
     }
 
     if !chat.citations.is_empty() && !chat.is_incognito {
@@ -176,7 +194,7 @@ async fn persist(
     output_tokens: u64,
     run_id: RunId,
     run_failed: bool,
-) -> Result<(), ()> {
+) -> Result<Option<Uuid>, ()> {
     let mut tx = tenant_tx(state, &principal).await.map_err(|_| ())?;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
     let locked = sqlx::query_scalar::<_, Uuid>(
@@ -231,8 +249,12 @@ async fn persist(
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| ())?;
-    for (seq, role, content, citations, attachments) in [
+    let user_msg_id = Uuid::now_v7();
+    let assistant_msg_id = Uuid::now_v7();
+    let exclude_from_memory = chat.is_incognito || !chat.memory_policy.enqueue_extraction;
+    for (msg_id, seq, role, content, citations, attachments) in [
         (
+            user_msg_id,
             next_seq,
             "user",
             safe_user_text,
@@ -240,6 +262,7 @@ async fn persist(
             attachment_values.as_slice(),
         ),
         (
+            assistant_msg_id,
             next_seq.saturating_add(1),
             "assistant",
             reply,
@@ -252,13 +275,13 @@ async fn persist(
              (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, attachments) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
-        .bind(Uuid::now_v7())
+        .bind(msg_id)
         .bind(principal.tenant_id.as_uuid())
         .bind(session_id)
         .bind(seq)
         .bind(role)
         .bind(sqlx::types::Json(content))
-        .bind(chat.is_incognito)
+        .bind(exclude_from_memory)
         .bind(sqlx::types::Json(citations))
         .bind(sqlx::types::Json(attachments))
         .execute(tx.conn())
@@ -311,8 +334,21 @@ async fn persist(
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;
+    update_session_summary_index(&mut tx, session_id, chat.is_incognito, safe_user_text)
+        .await
+        .map_err(|_| ())?;
+    let job_id = enqueue_memory_extraction(
+        &mut tx,
+        &principal,
+        session_id,
+        chat.project_id,
+        user_msg_id,
+        chat.memory_policy,
+    )
+    .await
+    .map_err(|_| ())?;
     tx.commit().await.map_err(|_| ())?;
-    Ok(())
+    Ok(job_id)
 }
 
 async fn publish(state: &AppState, run_id: RunId, frames: &[StreamEventEnvelope]) {

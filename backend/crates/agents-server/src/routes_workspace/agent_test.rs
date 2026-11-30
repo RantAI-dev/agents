@@ -214,8 +214,16 @@ async fn test_agent(
             let is_knowledge_chat = agent.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
             let kb_scope_req = KbScope::narrow(&agent.kb_ids, None, is_knowledge_chat);
             let kb_scope = resolve_authorized_kb_scope(&mut tx, principal.user_id, &kb_scope_req).await?;
-            let user_ctx =
-                load_user_context(&mut tx, principal.user_id, None, agent.memory_enabled).await?;
+            let user_ctx = load_user_context(
+                &mut tx,
+                principal.user_id,
+                None,
+                true,
+                false,
+                agent.memory_enabled,
+                true,
+            )
+            .await?;
             let meta = match body.attachment_ids.as_deref() {
                 Some(file_ids) if !file_ids.is_empty() => {
                     load_attachment_metadata(&mut tx, principal.user_id, file_ids).await?
@@ -332,6 +340,8 @@ async fn test_agent(
                         kb_scope: &kb_scope,
                         mcp_tools: &mcp_tools,
                         bound_pipelines: &bound_pipelines,
+                        memory_policy: None,
+                        session_id: None,
                         cite_sources,
                         record_telemetry: false,
                         agent_id: Some(id),

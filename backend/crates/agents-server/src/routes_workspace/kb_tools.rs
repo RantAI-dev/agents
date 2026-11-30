@@ -12,7 +12,7 @@ use agents_auth::sessions::Principal;
 use agents_kb::{ContentSelector, RemotePageRangeDto};
 use agents_kernel::RunId;
 use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
-use agents_memory::sanitize_markdown_images;
+use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -23,6 +23,7 @@ use super::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool,
     record_tool_event,
 };
+use super::memory_tools::{execute_memory_tool, is_memory_tool};
 use crate::AppState;
 use crate::routes_kb_mcp::kb_remote::{
     HybridSearchOptions, build_local_content, build_local_structure, hybrid_kb_search,
@@ -92,6 +93,8 @@ pub(crate) struct AgenticLoopContext<'a> {
     pub kb_scope: &'a AuthorizedKbScope,
     pub mcp_tools: &'a [AuthorizedMcpTool],
     pub bound_pipelines: &'a [AuthorizedBoundPipeline],
+    pub memory_policy: Option<MemoryPolicyDecision>,
+    pub session_id: Option<Uuid>,
     pub cite_sources: bool,
     pub record_telemetry: bool,
     pub agent_id: Option<Uuid>,
@@ -687,6 +690,7 @@ pub(crate) async fn run_agentic_llm_loop(
         let calls: Vec<PendingToolCall> = pending.into_values().collect();
         let any_supported = calls.iter().any(|c| {
             is_kb_tool(&c.name)
+                || (is_memory_tool(&c.name) && ctx.memory_policy.is_some())
                 || ctx.mcp_tools.iter().any(|t| t.alias_name == c.name)
                 || ctx.bound_pipelines.iter().any(|p| p.alias_name == c.name)
         });
@@ -753,6 +757,26 @@ pub(crate) async fn run_agentic_llm_loop(
                     kb_calls_used = kb_calls_used.saturating_add(1);
                     total_calls_used = total_calls_used.saturating_add(1);
                     execute_kb_tool(state, principal, ctx.kb_scope, &call.name, &parsed_args).await
+                }
+            } else if is_memory_tool(&call.name)
+                && let Some(policy) = ctx.memory_policy
+            {
+                tool_kind = "memory";
+                total_calls_used = total_calls_used.saturating_add(1);
+                let out = execute_memory_tool(
+                    state,
+                    principal,
+                    policy,
+                    ctx.session_id.unwrap_or_else(Uuid::nil),
+                    &call.name,
+                    &parsed_args,
+                )
+                .await;
+                ToolExecOutput {
+                    ok: out.ok,
+                    summary: out.summary,
+                    payload: out.payload,
+                    new_citations: Vec::new(),
                 }
             } else if let Some(mcp_tool) = ctx.mcp_tools.iter().find(|t| t.alias_name == call.name)
             {
@@ -859,7 +883,7 @@ pub(crate) async fn run_agentic_llm_loop(
             request.tools.retain(|t| {
                 !t.pointer("/function/name")
                     .and_then(Value::as_str)
-                    .is_some_and(is_kb_tool)
+                    .is_some_and(|name| is_kb_tool(name) || is_memory_tool(name))
             });
         }
         if total_calls_used >= MAX_TOTAL_TOOL_CALLS

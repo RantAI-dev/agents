@@ -6,6 +6,7 @@
 
 pub mod guard;
 pub mod markdown_sanitizer;
+pub mod policy;
 
 pub use guard::{
     MemoryAccessContext, MemoryEntryRef, MemoryGuardError, MemoryScope, MemorySource, TurnInput,
@@ -13,3 +14,9 @@ pub use guard::{
     guard_auto_update, guard_memory_read, guard_memory_write, validate_candidate_fact,
 };
 pub use markdown_sanitizer::sanitize_markdown_images;
+pub use policy::{
+    MAX_CARD_CONTENT_CHARS, MAX_CARD_SUMMARY_CHARS, MAX_CARD_TITLE_CHARS, MemoryPolicyDecision,
+    MemoryPolicyInputs, MemoryPromptCard, MemorySection, ValidatedMemoryCard,
+    contains_sensitive_topic, escape_untrusted_text, format_structured_memory_block,
+    slugify_memory_title, validate_memory_card,
+};

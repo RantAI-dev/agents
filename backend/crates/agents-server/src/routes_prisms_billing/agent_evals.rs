@@ -545,7 +545,9 @@ async fn run_agent_evals(
             let is_kc = agent_cfg.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
             let kb_req = KbScope::narrow(&agent_cfg.kb_ids, None, is_kc);
             let kb_scope = resolve_authorized_kb_scope(&mut tx, principal.user_id, &kb_req).await?;
-            let user_ctx = load_user_context(&mut tx, principal.user_id, None, false).await?;
+            let user_ctx =
+                load_user_context(&mut tx, principal.user_id, None, true, true, false, false)
+                    .await?;
             let mcp_tools =
                 load_authorized_mcp_tools(&mut tx, principal.user_id, &agent_cfg.tool_ids).await?;
             let bound_pipelines = load_authorized_bound_pipelines(
@@ -649,6 +651,8 @@ async fn run_agent_evals(
                         kb_scope: &kb_scope,
                         mcp_tools: &mcp_tools,
                         bound_pipelines: &bound_pipelines,
+                        memory_policy: None,
+                        session_id: None,
                         cite_sources,
                         record_telemetry: false,
                         agent_id: Some(id),

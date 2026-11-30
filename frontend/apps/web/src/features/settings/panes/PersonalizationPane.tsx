@@ -1,4 +1,4 @@
-import type { MemoryDto, PersonalizationDto } from "@rantai/api-client";
+import type { PersonalizationDto } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
@@ -6,78 +6,10 @@ import { failureCopy, failureOf, useResource } from "../../../lib/resource";
 import { LiveNote, Row, Section, ToggleRow } from "../Row";
 import {
   DEFAULT_PERSONALIZATION,
-  addMemory,
   personalizationPatch,
-  removeMemory,
   savePersonalization,
 } from "../personalization";
-
-function MemoryList({ api, enabled }: { api: RantaiApi; enabled: boolean }) {
-  const [resource] = useResource(() => api.listMemories(), api);
-  const [items, setItems] = useState<MemoryDto[] | null>(null);
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (resource.kind === "ready") setItems(resource.data.data);
-  }, [resource]);
-
-  if (resource.kind === "loading") return <LiveNote>Loading saved memories…</LiveNote>;
-  if (resource.kind === "error") return <LiveNote>{failureCopy(resource.reason)}</LiveNote>;
-  const list = items ?? [];
-
-  const run = async (change: () => Promise<MemoryDto[]>) => {
-    try {
-      setItems(await change());
-      setError(null);
-    } catch (err) {
-      setError(failureOf(err).message);
-    }
-  };
-
-  return (
-    <>
-      {list.length === 0 ? <LiveNote>RantAI hasn't saved any memories yet.</LiveNote> : null}
-      <ul className="mem-list">
-        {list.map((m) => (
-          <li key={m.id} className="mem-item">
-            <span>{m.content}</span>
-            <Button
-              size="sm"
-              variant="ghost"
-              iconOnly
-              aria-label="Forget this memory"
-              icon={<Icon name="x" size={14} />}
-              onClick={() => void run(() => removeMemory(api, list, m.id))}
-            />
-          </li>
-        ))}
-      </ul>
-      <form
-        className="mem-add"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const text = draft;
-          setDraft("");
-          void run(() => addMemory(api, list, text));
-        }}
-      >
-        <input
-          className="field__input"
-          aria-label="Add a memory"
-          placeholder={enabled ? "Add something RantAI should remember" : "Memory is turned off"}
-          value={draft}
-          disabled={!enabled}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-        <Button type="submit" size="sm" disabled={!enabled || draft.trim().length === 0}>
-          Add
-        </Button>
-      </form>
-      {error ? <LiveNote tone="danger">{error}</LiveNote> : null}
-    </>
-  );
-}
+import { MemoryStudioView } from "./MemoryStudioView";
 
 export function PersonalizationPane({ api }: { api: RantaiApi }) {
   const [resource] = useResource(() => api.getPersonalization(), api);
@@ -85,12 +17,23 @@ export function PersonalizationPane({ api }: { api: RantaiApi }) {
   const [draft, setDraft] = useState<PersonalizationDto>(DEFAULT_PERSONALIZATION);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [viewingMemory, setViewingMemory] = useState(false);
 
   useEffect(() => {
     if (resource.kind !== "ready") return;
     setSaved(resource.data);
     setDraft(resource.data);
   }, [resource]);
+
+  if (viewingMemory) {
+    return (
+      <MemoryStudioView
+        api={api}
+        enabled={saved.memoryEnabled}
+        onBack={() => setViewingMemory(false)}
+      />
+    );
+  }
 
   const ready = resource.kind === "ready";
   const dirty = Object.keys(personalizationPatch(saved, draft)).length > 0;
@@ -116,16 +59,28 @@ export function PersonalizationPane({ api }: { api: RantaiApi }) {
   return (
     <>
       <Section title="Instructions" description="RantAI keeps these in mind across your chats.">
-        <label className="field">
-          <span className="field__label">What you do</span>
-          <input
-            className="field__input"
-            placeholder="e.g. Contract lawyer"
-            value={draft.displayRole}
-            disabled={!ready}
-            onChange={(event) => edit({ displayRole: event.target.value })}
-          />
-        </label>
+        <div className="mem-editor__grid">
+          <label className="field">
+            <span className="field__label">What should RantAI call you?</span>
+            <input
+              className="field__input"
+              placeholder="e.g. Shiro"
+              value={draft.nickname}
+              disabled={!ready}
+              onChange={(event) => edit({ nickname: event.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">What you do</span>
+            <input
+              className="field__input"
+              placeholder="e.g. AI Architect"
+              value={draft.displayRole}
+              disabled={!ready}
+              onChange={(event) => edit({ displayRole: event.target.value })}
+            />
+          </label>
+        </div>
         <textarea
           className="field__area"
           aria-label="Instructions for RantAI"
@@ -148,28 +103,49 @@ export function PersonalizationPane({ api }: { api: RantaiApi }) {
           </Button>
         </div>
       </Section>
+
       <Section title="Memory">
         <ToggleRow
-          label="Reference past chats"
-          description="Let RantAI look up relevant earlier chats when it helps."
-          defaultOn
+          label="Search and reference past chats"
+          description="Let RantAI search relevant earlier non-incognito chats and link sources."
+          checked={draft.referencePastChatsEnabled}
+          disabled={!ready}
+          onChange={(referencePastChatsEnabled) => edit({ referencePastChatsEnabled })}
         />
         <ToggleRow
-          label="Learn from chats"
-          description="Save useful context and preferences. Incognito chats are never used."
+          label="Generate memory from chats"
+          description="Remember useful context across You, Topics, Areas, People, and Projects. Incognito chats are never used."
           checked={draft.memoryEnabled}
           disabled={!ready}
           onChange={(memoryEnabled) => edit({ memoryEnabled })}
         />
         <ToggleRow
+          label="Pause learning new memories"
+          description="Keep existing memories active without auto-generating new ones."
+          checked={draft.memoryPaused}
+          disabled={!ready || !draft.memoryEnabled}
+          onChange={(memoryPaused) => edit({ memoryPaused })}
+        />
+        <ToggleRow
           label="Sensitive topics"
-          description="Allow memory to keep health, money, and other personal details."
+          description="Allow memory to store health, finance, and other sensitive personal details."
           checked={draft.sensitiveTopicsEnabled}
           disabled={!ready}
           onChange={(sensitiveTopicsEnabled) => edit({ sensitiveTopicsEnabled })}
         />
-        <Row label="Saved memories" description="See or remove what RantAI remembers." />
-        <MemoryList api={api} enabled={saved.memoryEnabled} />
+        <Row
+          label="RantAI's memory"
+          description="View, edit, pin, or tell RantAI what to change across You, Topics, Areas, People, and Projects."
+        >
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Icon name="chevron-right" size={14} />}
+            onClick={() => setViewingMemory(true)}
+          >
+            View &amp; edit
+          </Button>
+        </Row>
       </Section>
     </>
   );

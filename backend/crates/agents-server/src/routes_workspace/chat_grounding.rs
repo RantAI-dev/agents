@@ -4,7 +4,11 @@ use std::fmt::Write;
 
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, ProjectId, UserId, format_iso_utc};
+use agents_memory::{
+    MemoryPolicyDecision, MemoryPolicyInputs, MemoryPromptCard, MemoryScope, MemorySection,
+    MemorySource, format_structured_memory_block,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
@@ -22,18 +26,65 @@ const MAX_VISION_PARTS: usize = 10;
 
 pub(crate) struct UserPromptContext {
     pub display_name: String,
-    pub style_block: String,
-    pub memories: Vec<String>,
+    /// Escaped `<user_memory_data untrusted="true">` block (None in incognito or when empty).
+    pub memory_block: Option<String>,
+    /// Authoritative server-computed memory policy for this turn.
+    pub policy: MemoryPolicyDecision,
 }
 
-/// Loads display name, personalization preferences, and (when permitted) recent active memories.
-/// Callers MUST pass `allow_memory = false` in Incognito or when the user turned Memory off.
+#[derive(sqlx::FromRow)]
+struct PromptMemoryRow {
+    section: String,
+    slug: String,
+    title: String,
+    summary: String,
+    content: String,
+    source: String,
+    pinned: bool,
+}
+
+type UserPrefRow = (String, String, String, String, bool, bool, bool, bool);
+
+/// Evaluates the server-owned [`MemoryPolicyDecision`] and loads strictly scoped memory cards
+/// plus profile preferences wrapped in `<user_memory_data untrusted="true">`.
+///
+/// Security guarantees:
+/// - In Incognito, `user_personalization` and `memory_entries` are NEVER read and `display_name`
+///   is fixed to `"User"` so saved nicknames never leak into `{{user_name}}`.
+/// - In a Project chat, fails closed if `project_authorized == false`, and loads ONLY cards from
+///   that exact project silo (`project_id = $2`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "distinct authorization and user-consent inputs for single policy evaluation"
+)]
 pub(crate) async fn load_user_context(
     tx: &mut TenantTx<'_>,
     user: UserId,
     project_id: Option<Uuid>,
-    allow_memory: bool,
+    project_authorized: bool,
+    is_incognito: bool,
+    agent_memory_enabled: bool,
+    turn_use_memory: bool,
 ) -> Result<UserPromptContext, ApiError> {
+    if is_incognito {
+        let policy = MemoryPolicyDecision::evaluate(MemoryPolicyInputs {
+            is_incognito: true,
+            project_id: project_id.map(ProjectId::from_uuid),
+            project_authorized,
+            user_memory_enabled: false,
+            user_memory_paused: true,
+            user_reference_past_chats: false,
+            user_sensitive_topics: false,
+            agent_memory_enabled: false,
+            turn_use_memory: false,
+        });
+        return Ok(UserPromptContext {
+            display_name: "User".to_owned(),
+            memory_block: None,
+            policy,
+        });
+    }
+
     let display_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = $1")
         .bind(user.as_uuid())
         .fetch_optional(tx.conn())
@@ -41,8 +92,9 @@ pub(crate) async fn load_user_context(
         .map_err(|_| internal())?
         .unwrap_or_default();
 
-    let pref: Option<(String, String, String, String, bool)> = sqlx::query_as(
-        "SELECT nickname, work_type, display_role, style_preferences, memory_enabled \
+    let pref: Option<UserPrefRow> = sqlx::query_as(
+        "SELECT nickname, work_type, display_role, style_preferences, memory_enabled, \
+                memory_paused, reference_past_chats_enabled, sensitive_topics_enabled \
          FROM user_personalization WHERE user_id = $1",
     )
     .bind(user.as_uuid())
@@ -50,18 +102,41 @@ pub(crate) async fn load_user_context(
     .await
     .map_err(|_| internal())?;
 
-    let (nickname, work_type, display_role, style_preferences, pref_memory_enabled) = pref
-        .unwrap_or_else(|| {
-            (
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                true,
-            )
-        });
+    let (
+        nickname,
+        work_type,
+        display_role,
+        style_preferences,
+        user_memory_enabled,
+        user_memory_paused,
+        user_reference_past_chats,
+        user_sensitive_topics,
+    ) = pref.unwrap_or_else(|| {
+        (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            true,
+            false,
+            true,
+            false,
+        )
+    });
 
-    let effective_name = if !nickname.trim().is_empty() {
+    let policy = MemoryPolicyDecision::evaluate(MemoryPolicyInputs {
+        is_incognito: false,
+        project_id: project_id.map(ProjectId::from_uuid),
+        project_authorized,
+        user_memory_enabled,
+        user_memory_paused,
+        user_reference_past_chats,
+        user_sensitive_topics,
+        agent_memory_enabled,
+        turn_use_memory,
+    });
+
+    let effective_name = if policy.read_profile && !nickname.trim().is_empty() {
         nickname.trim().to_owned()
     } else if !display_name.trim().is_empty() {
         display_name.trim().to_owned()
@@ -69,44 +144,70 @@ pub(crate) async fn load_user_context(
         "User".to_owned()
     };
 
-    let mut style_lines = Vec::new();
-    if allow_memory {
-        if !nickname.trim().is_empty() {
-            style_lines.push(format!("Address the user as {}.", nickname.trim()));
-        }
-        let role = if !work_type.trim().is_empty() {
-            work_type.trim()
-        } else {
-            display_role.trim()
+    let cards = if let Some(scope) = policy.active_scope.filter(|_| policy.read_facts) {
+        let scope_pid = match scope {
+            MemoryScope::UserGeneral => None,
+            MemoryScope::ProjectSiloed(pid) => Some(pid.as_uuid()),
         };
-        if !role.is_empty() {
-            style_lines.push(format!("User role/work: {role}."));
-        }
-        if !style_preferences.trim().is_empty() {
-            style_lines.push(format!("User preferences:\n{}", style_preferences.trim()));
-        }
-    }
-
-    let memories = if allow_memory && pref_memory_enabled {
-        sqlx::query_scalar::<_, String>(
-            "SELECT content FROM memory_entries \
+        // Strict exact-scope silo: General reads ONLY project_id IS NULL; Project reads ONLY
+        // project_id = P. Never blends general memories into a siloed project.
+        let rows = sqlx::query_as::<_, PromptMemoryRow>(
+            "SELECT section, slug, title, summary, content, source, pinned \
+             FROM memory_entries \
              WHERE user_id = $1 AND superseded_at IS NULL \
-               AND (project_id IS NULL OR project_id = $2) \
-             ORDER BY created_at DESC LIMIT 12",
+               AND (($2::uuid IS NULL AND project_id IS NULL) OR project_id = $2::uuid) \
+               AND ($3::bool OR NOT is_sensitive) \
+             ORDER BY (CASE WHEN section = 'you' THEN 0 ELSE 1 END), \
+                      pinned DESC, updated_at DESC \
+             LIMIT 32",
         )
         .bind(user.as_uuid())
-        .bind(project_id)
+        .bind(scope_pid)
+        .bind(policy.allow_sensitive)
         .fetch_all(tx.conn())
         .await
-        .map_err(|_| internal())?
+        .map_err(|_| internal())?;
+
+        rows.into_iter()
+            .map(|r| MemoryPromptCard {
+                section: MemorySection::parse(&r.section).unwrap_or(MemorySection::Topics),
+                slug: r.slug,
+                title: r.title,
+                summary: r.summary,
+                content: r.content,
+                source: if r.source == "auto" {
+                    MemorySource::Auto
+                } else {
+                    MemorySource::Manual
+                },
+                scope,
+                pinned: r.pinned,
+            })
+            .collect()
     } else {
         Vec::new()
     };
 
+    let role = if !work_type.trim().is_empty() {
+        work_type.trim()
+    } else {
+        display_role.trim()
+    };
+    let memory_block = if policy.read_profile || !cards.is_empty() {
+        let (nick_in, role_in, style_in) = if policy.read_profile {
+            (nickname.as_str(), role, style_preferences.as_str())
+        } else {
+            ("", "", "")
+        };
+        format_structured_memory_block(nick_in, role_in, style_in, &cards, false)
+    } else {
+        None
+    };
+
     Ok(UserPromptContext {
         display_name: effective_name,
-        style_block: style_lines.join("\n"),
-        memories,
+        memory_block,
+        policy,
     })
 }
 

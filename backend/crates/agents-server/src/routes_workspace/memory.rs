@@ -1,13 +1,22 @@
-//! Memory scope and personalization routes (Slice P2-B).
+//! Claude-style structured 5-section Memory & Personalization routes.
+//!
+//! Security guarantees:
+//! - Every DB write checks `tx.commit().await` before returning success.
+//! - Project-scoped reads (`projectId` or `includeAllProjects=true`) and writes re-authorize
+//!   live project access on every call (revoked projects fail closed with 404 or are omitted).
+//! - `DELETE /v1/memories/{id}` hard-purges plaintext from `memory_entries`.
+//! - All manual and natural-language (`POST /v1/memories/command`) writes pass through
+//!   `agents_memory::validate_memory_card` (anti-poisoning, URL/secret/email, sensitive-topic gate).
 
-use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use agents_db::TenantTx;
+use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
 use agents_memory::guard::{
     MemoryAccessContext, MemorySource, guard_memory_read, guard_memory_write,
-    validate_candidate_fact,
 };
+use agents_memory::{MemorySection, validate_memory_card};
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -17,10 +26,11 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::common::{
-    ApiResult, CreateMemoryRequest, MemoryDto, MemoryPage, MemoryQuery,
-    PatchPersonalizationRequest, PersonalizationDto, internal, memory_scope, next_cursor,
-    page_limit,
+    ApiResult, CreateMemoryRequest, MemoryCommandRequest, MemoryCommandResponse, MemoryDto,
+    MemoryPage, MemoryQuery, PatchMemoryRequest, PatchPersonalizationRequest, PersonalizationDto,
+    internal, memory_scope, next_cursor, page_limit,
 };
+use super::memory_engine::run_memory_command;
 use crate::AppState;
 use crate::http::request_id;
 
@@ -28,13 +38,97 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_memories))
         .routes(routes!(create_memory))
+        .routes(routes!(patch_memory))
         .routes(routes!(delete_memory))
+        .routes(routes!(memory_command))
         .routes(routes!(get_personalization))
         .routes(routes!(patch_personalization))
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct MemoryRow {
+    pub id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub project_name: Option<String>,
+    pub section: String,
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub source: String,
+    pub content: String,
+    pub pinned: bool,
+    pub is_sensitive: bool,
+    pub source_chat_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+pub(crate) fn row_to_dto(row: MemoryRow) -> MemoryDto {
+    let section = MemorySection::parse(&row.section).unwrap_or_else(|| {
+        if row.project_id.is_some() {
+            MemorySection::Projects
+        } else {
+            MemorySection::Topics
+        }
+    });
+    MemoryDto {
+        id: row.id,
+        project_id: row.project_id,
+        project_name: row.project_name,
+        section,
+        slug: row.slug,
+        title: row.title,
+        summary: row.summary,
+        source: row.source,
+        content: row.content,
+        pinned: row.pinned,
+        is_sensitive: row.is_sensitive,
+        source_chat_id: row.source_chat_id,
+        created_at: format_iso_utc(row.created_at),
+        updated_at: format_iso_utc(row.updated_at),
+    }
+}
+
+/// Checks whether the caller owns or holds an active grant on `project_id`, returning its name.
+pub(crate) async fn verify_project_access(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    project_id: Uuid,
+) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT p.name FROM projects p \
+         WHERE p.id = $1 AND p.deleted_at IS NULL \
+           AND (p.owner_user_id = $2 OR EXISTS ( \
+             SELECT 1 FROM resource_grants g \
+             WHERE g.tenant_id = p.tenant_id \
+               AND g.resource_kind = 'project' \
+               AND g.resource_id = p.id \
+               AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
+                    OR g.principal_kind = 'tenant')))",
+    )
+    .bind(project_id)
+    .bind(user.as_uuid())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())
+}
+
+pub(crate) async fn user_sensitive_topics_enabled(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+) -> Result<bool, ApiError> {
+    let enabled: Option<bool> = sqlx::query_scalar(
+        "SELECT sensitive_topics_enabled FROM user_personalization WHERE user_id = $1",
+    )
+    .bind(user.as_uuid())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(enabled.unwrap_or(false))
+}
+
 // ---------------------------------------------------------------------------
-// Memory
+// Memory CRUD & Natural-Language Command Bar
 // ---------------------------------------------------------------------------
 
 #[utoipa::path(
@@ -44,12 +138,16 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(
         ("projectId" = Option<Uuid>, Query, description = "Project silo; omit for general memory only"),
+        ("section" = Option<agents_memory::MemorySection>, Query, description = "Filter by section (you|topics|areas|people|projects)"),
+        ("includeAllProjects" = Option<bool>, Query, description = "Include cards across all currently authorized projects"),
+        ("q" = Option<String>, Query, description = "Optional search query"),
         ("limit" = Option<i64>, Query, description = "Page size (1-100)"),
         ("cursor" = Option<Uuid>, Query, description = "Last entry id from the previous page")
     ),
     responses(
-        (status = 200, description = "Active memories in exactly one scope", body = MemoryPage),
-        (status = 401, description = "Authentication required")
+        (status = 200, description = "Active structured memories in authorized scope(s)", body = MemoryPage),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Project not found or access revoked")
     )
 )]
 async fn list_memories(
@@ -69,39 +167,95 @@ async fn list_memories(
             .begin_tenant(principal.tenant_id, Some(principal.user_id))
             .await
             .map_err(|_| internal())?;
-        let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, String, String, DateTime<Utc>)>(
-            "SELECT id, project_id, source, content, created_at FROM memory_entries \
-             WHERE user_id = $1 AND superseded_at IS NULL \
-               AND (($2::uuid IS NULL AND project_id IS NULL) OR project_id = $2::uuid) \
-               AND ($3::uuid IS NULL OR id < $3::uuid) \
-             ORDER BY id DESC LIMIT $4",
-        )
-        .bind(principal.user_id.as_uuid())
-        .bind(query.project_id)
-        .bind(query.cursor)
-        .bind(page_limit(query.limit))
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        let context = MemoryAccessContext::new(memory_scope(query.project_id), false);
-        let mut data = Vec::with_capacity(rows.len());
-        for row in rows {
-            let scope = memory_scope(row.1);
-            // A project entry must never be returned in a general-scope query.
-            if guard_memory_read(&scope, &context).is_err() {
-                continue;
-            }
-            data.push(MemoryDto {
-                id: row.0,
-                project_id: row.1,
-                source: row.2,
-                content: row.3,
-                created_at: format_iso_utc(row.4),
-            });
+
+        // Re-authorize project access on every read so revoked projects fail closed.
+        if let Some(pid) = query.project_id
+            && verify_project_access(&mut tx, principal.user_id, pid)
+                .await?
+                .is_none()
+        {
+            return Err(ApiError::new(ErrorCode::NotFound));
         }
-        let _ = tx.commit().await;
+
+        let include_all = query.include_all_projects.unwrap_or(false) && query.project_id.is_none();
+        let search_q = query
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
+        let section_str = query.section.map(|s| s.as_str().to_owned());
+        let limit = page_limit(query.limit);
+
+        let rows = if include_all {
+            sqlx::query_as::<_, MemoryRow>(
+                "SELECT m.id, m.project_id, p.name AS project_name, m.section, m.slug, m.title, \
+                        m.summary, m.source, m.content, m.pinned, m.is_sensitive, \
+                        m.source_chat_id, m.created_at, m.updated_at \
+                 FROM memory_entries m \
+                 LEFT JOIN projects p ON p.tenant_id = m.tenant_id AND p.id = m.project_id \
+                   AND p.deleted_at IS NULL \
+                 WHERE m.user_id = $1 AND m.superseded_at IS NULL \
+                   AND (m.project_id IS NULL OR ( \
+                     p.id IS NOT NULL AND (p.owner_user_id = $1 OR EXISTS ( \
+                       SELECT 1 FROM resource_grants g \
+                       WHERE g.tenant_id = p.tenant_id \
+                         AND g.resource_kind = 'project' AND g.resource_id = p.id \
+                         AND ((g.principal_kind = 'user' AND g.principal_id = $1) \
+                              OR g.principal_kind = 'tenant'))))) \
+                   AND ($2::text IS NULL OR m.section = $2::text) \
+                   AND ($3::text IS NULL OR m.title ILIKE $3 OR m.summary ILIKE $3 OR m.content ILIKE $3) \
+                   AND ($4::uuid IS NULL OR m.id < $4::uuid) \
+                 ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT $5",
+            )
+            .bind(principal.user_id.as_uuid())
+            .bind(section_str)
+            .bind(search_q)
+            .bind(query.cursor)
+            .bind(limit)
+            .fetch_all(tx.conn())
+            .await
+            .map_err(|_| internal())?
+        } else {
+            sqlx::query_as::<_, MemoryRow>(
+                "SELECT m.id, m.project_id, p.name AS project_name, m.section, m.slug, m.title, \
+                        m.summary, m.source, m.content, m.pinned, m.is_sensitive, \
+                        m.source_chat_id, m.created_at, m.updated_at \
+                 FROM memory_entries m \
+                 LEFT JOIN projects p ON p.tenant_id = m.tenant_id AND p.id = m.project_id \
+                 WHERE m.user_id = $1 AND m.superseded_at IS NULL \
+                   AND (($2::uuid IS NULL AND m.project_id IS NULL) OR m.project_id = $2::uuid) \
+                   AND ($3::text IS NULL OR m.section = $3::text) \
+                   AND ($4::text IS NULL OR m.title ILIKE $4 OR m.summary ILIKE $4 OR m.content ILIKE $4) \
+                   AND ($5::uuid IS NULL OR m.id < $5::uuid) \
+                 ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT $6",
+            )
+            .bind(principal.user_id.as_uuid())
+            .bind(query.project_id)
+            .bind(section_str)
+            .bind(search_q)
+            .bind(query.cursor)
+            .bind(limit)
+            .fetch_all(tx.conn())
+            .await
+            .map_err(|_| internal())?
+        };
+
+        let mut data = Vec::with_capacity(rows.len());
+        let strict_ctx = (!include_all)
+            .then(|| MemoryAccessContext::new(memory_scope(query.project_id), false));
+        for row in rows {
+            if let Some(ctx) = strict_ctx.as_ref() {
+                let scope = memory_scope(row.project_id);
+                if guard_memory_read(&scope, ctx).is_err() {
+                    continue;
+                }
+            }
+            data.push(row_to_dto(row));
+        }
+        tx.commit().await.map_err(|_| internal())?;
         Ok(Json(MemoryPage {
-            next_cursor: next_cursor(&data, |row| row.id, page_limit(query.limit)),
+            next_cursor: next_cursor(&data, |row| row.id, limit),
             data,
         })
         .into_response())
@@ -117,8 +271,8 @@ async fn list_memories(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     request_body = CreateMemoryRequest,
     responses(
-        (status = 201, description = "Created manual memory in the requested scope", body = MemoryDto),
-        (status = 400, description = "Empty or unsafe memory fact"),
+        (status = 201, description = "Created or updated manual memory card", body = MemoryDto),
+        (status = 400, description = "Empty, unsafe, sensitive-blocked, or mismatched scope/section"),
         (status = 401, description = "Authentication required"),
         (status = 404, description = "Project not found")
     )
@@ -133,8 +287,17 @@ async fn create_memory(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
-        let content = validate_candidate_fact(&body.content, MemorySource::Manual)
-            .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?;
+        let section = match (body.section, body.project_id) {
+            (Some(MemorySection::Projects), None) => {
+                return Err(ApiError::new(ErrorCode::InvalidRequest));
+            }
+            (Some(sec), Some(_)) if sec != MemorySection::Projects => {
+                return Err(ApiError::new(ErrorCode::InvalidRequest));
+            }
+            (Some(sec), _) => sec,
+            (None, Some(_)) => MemorySection::Projects,
+            (None, None) => MemorySection::Topics,
+        };
         let Some(pool) = &state.db else {
             return Err(ApiError::new(ErrorCode::Unavailable));
         };
@@ -142,55 +305,194 @@ async fn create_memory(
             .begin_tenant(principal.tenant_id, Some(principal.user_id))
             .await
             .map_err(|_| internal())?;
-        if let Some(project_id) = body.project_id {
-            let found = sqlx::query_scalar::<_, Uuid>(
-                "SELECT p.id FROM projects p \
-                 WHERE p.id = $1 AND p.deleted_at IS NULL \
-                   AND (p.owner_user_id = $2 OR EXISTS ( \
-                     SELECT 1 FROM resource_grants g \
-                     WHERE g.tenant_id = p.tenant_id \
-                       AND g.resource_kind = 'project' \
-                       AND g.resource_id = p.id \
-                       AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
-                            OR g.principal_kind = 'tenant')))",
-            )
-            .bind(project_id)
-            .bind(principal.user_id.as_uuid())
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            if found.is_none() {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
-        }
+
+        let allow_sensitive = user_sensitive_topics_enabled(&mut tx, principal.user_id).await?;
+        let validated = validate_memory_card(
+            section,
+            body.title.as_deref().unwrap_or(""),
+            body.summary.as_deref().unwrap_or(""),
+            &body.content,
+            MemorySource::Manual,
+            allow_sensitive,
+        )
+        .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?;
+
+        let project_name = match body.project_id {
+            Some(project_id) => Some(
+                verify_project_access(&mut tx, principal.user_id, project_id)
+                    .await?
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?,
+            ),
+            None => None,
+        };
+
         let scope = memory_scope(body.project_id);
         let context = MemoryAccessContext::new(scope, false);
         guard_memory_write(&scope, &context).map_err(|_| internal())?;
+
+        let pinned = body.pinned.unwrap_or(section == MemorySection::You);
         let id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO memory_entries (id, tenant_id, user_id, project_id, source, content, valid_from) \
-             VALUES ($1, $2, $3, $4, 'manual', $5, now())",
+        let row = sqlx::query_as::<_, MemoryRow>(
+            "INSERT INTO memory_entries \
+               (id, tenant_id, user_id, project_id, section, slug, title, summary, source, \
+                content, pinned, is_sensitive, valid_from, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual', $9, $10, $11, now(), now()) \
+             ON CONFLICT (tenant_id, user_id, \
+               COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid), section, slug) \
+             WHERE superseded_at IS NULL AND slug <> '' \
+             DO UPDATE SET \
+               title = EXCLUDED.title, \
+               summary = EXCLUDED.summary, \
+               content = EXCLUDED.content, \
+               source = 'manual', \
+               pinned = EXCLUDED.pinned, \
+               is_sensitive = EXCLUDED.is_sensitive, \
+               updated_at = now() \
+             RETURNING id, project_id, NULL::text AS project_name, section, slug, title, summary, \
+                       source, content, pinned, is_sensitive, source_chat_id, created_at, updated_at",
         )
         .bind(id)
         .bind(principal.tenant_id.as_uuid())
         .bind(principal.user_id.as_uuid())
         .bind(body.project_id)
-        .bind(content.clone())
-        .execute(tx.conn())
+        .bind(validated.section.as_str())
+        .bind(&validated.slug)
+        .bind(&validated.title)
+        .bind(&validated.summary)
+        .bind(&validated.content)
+        .bind(pinned)
+        .bind(validated.is_sensitive)
+        .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let _ = tx.commit().await;
-        Ok((
-            axum::http::StatusCode::CREATED,
-            Json(MemoryDto {
-                id,
-                project_id: body.project_id,
-                source: "manual".to_owned(),
-                content,
-                created_at: format_iso_utc(Utc::now()),
-            }),
+
+        tx.commit().await.map_err(|_| internal())?;
+        let mut dto = row_to_dto(row);
+        dto.project_name = project_name;
+        Ok((StatusCode::CREATED, Json(dto)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/v1/memories/{id}",
+    tag = "memory",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Memory UUID v7")),
+    request_body = PatchMemoryRequest,
+    responses(
+        (status = 200, description = "Updated memory card", body = MemoryDto),
+        (status = 400, description = "Unsafe content or invalid section transition"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Memory not found for this user")
+    )
+)]
+async fn patch_memory(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<PatchMemoryRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let Some(pool) = &state.db else {
+            return Err(ApiError::new(ErrorCode::Unavailable));
+        };
+        let mut tx = pool
+            .begin_tenant(principal.tenant_id, Some(principal.user_id))
+            .await
+            .map_err(|_| internal())?;
+
+        let existing = sqlx::query_as::<_, MemoryRow>(
+            "SELECT m.id, m.project_id, p.name AS project_name, m.section, m.slug, m.title, \
+                    m.summary, m.source, m.content, m.pinned, m.is_sensitive, \
+                    m.source_chat_id, m.created_at, m.updated_at \
+             FROM memory_entries m \
+             LEFT JOIN projects p ON p.tenant_id = m.tenant_id AND p.id = m.project_id \
+             WHERE m.id = $1 AND m.user_id = $2 AND m.superseded_at IS NULL",
         )
-            .into_response())
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+
+        if let Some(pid) = existing.project_id
+            && verify_project_access(&mut tx, principal.user_id, pid)
+                .await?
+                .is_none()
+        {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+
+        let current_section =
+            MemorySection::parse(&existing.section).unwrap_or(MemorySection::Topics);
+        let next_section = body.section.unwrap_or(current_section);
+        // Never allow moving between project silo and general sections in-place.
+        if (existing.project_id.is_some() && next_section != MemorySection::Projects)
+            || (existing.project_id.is_none() && next_section == MemorySection::Projects)
+        {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+
+        let allow_sensitive = user_sensitive_topics_enabled(&mut tx, principal.user_id).await?;
+        let next_title = body.title.as_deref().unwrap_or(&existing.title);
+        let next_summary = body.summary.as_deref().unwrap_or(&existing.summary);
+        let next_content = body.content.as_deref().unwrap_or(&existing.content);
+        let validated = validate_memory_card(
+            next_section,
+            next_title,
+            next_summary,
+            next_content,
+            MemorySource::Manual,
+            allow_sensitive,
+        )
+        .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?;
+
+        let next_pinned = body.pinned.unwrap_or(existing.pinned);
+        let updated = sqlx::query_as::<_, MemoryRow>(
+            "UPDATE memory_entries \
+             SET section = $3, slug = $4, title = $5, summary = $6, content = $7, \
+                 source = 'manual', pinned = $8, is_sensitive = $9, updated_at = now() \
+             WHERE id = $1 AND user_id = $2 AND superseded_at IS NULL \
+             RETURNING id, project_id, NULL::text AS project_name, section, slug, title, summary, \
+                       source, content, pinned, is_sensitive, source_chat_id, created_at, updated_at",
+        )
+        .bind(id)
+        .bind(principal.user_id.as_uuid())
+        .bind(validated.section.as_str())
+        .bind(&validated.slug)
+        .bind(&validated.title)
+        .bind(&validated.summary)
+        .bind(&validated.content)
+        .bind(next_pinned)
+        .bind(validated.is_sensitive)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|e| {
+            // Slug collision with another active card in the same scope maps to 409 Conflict.
+            if e.as_database_error()
+                .and_then(|d| d.code())
+                .as_deref()
+                == Some("23505")
+            {
+                ApiError::new(ErrorCode::Conflict)
+            } else {
+                internal()
+            }
+        })?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+
+        tx.commit().await.map_err(|_| internal())?;
+        let mut dto = row_to_dto(updated);
+        dto.project_name = existing.project_name;
+        Ok(Json(dto).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
@@ -203,7 +505,7 @@ async fn create_memory(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path, description = "Memory UUID v7")),
     responses(
-        (status = 204, description = "Memory superseded"),
+        (status = 204, description = "Memory hard-purged"),
         (status = 401, description = "Authentication required"),
         (status = 404, description = "Memory not found for this user")
     )
@@ -225,21 +527,49 @@ async fn delete_memory(
             .begin_tenant(principal.tenant_id, Some(principal.user_id))
             .await
             .map_err(|_| internal())?;
-        let affected = sqlx::query(
-            "UPDATE memory_entries SET superseded_at = now() \
-             WHERE id = $1 AND user_id = $2 AND superseded_at IS NULL",
-        )
-        .bind(id)
-        .bind(principal.user_id.as_uuid())
-        .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?
-        .rows_affected();
+        // Hard-purge plaintext on explicit user Forget rather than retaining it in soft-deleted rows.
+        let affected = sqlx::query("DELETE FROM memory_entries WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(principal.user_id.as_uuid())
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?
+            .rows_affected();
         if affected == 0 {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
-        let _ = tx.commit().await;
-        Ok(axum::http::StatusCode::NO_CONTENT.into_response())
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/memories/command",
+    tag = "memory",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = MemoryCommandRequest,
+    responses(
+        (status = 200, description = "Applied natural-language memory edit command", body = MemoryCommandResponse),
+        (status = 400, description = "Empty or unsafe memory command"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Project not found")
+    )
+)]
+async fn memory_command(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<MemoryCommandRequest>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = crate::routes::authenticate(&state, &method, &uri, &headers).await?;
+        let response = run_memory_command(&state, &principal, body).await?;
+        Ok(Json(response).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
@@ -254,13 +584,16 @@ type PersonalizationRow = (
     String,
     bool,
     bool,
+    bool,
+    bool,
     DateTime<Utc>,
     String,
     String,
     Jsonb<Value>,
 );
 
-const PERSONALIZATION_COLUMNS: &str = "display_role, style_preferences, memory_enabled, sensitive_topics_enabled, updated_at, \
+const PERSONALIZATION_COLUMNS: &str = "display_role, style_preferences, memory_enabled, \
+     memory_paused, reference_past_chats_enabled, sensitive_topics_enabled, updated_at, \
      nickname, work_type, preferences_json";
 
 fn personalization_dto(row: Option<PersonalizationRow>) -> PersonalizationDto {
@@ -269,16 +602,20 @@ fn personalization_dto(row: Option<PersonalizationRow>) -> PersonalizationDto {
             display_role: row.0,
             style_preferences: row.1,
             memory_enabled: row.2,
-            sensitive_topics_enabled: row.3,
-            updated_at: Some(format_iso_utc(row.4)),
-            nickname: row.5,
-            work_type: row.6,
-            preferences_json: row.7.0,
+            memory_paused: row.3,
+            reference_past_chats_enabled: row.4,
+            sensitive_topics_enabled: row.5,
+            updated_at: Some(format_iso_utc(row.6)),
+            nickname: row.7,
+            work_type: row.8,
+            preferences_json: row.9.0,
         },
         None => PersonalizationDto {
             display_role: String::new(),
             style_preferences: String::new(),
             memory_enabled: true,
+            memory_paused: false,
+            reference_past_chats_enabled: true,
             sensitive_topics_enabled: false,
             updated_at: None,
             nickname: String::new(),
@@ -321,7 +658,7 @@ async fn get_personalization(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let _ = tx.commit().await;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(Json(personalization_dto(row)).into_response())
     }
     .await;
@@ -353,13 +690,19 @@ async fn patch_personalization(
         if body
             .display_role
             .as_deref()
-            .is_some_and(|value| value.len() > 120)
+            .is_some_and(|value| value.chars().count() > 120)
             || body
                 .style_preferences
                 .as_deref()
-                .is_some_and(|value| value.len() > 2000)
-            || body.nickname.as_deref().is_some_and(|value| value.len() > 120)
-            || body.work_type.as_deref().is_some_and(|value| value.len() > 120)
+                .is_some_and(|value| value.chars().count() > 2000)
+            || body
+                .nickname
+                .as_deref()
+                .is_some_and(|value| value.chars().count() > 120)
+            || body
+                .work_type
+                .as_deref()
+                .is_some_and(|value| value.chars().count() > 120)
             || body.preferences_json.as_ref().is_some_and(|value| {
                 serde_json::to_string(value).is_ok_and(|encoded| encoded.len() > 4096)
             })
@@ -376,18 +719,21 @@ async fn patch_personalization(
         sqlx::query(
             "INSERT INTO user_personalization \
                (tenant_id, user_id, display_role, style_preferences, memory_enabled, \
-                sensitive_topics_enabled, nickname, work_type, preferences_json) \
+                memory_paused, reference_past_chats_enabled, sensitive_topics_enabled, \
+                nickname, work_type, preferences_json) \
              VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, ''), COALESCE($5, true), \
-                     COALESCE($6, false), COALESCE($7, ''), COALESCE($8, ''), \
-                     COALESCE($9, '{}'::jsonb)) \
+                     COALESCE($6, false), COALESCE($7, true), COALESCE($8, false), \
+                     COALESCE($9, ''), COALESCE($10, ''), COALESCE($11, '{}'::jsonb)) \
              ON CONFLICT (tenant_id, user_id) DO UPDATE SET \
                display_role = COALESCE($3, user_personalization.display_role), \
                style_preferences = COALESCE($4, user_personalization.style_preferences), \
                memory_enabled = COALESCE($5, user_personalization.memory_enabled), \
-               sensitive_topics_enabled = COALESCE($6, user_personalization.sensitive_topics_enabled), \
-               nickname = COALESCE($7, user_personalization.nickname), \
-               work_type = COALESCE($8, user_personalization.work_type), \
-               preferences_json = COALESCE($9, user_personalization.preferences_json), \
+               memory_paused = COALESCE($6, user_personalization.memory_paused), \
+               reference_past_chats_enabled = COALESCE($7, user_personalization.reference_past_chats_enabled), \
+               sensitive_topics_enabled = COALESCE($8, user_personalization.sensitive_topics_enabled), \
+               nickname = COALESCE($9, user_personalization.nickname), \
+               work_type = COALESCE($10, user_personalization.work_type), \
+               preferences_json = COALESCE($11, user_personalization.preferences_json), \
                updated_at = now()",
         )
         .bind(principal.tenant_id.as_uuid())
@@ -395,6 +741,8 @@ async fn patch_personalization(
         .bind(body.display_role)
         .bind(body.style_preferences)
         .bind(body.memory_enabled)
+        .bind(body.memory_paused)
+        .bind(body.reference_past_chats_enabled)
         .bind(body.sensitive_topics_enabled)
         .bind(body.nickname)
         .bind(body.work_type)
@@ -406,11 +754,11 @@ async fn patch_personalization(
             "SELECT {PERSONALIZATION_COLUMNS} FROM user_personalization WHERE user_id = $1"
         ))
         .bind(principal.user_id.as_uuid())
-        .fetch_one(tx.conn())
+        .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let _ = tx.commit().await;
-        Ok(Json(personalization_dto(Some(row))).into_response())
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(personalization_dto(row)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))

@@ -17,6 +17,10 @@ const TOOL_LABELS: Record<string, string> = {
   kb_read: "Read passage",
   kb_query_table: "Query table",
   kb_list_documents: "List documents",
+  recall_memory: "Recalled memory",
+  memory_save: "Memory updated",
+  memory_forget: "Forgot memory",
+  search_past_chats: "Searched past chats",
 };
 
 export function toolLabel(name: string): string {

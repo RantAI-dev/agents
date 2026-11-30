@@ -3723,6 +3723,33 @@
             }
           },
           {
+            "name": "section",
+            "in": "query",
+            "description": "Filter by section (you|topics|areas|people|projects)",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MemorySection"
+            }
+          },
+          {
+            "name": "includeAllProjects",
+            "in": "query",
+            "description": "Include cards across all currently authorized projects",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Optional search query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "description": "Page size (1-100)",
@@ -3745,7 +3772,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Active memories in exactly one scope",
+            "description": "Active structured memories in authorized scope(s)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3756,6 +3783,9 @@
           },
           "401": {
             "description": "Authentication required"
+          },
+          "404": {
+            "description": "Project not found or access revoked"
           }
         },
         "security": [
@@ -3784,7 +3814,7 @@
         },
         "responses": {
           "201": {
-            "description": "Created manual memory in the requested scope",
+            "description": "Created or updated manual memory card",
             "content": {
               "application/json": {
                 "schema": {
@@ -3794,7 +3824,54 @@
             }
           },
           "400": {
-            "description": "Empty or unsafe memory fact"
+            "description": "Empty, unsafe, sensitive-blocked, or mismatched scope/section"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Project not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/memories/command": {
+      "post": {
+        "tags": [
+          "memory"
+        ],
+        "operationId": "memory_command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryCommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied natural-language memory edit command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryCommandResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty or unsafe memory command"
           },
           "401": {
             "description": "Authentication required"
@@ -3833,7 +3910,64 @@
         ],
         "responses": {
           "204": {
-            "description": "Memory superseded"
+            "description": "Memory hard-purged"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Memory not found for this user"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "memory"
+        ],
+        "operationId": "patch_memory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Memory UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchMemoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated memory card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsafe content or invalid section transition"
           },
           "401": {
             "description": "Authentication required"
@@ -6791,12 +6925,40 @@
           "content": {
             "type": "string"
           },
+          "pinned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "projectId": {
             "type": [
               "string",
               "null"
             ],
             "format": "uuid"
+          },
+          "section": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemorySection"
+              }
+            ]
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -8500,13 +8662,94 @@
         },
         "additionalProperties": false
       },
+      "MemoryCommandChangeDto": {
+        "type": "object",
+        "required": [
+          "action",
+          "id",
+          "section",
+          "title"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`\"created\"`, `\"updated\"`, or `\"deleted\"`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "memory": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryDto"
+              }
+            ]
+          },
+          "section": {
+            "$ref": "#/components/schemas/MemorySection"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MemoryCommandRequest": {
+        "type": "object",
+        "required": [
+          "instruction"
+        ],
+        "properties": {
+          "instruction": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MemoryCommandResponse": {
+        "type": "object",
+        "required": [
+          "summary",
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryCommandChangeDto"
+            }
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MemoryDto": {
         "type": "object",
         "required": [
           "id",
+          "section",
+          "slug",
+          "title",
+          "summary",
           "source",
           "content",
-          "createdAt"
+          "pinned",
+          "isSensitive",
+          "createdAt",
+          "updatedAt"
         ],
         "properties": {
           "content": {
@@ -8519,6 +8762,12 @@
             "type": "string",
             "format": "uuid"
           },
+          "isSensitive": {
+            "type": "boolean"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
           "projectId": {
             "type": [
               "string",
@@ -8526,7 +8775,35 @@
             ],
             "format": "uuid"
           },
+          "projectName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section": {
+            "$ref": "#/components/schemas/MemorySection"
+          },
+          "slug": {
+            "type": "string"
+          },
           "source": {
+            "type": "string"
+          },
+          "sourceChatId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
             "type": "string"
           }
         },
@@ -8553,6 +8830,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "MemorySection": {
+        "type": "string",
+        "description": "The five Claude-style memory sections.\n- `You`: always-compact personal `Profile` and `Preferences` cards.\n- `Topics`: reusable cross-cutting workflows/standards/tooling (`Communication Style`, `Tools`).\n- `Areas`: ongoing initiatives, engagements, and domains.\n- `People`: teammates, collaborators, and stakeholders.\n- `Projects`: strictly project-siloed cards (`project_id IS NOT NULL`).",
+        "enum": [
+          "you",
+          "topics",
+          "areas",
+          "people",
+          "projects"
+        ]
       },
       "MidtransWebhookBody": {
         "type": "object",
@@ -8704,6 +8992,46 @@
         },
         "additionalProperties": false
       },
+      "PatchMemoryRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "section": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemorySection"
+              }
+            ]
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "PatchPersonalizationRequest": {
         "type": "object",
         "properties": {
@@ -8719,6 +9047,12 @@
               "null"
             ]
           },
+          "memoryPaused": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "nickname": {
             "type": [
               "string",
@@ -8726,6 +9060,12 @@
             ]
           },
           "preferencesJson": {},
+          "referencePastChatsEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "sensitiveTopicsEnabled": {
             "type": [
               "boolean",
@@ -8753,6 +9093,8 @@
           "displayRole",
           "stylePreferences",
           "memoryEnabled",
+          "memoryPaused",
+          "referencePastChatsEnabled",
           "sensitiveTopicsEnabled",
           "nickname",
           "workType",
@@ -8765,10 +9107,16 @@
           "memoryEnabled": {
             "type": "boolean"
           },
+          "memoryPaused": {
+            "type": "boolean"
+          },
           "nickname": {
             "type": "string"
           },
           "preferencesJson": {},
+          "referencePastChatsEnabled": {
+            "type": "boolean"
+          },
           "sensitiveTopicsEnabled": {
             "type": "boolean"
           },

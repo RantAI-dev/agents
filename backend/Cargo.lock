@@ -207,6 +207,7 @@ dependencies = [
  "agents-kernel",
  "serde",
  "thiserror",
+ "utoipa",
 ]
 
 [[package]]

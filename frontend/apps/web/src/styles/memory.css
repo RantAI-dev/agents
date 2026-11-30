@@ -1,0 +1,222 @@
+/* Claude-parity 5-section Memory Studio (`← Personalization / RantAI's memory`) */
+.mem-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+}
+.mem-crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-crumb__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mem-crumb__back:hover {
+  background: var(--rai-hover);
+}
+.mem-crumb__sep {
+  color: var(--rai-text-muted);
+}
+.mem-crumb__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--rai-text-primary);
+}
+.mem-crumb__spacer {
+  flex: 1;
+}
+.mem-search {
+  width: 170px;
+  min-width: 120px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+.mem-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.mem-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mem-group__title {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--rai-text-primary);
+}
+.mem-group__empty {
+  margin: 0;
+  padding: 6px 0;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.mem-group__rows,
+.mem-proj-acc__body {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rai-hair);
+}
+.mem-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--rai-hair);
+  border-radius: 6px;
+  transition: background 120ms ease;
+}
+.mem-row:hover,
+.mem-row:focus-within {
+  background: var(--rai-hover);
+}
+.mem-row__main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(120px, 1.15fr) minmax(140px, 1.6fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.mem-row__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--rai-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mem-row__summary {
+  font-size: 13px;
+  color: var(--rai-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mem-row__date {
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+  white-space: nowrap;
+}
+.mem-row__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.mem-row:hover .mem-row__actions,
+.mem-row:focus-within .mem-row__actions {
+  opacity: 1;
+}
+.mem-proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mem-proj-acc__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  border-top: 1px solid var(--rai-hair);
+  background: transparent;
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.mem-proj-acc__body {
+  padding-left: 16px;
+}
+.mem-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--rai-hair);
+  border-radius: 12px;
+  background: var(--rai-bg-elevated);
+}
+.mem-editor__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.mem-editor__area {
+  min-height: 110px;
+  font-family: inherit;
+}
+.mem-editor__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mem-pin-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+  cursor: pointer;
+}
+.mem-cmdbar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-elevated);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.14);
+}
+.mem-cmdbar--disabled {
+  opacity: 0.6;
+}
+.mem-cmdbar__input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font: inherit;
+  font-size: 13.5px;
+}
+.mem-cmdbar__send {
+  border-radius: 999px;
+}

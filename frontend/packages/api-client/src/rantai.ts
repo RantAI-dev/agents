@@ -54,7 +54,12 @@ export type CreateChatRequest = Schemas["CreateChatRequest"];
 export type PostMessageRequest = Schemas["PostMessageRequest"];
 export type MemoryPage = Schemas["MemoryPage"];
 export type MemoryDto = Schemas["MemoryDto"];
+export type MemorySection = Schemas["MemorySection"];
 export type CreateMemoryRequest = Schemas["CreateMemoryRequest"];
+export type PatchMemoryRequest = Schemas["PatchMemoryRequest"];
+export type MemoryCommandRequest = Schemas["MemoryCommandRequest"];
+export type MemoryCommandChangeDto = Schemas["MemoryCommandChangeDto"];
+export type MemoryCommandResponse = Schemas["MemoryCommandResponse"];
 export type PersonalizationDto = Schemas["PersonalizationDto"];
 export type PatchPersonalizationRequest = Schemas["PatchPersonalizationRequest"];
 export type AgentDto = Schemas["AgentDto"];
@@ -320,11 +325,28 @@ export function createRantaiApi(config: ApiClientConfig) {
         onEvent,
       );
     },
-    listMemories: (projectId?: string) =>
-      unwrap(client.GET("/v1/memories", { params: { query: projectId ? { projectId } : {} } })),
+    listMemories: (
+      query?:
+        | string
+        | {
+            projectId?: string;
+            section?: MemorySection;
+            includeAllProjects?: boolean;
+            q?: string;
+            limit?: number;
+            cursor?: string;
+          },
+    ) => {
+      const q = typeof query === "string" ? { projectId: query } : (query ?? {});
+      return unwrap(client.GET("/v1/memories", { params: { query: q } }));
+    },
     createMemory: (body: CreateMemoryRequest) => unwrap(client.POST("/v1/memories", { body })),
+    updateMemory: (id: string, body: PatchMemoryRequest) =>
+      unwrap(client.PATCH("/v1/memories/{id}", { params: { path: { id } }, body })),
     deleteMemory: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/memories/{id}", { params: { path: { id } } })),
+    runMemoryCommand: (body: MemoryCommandRequest) =>
+      unwrap(client.POST("/v1/memories/command", { body })),
     getPersonalization: () => unwrap(client.GET("/v1/me/personalization")),
     updatePersonalization: (body: PatchPersonalizationRequest) =>
       unwrap(client.PATCH("/v1/me/personalization", { body })),

@@ -6,6 +6,7 @@ use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, UserId};
+use agents_memory::MemoryPolicyDecision;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -19,6 +20,7 @@ use super::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines,
     load_authorized_mcp_tools,
 };
+use super::memory_tools::memory_tool_definitions;
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use crate::routes_prisms_billing::default_agents::{
     DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
@@ -96,6 +98,7 @@ pub(super) struct ChatContext {
     pub agent_id: Option<Uuid>,
     pub agent_version_id: Option<Uuid>,
     pub is_incognito: bool,
+    pub memory_policy: MemoryPolicyDecision,
     pub model: Option<String>,
     pub system_prompt: String,
     pub cite_sources: bool,
@@ -142,13 +145,16 @@ impl ChatContext {
         .await
         .map_err(|_| internal())?;
         let history = rows.into_iter().rev().collect();
-        let (project_name, instructions) = match project_id {
+        let (project_name, instructions, project_authorized) = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
-                Ok(pair) => pair,
-                Err(err) if err.code == ErrorCode::NotFound => (String::new(), String::new()),
+                Ok((name, instr)) => (name, instr, true),
+                // Revoked project access: clear project instructions AND fail closed on project memory.
+                Err(err) if err.code == ErrorCode::NotFound => {
+                    (String::new(), String::new(), false)
+                }
                 Err(err) => return Err(err),
             },
-            None => (String::new(), String::new()),
+            None => (String::new(), String::new(), true),
         };
         // Fail closed if a bound agent was revoked, unpublished, or deleted: never silently
         // degrade a bound session into an unguarded generic chat.
@@ -193,10 +199,18 @@ impl ChatContext {
             KbScope::narrow(ceiling, requested, is_knowledge_chat)
         };
         let kb_scope = resolve_authorized_kb_scope(tx, user, &kb_scope_req).await?;
-        let allow_memory = !is_incognito
-            && body.use_memory.unwrap_or(true)
-            && agent.as_ref().is_none_or(|a| a.memory_enabled);
-        let user_ctx = load_user_context(tx, user, project_id, allow_memory).await?;
+        let agent_memory_enabled = agent.as_ref().is_none_or(|a| a.memory_enabled);
+        let turn_use_memory = body.use_memory.unwrap_or(true);
+        let user_ctx = load_user_context(
+            tx,
+            user,
+            project_id,
+            project_authorized,
+            is_incognito,
+            agent_memory_enabled,
+            turn_use_memory,
+        )
+        .await?;
         let design_system_block = match body.design_system_id {
             Some(ds_id) => load_design_system_block(tx, ds_id).await?,
             None => None,
@@ -263,6 +277,10 @@ impl ChatContext {
         if has_kb_tools {
             tools.extend(kb_tool_definitions());
         }
+        let memory_tools = memory_tool_definitions(user_ctx.policy);
+        if !memory_tools.is_empty() {
+            tools.extend(memory_tools);
+        }
         let cite_sources = agent.as_ref().is_none_or(|agent| agent.cite_sources);
         let system_prompt = build_system_prompt(&PromptInputs {
             agent: agent.as_ref(),
@@ -282,6 +300,7 @@ impl ChatContext {
             agent_id: agent.as_ref().map(|a| a.agent_id),
             agent_version_id: agent.as_ref().map(|a| a.agent_version_id),
             is_incognito,
+            memory_policy: user_ctx.policy,
             model,
             system_prompt,
             cite_sources,
@@ -394,18 +413,15 @@ pub(crate) fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
             );
         }
     }
-    if !user_ctx.style_block.trim().is_empty() {
-        parts.push(user_ctx.style_block.clone());
-    }
-    if !user_ctx.memories.is_empty() {
-        let mut mem_block = String::from("Saved user memories (use when relevant):\n");
-        for item in &user_ctx.memories {
-            let _ = writeln!(mem_block, "- {}", item.trim());
-        }
-        parts.push(mem_block);
-    }
+    // Prompt-cache-friendly ordering: stable project instructions first, then escaped untrusted
+    // `<user_memory_data>` profile/index block, then turn-specific attachments and sources at tail.
     if !instructions.trim().is_empty() {
         parts.push(format!("Project instructions:\n{instructions}"));
+    }
+    if let Some(mem_block) = user_ctx.memory_block.as_deref()
+        && !mem_block.trim().is_empty()
+    {
+        parts.push(mem_block.to_owned());
     }
     if let Some(ds) = design_system {
         parts.push(ds.to_owned());

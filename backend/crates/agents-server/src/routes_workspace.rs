@@ -17,6 +17,8 @@ mod kb_tool_schemas;
 pub(crate) mod kb_tools;
 pub(crate) mod mcp_dispatch;
 mod memory;
+pub(crate) mod memory_engine;
+pub(crate) mod memory_tools;
 mod projects;
 mod stream_store;
 

@@ -195,9 +195,20 @@ pub struct PostMessageRequest {
 pub struct MemoryDto {
     pub id: Uuid,
     pub project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub section: agents_memory::MemorySection,
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
     pub source: String,
     pub content: String,
+    pub pinned: bool,
+    pub is_sensitive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_id: Option<Uuid>,
     pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -213,6 +224,14 @@ pub struct MemoryQuery {
     #[serde(default)]
     pub project_id: Option<Uuid>,
     #[serde(default)]
+    pub section: Option<agents_memory::MemorySection>,
+    /// When true (with `projectId` omitted), returns general memories plus cards belonging to
+    /// every project the caller is currently authorized to access (for the Settings Projects view).
+    #[serde(default)]
+    pub include_all_projects: Option<bool>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
     pub limit: Option<i64>,
     #[serde(default)]
     pub cursor: Option<Uuid>,
@@ -224,6 +243,56 @@ pub struct CreateMemoryRequest {
     pub content: String,
     #[serde(default)]
     pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub section: Option<agents_memory::MemorySection>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchMemoryRequest {
+    #[serde(default)]
+    pub section: Option<agents_memory::MemorySection>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryCommandRequest {
+    pub instruction: String,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryCommandChangeDto {
+    /// `"created"`, `"updated"`, or `"deleted"`.
+    pub action: String,
+    pub id: Uuid,
+    pub section: agents_memory::MemorySection,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryCommandResponse {
+    pub summary: String,
+    pub changes: Vec<MemoryCommandChangeDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -232,6 +301,8 @@ pub struct PersonalizationDto {
     pub display_role: String,
     pub style_preferences: String,
     pub memory_enabled: bool,
+    pub memory_paused: bool,
+    pub reference_past_chats_enabled: bool,
     pub sensitive_topics_enabled: bool,
     pub nickname: String,
     pub work_type: String,
@@ -248,6 +319,10 @@ pub struct PatchPersonalizationRequest {
     pub style_preferences: Option<String>,
     #[serde(default)]
     pub memory_enabled: Option<bool>,
+    #[serde(default)]
+    pub memory_paused: Option<bool>,
+    #[serde(default)]
+    pub reference_past_chats_enabled: Option<bool>,
     #[serde(default)]
     pub sensitive_topics_enabled: Option<bool>,
     #[serde(default)]

@@ -13,3 +13,4 @@ workspace = true
 agents-kernel.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+utoipa.workspace = true

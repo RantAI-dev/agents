@@ -1,13 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import type { MemoryDto, PersonalizationDto } from "@rantai/api-client";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
 import { creditBreakdown, formatMoney, planSummary, startCheckout } from "./billing";
+import { MemoryStudioView } from "./panes/MemoryStudioView";
 import {
   DEFAULT_PERSONALIZATION,
   addMemory,
+  editMemory,
+  formatUpdatedShort,
+  groupMemories,
   personalizationPatch,
   removeMemory,
   savePersonalization,
+  sendMemoryCommand,
 } from "./personalization";
 
 const SAVED: PersonalizationDto = {
@@ -16,6 +23,8 @@ const SAVED: PersonalizationDto = {
   workType: "",
   stylePreferences: "Be concise.",
   memoryEnabled: true,
+  memoryPaused: false,
+  referencePastChatsEnabled: true,
   sensitiveTopicsEnabled: false,
   preferencesJson: {},
   updatedAt: "2026-11-28T08:30:00.000Z",
@@ -23,9 +32,16 @@ const SAVED: PersonalizationDto = {
 
 const MEMORY: MemoryDto = {
   id: "0193b5c2-0000-7000-8000-000000000101",
-  source: "user",
+  section: "you",
+  slug: "preferences",
+  title: "Preferences",
+  summary: "Prefers Bahasa Indonesia summaries",
+  source: "manual",
   content: "Prefers Bahasa Indonesia summaries",
+  pinned: true,
+  isSensitive: false,
   createdAt: "2026-11-28T08:30:00.000Z",
+  updatedAt: "2026-11-15T08:30:00.000Z",
   projectId: null,
 };
 
@@ -75,6 +91,63 @@ describe("memories", () => {
     const { api, seen } = mockApi(() => json(MEMORY, 201));
     expect(await addMemory(api, [MEMORY], "   ")).toEqual([MEMORY]);
     expect(seen).toHaveLength(0);
+  });
+
+  test("groups memories into You/Topics/Areas/People/Projects and supports edit & NL command", async () => {
+    const projCard: MemoryDto = {
+      ...MEMORY,
+      id: "0193b5c2-0000-7000-8000-000000000102",
+      section: "projects",
+      projectId: "0193b5c2-0000-7000-8000-000000000201",
+      projectName: "Vixbonded-Plan",
+      slug: "architecture-decisions",
+      title: "Architecture Decisions",
+      summary: "Multi-tenant Rust + Postgres 18",
+    };
+    const personCard: MemoryDto = {
+      ...MEMORY,
+      id: "0193b5c2-0000-7000-8000-000000000103",
+      section: "people",
+      slug: "pak-budi",
+      title: "Pak Budi",
+      summary: "Dashboard stakeholder",
+    };
+    const grouped = groupMemories([MEMORY, projCard, personCard]);
+    expect(grouped.bySection.you).toHaveLength(1);
+    expect(grouped.bySection.people).toHaveLength(1);
+    expect(grouped.projects[0]?.projectName).toBe("Vixbonded-Plan");
+    expect(formatUpdatedShort("2026-11-15T08:30:00.000Z")).toBe("Updated Nov 15");
+
+    const { api, seen } = mockApi((req) => {
+      if (req.path.endsWith("/command")) {
+        return json({ summary: "Updated Tools.", changes: [] });
+      }
+      return json({ ...MEMORY, title: "Updated Preferences" });
+    });
+    const edited = await editMemory(api, [MEMORY], MEMORY.id, { title: "Updated Preferences" });
+    expect(edited[0]?.title).toBe("Updated Preferences");
+    const cmd = await sendMemoryCommand(api, "Update Tools: use CubeSandbox KVM");
+    expect(cmd?.summary).toBe("Updated Tools.");
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual([
+      `PATCH /v1/memories/${MEMORY.id}`,
+      "POST /v1/memories/command",
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(MemoryStudioView, {
+        api,
+        enabled: true,
+        onBack: () => undefined,
+        initialItems: [MEMORY, projCard, personCard],
+      }),
+    );
+    expect(html).toContain("RantAI&#x27;s memory");
+    expect(html).toContain("Preferences");
+    expect(html).toContain("Pak Budi");
+    expect(html).toContain("Vixbonded-Plan");
+    expect(html).toContain("Architecture Decisions");
+    expect(html).toContain("Updated Nov 15");
+    expect(html).toContain("Tell RantAI what to change");
   });
 });
 

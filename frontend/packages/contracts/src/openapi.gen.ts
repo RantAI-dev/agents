@@ -1044,6 +1044,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/memories/command": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["memory_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/memories/{id}": {
         parameters: {
             query?: never;
@@ -1057,7 +1073,7 @@ export interface paths {
         delete: operations["delete_memory"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["patch_memory"];
         trace?: never;
     };
     "/v1/pipelines": {
@@ -1838,8 +1854,12 @@ export interface components {
         };
         CreateMemoryRequest: {
             content: string;
+            pinned?: boolean | null;
             /** Format: uuid */
             projectId?: string | null;
+            section?: null | components["schemas"]["MemorySection"];
+            summary?: string | null;
+            title?: string | null;
         };
         CreateOrgUnitRequest: {
             name: string;
@@ -2259,20 +2279,58 @@ export interface components {
             userId: string;
             workType: string;
         };
+        MemoryCommandChangeDto: {
+            /** @description `"created"`, `"updated"`, or `"deleted"`. */
+            action: string;
+            /** Format: uuid */
+            id: string;
+            memory?: null | components["schemas"]["MemoryDto"];
+            section: components["schemas"]["MemorySection"];
+            title: string;
+        };
+        MemoryCommandRequest: {
+            instruction: string;
+            /** Format: uuid */
+            projectId?: string | null;
+        };
+        MemoryCommandResponse: {
+            changes: components["schemas"]["MemoryCommandChangeDto"][];
+            summary: string;
+        };
         MemoryDto: {
             content: string;
             createdAt: string;
             /** Format: uuid */
             id: string;
+            isSensitive: boolean;
+            pinned: boolean;
             /** Format: uuid */
             projectId?: string | null;
+            projectName?: string | null;
+            section: components["schemas"]["MemorySection"];
+            slug: string;
             source: string;
+            /** Format: uuid */
+            sourceChatId?: string | null;
+            summary: string;
+            title: string;
+            updatedAt: string;
         };
         MemoryPage: {
             data: components["schemas"]["MemoryDto"][];
             /** Format: uuid */
             nextCursor?: string | null;
         };
+        /**
+         * @description The five Claude-style memory sections.
+         *     - `You`: always-compact personal `Profile` and `Preferences` cards.
+         *     - `Topics`: reusable cross-cutting workflows/standards/tooling (`Communication Style`, `Tools`).
+         *     - `Areas`: ongoing initiatives, engagements, and domains.
+         *     - `People`: teammates, collaborators, and stakeholders.
+         *     - `Projects`: strictly project-siloed cards (`project_id IS NOT NULL`).
+         * @enum {string}
+         */
+        MemorySection: "you" | "topics" | "areas" | "people" | "projects";
         MidtransWebhookBody: {
             fraudStatus?: string | null;
             grossAmount: string;
@@ -2317,11 +2375,20 @@ export interface components {
             /** Format: uuid */
             parentId?: string | null;
         };
+        PatchMemoryRequest: {
+            content?: string | null;
+            pinned?: boolean | null;
+            section?: null | components["schemas"]["MemorySection"];
+            summary?: string | null;
+            title?: string | null;
+        };
         PatchPersonalizationRequest: {
             displayRole?: string | null;
             memoryEnabled?: boolean | null;
+            memoryPaused?: boolean | null;
             nickname?: string | null;
             preferencesJson?: unknown;
+            referencePastChatsEnabled?: boolean | null;
             sensitiveTopicsEnabled?: boolean | null;
             stylePreferences?: string | null;
             workType?: string | null;
@@ -2329,8 +2396,10 @@ export interface components {
         PersonalizationDto: {
             displayRole: string;
             memoryEnabled: boolean;
+            memoryPaused: boolean;
             nickname: string;
             preferencesJson: unknown;
+            referencePastChatsEnabled: boolean;
             sensitiveTopicsEnabled: boolean;
             stylePreferences: string;
             updatedAt?: string | null;
@@ -5679,6 +5748,12 @@ export interface operations {
             query?: {
                 /** @description Project silo; omit for general memory only */
                 projectId?: string;
+                /** @description Filter by section (you|topics|areas|people|projects) */
+                section?: components["schemas"]["MemorySection"];
+                /** @description Include cards across all currently authorized projects */
+                includeAllProjects?: boolean;
+                /** @description Optional search query */
+                q?: string;
                 /** @description Page size (1-100) */
                 limit?: number;
                 /** @description Last entry id from the previous page */
@@ -5690,7 +5765,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active memories in exactly one scope */
+            /** @description Active structured memories in authorized scope(s) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5701,6 +5776,13 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found or access revoked */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5721,7 +5803,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created manual memory in the requested scope */
+            /** @description Created or updated manual memory card */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -5730,7 +5812,52 @@ export interface operations {
                     "application/json": components["schemas"]["MemoryDto"];
                 };
             };
-            /** @description Empty or unsafe memory fact */
+            /** @description Empty, unsafe, sensitive-blocked, or mismatched scope/section */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    memory_command: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCommandRequest"];
+            };
+        };
+        responses: {
+            /** @description Applied natural-language memory edit command */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryCommandResponse"];
+                };
+            };
+            /** @description Empty or unsafe memory command */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5765,8 +5892,56 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Memory superseded */
+            /** @description Memory hard-purged */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Memory not found for this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_memory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Memory UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchMemoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated memory card */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryDto"];
+                };
+            };
+            /** @description Unsafe content or invalid section transition */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
