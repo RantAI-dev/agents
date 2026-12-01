@@ -420,25 +420,39 @@ pub(crate) async fn dispatch_mcp_tool(
     raw_args: &Value,
 ) -> McpDispatchOutcome {
     let origin_call_id = Uuid::now_v7().to_string();
-    dispatch_mcp_tool_for_origin(state, principal, tool, raw_args, "chat", &origin_call_id).await
+    dispatch_mcp_tool_for_origin(
+        state,
+        principal,
+        tool,
+        raw_args,
+        "chat",
+        &origin_call_id,
+        false,
+    )
+    .await
 }
 
-/// Pipeline dispatch: each step run is a distinct origin event, so two runs of the same pipeline
-/// never collapse into one consent row.
-pub(crate) async fn dispatch_mcp_tool_pipeline(
+/// Pipeline step dispatch: the origin key is `{run_id}:{step_index}`, so a resume re-issues the
+/// exact same event and `consume_approved_invocation` can atomically spend the recorded consent.
+///
+/// `force_approval` carries the pipeline step's own `requiresApproval` into the composition below,
+/// so a pipeline author cannot be silently overruled by a tool whose policy is `automatic`.
+pub(crate) async fn dispatch_mcp_tool_pipeline_step(
     state: &AppState,
     principal: &Principal,
     tool: &AuthorizedMcpTool,
     raw_args: &Value,
+    origin_call_id: &str,
+    force_approval: bool,
 ) -> McpDispatchOutcome {
-    let origin_call_id = Uuid::now_v7().to_string();
     dispatch_mcp_tool_for_origin(
         state,
         principal,
         tool,
         raw_args,
         "pipeline",
-        &origin_call_id,
+        origin_call_id,
+        force_approval,
     )
     .await
 }
@@ -452,6 +466,7 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
     raw_args: &Value,
     origin_kind: &str,
     origin_call_id: &str,
+    force_approval: bool,
 ) -> McpDispatchOutcome {
     // 1. Short TenantTx: re-verify actor authorization & live DB state (fail closed on revocation).
     let live = match load_live_tool_state(state, principal, tool).await {
@@ -618,11 +633,12 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         }
     };
 
-    // 6. Approval gate (per-tool policy plus the tenant write floor).
+    // 6. Approval gate: the pipeline step's own gate, the per-tool policy, and the tenant write
+    //    floor all compose with OR, so none of them can be overruled by another being permissive.
     let write_floor = live.require_approval_for_writes
         && live.approval_policy == "automatic"
         && is_write_tool(&tool.tool_name);
-    let requires_approval = live.approval_policy == "ask" || write_floor;
+    let requires_approval = force_approval || live.approval_policy == "ask" || write_floor;
     if requires_approval {
         let jcs_hash = sha256_hex(&canonical_json(&prepared_args));
         let durable = {

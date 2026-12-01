@@ -81,8 +81,11 @@ import { createMcpMethods } from "./mcpApi";
 export type PipelineDto = Schemas["PipelineDto"];
 export type PipelinesPage = Schemas["PipelinesPage"];
 export type CreatePipelineRequest = Schemas["CreatePipelineRequest"];
+export type UpdatePipelineRequest = Schemas["UpdatePipelineRequest"];
 export type PipelineRunDto = Schemas["PipelineRunDto"];
+export type PipelineRunsPage = Schemas["PipelineRunsPage"];
 export type RunPipelineRequest = Schemas["RunPipelineRequest"];
+export type ResumePipelineRunRequest = Schemas["ResumePipelineRunRequest"];
 export type ValidateDeckRequest = Schemas["ValidateDeckRequest"];
 export type ValidateDeckResponse = Schemas["ValidateDeckResponse"];
 export type * from "./adminTypes";
@@ -367,10 +370,28 @@ export function createRantaiApi(config: ApiClientConfig) {
     listPipelines: (cursor?: string) =>
       unwrap(client.GET("/v1/pipelines", { params: { query: pageQuery(cursor) } })),
     createPipeline: (body: CreatePipelineRequest) => unwrap(client.POST("/v1/pipelines", { body })),
+    updatePipeline: (id: string, body: UpdatePipelineRequest) =>
+      unwrap(client.PATCH("/v1/pipelines/{id}", { params: { path: { id } }, body })),
     deletePipeline: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/pipelines/{id}", { params: { path: { id } } })),
     runPipeline: (id: string, body: RunPipelineRequest) =>
       unwrap(client.POST("/v1/pipelines/{id}/run", { params: { path: { id } }, body })),
+    startPipelineRun: (id: string, body: RunPipelineRequest) =>
+      unwrap(client.POST("/v1/pipelines/{id}/runs", { params: { path: { id } }, body })),
+    listPipelineRuns: (id: string, cursor?: string) =>
+      unwrap(
+        client.GET("/v1/pipelines/{id}/runs", {
+          params: { path: { id }, query: pageQuery(cursor) },
+        }),
+      ),
+    getPipelineRun: (runId: string) =>
+      unwrap(client.GET("/v1/pipeline-runs/{id}", { params: { path: { id: runId } } })),
+    resumePipelineRun: (runId: string, body: ResumePipelineRunRequest = {}) =>
+      unwrap(
+        client.POST("/v1/pipeline-runs/{id}/resume", { params: { path: { id: runId } }, body }),
+      ),
+    cancelPipelineRun: (runId: string) =>
+      unwrap(client.POST("/v1/pipeline-runs/{id}/cancel", { params: { path: { id: runId } } })),
     validateDeck: (body: ValidateDeckRequest) =>
       unwrap(client.POST("/v1/sandbox/validate-deck", { body })),
     getSandboxStatus: () => unwrap(client.GET("/v1/sandbox/status")),

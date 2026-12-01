@@ -6901,6 +6901,148 @@
         ]
       }
     },
+    "/v1/pipeline-runs/{id}": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "operationId": "get_pipeline_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineRunDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/pipeline-runs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "operationId": "cancel_pipeline_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineRunDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/pipeline-runs/{id}/resume": {
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "operationId": "resume_pipeline_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumePipelineRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineRunDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/pipelines": {
       "get": {
         "tags": [
@@ -7021,6 +7163,59 @@
             "bearerAuth": []
           }
         ]
+      },
+      "patch": {
+        "tags": [
+          "pipelines"
+        ],
+        "operationId": "update_pipeline",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/pipelines/{id}/run": {
@@ -7029,6 +7224,119 @@
           "pipelines"
         ],
         "operationId": "run_pipeline",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunPipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineRunDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/pipelines/{id}/runs": {
+      "get": {
+        "tags": [
+          "pipelines"
+        ],
+        "operationId": "list_pipeline_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineRunsPage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "pipelines"
+        ],
+        "operationId": "start_pipeline_run",
         "parameters": [
           {
             "name": "id",
@@ -15177,13 +15485,32 @@
           "createdAt": {
             "type": "string"
           },
+          "errorSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid"
           },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "pipelineId": {
             "type": "string",
             "format": "uuid"
+          },
+          "pipelineVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           },
           "status": {
             "type": "string"
@@ -15196,6 +15523,28 @@
           },
           "updatedAt": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PipelineRunsPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineRunDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -15221,6 +15570,20 @@
             "format": "int32",
             "minimum": 0
           },
+          "inputMapping": {
+            "description": "Reserved for mapping a prior step's output into this step's tool arguments."
+          },
+          "kbIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;\nit can only ever narrow, never widen."
+          },
           "name": {
             "type": "string"
           },
@@ -15236,6 +15599,21 @@
               "null"
             ]
           },
+          "serverId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Pinned MCP target. When set, the step resolves that exact authorized tool instead of an\nambiguous `mcp:<name>` lookup, so a same-named tool on another server can never be reached."
+          },
+          "toolId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "toolName": {
             "type": "string"
           }
@@ -15249,10 +15627,31 @@
           "status"
         ],
         "properties": {
+          "attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "index": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "invocationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`mcp_invocations` row the step paused on, so a resume can inspect the human decision."
           },
           "output": {},
           "status": {
@@ -16670,6 +17069,23 @@
           }
         }
       },
+      "ResumePipelineRunRequest": {
+        "type": "object",
+        "properties": {
+          "approvedStepIndices": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied."
+          }
+        },
+        "additionalProperties": false
+      },
       "RevokeOtherSessionsResponse": {
         "type": "object",
         "required": [
@@ -16749,11 +17165,29 @@
               "minimum": 0
             }
           },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Collapses repeated starts into one run for the same (pipeline, actor, key)."
+          },
           "input": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "kbScopeIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Per-run KB narrowing, intersected with the caller's authorized KBs."
           }
         },
         "additionalProperties": false
@@ -17643,6 +18077,33 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdatePipelineRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steps": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PipelineStepDto"
+            }
           }
         },
         "additionalProperties": false

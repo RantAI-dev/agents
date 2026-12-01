@@ -12,6 +12,9 @@ pub(crate) mod mcp_invocations;
 mod mcp_oauth;
 mod mcp_servers;
 pub(crate) mod pipeline_execution;
+pub(crate) mod pipeline_runs;
+mod pipeline_runs_api;
+mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
 
@@ -37,6 +40,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(mcp_grants::router())
         .merge(mcp_invocations::router())
         .merge(mcp_oauth::router())
+        .merge(pipeline_runs_api::router())
         .merge(pipelines_sandbox::router())
 }
 

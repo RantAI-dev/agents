@@ -478,6 +478,34 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.tl-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-surface);
+}
+.tl-kb-scope {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+}
+.tl-kb-scope__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.tl-kb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--rai-text-secondary);
+}
 
 @media (max-width: 760px) {
   .tl-presets {

@@ -15,9 +15,11 @@ use uuid::Uuid;
 
 use super::dto::{
     CreatePipelineRequest, DeckFieldError, PipelineDto, PipelineRunDto, PipelineStepDto,
-    PipelinesPage, RunPipelineRequest, ValidateDeckRequest, ValidateDeckResponse,
+    PipelinesPage, RunPipelineRequest, UpdatePipelineRequest, ValidateDeckRequest,
+    ValidateDeckResponse,
 };
-use super::pipeline_execution::{definitions, execute_real, run_status, step_states};
+use super::pipeline_execution::definitions;
+use super::pipeline_runs::{StartRun, start};
 use super::{grant_creator, invalid, not_found, valid_name, visible_resource_ids, write_error};
 use crate::AppState;
 use crate::http::request_id;
@@ -144,6 +146,21 @@ async fn create_pipeline(
         .fetch_one(tx.conn())
         .await
         .map_err(write_error)?;
+        // Freeze v1 so a run started now stays executable after the first edit bumps to v2.
+        sqlx::query(
+            "INSERT INTO pipeline_versions \
+               (tenant_id, pipeline_id, version, steps_json, created_by) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (tenant_id, pipeline_id, version) DO NOTHING",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(row.version)
+        .bind(&row.steps_json)
+        .bind(principal.user_id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         grant_creator(&mut tx, principal.user_id, "pipeline", id).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok((
@@ -188,6 +205,108 @@ async fn delete_pipeline(
 }
 
 #[utoipa::path(
+    patch, path = "/v1/pipelines/{id}", tag = "pipelines",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = UpdatePipelineRequest,
+    responses((status = 200, body = PipelineDto), (status = 400), (status = 404))
+)]
+async fn update_pipeline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdatePipelineRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(
+            principal.user_id,
+            "pipelines",
+            "pipeline",
+            id,
+            "update",
+            AccessLevel::Edit,
+        );
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let current: Option<PipelineRow> = sqlx::query_as(&format!(
+            "SELECT {PIPELINE_COLUMNS} FROM pipelines \
+             WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+        ))
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let Some(current) = current else {
+            return Err(not_found());
+        };
+        let name = body.name.unwrap_or(current.name);
+        if !valid_name(&name) {
+            return Err(invalid());
+        }
+        let description = body.description.unwrap_or(current.description);
+        let steps = match body.steps {
+            Some(mut steps) => {
+                if !(1..=MAX_PIPELINE_STEPS).contains(&steps.len())
+                    || steps
+                        .iter()
+                        .any(|step| !valid_name(&step.name) || !valid_name(&step.tool_name))
+                {
+                    return Err(invalid());
+                }
+                let defs = definitions(&steps);
+                PipelineEngine::validate_definitions(&defs).map_err(|_| invalid())?;
+                for (step, def) in steps.iter_mut().zip(defs) {
+                    step.index = Some(def.index);
+                    step.requires_approval = Some(def.requires_approval);
+                    step.schema_sha256 = Some(def.schema_sha256);
+                    step.args_hash = Some(def.args_hash);
+                }
+                steps
+            }
+            None => current.steps_json.0.clone(),
+        };
+        // The version only ever moves forward, so an in-flight run keeps resolving its own
+        // snapshot out of `pipeline_versions` instead of silently picking up these edits.
+        let version = current.version.saturating_add(1);
+        let row: PipelineRow = sqlx::query_as(&format!(
+            "UPDATE pipelines \
+             SET name = $2, description = $3, steps_json = $4, version = $5, updated_at = now() \
+             WHERE id = $1 AND deleted_at IS NULL RETURNING {PIPELINE_COLUMNS}",
+        ))
+        .bind(id)
+        .bind(name.trim())
+        .bind(description)
+        .bind(Jsonb(steps))
+        .bind(version)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(write_error)?
+        .ok_or_else(not_found)?;
+        sqlx::query(
+            "INSERT INTO pipeline_versions \
+               (tenant_id, pipeline_id, version, steps_json, created_by) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (tenant_id, pipeline_id, version) DO NOTHING",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(row.version)
+        .bind(&row.steps_json)
+        .bind(principal.user_id.as_uuid())
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(pipeline_dto(row, principal.user_id.as_uuid())).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
     post, path = "/v1/pipelines/{id}/run", tag = "pipelines",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
@@ -204,52 +323,24 @@ async fn run_pipeline(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (steps, version): (Jsonb<Vec<PipelineStepDto>>, i32) = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            let req = resource_request(principal.user_id, "pipelines", "pipeline", id, "run", AccessLevel::Edit);
-            authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-            let row = sqlx::query_as(
-                "SELECT steps_json, version FROM pipelines WHERE id = $1 AND deleted_at IS NULL",
-            )
-            .bind(id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?
-            .ok_or_else(not_found)?;
-            tx.commit().await.map_err(|_| internal())?;
-            row
-        };
-        let defs = definitions(&steps.0);
         let approved = body.approved_step_indices.unwrap_or_default();
-        if approved.iter().any(|&index| index >= defs.len()) {
-            return Err(invalid());
-        }
-        PipelineEngine::validate_definitions(&defs).map_err(|_| internal())?;
-        let run = execute_real(
+        // Same durable engine as `POST /v1/pipelines/{id}/runs`, kept for existing clients.
+        let run = start(
             &state,
             &principal,
-            id,
-            version,
-            &defs,
-            &approved,
-            body.input.as_deref(),
-            AccessLevel::Edit,
+            StartRun {
+                pipeline_id: id,
+                input: body.input.as_deref(),
+                approved_step_indices: &approved,
+                idempotency_key: body.idempotency_key.as_deref(),
+                kb_scope_ids: body.kb_scope_ids.as_deref(),
+                caller_kb_scope: None,
+            },
         )
         .await?;
-        let run_id = run.run_id.as_uuid();
-        let status = run_status(run.status);
-        let step_states = step_states(run);
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let (created_at, updated_at): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
-            "INSERT INTO pipeline_runs (id, tenant_id, pipeline_id, actor_user_id, status, step_states_json)
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at, updated_at",
-        )
-        .bind(run_id).bind(principal.tenant_id.as_uuid()).bind(id).bind(principal.user_id.as_uuid())
-        .bind(status).bind(Jsonb(&step_states)).fetch_one(tx.conn()).await.map_err(write_error)?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(PipelineRunDto { id: run_id, pipeline_id: id, status: status.to_owned(), step_states,
-            created_at: format_iso_utc(created_at), updated_at: format_iso_utc(updated_at) }).into_response())
-    }.await;
+        Ok(Json(run).into_response())
+    }
+    .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
@@ -387,6 +478,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_pipelines, create_pipeline))
         .routes(routes!(delete_pipeline))
+        .routes(routes!(update_pipeline))
         .routes(routes!(run_pipeline))
         .routes(routes!(validate_deck_route))
         .routes(routes!(sandbox_status_route))

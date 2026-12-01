@@ -693,6 +693,7 @@ async fn preview_tool(
                 &prepared_args,
                 "playground",
                 &origin,
+                false,
             )
             .await
             {

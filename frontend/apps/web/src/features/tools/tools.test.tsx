@@ -11,6 +11,7 @@ import {
   MAX_STEPS,
   addStep,
   approvalState,
+  approveAndResumePipelineRun,
   approveToolRequest,
   connectServer,
   denyToolRequest,
@@ -20,12 +21,14 @@ import {
   mintAndVerify,
   pipelineSteps,
   removePipeline,
+  runTone,
   savePipeline,
   serverRequest,
   setServerEnabled,
   setToolDelegated,
   setToolPolicy,
   startRun,
+  updatePipelineDef,
 } from "./tools";
 
 const SHA = "9f2c4be1a7d3f0c85e61b2a94d7c3e10f5a8b6d2c4e9f1a3b5c7d9e0f2a4b6c8";
@@ -405,6 +408,103 @@ describe("pipelines", () => {
       />,
     );
     expect(failed).toContain('data-status="failed"');
+  });
+
+  test("Wave 3: pinned MCP tool, KB scope, version publish, and approve & resume", async () => {
+    const steps = pipelineSteps({
+      name: "Triage",
+      description: "Pin tools",
+      steps: [
+        {
+          name: "Search",
+          toolName: "kb_search",
+          requiresApproval: false,
+          kbIds: ["kb-1"],
+        },
+        {
+          name: "Notify",
+          toolName: "mcp:search_issues",
+          requiresApproval: true,
+          serverId: SERVER.id,
+          toolId: TOOL.id,
+          inputMapping: '{"q":"{{input}}"}',
+        },
+      ],
+    });
+    expect(steps).toEqual([
+      { index: 0, name: "Search", toolName: "kb_search", requiresApproval: false, kbIds: ["kb-1"] },
+      {
+        index: 1,
+        name: "Notify",
+        toolName: "mcp:search_issues",
+        requiresApproval: true,
+        serverId: SERVER.id,
+        toolId: TOOL.id,
+        inputMapping: { q: "{{input}}" },
+      },
+    ]);
+    expect(runTone("outcome_unknown")).toEqual({ label: "Outcome unknown", tone: "warning" });
+
+    const { api, seen } = mockApi((req) => {
+      if (req.method === "PATCH") return json({ ...PIPE, version: 2 });
+      if (req.path.endsWith("/decision")) return json({ id: "inv-9", decision: "approved" });
+      return json({
+        id: "r2",
+        pipelineId: PIPE.id,
+        pipelineVersion: 2,
+        status: "succeeded",
+        createdAt: PIPE.createdAt,
+        updatedAt: PIPE.updatedAt,
+        stepStates: [
+          { index: 0, status: "succeeded", attempt: 1 },
+          { index: 1, status: "succeeded", attempt: 1 },
+        ],
+      });
+    });
+    const updated = await updatePipelineDef(api, [PIPE], PIPE.id, {
+      name: "Invoice triage",
+      description: "v2",
+      steps: [{ name: "Fetch", toolName: "echo", requiresApproval: false }],
+    });
+    expect(updated?.[0]?.version).toBe(2);
+
+    const pausedRun: PipelineRunDto = {
+      id: "r2",
+      pipelineId: PIPE.id,
+      pipelineVersion: 2,
+      status: "awaiting_approval",
+      createdAt: PIPE.createdAt,
+      updatedAt: PIPE.updatedAt,
+      stepStates: [
+        { index: 0, status: "succeeded", attempt: 1 },
+        { index: 1, status: "awaiting_approval", invocationId: "inv-9", attempt: 1 },
+      ],
+    };
+    const resumed = await approveAndResumePipelineRun(api, pausedRun);
+    expect(resumed.status).toBe("succeeded");
+    expect(seen.map((s) => [s.method, s.path])).toEqual([
+      ["PATCH", `/v1/pipelines/${PIPE.id}`],
+      ["POST", "/v1/mcp/requests/inv-9/decision"],
+      ["POST", "/v1/pipeline-runs/r2/resume"],
+    ]);
+
+    const cardHtml = renderToStaticMarkup(
+      <PipelineCard
+        pipeline={PIPE}
+        run={pausedRun}
+        busy={false}
+        onRun={noop}
+        onResume={noop}
+        onCancelRun={noop}
+        onHistory={noop}
+        onEdit={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(cardHtml).toContain("Approve &amp; Resume");
+    expect(cardHtml).toContain("Cancel run");
+    expect(cardHtml).toContain("History");
+    expect(cardHtml).toContain("Edit");
   });
 
   test("tabs are MCP Servers, Approvals, Pipelines with arrow-key wrap", () => {

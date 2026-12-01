@@ -1924,6 +1924,54 @@ export interface paths {
         patch: operations["patch_memory"];
         trace?: never;
     };
+    "/v1/pipeline-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_pipeline_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pipeline-runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_pipeline_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pipeline-runs/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_pipeline_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pipelines": {
         parameters: {
             query?: never;
@@ -1953,7 +2001,7 @@ export interface paths {
         delete: operations["delete_pipeline"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_pipeline"];
         trace?: never;
     };
     "/v1/pipelines/{id}/run": {
@@ -1966,6 +2014,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["run_pipeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pipelines/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_pipeline_runs"];
+        put?: never;
+        post: operations["start_pipeline_run"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4018,26 +4082,56 @@ export interface components {
         };
         PipelineRunDto: {
             createdAt: string;
+            errorSummary?: string | null;
             /** Format: uuid */
             id: string;
+            idempotencyKey?: string | null;
             /** Format: uuid */
             pipelineId: string;
+            /** Format: int32 */
+            pipelineVersion?: number | null;
             status: string;
             stepStates: components["schemas"]["PipelineStepStateDto"][];
             updatedAt: string;
+        };
+        PipelineRunsPage: {
+            data: components["schemas"]["PipelineRunDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
         };
         PipelineStepDto: {
             argsHash?: string | null;
             /** Format: int32 */
             index?: number | null;
+            /** @description Reserved for mapping a prior step's output into this step's tool arguments. */
+            inputMapping?: unknown;
+            /** @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
+             *     it can only ever narrow, never widen. */
+            kbIds?: string[] | null;
             name: string;
             requiresApproval?: boolean | null;
             schemaSha256?: string | null;
+            /**
+             * Format: uuid
+             * @description Pinned MCP target. When set, the step resolves that exact authorized tool instead of an
+             *     ambiguous `mcp:<name>` lookup, so a same-named tool on another server can never be reached.
+             */
+            serverId?: string | null;
+            /** Format: uuid */
+            toolId?: string | null;
             toolName: string;
         };
         PipelineStepStateDto: {
             /** Format: int32 */
+            attempt?: number | null;
+            error?: string | null;
+            /** Format: int32 */
             index: number;
+            /**
+             * Format: uuid
+             * @description `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
+             */
+            invocationId?: string | null;
             output?: unknown;
             status: string;
         };
@@ -4412,6 +4506,10 @@ export interface components {
             tableId: string;
             title?: string | null;
         };
+        ResumePipelineRunRequest: {
+            /** @description Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied. */
+            approvedStepIndices?: number[] | null;
+        };
         RevokeOtherSessionsResponse: {
             /** Format: int64 */
             revokedCount: number;
@@ -4432,7 +4530,11 @@ export interface components {
         };
         RunPipelineRequest: {
             approvedStepIndices?: number[] | null;
+            /** @description Collapses repeated starts into one run for the same (pipeline, actor, key). */
+            idempotencyKey?: string | null;
             input?: string | null;
+            /** @description Per-run KB narrowing, intersected with the caller's authorized KBs. */
+            kbScopeIds?: string[] | null;
         };
         RunPrismCodeRequest: {
             language?: null | components["schemas"]["CodeLanguage"];
@@ -4641,6 +4743,11 @@ export interface components {
             displayName?: string | null;
             nickname?: string | null;
             workType?: string | null;
+        };
+        UpdatePipelineRequest: {
+            description?: string | null;
+            name?: string | null;
+            steps?: components["schemas"]["PipelineStepDto"][] | null;
         };
         UpdatePrismCommentRequest: {
             body?: string | null;
@@ -10211,6 +10318,103 @@ export interface operations {
             };
         };
     };
+    get_pipeline_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRunDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_pipeline_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRunDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resume_pipeline_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumePipelineRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRunDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_pipelines: {
         parameters: {
             query?: {
@@ -10287,7 +10491,111 @@ export interface operations {
             };
         };
     };
+    update_pipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePipelineRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     run_pipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunPipelineRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRunDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_pipeline_runs: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineRunsPage"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_pipeline_run: {
         parameters: {
             query?: never;
             header?: never;

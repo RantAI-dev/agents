@@ -30,7 +30,7 @@ use crate::routes_kb_mcp::kb_remote::{
     HybridSearchOptions, build_local_content, build_local_structure, hybrid_kb_search,
     normalize_table_query,
 };
-use crate::routes_kb_mcp::pipeline_execution::run_bound_pipeline;
+use crate::routes_kb_mcp::pipeline_runs::run_bound_pipeline;
 use crate::routes_kb_mcp::retrieval::AuthorizedKbScope;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -903,7 +903,8 @@ pub(crate) async fn run_agentic_llm_loop(
                 canonical_name = pipe.name.clone();
                 total_calls_used = total_calls_used.saturating_add(1);
                 let pipe_input = parsed_args.get("input").and_then(Value::as_str);
-                match run_bound_pipeline(state, principal, pipe.pipeline_id, pipe_input).await {
+                let k = Some(ctx.kb_scope);
+                match run_bound_pipeline(state, principal, pipe.pipeline_id, pipe_input, k).await {
                     Ok((ok, summary, payload)) => ToolExecOutput {
                         ok,
                         summary,

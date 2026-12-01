@@ -486,6 +486,30 @@ pub(super) struct PipelineStepDto {
     pub schema_sha256: Option<String>,
     #[serde(default)]
     pub args_hash: Option<String>,
+    /// Pinned MCP target. When set, the step resolves that exact authorized tool instead of an
+    /// ambiguous `mcp:<name>` lookup, so a same-named tool on another server can never be reached.
+    #[serde(default)]
+    pub server_id: Option<Uuid>,
+    #[serde(default)]
+    pub tool_id: Option<Uuid>,
+    /// Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
+    /// it can only ever narrow, never widen.
+    #[serde(default)]
+    pub kb_ids: Option<Vec<Uuid>>,
+    /// Reserved for mapping a prior step's output into this step's tool arguments.
+    #[serde(default)]
+    pub input_mapping: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UpdatePipelineRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub steps: Option<Vec<PipelineStepDto>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -495,6 +519,20 @@ pub(super) struct RunPipelineRequest {
     pub approved_step_indices: Option<Vec<usize>>,
     #[serde(default)]
     pub input: Option<String>,
+    /// Collapses repeated starts into one run for the same (pipeline, actor, key).
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    /// Per-run KB narrowing, intersected with the caller's authorized KBs.
+    #[serde(default)]
+    pub kb_scope_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ResumePipelineRunRequest {
+    /// Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied.
+    #[serde(default)]
+    pub approved_step_indices: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -503,6 +541,13 @@ pub(super) struct PipelineStepStateDto {
     pub index: u8,
     pub status: String,
     pub output: Option<Value>,
+    /// `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
+    #[serde(default)]
+    pub invocation_id: Option<Uuid>,
+    #[serde(default)]
+    pub attempt: Option<i32>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -514,6 +559,19 @@ pub(super) struct PipelineRunDto {
     pub step_states: Vec<PipelineStepStateDto>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub pipeline_version: Option<i32>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub error_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PipelineRunsPage {
+    pub data: Vec<PipelineRunDto>,
+    pub next_cursor: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

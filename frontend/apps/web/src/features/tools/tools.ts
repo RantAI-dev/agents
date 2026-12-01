@@ -241,6 +241,10 @@ export interface StepDraft {
   name: string;
   toolName: string;
   requiresApproval: boolean;
+  serverId?: string;
+  toolId?: string;
+  kbIds?: string[];
+  inputMapping?: string;
 }
 
 export interface PipelineDraft {
@@ -255,6 +259,24 @@ export function newStep(n: number): StepDraft {
 
 export function emptyPipelineDraft(): PipelineDraft {
   return { name: "", description: "", steps: [newStep(1)] };
+}
+
+export function draftFromPipeline(pipeline: PipelineDto): PipelineDraft {
+  return {
+    name: pipeline.name,
+    description: pipeline.description,
+    steps: pipeline.steps.map((s) => ({
+      name: s.name,
+      toolName: s.toolName,
+      requiresApproval: Boolean(s.requiresApproval),
+      ...(s.serverId ? { serverId: s.serverId } : {}),
+      ...(s.toolId ? { toolId: s.toolId } : {}),
+      ...(s.kbIds && s.kbIds.length > 0 ? { kbIds: [...s.kbIds] } : {}),
+      ...(s.inputMapping !== undefined && s.inputMapping !== null
+        ? { inputMapping: JSON.stringify(s.inputMapping) }
+        : {}),
+    })),
+  };
 }
 
 export function addStep(draft: PipelineDraft): PipelineDraft {
@@ -277,13 +299,28 @@ export function updateStep(
 
 export function pipelineSteps(draft: PipelineDraft): PipelineStepDto[] | null {
   if (!draft.name.trim() || draft.steps.length === 0 || draft.steps.length > MAX_STEPS) return null;
-  const steps = draft.steps.map((s, index) => ({
-    index,
-    name: s.name.trim(),
-    toolName: s.toolName.trim() || "echo",
-    requiresApproval: s.requiresApproval,
-  }));
-  return steps.every((s) => s.name) ? steps : null;
+  const steps: PipelineStepDto[] = [];
+  for (let index = 0; index < draft.steps.length; index += 1) {
+    const s = draft.steps[index];
+    if (!s || !s.name.trim()) return null;
+    let parsedMapping: unknown;
+    if (s.inputMapping?.trim()) {
+      const parsed = parseArgs(s.inputMapping);
+      if (!parsed.ok) return null;
+      parsedMapping = parsed.value;
+    }
+    steps.push({
+      index,
+      name: s.name.trim(),
+      toolName: s.toolName.trim() || "echo",
+      requiresApproval: s.requiresApproval,
+      ...(s.serverId ? { serverId: s.serverId } : {}),
+      ...(s.toolId ? { toolId: s.toolId } : {}),
+      ...(s.kbIds && s.kbIds.length > 0 ? { kbIds: s.kbIds } : {}),
+      ...(parsedMapping !== undefined ? { inputMapping: parsedMapping } : {}),
+    });
+  }
+  return steps;
 }
 
 export async function savePipeline(
@@ -300,6 +337,35 @@ export async function savePipeline(
     ...(description ? { description } : {}),
   });
   return [created, ...list.filter((p) => p.id !== created.id)];
+}
+
+export async function updatePipelineDef(
+  api: RantaiApi,
+  list: readonly PipelineDto[],
+  id: string,
+  draft: PipelineDraft,
+): Promise<PipelineDto[] | null> {
+  const steps = pipelineSteps(draft);
+  if (!steps) return null;
+  const updated = await api.updatePipeline(id, {
+    name: draft.name.trim(),
+    description: draft.description.trim(),
+    steps,
+  });
+  return list.map((p) => (p.id === updated.id ? updated : p));
+}
+
+export async function approveAndResumePipelineRun(
+  api: RantaiApi,
+  run: PipelineRunDto,
+): Promise<PipelineRunDto> {
+  const waiting = run.stepStates.find((st) => st.status === "awaiting_approval");
+  if (!waiting) return api.resumePipelineRun(run.id, {});
+  if (waiting.invocationId) {
+    await api.decideMcpRequest(waiting.invocationId, { decision: "approved" });
+    return api.resumePipelineRun(run.id, {});
+  }
+  return api.resumePipelineRun(run.id, { approvedStepIndices: [waiting.index] });
 }
 
 export async function removePipeline(
@@ -361,6 +427,8 @@ export function runTone(status: string): { label: string; tone: BadgeTone } {
       return { label: "Running", tone: "accent" };
     case "cancelled":
       return { label: "Cancelled", tone: "neutral" };
+    case "outcome_unknown":
+      return { label: "Outcome unknown", tone: "warning" };
     default:
       return { label: "Pending", tone: "neutral" };
   }

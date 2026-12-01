@@ -1,33 +1,26 @@
 //! Bridges asynchronous tenant authorization, real KB search, and live MCP dispatch
-//! to the deterministic pipeline state machine (`agents-pipeline`).
+//! to the durable pipeline run engine (`pipeline_runs`).
 //!
 //! Every DB auth check runs in a short `TenantTx`, while real `kb_search` and `mcp:<tool>`
 //! I/O executes strictly outside Postgres transactions.
 
 use agents_auth::sessions::Principal;
-use agents_core::authz::AuthzDecision;
 use agents_db::TenantTx;
-use agents_db::rbac::{AccessLevel, RbacStore};
 use agents_kb::KbScope;
-use agents_kernel::{ApiError, ErrorCode, RunId, TenantId, UserId};
-use agents_pipeline::{
-    AdvanceOutcome, ApprovalRecord, PipelineEngine, PipelineError, PipelineRunState,
-    PipelineStatus, PipelineStepDef, PipelineStepStatus, ReauthChecker, StepExecutor,
-};
-use chrono::Utc;
+use agents_kernel::{ApiError, UserId};
+use agents_pipeline::PipelineStepDef;
 use serde_json::{Value, json};
-use sqlx::types::Json as Jsonb;
 use uuid::Uuid;
 
-use super::dto::{PipelineStepDto, PipelineStepStateDto};
+use super::dto::PipelineStepDto;
 use super::kb_remote::{HybridSearchOptions, hybrid_kb_search};
-use super::retrieval::resolve_authorized_kb_scope;
-use super::{not_found, visible_resource_ids};
+use super::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
+use super::visible_resource_ids;
 use crate::AppState;
-use crate::routes_prisms_billing::shared::{authorize, resource_request, tenant_tx};
+use crate::routes_prisms_billing::shared::tenant_tx;
 use crate::routes_workspace::common::internal;
 use crate::routes_workspace::mcp_dispatch::{
-    AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool_pipeline,
+    AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool_pipeline_step,
 };
 
 pub(super) fn definitions(steps: &[PipelineStepDto]) -> Vec<PipelineStepDef> {
@@ -55,7 +48,15 @@ pub(super) fn definitions(steps: &[PipelineStepDto]) -> Vec<PipelineStepDef> {
         .collect()
 }
 
-async fn active_epoch(tx: &mut TenantTx<'_>, actor: UserId) -> Result<Option<i32>, ApiError> {
+/// True when a step targets a live MCP tool rather than a built-in pipeline primitive.
+pub(super) fn is_mcp_step(step: &PipelineStepDto) -> bool {
+    step.tool_id.is_some() || step.tool_name.starts_with("mcp:")
+}
+
+pub(super) async fn active_epoch(
+    tx: &mut TenantTx<'_>,
+    actor: UserId,
+) -> Result<Option<i32>, ApiError> {
     sqlx::query_scalar(
         "SELECT authz_epoch FROM tenant_memberships WHERE user_id = $1 AND status = 'active'",
     )
@@ -63,44 +64,6 @@ async fn active_epoch(tx: &mut TenantTx<'_>, actor: UserId) -> Result<Option<i32
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())
-}
-
-struct StepAuthorization {
-    tenant: TenantId,
-    actor: UserId,
-    epoch: i32,
-    index: u8,
-    decision: AuthzDecision,
-}
-
-impl ReauthChecker for StepAuthorization {
-    fn check_execution_auth(
-        &self,
-        tenant: TenantId,
-        actor: UserId,
-        epoch: i32,
-        step: &PipelineStepDef,
-    ) -> AuthzDecision {
-        if (tenant, actor, epoch, step.index) == (self.tenant, self.actor, self.epoch, self.index) {
-            self.decision
-        } else {
-            AuthzDecision::DenyNotFound
-        }
-    }
-}
-
-struct PrecomputedStepExecutor {
-    outcome: Result<Value, String>,
-}
-
-impl StepExecutor for PrecomputedStepExecutor {
-    fn execute_step(
-        &self,
-        _step: &PipelineStepDef,
-        _prior_outputs: &[Value],
-    ) -> Result<Value, String> {
-        self.outcome.clone()
-    }
 }
 
 fn step_input_text(prior_outputs: &[Value], initial_input: Option<&str>, fallback: &str) -> String {
@@ -125,9 +88,34 @@ fn step_input_text(prior_outputs: &[Value], initial_input: Option<&str>, fallbac
     fallback.to_owned()
 }
 
-async fn lookup_visible_mcp_tool_by_name(
+/// Intersects the KB narrowings that apply to one step. Each source can only ever remove KBs.
+fn narrowed_kb_ids(step: &PipelineStepDto, sources: &[Option<&[Uuid]>]) -> Option<Vec<Uuid>> {
+    let mut narrowed: Option<Vec<Uuid>> = None;
+    let mut candidates: Vec<&[Uuid]> = Vec::new();
+    if let Some(ids) = step.kb_ids.as_deref().filter(|ids| !ids.is_empty()) {
+        candidates.push(ids);
+    }
+    for source in sources.iter().flatten().filter(|ids| !ids.is_empty()) {
+        candidates.push(source);
+    }
+    for ids in candidates {
+        narrowed = Some(match narrowed {
+            None => ids.to_vec(),
+            Some(current) => current
+                .into_iter()
+                .filter(|id| ids.contains(id))
+                .collect::<Vec<Uuid>>(),
+        });
+    }
+    narrowed
+}
+
+/// Resolves one pinned-capable MCP tool: `tool_id` first, `mcp:<name>` only as a fallback.
+async fn resolve_mcp_tool(
     state: &AppState,
     principal: &Principal,
+    server_id: Option<Uuid>,
+    tool_id: Option<Uuid>,
     tool_name: &str,
 ) -> Result<Option<AuthorizedMcpTool>, ApiError> {
     let mut tx = tenant_tx(state, principal).await?;
@@ -138,18 +126,39 @@ async fn lookup_visible_mcp_tool_by_name(
         return Ok(None);
     }
     type Row = (Uuid, Uuid, String, String, String, Value);
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT t.id, s.id, s.name, t.tool_name, t.description, t.input_schema \
-         FROM mcp_tools t \
-         JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
-         WHERE t.tool_name = $1 AND s.id = ANY($2) AND s.is_enabled = true \
-           AND t.approval_policy <> 'disabled' \
-         ORDER BY t.id ASC LIMIT 1",
-    )
-    .bind(tool_name)
-    .bind(&servers)
-    .fetch_optional(tx.conn())
-    .await
+    // A pinned `tool_id` resolves that exact authorized tool, so a same-named tool on another
+    // server can never be substituted for the one the pipeline author chose.
+    let row: Option<Row> = match tool_id {
+        Some(tool_id) => {
+            sqlx::query_as(
+                "SELECT t.id, s.id, s.name, t.tool_name, t.description, t.input_schema \
+                 FROM mcp_tools t \
+                 JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
+                 WHERE t.id = $1 AND ($2::uuid IS NULL OR s.id = $2) AND s.id = ANY($3) \
+                   AND s.is_enabled = true AND t.approval_policy <> 'disabled' \
+                 LIMIT 1",
+            )
+            .bind(tool_id)
+            .bind(server_id)
+            .bind(&servers)
+            .fetch_optional(tx.conn())
+            .await
+        }
+        None => {
+            sqlx::query_as(
+                "SELECT t.id, s.id, s.name, t.tool_name, t.description, t.input_schema \
+                 FROM mcp_tools t \
+                 JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
+                 WHERE t.tool_name = $1 AND s.id = ANY($2) AND s.is_enabled = true \
+                   AND t.approval_policy <> 'disabled' \
+                 ORDER BY t.id ASC LIMIT 1",
+            )
+            .bind(tool_name)
+            .bind(&servers)
+            .fetch_optional(tx.conn())
+            .await
+        }
+    }
     .map_err(|_| internal())?;
     tx.commit().await.map_err(|_| internal())?;
 
@@ -166,20 +175,50 @@ async fn lookup_visible_mcp_tool_by_name(
     ))
 }
 
-enum RealStepResult {
+pub(super) enum RealStepResult {
     Output(Result<Value, String>),
-    AwaitingMcpApproval(Value),
+    /// The live dispatch paused for consent; carries the durable `mcp_invocations` id.
+    AwaitingMcpApproval {
+        invocation_id: Option<Uuid>,
+        approval_request: Value,
+    },
 }
 
-async fn run_real_step(
+/// Everything one step execution needs, bundled so the call stays readable.
+pub(super) struct StepRunInput<'a> {
+    pub step: &'a PipelineStepDto,
+    pub def: &'a PipelineStepDef,
+    pub prior_outputs: &'a [Value],
+    pub initial_input: Option<&'a str>,
+    /// `pipeline_runs.kb_scope_ids` — the narrowing requested by the run itself.
+    pub run_kb_scope: Option<&'a [Uuid]>,
+    /// The chat's already-narrowed scope, when the run came from an agent-bound pipeline.
+    pub caller_kb_scope: Option<&'a AuthorizedKbScope>,
+    /// Deterministic per-step consent key: `{run_id}:{step_index}`.
+    pub origin_call_id: &'a str,
+    /// The pipeline step's own `requiresApproval`, composed into the MCP approval policy.
+    pub force_approval: bool,
+}
+
+/// Executes one step's real I/O. Never holds a transaction across a network call.
+pub(super) async fn run_real_step(
     state: &AppState,
     principal: &Principal,
-    step: &PipelineStepDef,
-    prior_outputs: &[Value],
-    initial_input: Option<&str>,
+    input: &StepRunInput<'_>,
 ) -> RealStepResult {
-    match step.tool_name.as_str() {
-        "echo" => {
+    let StepRunInput {
+        step,
+        def,
+        prior_outputs,
+        initial_input,
+        run_kb_scope,
+        caller_kb_scope,
+        origin_call_id,
+        force_approval,
+    } = input;
+    let step = *step;
+    match def.tool_name.as_str() {
+        "echo" if !is_mcp_step(step) => {
             let out = prior_outputs
                 .last()
                 .cloned()
@@ -188,18 +227,24 @@ async fn run_real_step(
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| json!(s))
                 })
-                .unwrap_or_else(|| json!(step.name));
+                .unwrap_or_else(|| json!(def.name));
             RealStepResult::Output(Ok(out))
         }
-        "kb_search" => {
-            let query = step_input_text(prior_outputs, initial_input, &step.name);
+        "kb_search" if !is_mcp_step(step) => {
+            let query = step_input_text(prior_outputs, *initial_input, &def.name);
+            let caller_ids = caller_kb_scope.map(|scope| scope.all_local_ids());
+            let narrowed = narrowed_kb_ids(step, &[*run_kb_scope, caller_ids.as_deref()]);
+            let requested = match narrowed.as_deref() {
+                // `Only([])` keeps a disjoint intersection empty instead of widening to visible.
+                Some(ids) => KbScope::Only(ids.to_vec()),
+                None => KbScope::AllVisible,
+            };
             let scope = match async {
                 let mut tx = tenant_tx(state, principal).await?;
-                let scope =
-                    resolve_authorized_kb_scope(&mut tx, principal.user_id, &KbScope::AllVisible)
-                        .await?;
+                let resolved =
+                    resolve_authorized_kb_scope(&mut tx, principal.user_id, &requested).await?;
                 tx.commit().await.map_err(|_| internal())?;
-                Ok::<_, ApiError>(scope)
+                Ok::<_, ApiError>(resolved)
             }
             .await
             {
@@ -232,25 +277,36 @@ async fn run_real_step(
                 Err(_) => RealStepResult::Output(Err("KB search step failed".to_owned())),
             }
         }
-        tool_spec if tool_spec.starts_with("mcp:") => {
-            let mcp_name = tool_spec.trim_start_matches("mcp:").trim();
-            if mcp_name.is_empty() {
-                return RealStepResult::Output(Err("Empty MCP tool name".to_owned()));
-            }
-            let tool = match lookup_visible_mcp_tool_by_name(state, principal, mcp_name).await {
-                Ok(Some(t)) => t,
-                Ok(None) => {
-                    return RealStepResult::Output(Err(format!(
-                        "Authorized MCP tool '{mcp_name}' not found"
-                    )));
-                }
-                Err(_) => {
-                    return RealStepResult::Output(Err("Failed to resolve MCP tool".to_owned()));
-                }
-            };
-            let input_text = step_input_text(prior_outputs, initial_input, &step.name);
+        _ if is_mcp_step(step) => {
+            let mcp_name = def.tool_name.trim_start_matches("mcp:").trim();
+            let tool =
+                match resolve_mcp_tool(state, principal, step.server_id, step.tool_id, mcp_name)
+                    .await
+                {
+                    Ok(Some(t)) => t,
+                    Ok(None) => {
+                        return RealStepResult::Output(Err(format!(
+                            "Authorized MCP tool '{mcp_name}' not found"
+                        )));
+                    }
+                    Err(_) => {
+                        return RealStepResult::Output(
+                            Err("Failed to resolve MCP tool".to_owned()),
+                        );
+                    }
+                };
+            let input_text = step_input_text(prior_outputs, *initial_input, &def.name);
             let args = json!({ "input": input_text });
-            match dispatch_mcp_tool_pipeline(state, principal, &tool, &args).await {
+            match dispatch_mcp_tool_pipeline_step(
+                state,
+                principal,
+                &tool,
+                &args,
+                origin_call_id,
+                *force_approval,
+            )
+            .await
+            {
                 McpDispatchOutcome::Executed {
                     ok,
                     payload,
@@ -264,238 +320,24 @@ async fn run_real_step(
                 }
                 McpDispatchOutcome::ApprovalRequired {
                     approval_request, ..
-                } => RealStepResult::AwaitingMcpApproval(approval_request),
+                } => {
+                    let invocation_id = approval_request
+                        .get("invocationId")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| Uuid::parse_str(raw).ok())
+                        .filter(|id| !id.is_nil());
+                    RealStepResult::AwaitingMcpApproval {
+                        invocation_id,
+                        approval_request,
+                    }
+                }
             }
         }
         _ => RealStepResult::Output(Err("Pipeline tool is unavailable".to_owned())),
     }
 }
 
-/// Executes a pipeline strictly outside any long-lived DB transaction, performing short
-/// per-step `TenantTx` authorization re-checks before each step advances.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "explicit pipeline execution inputs"
-)]
-pub(super) async fn execute_real(
-    state: &AppState,
-    principal: &Principal,
-    pipeline_id: Uuid,
-    version: i32,
-    defs: &[PipelineStepDef],
-    approved: &[usize],
-    initial_input: Option<&str>,
-    required_access: AccessLevel,
-) -> Result<PipelineRunState, ApiError> {
-    let epoch = {
-        let mut tx = tenant_tx(state, principal).await?;
-        let ep = active_epoch(&mut tx, principal.user_id)
-            .await?
-            .ok_or_else(not_found)?;
-        tx.commit().await.map_err(|_| internal())?;
-        ep
-    };
-    let version = u32::try_from(version).map_err(|_| internal())?;
-    let mut run = PipelineRunState::new(
-        RunId::new(),
-        principal.tenant_id,
-        principal.user_id,
-        epoch,
-        version,
-        defs.len(),
-    );
-    let authz = resource_request(
-        principal.user_id,
-        "pipelines",
-        "pipeline",
-        pipeline_id,
-        "run",
-        required_access,
-    );
-    for (index, step) in defs.iter().enumerate() {
-        let decision = {
-            let mut tx = tenant_tx(state, principal).await?;
-            let dec = if active_epoch(&mut tx, principal.user_id).await? == Some(epoch) {
-                RbacStore::authorize(&mut tx, &authz)
-                    .await
-                    .map_err(|_| internal())?
-            } else {
-                AuthzDecision::DenyNotFound
-            };
-            tx.commit().await.map_err(|_| internal())?;
-            dec
-        };
-        let is_mcp_step = step.tool_name.starts_with("mcp:");
-        let approved_here = approved.contains(&index);
-        // For MCP steps, approval is enforced via real single-use `mcp_approvals` inside
-        // `dispatch_mcp_tool` rather than trusting caller-supplied `approved_step_indices`.
-        let approval =
-            (step.requires_approval && (approved_here || is_mcp_step)).then(|| ApprovalRecord {
-                tenant_id: run.tenant_id,
-                actor_id: run.actor_id,
-                resource_version: run.resource_version,
-                tool_schema_sha256: step.schema_sha256.clone(),
-                args_hash: step.args_hash.clone(),
-                approved_at: Utc::now(),
-            });
-
-        let should_run_step =
-            decision == AuthzDecision::Allow && (!step.requires_approval || approval.is_some());
-
-        let precomputed = if should_run_step {
-            let prior_outputs: Vec<Value> = run
-                .steps
-                .iter()
-                .take(index)
-                .filter_map(|s| s.output.clone())
-                .collect();
-            match run_real_step(state, principal, step, &prior_outputs, initial_input).await {
-                RealStepResult::Output(outcome) => outcome,
-                RealStepResult::AwaitingMcpApproval(approval_req) => {
-                    if let Some(slot) = run.steps.get_mut(index) {
-                        slot.status = PipelineStepStatus::AwaitingApproval;
-                        slot.output = Some(json!({ "approvalRequest": approval_req }));
-                    }
-                    run.status = PipelineStatus::AwaitingApproval;
-                    break;
-                }
-            }
-        } else {
-            Err("Step skipped".to_owned())
-        };
-
-        let checker = StepAuthorization {
-            tenant: run.tenant_id,
-            actor: run.actor_id,
-            epoch,
-            index: step.index,
-            decision,
-        };
-        let executor = PrecomputedStepExecutor {
-            outcome: precomputed,
-        };
-        // Each advance sees only the approved prefix, so its approval cannot unlock the next step.
-        let prefix = defs.get(..=index).ok_or_else(internal)?;
-        let tail = run.steps.split_off(index + 1);
-        let result =
-            PipelineEngine.advance(&mut run, prefix, approval.as_ref(), &checker, &executor);
-        run.steps.extend(tail);
-        match result {
-            Ok(AdvanceOutcome::RunSucceeded { .. }) if index + 1 < defs.len() => {
-                run.status = PipelineStatus::Running;
-            }
-            Ok(_) | Err(PipelineError::AuthorizationRevoked | PipelineError::StepFailed { .. }) => {
-                break;
-            }
-            Err(_) => return Err(internal()),
-        }
-    }
-    Ok(run)
-}
-
-/// Runs an authorized pipeline bound to an agent from within the agentic tool loop,
-/// persisting its `pipeline_runs` row and returning a compact structured output.
-pub(crate) async fn run_bound_pipeline(
-    state: &AppState,
-    principal: &Principal,
-    pipeline_id: Uuid,
-    input: Option<&str>,
-) -> Result<(bool, String, Value), ApiError> {
-    let (steps, version): (Vec<PipelineStepDto>, i32) = {
-        let mut tx = tenant_tx(state, principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "pipelines",
-            "pipeline",
-            pipeline_id,
-            "view",
-            AccessLevel::View,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-        let (steps, version): (Jsonb<Vec<PipelineStepDto>>, i32) = sqlx::query_as(
-            "SELECT steps_json, version FROM pipelines WHERE id = $1 AND deleted_at IS NULL",
-        )
-        .bind(pipeline_id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?
-        .ok_or_else(not_found)?;
-        tx.commit().await.map_err(|_| internal())?;
-        (steps.0, version)
-    };
-
-    let defs = definitions(&steps);
-    PipelineEngine::validate_definitions(&defs).map_err(|_| internal())?;
-    let run = execute_real(
-        state,
-        principal,
-        pipeline_id,
-        version,
-        &defs,
-        &[],
-        input,
-        AccessLevel::View,
-    )
-    .await?;
-    let run_id = run.run_id.as_uuid();
-    let status = run_status(run.status);
-    let ok = run.status == PipelineStatus::Succeeded;
-    let states = step_states(run);
-
-    // Persist audit trail row in `pipeline_runs`.
-    if let Ok(mut tx) = tenant_tx(state, principal).await {
-        let _ = sqlx::query(
-            "INSERT INTO pipeline_runs \
-             (id, tenant_id, pipeline_id, actor_user_id, status, step_states_json) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(run_id)
-        .bind(principal.tenant_id.as_uuid())
-        .bind(pipeline_id)
-        .bind(principal.user_id.as_uuid())
-        .bind(status)
-        .bind(Jsonb(&states))
-        .execute(tx.conn())
-        .await;
-        let _ = tx.commit().await;
-    }
-
-    let summary = format!("Pipeline {status} ({} steps)", states.len());
-    let payload = json!({
-        "runId": run_id,
-        "pipelineId": pipeline_id,
-        "status": status,
-        "stepStates": states,
-    });
-    Ok((ok, summary, payload))
-}
-
-pub(super) fn run_status(status: PipelineStatus) -> &'static str {
-    match status {
-        PipelineStatus::Pending => "pending",
-        PipelineStatus::AwaitingApproval => "awaiting_approval",
-        PipelineStatus::Running => "running",
-        PipelineStatus::Succeeded => "succeeded",
-        PipelineStatus::Failed => "failed",
-        PipelineStatus::Cancelled => "cancelled",
-    }
-}
-
-pub(super) fn step_states(run: PipelineRunState) -> Vec<PipelineStepStateDto> {
-    run.steps
-        .into_iter()
-        .map(|step| PipelineStepStateDto {
-            index: step.index,
-            status: match step.status {
-                PipelineStepStatus::Pending => "pending",
-                PipelineStepStatus::AwaitingApproval => "awaiting_approval",
-                PipelineStepStatus::Running => "running",
-                PipelineStepStatus::Succeeded => "succeeded",
-                PipelineStepStatus::Failed => "failed",
-                PipelineStepStatus::Cancelled => "cancelled",
-            }
-            .to_owned(),
-            output: step.output,
-        })
-        .collect()
+/// Rejects a definition that cannot be executed before any durable row is written.
+pub(super) fn validate(defs: &[PipelineStepDef]) -> Result<(), ApiError> {
+    agents_pipeline::PipelineEngine::validate_definitions(defs).map_err(|_| internal())
 }
