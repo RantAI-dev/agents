@@ -7,6 +7,7 @@ import { adminGate, orgInitials, usageCsv } from "./gate";
 import { ErasureCard, erasureConfirmed } from "./sections/ErasureCard";
 import { inviteRequest } from "./sections/InviteForm";
 import { SsoSection, ssoRequest } from "./sections/SsoSection";
+import { ToolsSection } from "./sections/ToolsSection";
 
 const TENANT = "0193b5c2-0000-7000-8000-0000000000t1";
 const USER = "0193b5c2-0000-7000-8000-0000000000u1";
@@ -189,5 +190,38 @@ describe("tenant erasure", () => {
   test("a refused erasure surfaces as an error", async () => {
     const { api } = mockApi(() => errorEnvelope(403, "forbidden", "no"));
     await expect(api.requestTenantErasure()).rejects.toThrow();
+  });
+});
+
+describe("admin tools governance", () => {
+  test("renders live MCP policy and connected servers instead of static fixtures", () => {
+    const { api } = mockApi(() => json({}));
+    const html = renderToStaticMarkup(
+      <ToolsSection
+        api={api}
+        initialPolicy={{
+          allowPersonalServers: false,
+          requireApprovalForWrites: true,
+          allowSharedDelegation: true,
+          allowedOrigins: ["https://mcp.linear.app"],
+          canManagePolicy: true,
+        }}
+        initialServers={[
+          {
+            id: "srv-1",
+            name: "Production GitHub",
+            endpointUrl: "https://api.githubcopilot.com/mcp/",
+            credentialMode: "tenant_service",
+            isEnabled: true,
+            createdAt: "2026-12-01T00:00:00Z",
+            tools: [],
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("Production GitHub");
+    expect(html).toContain("https://mcp.linear.app");
+    expect(html).not.toContain("Finance ERP");
+    expect(html).not.toContain("DocuSign");
   });
 });

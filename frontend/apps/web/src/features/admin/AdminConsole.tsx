@@ -49,7 +49,7 @@ function SectionBody({
     case "roles":
       return <RolesSection api={api} access={access} features={features} tenantId={tenantId} />;
     case "tools":
-      return <ToolsSection />;
+      return <ToolsSection api={api} />;
     case "sso":
       return <SsoSection api={api} />;
     case "audit":

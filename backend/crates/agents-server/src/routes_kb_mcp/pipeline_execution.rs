@@ -27,7 +27,7 @@ use crate::AppState;
 use crate::routes_prisms_billing::shared::{authorize, resource_request, tenant_tx};
 use crate::routes_workspace::common::internal;
 use crate::routes_workspace::mcp_dispatch::{
-    AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool,
+    AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool_pipeline,
 };
 
 pub(super) fn definitions(steps: &[PipelineStepDto]) -> Vec<PipelineStepDef> {
@@ -250,7 +250,7 @@ async fn run_real_step(
             };
             let input_text = step_input_text(prior_outputs, initial_input, &step.name);
             let args = json!({ "input": input_text });
-            match dispatch_mcp_tool(state, principal, &tool, &args).await {
+            match dispatch_mcp_tool_pipeline(state, principal, &tool, &args).await {
                 McpDispatchOutcome::Executed {
                     ok,
                     payload,

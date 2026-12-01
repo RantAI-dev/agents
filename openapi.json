@@ -135,6 +135,85 @@
         ]
       }
     },
+    "/v1/admin/mcp-policy": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_admin_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "update_admin_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMcpPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpPolicyDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/org-units": {
       "get": {
         "tags": [
@@ -4573,6 +4652,247 @@
         ]
       }
     },
+    "/v1/mcp/oauth/callback": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "mcp_oauth_callback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": ""
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/policy": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "get_workspace_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/requests": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "list_requests",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpInvocationsPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/requests/{id}": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "get_request",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpInvocationDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/requests/{id}/decision": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "decide_request",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpInvocationDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/mcp/servers": {
       "get": {
         "tags": [
@@ -4751,6 +5071,415 @@
         ]
       }
     },
+    "/v1/mcp/servers/{id}/connection": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "get_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConnectionDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "put_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertMcpConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConnectionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "delete_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/grants": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "list_mcp_grants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpGrantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "upsert_mcp_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertMcpGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpGrantDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/grants/{principal_id}": {
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "delete_mcp_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "principal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/oauth/start": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "start_oauth",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartMcpOauthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartMcpOauthResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/share-directory": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "list_mcp_share_directory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpShareDirectoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/mcp/servers/{id}/sync": {
       "post": {
         "tags": [
@@ -4783,6 +5512,194 @@
             "description": ""
           },
           "502": {
+            "description": ""
+          },
+          "504": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/test": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "test_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "502": {
+            "description": ""
+          },
+          "504": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/tools/{tool_id}": {
+      "patch": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "update_tool",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tool_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMcpToolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpToolDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/tools/{tool_id}/preview": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "preview_tool",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "tool_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpPreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
             "description": ""
           }
         },
@@ -12944,6 +13861,349 @@
         },
         "additionalProperties": false
       },
+      "McpConnectionDto": {
+        "type": "object",
+        "description": "Redacted credential state handed to the client.",
+        "required": [
+          "configured",
+          "authKind",
+          "status",
+          "headerNames"
+        ],
+        "properties": {
+          "authKind": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "headerNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "oauthClientId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauthExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpConnectionHeaderInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpDecisionRequest": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpGrantDto": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "principalId",
+          "accessLevel",
+          "label",
+          "isOwner"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isOwner": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "principalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpGrantsResponse": {
+        "type": "object",
+        "required": [
+          "tenantId",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpGrantDto"
+            }
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpInvocationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "serverId",
+          "serverName",
+          "toolId",
+          "toolName",
+          "originKind",
+          "originCallId",
+          "securityRevision",
+          "approvedSchemaSha256",
+          "argsPreview",
+          "decision",
+          "executionState",
+          "expiresAt",
+          "createdAt"
+        ],
+        "properties": {
+          "approvedSchemaSha256": {
+            "type": "string"
+          },
+          "argsPreview": {},
+          "createdAt": {
+            "type": "string"
+          },
+          "decidedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision": {
+            "type": "string"
+          },
+          "executedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionState": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "originCallId": {
+            "type": "string"
+          },
+          "originKind": {
+            "type": "string"
+          },
+          "resultSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "securityRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "serverId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "serverName": {
+            "type": "string"
+          },
+          "toolId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "toolName": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpInvocationsPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpInvocationDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpPolicyDto": {
+        "type": "object",
+        "required": [
+          "allowPersonalServers",
+          "requireApprovalForWrites",
+          "allowSharedDelegation",
+          "allowedOrigins",
+          "canManagePolicy"
+        ],
+        "properties": {
+          "allowPersonalServers": {
+            "type": "boolean"
+          },
+          "allowSharedDelegation": {
+            "type": "boolean"
+          },
+          "allowedOrigins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "canManagePolicy": {
+            "type": "boolean"
+          },
+          "requireApprovalForWrites": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpPreviewRequest": {
+        "type": "object",
+        "properties": {
+          "args": {},
+          "execute": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpPreviewResponse": {
+        "type": "object",
+        "required": [
+          "valid",
+          "preparedArgs",
+          "schemaHash",
+          "approvalRequired",
+          "effectiveCredentialMode",
+          "executed"
+        ],
+        "properties": {
+          "approvalRequired": {
+            "type": "boolean"
+          },
+          "effectiveCredentialMode": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executed": {
+            "type": "boolean"
+          },
+          "output": {},
+          "preparedArgs": {},
+          "schemaHash": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "McpServerDto": {
         "type": "object",
         "required": [
@@ -12956,6 +14216,16 @@
           "createdAt"
         ],
         "properties": {
+          "canEdit": {
+            "type": "boolean"
+          },
+          "canManageAccess": {
+            "type": "boolean"
+          },
+          "catalogGeneration": {
+            "type": "integer",
+            "format": "int64"
+          },
           "createdAt": {
             "type": "string"
           },
@@ -12972,11 +14242,33 @@
           "isEnabled": {
             "type": "boolean"
           },
+          "lastSyncAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastSyncError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastSyncStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
           "ownedByMe": {
             "type": "boolean"
+          },
+          "securityRevision": {
+            "type": "integer",
+            "format": "int64"
           },
           "tools": {
             "type": "array",
@@ -13009,6 +14301,91 @@
         },
         "additionalProperties": false
       },
+      "McpShareDirectoryEntryDto": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "secondary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpShareDirectoryResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpShareDirectoryEntryDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpTestResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "status",
+          "latencyMs",
+          "toolCount",
+          "sessionSupported"
+        ],
+        "properties": {
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reasonCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionSupported": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "toolCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "McpToolDto": {
         "type": "object",
         "required": [
@@ -13018,12 +14395,24 @@
           "schemaSha256",
           "pinnedParams",
           "isDelegatedEnabled",
-          "approvalPolicy"
+          "approvalPolicy",
+          "approvedSchemaSha256",
+          "observedSchemaSha256",
+          "catalogState",
+          "lastSeenGeneration"
         ],
         "properties": {
           "approvalPolicy": {
             "type": "string",
             "description": "Per-action approval policy: `automatic`, `ask` (default), or `disabled`."
+          },
+          "approvedSchemaSha256": {
+            "type": "string",
+            "description": "The hash a human actually approved; drift never moves this without `approveObservedSchema`."
+          },
+          "catalogState": {
+            "type": "string",
+            "description": "`active`, `drift`, or `removed`."
           },
           "description": {
             "type": "string"
@@ -13035,6 +14424,14 @@
           "inputSchema": {},
           "isDelegatedEnabled": {
             "type": "boolean"
+          },
+          "lastSeenGeneration": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "observedSchemaSha256": {
+            "type": "string",
+            "description": "The hash most recently observed from the upstream server."
           },
           "pinnedParams": {},
           "schemaSha256": {
@@ -15639,6 +17036,51 @@
         },
         "additionalProperties": false
       },
+      "StartMcpOauthRequest": {
+        "type": "object",
+        "required": [
+          "authorizeUrl",
+          "tokenUrl",
+          "clientId"
+        ],
+        "properties": {
+          "authorizeUrl": {
+            "type": "string"
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "tokenUrl": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StartMcpOauthResponse": {
+        "type": "object",
+        "required": [
+          "authorizeRedirectUrl",
+          "state"
+        ],
+        "properties": {
+          "authorizeRedirectUrl": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "SubscriptionDto": {
         "type": "object",
         "required": [
@@ -16071,6 +17513,39 @@
         },
         "additionalProperties": false
       },
+      "UpdateMcpPolicyRequest": {
+        "type": "object",
+        "properties": {
+          "allowPersonalServers": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allowSharedDelegation": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allowedOrigins": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "requireApprovalForWrites": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateMcpServerRequest": {
         "type": "object",
         "properties": {
@@ -16120,6 +17595,31 @@
             "type": "string",
             "format": "uuid"
           }
+        },
+        "additionalProperties": false
+      },
+      "UpdateMcpToolRequest": {
+        "type": "object",
+        "properties": {
+          "approvalPolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approveObservedSchema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "isDelegatedEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "pinnedParams": {}
         },
         "additionalProperties": false
       },
@@ -16387,6 +17887,95 @@
         "additionalProperties": false
       },
       "UpsertKbGrantRequest": {
+        "type": "object",
+        "required": [
+          "principalKind",
+          "accessLevel"
+        ],
+        "properties": {
+          "accessLevel": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principalId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpsertMcpConnectionRequest": {
+        "type": "object",
+        "required": [
+          "authKind"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "apiKeyHeader": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authKind": {
+            "type": "string"
+          },
+          "bearerToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customHeaders": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/McpConnectionHeaderInput"
+            }
+          },
+          "oauthClientId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauthScopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "oauthTokenUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpsertMcpGrantRequest": {
         "type": "object",
         "required": [
           "principalKind",

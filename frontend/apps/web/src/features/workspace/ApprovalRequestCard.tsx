@@ -6,20 +6,25 @@ import "./approvalCard.css";
 export interface ApprovalRequestCardProps {
   request: McpApprovalRequest;
   disabled?: boolean;
-  /** Mints single-use approval on the server and resumes the agent turn. */
+  /** Approves the durable request (or mints legacy approval) and resumes the agent turn. */
   onApprove: (req: McpApprovalRequest) => Promise<void>;
+  /** Persists denial on the durable request when supported. */
+  onDeny?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
 
 /**
- * Interactive single-use approval card emitted when an MCP tool has `approvalPolicy: "ask"`.
- * Never auto-approves; requires an explicit click to mint a JCS-pinned single-use approval.
+ * Interactive single-use approval card emitted when an MCP tool requires human consent.
+ * Never auto-approves; requires an explicit click to decide the durable invocation.
  */
 export function ApprovalRequestCard({
   request,
   disabled = false,
   onApprove,
+  onDeny,
 }: ApprovalRequestCardProps) {
-  const [state, setState] = useState<"pending" | "approving" | "approved" | "denied">("pending");
+  const [state, setState] = useState<"pending" | "approving" | "denying" | "approved" | "denied">(
+    "pending",
+  );
   const [error, setError] = useState<string | null>(null);
 
   const approve = async () => {
@@ -34,6 +39,19 @@ export function ApprovalRequestCard({
     }
   };
 
+  const deny = async () => {
+    setState("denying");
+    setError(null);
+    try {
+      if (onDeny) await onDeny(request);
+      setState("denied");
+    } catch {
+      setState("pending");
+      setError("Couldn't record denial. Try again.");
+    }
+  };
+
+  const busy = state === "approving" || state === "denying";
   const formattedArgs = JSON.stringify(request.args ?? {}, null, 2);
 
   return (
@@ -61,7 +79,9 @@ export function ApprovalRequestCard({
               ? "Denied"
               : state === "approving"
                 ? "Approving…"
-                : "Approval required"}
+                : state === "denying"
+                  ? "Denying…"
+                  : "Approval required"}
         </Badge>
       </div>
       <pre className="mcp-appr__args">{formattedArgs}</pre>
@@ -70,7 +90,7 @@ export function ApprovalRequestCard({
           {error}
         </p>
       ) : null}
-      {state === "pending" || state === "approving" ? (
+      {state === "pending" || busy ? (
         <div className="mcp-appr__actions">
           <span className="mcp-appr__hint">
             Single-use approval pinned to these exact arguments.
@@ -79,15 +99,15 @@ export function ApprovalRequestCard({
             <Button
               size="sm"
               variant="ghost"
-              disabled={disabled || state === "approving"}
-              onClick={() => setState("denied")}
+              disabled={disabled || busy}
+              onClick={() => void deny()}
             >
-              Deny
+              {state === "denying" ? "Denying…" : "Deny"}
             </Button>
             <Button
               size="sm"
               variant="primary"
-              disabled={disabled || state === "approving"}
+              disabled={disabled || busy}
               onClick={() => void approve()}
             >
               {state === "approving" ? "Approving…" : "Approve & Run"}

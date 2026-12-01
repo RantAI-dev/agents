@@ -22,6 +22,7 @@ use super::dto::{
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::mcp_grants::evaluate_mcp_access;
 use crate::routes_kb_mcp::visible_resource_ids;
 
 pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
@@ -656,6 +657,30 @@ async fn create_approval(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
+    // Tightened authorization: a real server must be visible to the caller before they can mint an
+    // approval for it, so one member cannot pre-approve calls on a server they cannot see. A
+    // non-existent id is still accepted for backward compatibility with clients that mint the
+    // approval before registering the server; the row stays tenant+actor scoped either way and
+    // dispatch re-authorizes the server on every call.
+    let server_exists: bool =
+        match sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE id = $1)")
+            .bind(body.server_id)
+            .fetch_one(tx.conn())
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+        };
+    if server_exists
+        && evaluate_mcp_access(&mut tx, principal.user_id, body.server_id)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        let _ = tx.rollback().await;
+        return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+    }
     let inserted = sqlx::query(
         "INSERT INTO mcp_approvals \
            (id, tenant_id, actor_user_id, server_id, tool_name, resource_version, \

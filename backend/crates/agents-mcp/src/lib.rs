@@ -9,7 +9,10 @@ pub mod jcs;
 pub mod pinning;
 
 pub use approval::{ApprovalBinding, compute_approval_digest, verify_approval_binding};
-pub use client::{McpCallOutput, McpClientError, McpHttpClient, McpRemoteTool};
+pub use client::{
+    MAX_MCP_RESPONSE_BYTES, McpAuthHeaders, McpCallOutput, McpClientError, McpHttpClient,
+    McpRemoteTool,
+};
 pub use jcs::{canonical_json, sha256_hex};
 pub use pinning::{
     ListChangedOutcome, ToolSchemaPin, compute_schema_hash, handle_tools_list_changed,

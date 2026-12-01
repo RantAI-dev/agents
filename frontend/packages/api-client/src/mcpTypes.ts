@@ -1,0 +1,34 @@
+import type { components } from "@rantai/contracts";
+
+type Schemas = components["schemas"];
+
+export type McpServerDto = Schemas["McpServerDto"];
+export type McpServersPage = Schemas["McpServersPage"];
+export type McpToolDto = Schemas["McpToolDto"];
+export type CreateMcpServerRequest = Schemas["CreateMcpServerRequest"];
+export type UpdateMcpServerRequest = Schemas["UpdateMcpServerRequest"];
+export type UpdateMcpToolRequest = Schemas["UpdateMcpToolRequest"];
+export type McpTestResponse = Schemas["McpTestResponse"];
+export type McpApprovalDto = Schemas["McpApprovalDto"];
+export type McpApprovalsPage = Schemas["McpApprovalsPage"];
+export type CreateApprovalRequest = Schemas["CreateApprovalRequest"];
+export type ApprovalDto = Schemas["ApprovalDto"];
+export type VerifyApprovalRequest = Schemas["VerifyApprovalRequest"];
+export type VerifyApprovalResponse = Schemas["VerifyApprovalResponse"];
+export type McpInvocationDto = Schemas["McpInvocationDto"];
+export type McpInvocationsPage = Schemas["McpInvocationsPage"];
+export type McpDecisionRequest = Schemas["McpDecisionRequest"];
+export type McpPreviewRequest = Schemas["McpPreviewRequest"];
+export type McpPreviewResponse = Schemas["McpPreviewResponse"];
+export type McpConnectionDto = Schemas["McpConnectionDto"];
+export type UpsertMcpConnectionRequest = Schemas["UpsertMcpConnectionRequest"];
+export type McpConnectionHeaderInput = Schemas["McpConnectionHeaderInput"];
+export type StartMcpOauthRequest = Schemas["StartMcpOauthRequest"];
+export type StartMcpOauthResponse = Schemas["StartMcpOauthResponse"];
+export type McpShareDirectoryEntryDto = Schemas["McpShareDirectoryEntryDto"];
+export type McpShareDirectoryResponse = Schemas["McpShareDirectoryResponse"];
+export type McpGrantDto = Schemas["McpGrantDto"];
+export type McpGrantsResponse = Schemas["McpGrantsResponse"];
+export type UpsertMcpGrantRequest = Schemas["UpsertMcpGrantRequest"];
+export type McpPolicyDto = Schemas["McpPolicyDto"];
+export type UpdateMcpPolicyRequest = Schemas["UpdateMcpPolicyRequest"];

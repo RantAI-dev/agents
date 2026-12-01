@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { McpApprovalDto, McpServerDto, PipelineDto, PipelineRunDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
-import { ApprovalDrawer, ApprovalRows } from "./ApprovalsPanel";
+import { ApprovalDrawer, ApprovalRows, PendingInvocationList } from "./ApprovalsPanel";
 import { ServerCard } from "./McpServersPanel";
 import { PipelineCard } from "./PipelinesPanel";
 import { TOOLS_TABS, tabAfter } from "./ToolsView";
@@ -11,7 +11,9 @@ import {
   MAX_STEPS,
   addStep,
   approvalState,
+  approveToolRequest,
   connectServer,
+  denyToolRequest,
   disconnectServer,
   emptyPipelineDraft,
   filterServers,
@@ -32,6 +34,10 @@ const TOOL = {
   toolName: "search_issues",
   description: "Find Linear issues",
   schemaSha256: SHA,
+  approvedSchemaSha256: SHA,
+  observedSchemaSha256: SHA,
+  catalogState: "active",
+  lastSeenGeneration: 1,
   approvalPolicy: "ask",
   isDelegatedEnabled: false,
   pinnedParams: {},
@@ -218,6 +224,92 @@ describe("approvals", () => {
       ttlSeconds: 120,
     });
     expect(seen[1]?.body).toMatchObject({ approvalId: base.approvalId, resourceVersion: 3 });
+  });
+
+  test("pending durable invocation list renders server, tool, redacted args and decision buttons", () => {
+    const html = renderToStaticMarkup(
+      <PendingInvocationList
+        busyId={null}
+        onDecide={noop}
+        requests={[
+          {
+            id: "inv-1",
+            serverId: SERVER.id,
+            serverName: "Linear",
+            toolId: TOOL.id,
+            toolName: "create_issue",
+            originKind: "chat",
+            originCallId: "call-1",
+            securityRevision: 2,
+            approvedSchemaSha256: SHA,
+            argsPreview: { title: "Fix billing", token: "<redacted>" },
+            decision: "pending",
+            executionState: "pending",
+            expiresAt: "2026-12-01T05:10:00Z",
+            createdAt: "2026-12-01T05:00:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("Linear");
+    expect(html).toContain("create_issue");
+    expect(html).toContain("Approve");
+    expect(html).toContain("Deny");
+    expect(html).toContain("&lt;redacted&gt;");
+  });
+
+  test("approveToolRequest & denyToolRequest decide durable invocation when invocationId is set", async () => {
+    const { api, seen } = mockApi(() => json({ id: "inv-1", decision: "approved" }));
+    const req = {
+      serverId: SERVER.id,
+      serverName: "Linear",
+      toolName: "create_issue",
+      toolSchemaSha256: SHA,
+      resourceVersion: 1,
+      invocationId: "0193b5c2-0000-7000-8000-00000000d001",
+      securityRevision: 4,
+      args: { title: "Ship" },
+    };
+    await approveToolRequest(api, req);
+    await denyToolRequest(api, req);
+    expect(seen.map((s) => [s.method, s.path, s.body])).toEqual([
+      [
+        "POST",
+        "/v1/mcp/requests/0193b5c2-0000-7000-8000-00000000d001/decision",
+        { decision: "approved", expectedRevision: 4 },
+      ],
+      [
+        "POST",
+        "/v1/mcp/requests/0193b5c2-0000-7000-8000-00000000d001/decision",
+        { decision: "denied", expectedRevision: 4 },
+      ],
+    ]);
+  });
+
+  test("server card highlights schema drift and offers Review drift action", () => {
+    const drifted = {
+      ...SERVER,
+      canManageAccess: true,
+      tools: [{ ...TOOL, observedSchemaSha256: "aaaaaaaaaaaaaaaa", catalogState: "drift" }],
+    };
+    const html = renderToStaticMarkup(
+      <ServerCard
+        server={drifted}
+        busy={false}
+        onAuth={noop}
+        onTest={noop}
+        onShare={noop}
+        onInspectTool={noop}
+        onToggle={noop}
+        onToggleTool={noop}
+        onPolicy={noop}
+        onDelete={noop}
+      />,
+    );
+    expect(html).toContain("1 schema drift");
+    expect(html).toContain("Review drift");
+    expect(html).toContain("Auth");
+    expect(html).toContain("Share");
   });
 });
 

@@ -54,6 +54,8 @@ export interface ChatThreadViewProps {
   canvas?: ReactNode;
   /** Mints a single-use MCP approval and resumes the turn when the user clicks Approve & Run. */
   onApproveTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
+  /** Persists denial of a durable MCP approval request. */
+  onDenyTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
 
 export interface ArtifactHandlers {
@@ -174,6 +176,7 @@ export function ChatThreadView({
   artifacts,
   canvas,
   onApproveTool,
+  onDenyTool,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
   const canvasOpen = Boolean(canvas);
@@ -262,6 +265,7 @@ export function ChatThreadView({
                                   request={c.approvalRequest}
                                   disabled={thread.streaming}
                                   onApprove={onApproveTool}
+                                  onDeny={onDenyTool}
                                 />
                               ) : null,
                             )

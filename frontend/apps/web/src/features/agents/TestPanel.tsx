@@ -8,6 +8,7 @@ import type {
 import { Button, Icon, cx } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { approveToolRequest, denyToolRequest } from "../tools/tools";
 import { ApprovalRequestCard } from "../workspace/ApprovalRequestCard";
 import { MarkdownBody } from "../workspace/MarkdownBody";
 import { ToolTrace } from "../workspace/ToolTrace";
@@ -180,15 +181,10 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
             entry={m}
             disabled={busy}
             onApproveTool={async (req) => {
-              await api.createMcpApproval({
-                serverId: req.serverId,
-                toolName: req.toolName,
-                resourceVersion: req.resourceVersion,
-                toolSchemaSha256: req.toolSchemaSha256,
-                args: req.args,
-              });
+              await approveToolRequest(api, req);
               send("Proceed with the approved tool call.");
             }}
+            onDenyTool={(req) => denyToolRequest(api, req)}
           />
         ))}
       </ol>
@@ -229,10 +225,12 @@ export function TestMessage({
   entry: m,
   disabled = false,
   onApproveTool,
+  onDenyTool,
 }: {
   entry: TestEntry;
   disabled?: boolean;
   onApproveTool?: (req: McpApprovalRequest) => Promise<void>;
+  onDenyTool?: (req: McpApprovalRequest) => Promise<void>;
 }) {
   const [active, setActive] = useState<number | null>(null);
   if (m.role === "user") return <li className="ag-msg ag-msg--user">{m.text}</li>;
@@ -248,6 +246,7 @@ export function TestMessage({
                 request={c.approvalRequest}
                 disabled={disabled}
                 onApprove={onApproveTool}
+                onDeny={onDenyTool}
               />
             ) : null,
           )

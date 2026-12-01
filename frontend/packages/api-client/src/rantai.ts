@@ -76,17 +76,8 @@ export type * from "./accountTypes";
 import { createAccountMethods } from "./accountApi";
 export type * from "./kbTypes";
 import { createKbMethods } from "./kbApi";
-export type McpServerDto = Schemas["McpServerDto"];
-export type McpServersPage = Schemas["McpServersPage"];
-export type McpToolDto = Schemas["McpToolDto"];
-export type CreateMcpServerRequest = Schemas["CreateMcpServerRequest"];
-export type UpdateMcpServerRequest = Schemas["UpdateMcpServerRequest"];
-export type McpApprovalDto = Schemas["McpApprovalDto"];
-export type McpApprovalsPage = Schemas["McpApprovalsPage"];
-export type CreateApprovalRequest = Schemas["CreateApprovalRequest"];
-export type ApprovalDto = Schemas["ApprovalDto"];
-export type VerifyApprovalRequest = Schemas["VerifyApprovalRequest"];
-export type VerifyApprovalResponse = Schemas["VerifyApprovalResponse"];
+export type * from "./mcpTypes";
+import { createMcpMethods } from "./mcpApi";
 export type PipelineDto = Schemas["PipelineDto"];
 export type PipelinesPage = Schemas["PipelinesPage"];
 export type CreatePipelineRequest = Schemas["CreatePipelineRequest"];
@@ -369,23 +360,8 @@ export function createRantaiApi(config: ApiClientConfig) {
     // Knowledge Base & RAG
     ...createKbMethods(client, unwrap, unwrapEmpty, pageQuery),
 
-    // MCP Servers, Tools & Approvals
-    listMcpServers: (cursor?: string) =>
-      unwrap(client.GET("/v1/mcp/servers", { params: { query: pageQuery(cursor) } })),
-    createMcpServer: (body: CreateMcpServerRequest) =>
-      unwrap(client.POST("/v1/mcp/servers", { body })),
-    updateMcpServer: (id: string, body: UpdateMcpServerRequest) =>
-      unwrap(client.PATCH("/v1/mcp/servers/{id}", { params: { path: { id } }, body })),
-    syncMcpServer: (id: string) =>
-      unwrap(client.POST("/v1/mcp/servers/{id}/sync", { params: { path: { id } } })),
-    deleteMcpServer: (id: string) =>
-      unwrapEmpty(client.DELETE("/v1/mcp/servers/{id}", { params: { path: { id } } })),
-    listMcpApprovals: (cursor?: string) =>
-      unwrap(client.GET("/v1/mcp/approvals", { params: { query: pageQuery(cursor) } })),
-    createMcpApproval: (body: CreateApprovalRequest) =>
-      unwrap(client.POST("/v1/mcp/approvals", { body })),
-    verifyMcpApproval: (body: VerifyApprovalRequest) =>
-      unwrap(client.POST("/v1/mcp/approvals/verify", { body })),
+    // MCP Servers, Tools, Credentials, Grants, Approvals & Governance
+    ...createMcpMethods(client, unwrap, unwrapEmpty, pageQuery),
 
     // Pipelines & Sandbox
     listPipelines: (cursor?: string) =>

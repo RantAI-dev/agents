@@ -205,6 +205,10 @@ describe("tools and pipeline tabs", () => {
         isDelegatedEnabled: false,
         pinnedParams: null,
         schemaSha256: "a",
+        approvedSchemaSha256: "a",
+        observedSchemaSha256: "a",
+        catalogState: "active",
+        lastSeenGeneration: 1,
       },
       {
         id: "t2",
@@ -214,6 +218,10 @@ describe("tools and pipeline tabs", () => {
         isDelegatedEnabled: false,
         pinnedParams: null,
         schemaSha256: "b",
+        approvedSchemaSha256: "b",
+        observedSchemaSha256: "b",
+        catalogState: "active",
+        lastSeenGeneration: 1,
       },
     ],
   };

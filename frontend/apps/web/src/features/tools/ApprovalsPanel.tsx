@@ -1,9 +1,115 @@
-import type { McpApprovalDto, McpServerDto } from "@rantai/api-client";
+import type { McpApprovalDto, McpInvocationDto, McpServerDto } from "@rantai/api-client";
 import { Badge, Button, Icon } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../lib/resource";
 import { APPROVAL_TONE, approvalState, formatExpiry, mintAndVerify, parseArgs } from "./tools";
+
+function decisionTone(decision: string): "warning" | "success" | "danger" | "neutral" {
+  switch (decision) {
+    case "pending":
+      return "warning";
+    case "approved":
+      return "success";
+    case "denied":
+      return "danger";
+    default:
+      return "neutral";
+  }
+}
+
+export function PendingInvocationList({
+  requests,
+  busyId,
+  onDecide,
+}: {
+  requests: readonly McpInvocationDto[];
+  busyId: string | null;
+  onDecide: (req: McpInvocationDto, decision: "approved" | "denied") => void;
+}) {
+  if (requests.length === 0) {
+    return <p className="tl-note">No pending approval requests.</p>;
+  }
+  return (
+    <ul className="tl-cards">
+      {requests.map((req) => {
+        const busy = busyId === req.id;
+        return (
+          <li key={req.id} className="tl-card">
+            <div className="tl-card__head">
+              <span className="tl-tile" aria-hidden="true">
+                <Icon name="lock" size={15} />
+              </span>
+              <div className="tl-card__meta">
+                <span className="tl-card__name">
+                  {req.serverName} · <span className="rai-mono">{req.toolName}</span>
+                </span>
+                <span className="tl-card__sub">
+                  Origin: {req.originKind} · Rev {req.securityRevision} · Expires{" "}
+                  {req.expiresAt.replace("T", " ").slice(0, 16)}
+                </span>
+              </div>
+              <Badge tone="warning" dot>
+                Pending
+              </Badge>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => onDecide(req, "denied")}
+              >
+                Deny
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => onDecide(req, "approved")}
+              >
+                {busy ? "Saving…" : "Approve"}
+              </Button>
+            </div>
+            <pre className="tl-pre rai-mono">{JSON.stringify(req.argsPreview ?? {}, null, 2)}</pre>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function InvocationHistoryRows({ requests }: { requests: readonly McpInvocationDto[] }) {
+  if (requests.length === 0) return null;
+  return (
+    <table className="tl-table">
+      <thead>
+        <tr>
+          <th scope="col">Tool</th>
+          <th scope="col">Origin</th>
+          <th scope="col">Decision</th>
+          <th scope="col">Execution</th>
+          <th scope="col">Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        {requests.map((r) => (
+          <tr key={r.id}>
+            <td>
+              {r.serverName} · <span className="rai-mono">{r.toolName}</span>
+            </td>
+            <td>{r.originKind}</td>
+            <td>
+              <Badge tone={decisionTone(r.decision)} dot>
+                {r.decision}
+              </Badge>
+            </td>
+            <td>{r.executionState}</td>
+            <td className="rai-mono">{r.createdAt.replace("T", " ").slice(0, 16)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
 export function ApprovalRows({
   approvals,
@@ -160,11 +266,14 @@ export function ApprovalDrawer({
   );
 }
 
-/** The caller's single-use approvals, plus a drawer that approves one tool call and checks it. */
+/** Durable approval requests inbox + decision history + single-use token audit log. */
 export function ApprovalsPanel({ api }: { api: RantaiApi }) {
-  const [approvals, reload] = useResource(() => api.listMcpApprovals(), api);
+  const [requests, reloadRequests] = useResource(() => api.listMcpRequests(), api);
+  const [approvals, reloadApprovals] = useResource(() => api.listMcpApprovals(), api);
   const [servers] = useResource(() => api.listMcpServers(), api);
   const [drawer, setDrawer] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -172,8 +281,59 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
     return () => clearInterval(t);
   }, []);
 
+  const allRequests = requests.kind === "ready" ? requests.data.data : [];
+  const pending = allRequests.filter((r) => r.decision === "pending");
+  const history = allRequests.filter((r) => r.decision !== "pending");
+
+  const decide = async (req: McpInvocationDto, decision: "approved" | "denied") => {
+    setBusyId(req.id);
+    setError(null);
+    try {
+      await api.decideMcpRequest(req.id, {
+        decision,
+        expectedRevision: req.securityRevision,
+      });
+      reloadRequests();
+      reloadApprovals();
+    } catch (err) {
+      setError(failureOf(err).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <section className="tl-section" aria-label="Approvals">
+      <div className="tl-section__head">
+        <span className="tl-eyebrow">Pending approval requests</span>
+        <Button size="sm" variant="ghost" onClick={reloadRequests}>
+          Refresh
+        </Button>
+      </div>
+      {error ? (
+        <p className="tl-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {requests.kind === "loading" ? <p className="tl-note">Loading pending requests…</p> : null}
+      {requests.kind === "error" ? <p className="tl-note">{failureCopy(requests.reason)}</p> : null}
+      {requests.kind === "ready" ? (
+        <PendingInvocationList
+          requests={pending}
+          busyId={busyId}
+          onDecide={(req, d) => void decide(req, d)}
+        />
+      ) : null}
+
+      {history.length > 0 ? (
+        <>
+          <div className="tl-section__head">
+            <span className="tl-eyebrow">Recent decisions</span>
+          </div>
+          <InvocationHistoryRows requests={history} />
+        </>
+      ) : null}
+
       <div className="tl-section__head">
         <span className="tl-eyebrow">Single-use approvals</span>
         <Button
@@ -198,7 +358,7 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
           servers={servers.kind === "ready" ? servers.data.data : []}
           onDone={() => {
             setNow(Math.floor(Date.now() / 1000));
-            reload();
+            reloadApprovals();
           }}
           onClose={() => setDrawer(false)}
         />

@@ -15,6 +15,7 @@ import { SettingsModal } from "../settings/SettingsModal";
 import { applyChatWidth, readPreferences } from "../settings/preferences";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
+import { approveToolRequest, denyToolRequest } from "../tools/tools";
 import { ChatThreadView } from "./ChatThreadView";
 import { Composer, type SendExtras } from "./Composer";
 import { ProjectsView, removeProject, upsertProject } from "./ProjectsView";
@@ -497,15 +498,10 @@ export function WorkspaceShell({
             onRetry={retry}
             onEdit={retry}
             onApproveTool={async (req) => {
-              await api.createMcpApproval({
-                serverId: req.serverId,
-                toolName: req.toolName,
-                resourceVersion: req.resourceVersion,
-                toolSchemaSha256: req.toolSchemaSha256,
-                args: req.args,
-              });
+              await approveToolRequest(api, req);
               send("Proceed with the approved tool call.", { prismIds: [], attachments: [] });
             }}
+            onDenyTool={(req) => denyToolRequest(api, req)}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}
             onSaveAsPrism={(block) => void openInPrism(block, chatTitle)}
             chatTitle={chatTitle}

@@ -92,6 +92,10 @@ const SERVER: McpServerDto = {
       isDelegatedEnabled: true,
       pinnedParams: null,
       schemaSha256: "ab",
+      approvedSchemaSha256: "ab",
+      observedSchemaSha256: "ab",
+      catalogState: "active",
+      lastSeenGeneration: 1,
     },
   ],
 };

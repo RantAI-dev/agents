@@ -331,6 +331,20 @@ pub(super) struct McpServerDto {
     pub created_at: String,
     #[serde(default)]
     pub owned_by_me: bool,
+    #[serde(default)]
+    pub security_revision: i64,
+    #[serde(default)]
+    pub catalog_generation: i64,
+    #[serde(default)]
+    pub last_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_sync_status: Option<String>,
+    #[serde(default)]
+    pub last_sync_error: Option<String>,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_manage_access: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -346,6 +360,13 @@ pub(super) struct McpToolDto {
     pub is_delegated_enabled: bool,
     /// Per-action approval policy: `automatic`, `ask` (default), or `disabled`.
     pub approval_policy: String,
+    /// The hash a human actually approved; drift never moves this without `approveObservedSchema`.
+    pub approved_schema_sha256: String,
+    /// The hash most recently observed from the upstream server.
+    pub observed_schema_sha256: String,
+    /// `active`, `drift`, or `removed`.
+    pub catalog_state: String,
+    pub last_seen_generation: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

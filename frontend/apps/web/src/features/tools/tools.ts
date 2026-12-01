@@ -2,6 +2,7 @@ import type {
   CreateMcpServerRequest,
   CreatePipelineRequest,
   McpApprovalDto,
+  McpApprovalRequest,
   McpServerDto,
   McpToolDto,
   PipelineDto,
@@ -317,6 +318,35 @@ export function startRun(
   approved: readonly number[] = [],
 ): Promise<PipelineRunDto> {
   return api.runPipeline(id, approved.length > 0 ? { approvedStepIndices: [...approved] } : {});
+}
+
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+
+/** Approves a tool call via durable `mcp_invocations` when available, falling back to legacy mint. */
+export async function approveToolRequest(api: RantaiApi, req: McpApprovalRequest): Promise<void> {
+  if (req.invocationId && req.invocationId !== NIL_UUID) {
+    await api.decideMcpRequest(req.invocationId, {
+      decision: "approved",
+      ...(req.securityRevision !== undefined ? { expectedRevision: req.securityRevision } : {}),
+    });
+    return;
+  }
+  await api.createMcpApproval({
+    serverId: req.serverId,
+    toolName: req.toolName,
+    resourceVersion: req.resourceVersion,
+    toolSchemaSha256: req.toolSchemaSha256,
+    args: req.args,
+  });
+}
+
+/** Persists denial on a durable `mcp_invocations` request when an invocation id is attached. */
+export async function denyToolRequest(api: RantaiApi, req: McpApprovalRequest): Promise<void> {
+  if (!req.invocationId || req.invocationId === NIL_UUID) return;
+  await api.decideMcpRequest(req.invocationId, {
+    decision: "denied",
+    ...(req.securityRevision !== undefined ? { expectedRevision: req.securityRevision } : {}),
+  });
 }
 
 export function runTone(status: string): { label: string; tone: BadgeTone } {

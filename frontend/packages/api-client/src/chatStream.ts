@@ -12,6 +12,8 @@ export interface McpApprovalRequest {
   toolName: string;
   toolSchemaSha256: string;
   resourceVersion: number;
+  invocationId?: string;
+  securityRevision?: number;
   args: Record<string, unknown>;
 }
 
@@ -96,6 +98,10 @@ function parseApprovalRequest(raw: unknown): McpApprovalRequest | undefined {
     toolName: row.toolName,
     toolSchemaSha256: row.toolSchemaSha256,
     resourceVersion: typeof row.resourceVersion === "number" ? row.resourceVersion : 1,
+    ...(typeof row.invocationId === "string" && row.invocationId.length > 0
+      ? { invocationId: row.invocationId }
+      : {}),
+    ...(typeof row.securityRevision === "number" ? { securityRevision: row.securityRevision } : {}),
     args,
   };
 }
