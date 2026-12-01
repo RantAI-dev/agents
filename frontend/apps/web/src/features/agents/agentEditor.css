@@ -42,8 +42,8 @@
   font-weight: 500;
   color: var(--rai-text-secondary);
 }
-.ag-field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
-.ag-inline input {
+.ag-field > :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.ag-inline > input {
   width: 100%;
   min-height: 38px;
   padding: 8px 12px;
@@ -54,8 +54,8 @@
   font-size: 13.5px;
   font-weight: 400;
 }
-.ag-field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
-.ag-inline input:focus {
+.ag-field > :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
+.ag-inline > input:focus {
   outline: none;
   border-color: var(--rai-accent);
   box-shadow: 0 0 0 3px var(--rai-accent-subtle);
@@ -70,8 +70,13 @@
   background: var(--rai-bg-elevated);
 }
 .ag-field .ag-prompt textarea {
+  width: 100%;
+  padding: 10px 12px;
   border: 0;
+  outline: none;
   box-shadow: none;
+  background: transparent;
+  color: var(--rai-text-primary);
   font-family: var(--rai-font-mono);
   font-size: 12.5px;
 }
@@ -305,24 +310,35 @@
 }
 
 /* Access grants and pipelines */
-.ag-grant__level,
-.ag-grant-add select,
-.ag-grant-add input {
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--rai-hair-strong);
-  border-radius: var(--rai-radius-md);
-  background: var(--rai-bg-elevated);
-  color: var(--rai-text-primary);
-  font: inherit;
-  font-size: 12.5px;
+.ag-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ag-grant {
+  justify-content: space-between;
+  gap: 12px;
+}
+.ag-grant__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.ag-grant__level {
+  width: 140px;
 }
 .ag-grant-add {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px auto;
+  gap: 8px;
+  align-items: center;
 }
-.ag-grant-add > :first-child {
-  flex: 1;
-  min-width: 160px;
+@media (max-width: 680px) {
+  .ag-grant-add {
+    grid-template-columns: 1fr;
+  }
 }
 .ag-pipe .rai-badge {
   flex: none;

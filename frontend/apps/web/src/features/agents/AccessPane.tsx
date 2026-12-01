@@ -1,5 +1,5 @@
 import type { AgentGrantDto, RantaiApi } from "@rantai/api-client";
-import { Button, Eyebrow, Icon, Segmented, Switch } from "@rantai/ui";
+import { Button, Eyebrow, Icon, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
 import { failureOf } from "../../lib/resource";
 import { type AgentDraft, RISK_TIERS } from "./agentDraft";
@@ -121,7 +121,7 @@ export function AccessPane({
         </div>
       </div>
 
-      <div className="ag-field">
+      <section className="ag-section" aria-label="Shared access">
         <Eyebrow count={shared.length}>Shared with</Eyebrow>
         {access === null && !error ? <span className="ag-muted">Loading access…</span> : null}
         {access && shared.length === 0 ? (
@@ -158,7 +158,7 @@ export function AccessPane({
             {error}
           </p>
         ) : null}
-      </div>
+      </section>
 
       {canDelete ? (
         <div className="ag-danger">
@@ -205,28 +205,27 @@ function GrantRow({
         <b>{name}</b>
         <span>{KIND_LABEL[grant.principalKind] ?? grant.principalKind}</span>
       </span>
-      <select
-        className="ag-grant__level"
-        aria-label={`Access for ${name}`}
-        value={asGrantLevel(grant.accessLevel)}
-        disabled={busy}
-        onChange={(e) => onLevel(asGrantLevel(e.target.value))}
-      >
-        {GRANT_LEVELS.map((l) => (
-          <option key={l.value} value={l.value}>
-            {l.label}
-          </option>
-        ))}
-      </select>
-      <Button
-        variant="ghost"
-        size="sm"
-        iconOnly
-        disabled={busy}
-        aria-label={`Remove ${name}`}
-        icon={<Icon name="x" size={14} />}
-        onClick={onRemove}
-      />
+      <div className="ag-grant__controls">
+        <div className="ag-grant__level">
+          <SelectMenu
+            ariaLabel={`Access for ${name}`}
+            value={asGrantLevel(grant.accessLevel)}
+            options={GRANT_LEVELS}
+            onChange={(val) => {
+              if (!busy) onLevel(asGrantLevel(val));
+            }}
+          />
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          disabled={busy}
+          aria-label={`Remove ${name}`}
+          icon={<Icon name="x" size={14} />}
+          onClick={onRemove}
+        />
+      </div>
     </li>
   );
 }
@@ -267,41 +266,38 @@ function AddGrantForm({
   };
 
   return (
-    <form className="ag-inline ag-grant-add" aria-label="Share agent" onSubmit={submit}>
+    <form className="ag-grant-add" aria-label="Share agent" onSubmit={submit}>
       {picking ? (
-        <select
-          aria-label="Person or team"
+        <SelectMenu
+          ariaLabel="Person or team"
           value={principal}
-          onChange={(e) => setPrincipal(e.target.value)}
-        >
-          <option value="">Add a person or team…</option>
-          {options.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label} · {KIND_LABEL[p.kind]}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "Add a person or team…" },
+            ...options.map((p) => ({
+              value: p.id,
+              label: `${p.label} · ${KIND_LABEL[p.kind] ?? p.kind}`,
+            })),
+          ]}
+          onChange={setPrincipal}
+        />
       ) : (
         <input
+          className="cmodal__input"
           aria-label="User ID"
           placeholder="User ID"
           value={principal}
           onChange={(e) => setPrincipal(e.target.value)}
         />
       )}
-      <select
-        aria-label="Access level"
+      <SelectMenu
+        ariaLabel="Access level"
         value={level}
-        onChange={(e) => setLevel(asGrantLevel(e.target.value))}
-      >
-        {GRANT_LEVELS.map((l) => (
-          <option key={l.value} value={l.value}>
-            {l.label}
-          </option>
-        ))}
-      </select>
+        options={GRANT_LEVELS}
+        onChange={(val) => setLevel(asGrantLevel(val))}
+      />
       <Button
         size="sm"
+        variant="primary"
         type="submit"
         disabled={busy || !ready}
         icon={<Icon name="plus" size={14} />}
