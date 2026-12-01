@@ -223,7 +223,11 @@ export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
           <Badge tone={edition === "onprem" ? "success" : "accent"}>{editionLabel(edition)}</Badge>
         </header>
         <div className="adm-scroll">
-          <div className="adm-page">
+          <div
+            className={
+              active === "agents" || active === "knowledge" ? "adm-page adm-page--wide" : "adm-page"
+            }
+          >
             <SectionBody
               id={active}
               edition={edition}

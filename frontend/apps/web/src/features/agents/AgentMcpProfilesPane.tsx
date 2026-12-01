@@ -4,14 +4,14 @@ import type {
   McpServerDto,
   RantaiApi,
 } from "@rantai/api-client";
-import { Badge, Button, EmptyState, Icon, SelectMenu, Switch } from "@rantai/ui";
+import { Badge, Button, Icon, SelectMenu, Switch } from "@rantai/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { failureOf } from "../../lib/resource";
 import { humanizeEnum } from "../tools/tools";
 
 const HITL_OPTIONS = [
-  { value: "inherit", label: "Inherit server default" },
-  { value: "automatic", label: "Automatic (when admin floor allows)" },
+  { value: "inherit", label: "Inherit default" },
+  { value: "automatic", label: "Automatic (if allowed)" },
   { value: "ask", label: "Always ask (HITL)" },
   { value: "disabled", label: "Disabled" },
 ] as const;
@@ -142,63 +142,62 @@ function ProfileCard({
         </div>
       </div>
 
-      <div className="tl-divider-section">
-        <div className="tl-section__head">
-          <div>
+      <div className="ag-profile-grid">
+        <div className="ag-profile-col">
+          <div className="tl-section__head">
             <h4 className="tl-subhead">Agent skill.md for {profile.serverName}</h4>
-            <p className="tl-note">
-              Copied from the workspace default on attach. Customize how this agent uses{" "}
-              {profile.serverName} tools.
-            </p>
-          </div>
-          <span className="tl-card__actions">
-            {profile.defaultSkillMd && skillDraft !== profile.defaultSkillMd ? (
+            <span className="tl-card__actions">
+              {profile.defaultSkillMd && skillDraft !== profile.defaultSkillMd ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    void mutate({ resetSkillMd: true }, "Reset skill.md to server default.")
+                  }
+                >
+                  Reset to default
+                </Button>
+              ) : null}
               <Button
                 size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() =>
-                  void mutate({ resetSkillMd: true }, "Reset skill.md to server default.")
-                }
+                variant="primary"
+                disabled={busy || skillDraft === profile.skillMd}
+                onClick={() => void mutate({ skillMd: skillDraft }, "Saved agent skill.md.")}
               >
-                Reset to default
+                Save skill.md
               </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy || skillDraft === profile.skillMd}
-              onClick={() => void mutate({ skillMd: skillDraft }, "Saved agent skill.md.")}
-            >
-              Save skill.md
-            </Button>
-          </span>
-        </div>
-        <textarea
-          className="cmodal__input rai-mono tl-json-area"
-          rows={5}
-          aria-label={`Skill instructions for ${profile.serverName}`}
-          placeholder="Specify how this agent should call these tools, formatting rules, and guardrails…"
-          value={skillDraft}
-          onChange={(e) => setSkillDraft(e.target.value)}
-        />
-      </div>
-
-      <div className="tl-divider-section">
-        <div className="cmodal__field">
-          <span>Default HITL approval for {profile.serverName}</span>
-          <SelectMenu
-            ariaLabel={`HITL approval default for ${profile.serverName}`}
-            value={profile.hitlPolicy}
-            options={HITL_OPTIONS}
-            onChange={(hitlPolicy) => void mutate({ hitlPolicy })}
+            </span>
+          </div>
+          <textarea
+            className="cmodal__input rai-mono tl-json-area"
+            rows={8}
+            aria-label={`Skill instructions for ${profile.serverName}`}
+            placeholder="Specify how this agent should call these tools, formatting rules, and guardrails…"
+            value={skillDraft}
+            onChange={(e) => setSkillDraft(e.target.value)}
           />
         </div>
 
-        {profile.tools.length > 0 ? (
-          <details className="tl-disclosure">
-            <summary>Per-tool enable &amp; HITL overrides ({profile.tools.length})</summary>
-            <div className="tl-disclosure__body">
+        <div className="ag-profile-col">
+          <div className="cmodal__field">
+            <span>HITL approval default</span>
+            <SelectMenu
+              ariaLabel={`HITL approval default for ${profile.serverName}`}
+              value={profile.hitlPolicy}
+              options={HITL_OPTIONS}
+              onChange={(hitlPolicy) => void mutate({ hitlPolicy })}
+            />
+          </div>
+
+          <div className="tl-section__head">
+            <h4 className="tl-subhead">Tools ({profile.tools.length})</h4>
+            <span className="tl-note">Per-tool enable &amp; HITL</span>
+          </div>
+          {profile.tools.length === 0 ? (
+            <p className="tl-note">No tools synced on this MCP server yet.</p>
+          ) : (
+            <div className="ag-profile-tools">
               <ul className="tl-pins__list">
                 {profile.tools.map((tool) => {
                   const ov = profile.toolOverrides[tool.id];
@@ -225,22 +224,19 @@ function ProfileCard({
                         options={HITL_OPTIONS}
                         onChange={(approvalPolicy) => setToolOverride(tool.id, { approvalPolicy })}
                       />
-                      <span className="tl-pin__switch">
-                        <span className="tl-pin__label">Enabled</span>
-                        <Switch
-                          checked={enabled}
-                          disabled={busy || tool.approvalPolicy === "disabled"}
-                          label={`Enable ${tool.toolName} on this agent`}
-                          onCheckedChange={(on) => setToolOverride(tool.id, { enabled: on })}
-                        />
-                      </span>
+                      <Switch
+                        checked={enabled}
+                        disabled={busy || tool.approvalPolicy === "disabled"}
+                        label={`Enable ${tool.toolName} on this agent`}
+                        onCheckedChange={(on) => setToolOverride(tool.id, { enabled: on })}
+                      />
                     </li>
                   );
                 })}
               </ul>
             </div>
-          </details>
-        ) : null}
+          )}
+        </div>
       </div>
 
       {notice ? (
@@ -257,7 +253,7 @@ function ProfileCard({
   );
 }
 
-/** Per-agent MCP Profiles manager: copied skill.md editor, enable/disable, and HITL overrides. */
+/** Per-agent MCP Profiles manager: compact 1-click attach grid + 2-column skill.md & HITL workspace. */
 export function AgentMcpProfilesPane({
   api,
   agentId,
@@ -268,8 +264,7 @@ export function AgentMcpProfilesPane({
     ...(initialProfiles ?? []),
   ]);
   const [loading, setLoading] = useState(!initialProfiles);
-  const [pickServerId, setPickServerId] = useState("");
-  const [attaching, setAttaching] = useState(false);
+  const [attachingId, setAttachingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -295,23 +290,17 @@ export function AgentMcpProfilesPane({
     () => servers.filter((s) => s.isEnabled && !attachedIds.has(s.id)),
     [attachedIds, servers],
   );
-  const selectedId =
-    pickServerId && attachable.some((s) => s.id === pickServerId)
-      ? pickServerId
-      : (attachable[0]?.id ?? "");
 
-  const attachServer = async () => {
-    if (!selectedId) return;
-    setAttaching(true);
+  const attachServer = async (serverId: string) => {
+    setAttachingId(serverId);
     setError(null);
     try {
-      const created = await api.upsertAgentMcpProfile(agentId, selectedId, { isEnabled: true });
+      const created = await api.upsertAgentMcpProfile(agentId, serverId, { isEnabled: true });
       setProfiles((prev) => [created, ...prev.filter((p) => p.serverId !== created.serverId)]);
-      setPickServerId("");
     } catch (err) {
       setError(failureOf(err).message);
     } finally {
-      setAttaching(false);
+      setAttachingId(null);
     }
   };
 
@@ -319,33 +308,13 @@ export function AgentMcpProfilesPane({
     <div className="tl-section" aria-label="Agent MCP profiles">
       <div className="tl-section__head">
         <div>
-          <h3 className="tl-subhead">MCP Profiles</h3>
+          <h3 className="tl-subhead">MCP Profiles ({profiles.length})</h3>
           <p className="tl-note">
-            Attach MCP servers to give this agent its own skill.md instructions, tool toggles, and
-            HITL approval settings.
+            Each attached MCP copies the workspace skill.md so you can tailor tool instructions,
+            toggles, and HITL approvals for this agent.
           </p>
         </div>
       </div>
-
-      {attachable.length > 0 ? (
-        <div className="ag-attach-row">
-          <SelectMenu
-            ariaLabel="Choose MCP server to attach"
-            value={selectedId}
-            options={attachable.map((s) => ({ value: s.id, label: s.name }))}
-            onChange={setPickServerId}
-          />
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={attaching || !selectedId}
-            icon={<Icon name="plus" size={14} />}
-            onClick={() => void attachServer()}
-          >
-            {attaching ? "Attaching…" : "Attach MCP"}
-          </Button>
-        </div>
-      ) : null}
 
       {error ? (
         <p className="tl-error" role="alert">
@@ -355,13 +324,7 @@ export function AgentMcpProfilesPane({
 
       {loading ? (
         <div className="tl-skel" aria-busy="true" aria-label="Loading agent MCP profiles" />
-      ) : profiles.length === 0 ? (
-        <EmptyState
-          icon="plug"
-          title="No MCP profiles attached"
-          description="Attach a workspace MCP server above to copy its default skill.md and configure per-agent HITL rules."
-        />
-      ) : (
+      ) : profiles.length > 0 ? (
         <ul className="tl-cards">
           {profiles.map((p) => (
             <ProfileCard
@@ -380,7 +343,41 @@ export function AgentMcpProfilesPane({
             />
           ))}
         </ul>
-      )}
+      ) : null}
+
+      {attachable.length > 0 ? (
+        <div className="tl-section">
+          <span className="tl-note">Available MCP servers to attach</span>
+          <div className="ag-attach-grid">
+            {attachable.map((s) => (
+              <div key={s.id} className="ag-attach-tile">
+                <div className="tl-card__id">
+                  <span className="tl-tile" aria-hidden="true">
+                    <Icon name="server" size={14} />
+                  </span>
+                  <div className="tl-card__meta">
+                    <span className="tl-card__name">{s.name}</span>
+                    <span className="tl-card__sub">
+                      {s.tools.length} {s.tools.length === 1 ? "tool" : "tools"}
+                    </span>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={attachingId !== null}
+                  icon={<Icon name="plus" size={13} />}
+                  onClick={() => void attachServer(s.id)}
+                >
+                  {attachingId === s.id ? "Attaching…" : "Attach"}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : profiles.length === 0 && !loading ? (
+        <p className="tl-note">No enabled MCP servers available. Connect one under Tools first.</p>
+      ) : null}
     </div>
   );
 }

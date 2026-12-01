@@ -29,9 +29,10 @@
 .ag-form {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  max-width: 680px;
-  padding: 24px 28px 40px;
+  gap: 16px;
+  width: 100%;
+  max-width: 100%;
+  padding: 20px 24px 36px;
 }
 .ag-field {
   display: flex;
@@ -139,11 +140,46 @@
   flex: none;
   accent-color: var(--rai-accent);
 }
-.ag-attach-row {
+.ag-attach-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.ag-attach-tile {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-elevated);
+}
+.ag-profile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rai-hair);
+}
+.ag-profile-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ag-profile-tools {
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  padding: 0 10px;
+}
+@media (max-width: 960px) {
+  .ag-profile-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .ag-group {
   border: 1px solid var(--rai-hair);
