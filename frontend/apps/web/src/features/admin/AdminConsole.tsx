@@ -16,8 +16,10 @@ import "./adminParity.css";
 import { type AdminGate, adminGate, orgInitials, seatsLabel } from "./gate";
 import { type AdminAccess, accessFrom } from "./live";
 import { type AdminSection, type AdminSectionId, adminSections } from "./sections";
+import { AgentsSection } from "./sections/AgentsSection";
 import { AuditSection } from "./sections/AuditSection";
 import { BillingSection } from "./sections/BillingSection";
+import { KnowledgeSection } from "./sections/KnowledgeSection";
 import { OverviewSection } from "./sections/OverviewSection";
 import { PeopleSection } from "./sections/PeopleSection";
 import { RolesSection } from "./sections/RolesSection";
@@ -32,7 +34,7 @@ function SectionBody({
   features,
   tenantId,
   orgName,
-  onOpenTools,
+  onNavigatePath,
 }: {
   id: AdminSectionId;
   edition: Edition | null;
@@ -41,7 +43,7 @@ function SectionBody({
   features: readonly string[];
   tenantId: string;
   orgName: string;
-  onOpenTools: () => void;
+  onNavigatePath: (to: "/" | "/agents" | "/knowledge" | "/tools") => void;
 }) {
   switch (id) {
     case "overview":
@@ -50,8 +52,24 @@ function SectionBody({
       return <PeopleSection api={api} access={access} />;
     case "roles":
       return <RolesSection api={api} access={access} features={features} tenantId={tenantId} />;
+    case "agents":
+      return (
+        <AgentsSection
+          api={api}
+          onOpenChat={() => onNavigatePath("/")}
+          onOpenUserAgents={() => onNavigatePath("/agents")}
+        />
+      );
+    case "knowledge":
+      return (
+        <KnowledgeSection
+          api={api}
+          onOpenChat={() => onNavigatePath("/")}
+          onOpenUserKnowledge={() => onNavigatePath("/knowledge")}
+        />
+      );
     case "tools":
-      return <ToolsSection api={api} onOpenTools={onOpenTools} />;
+      return <ToolsSection api={api} onOpenTools={() => onNavigatePath("/tools")} />;
     case "sso":
       return <SsoSection api={api} />;
     case "audit":
@@ -214,7 +232,7 @@ export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
               features={features}
               tenantId={tenantId}
               orgName={orgName}
-              onOpenTools={() => void navigate({ to: "/tools" })}
+              onNavigatePath={(to) => void navigate({ to })}
             />
           </div>
         </div>

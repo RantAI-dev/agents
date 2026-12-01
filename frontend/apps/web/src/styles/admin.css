@@ -503,3 +503,13 @@
 .adm-tbl__end {
   text-align: right;
 }
+.adm-embed {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.adm-embed .ag-page,
+.adm-embed .kb-page {
+  padding: 0;
+  max-width: none;
+}

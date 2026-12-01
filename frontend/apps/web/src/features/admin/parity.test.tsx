@@ -4,8 +4,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { accessCheckRequest, decisionCopy, runAccessCheck } from "./accessCheck";
 import { adminGate, orgInitials, usageCsv } from "./gate";
+import { AgentsSection } from "./sections/AgentsSection";
 import { ErasureCard, erasureConfirmed } from "./sections/ErasureCard";
 import { inviteRequest } from "./sections/InviteForm";
+import { KnowledgeSection } from "./sections/KnowledgeSection";
 import { SsoSection, ssoRequest } from "./sections/SsoSection";
 import { ToolsSection } from "./sections/ToolsSection";
 
@@ -236,7 +238,23 @@ describe("admin tools governance", () => {
     );
     expect(html).toContain("Production GitHub");
     expect(html).toContain("https://mcp.linear.app");
+    expect(html).toContain("Governance &amp; MCP");
+    expect(html).toContain("Approvals");
+    expect(html).toContain("Pipelines");
+    expect(html).toContain("Custom server");
+    expect(html).toContain("Connect");
     expect(html).not.toContain("Finance ERP");
     expect(html).not.toContain("DocuSign");
+
+    const agentsHtml = renderToStaticMarkup(
+      <AgentsSection api={api} onOpenChat={() => undefined} />,
+    );
+    expect(agentsHtml).toContain("Agents");
+    expect(agentsHtml).toContain("MCP profiles");
+
+    const kbHtml = renderToStaticMarkup(
+      <KnowledgeSection api={api} onOpenChat={() => undefined} />,
+    );
+    expect(kbHtml).toContain("Knowledge Bases");
   });
 });
