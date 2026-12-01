@@ -161,9 +161,13 @@ export function McpServersPanel({
     const busy = busyIds.has(selectedServer.id);
     return (
       <section className="tl-section" aria-label={`MCP server ${selectedServer.name}`}>
-        {oauthNotice ? (
+        {oauthNotice && selectedServer.lastSyncStatus !== "error" ? (
           <output className="tl-banner tl-banner--ok" aria-live="polite">
             {oauthNotice}
+          </output>
+        ) : oauthNotice && selectedServer.lastSyncStatus === "error" ? (
+          <output className="tl-banner tl-banner--ok" aria-live="polite">
+            Signed in to {selectedServer.name}. Initial tool sync failed — retry below.
           </output>
         ) : null}
         {error ? (

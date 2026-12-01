@@ -178,8 +178,8 @@ async fn mcp_handler(
 }
 
 async fn huge_handler() -> Response {
-    // > MAX_MCP_RESPONSE_BYTES (64 KiB): must surface as `ResponseTooLarge` → HTTP 502.
-    let padding = "x".repeat(80 * 1024);
+    // > MAX_MCP_RESPONSE_BYTES (4 MiB): must surface as `ResponseTooLarge` → HTTP 502.
+    let padding = "x".repeat(agents_mcp::MAX_MCP_RESPONSE_BYTES + 16 * 1024);
     AxumJson(json!({
         "jsonrpc": "2.0",
         "id": "1",

@@ -33,9 +33,10 @@ use crate::sse::{jsonrpc_id_matches, read_capped, read_capped_json, read_sse_unt
 use crate::tool::{McpRemoteTool, ToolListPageResult};
 
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// Hard cap on one MCP response body. Enforced while streaming so a hostile server cannot make
-/// us allocate an unbounded buffer before the limit is applied.
-pub const MAX_MCP_RESPONSE_BYTES: usize = 64 * 1024;
+/// Hard cap on one MCP response body (4 MiB). Large enough for real-world vendor catalogs (Notion,
+/// GitHub, Atlassian `tools/list` and full-page `tools/call` payloads), while still enforced while
+/// streaming so a hostile server cannot trigger unbounded allocation.
+pub const MAX_MCP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// Bound on `tools/list` cursor pages so a server cannot keep a sync loop alive forever.
 const MAX_TOOL_LIST_PAGES: usize = 20;
 /// Newest protocol revision this client implements; advertised in `initialize`.
