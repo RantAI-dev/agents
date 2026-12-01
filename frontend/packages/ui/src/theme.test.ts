@@ -90,6 +90,8 @@ describe.each(["dark", "light"] as const)("%s theme contrast (WCAG AA)", (mode) 
     ["text on accent", c.onAccent, c.accent, 4.5],
     ["text on accent hover", c.onAccent, c.accentHover, 4.5],
     ["accent as text on base", c.accent, c.bgBase, 4.5],
+    ["success as text on base", c.success, c.bgBase, 4.5],
+    ["warning as text on base", c.warning, c.bgBase, 4.5],
     ["danger as text on base", c.danger, c.bgBase, 4.5],
   ];
   test.each(pairs)("%s: %s on %s, at least %d:1", (_name, fg, bg, min) => {

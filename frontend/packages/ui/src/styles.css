@@ -198,15 +198,15 @@ optgroup {
   color: var(--rai-accent);
 }
 .rai-badge--success {
-  background: color-mix(in srgb, var(--rai-success) 15%, transparent);
+  background: color-mix(in srgb, var(--rai-success) 12%, transparent);
   color: var(--rai-success);
 }
 .rai-badge--warning {
-  background: color-mix(in srgb, var(--rai-warning) 16%, transparent);
+  background: color-mix(in srgb, var(--rai-warning) 12%, transparent);
   color: var(--rai-warning);
 }
 .rai-badge--danger {
-  background: color-mix(in srgb, var(--rai-danger) 14%, transparent);
+  background: color-mix(in srgb, var(--rai-danger) 12%, transparent);
   color: var(--rai-danger);
 }
 
@@ -219,7 +219,6 @@ optgroup {
   border-radius: var(--rai-radius-lg);
   background: var(--rai-bg-elevated);
   border: 1px solid var(--rai-hair);
-  box-shadow: var(--rai-shadow-soft);
 }
 .rai-card--soft {
   background: color-mix(in srgb, var(--rai-bg-surface) 55%, var(--rai-bg-base));
@@ -258,7 +257,13 @@ optgroup {
   border-radius: var(--rai-radius-pill);
   background: color-mix(in srgb, var(--rai-text-primary) 18%, transparent);
   cursor: pointer;
+  touch-action: manipulation;
   transition: background-color 150ms var(--rai-ease);
+}
+.rai-switch::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
 }
 .rai-switch__thumb {
   position: absolute;
@@ -326,11 +331,21 @@ optgroup {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
+  .rai-modal,
+  .rai-modal::backdrop,
+  .rai-select__menu {
+    animation: none;
+  }
+  .rai-switch__thumb {
+    transition-duration: 60ms;
+  }
+}
+@media (pointer: coarse) {
+  .rai-btn--sm {
+    min-height: 38px;
+  }
+  .seg__btn {
+    min-height: 34px;
   }
 }
 

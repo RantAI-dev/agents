@@ -22,7 +22,23 @@ export interface OwnershipTabsProps {
   ariaLabel?: string;
 }
 
-/** Shared `All | Yours | Shared with you` top scope tabs across Agents, Prisms, Projects & Tools. */
+function nextOwnershipScope(current: OwnershipScope, key: string): OwnershipScope | null {
+  const index = OWNERSHIP_SCOPES.findIndex((s) => s.id === current);
+  const last = OWNERSHIP_SCOPES.length - 1;
+  const target =
+    key === "ArrowRight"
+      ? (index + 1) % OWNERSHIP_SCOPES.length
+      : key === "ArrowLeft"
+        ? (index + last) % OWNERSHIP_SCOPES.length
+        : key === "Home"
+          ? 0
+          : key === "End"
+            ? last
+            : -1;
+  return OWNERSHIP_SCOPES[target]?.id ?? null;
+}
+
+/** Shared `All | Yours | Shared with you` scope tabs with full ARIA roving-tabindex navigation. */
 export function OwnershipTabs({
   value,
   onChange,
@@ -36,8 +52,19 @@ export function OwnershipTabs({
           type="button"
           role="tab"
           aria-selected={value === s.id}
+          tabIndex={value === s.id ? 0 : -1}
           className="own-tab"
           onClick={() => onChange(s.id)}
+          onKeyDown={(event) => {
+            const next = nextOwnershipScope(value, event.key);
+            if (!next) return;
+            event.preventDefault();
+            onChange(next);
+            const list = event.currentTarget.parentElement;
+            const nextIndex = OWNERSHIP_SCOPES.findIndex((item) => item.id === next);
+            const buttons = list?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+            buttons?.[nextIndex]?.focus();
+          }}
         >
           {s.label}
         </button>

@@ -3,6 +3,7 @@ import type {
   CreatePipelineRequest,
   McpApprovalDto,
   McpApprovalRequest,
+  McpInvocationDto,
   McpServerDto,
   McpToolDto,
   PipelineDto,
@@ -26,6 +27,40 @@ export function credentialLabel(mode: string): string {
 /** Pins are full SHA-256 hex; the chip shows enough to compare by eye. */
 export function shortPin(sha: string): string {
   return sha.length > 12 ? `${sha.slice(0, 12)}…` : sha;
+}
+
+/** Single canonical drift predicate used across ServerCard, Detail, Playground, and Admin. */
+export function isToolDrifted(tool: McpToolDto): boolean {
+  if (tool.catalogState === "drift") return true;
+  return (
+    Boolean(tool.approvedSchemaSha256) &&
+    Boolean(tool.observedSchemaSha256) &&
+    tool.approvedSchemaSha256 !== tool.observedSchemaSha256
+  );
+}
+
+/** Human-readable localized timestamp (never raw UTC ISO slices). */
+export function formatLocalTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+/** Humanizes backend snake_case enums for user-facing labels. */
+export function humanizeEnum(value: string): string {
+  return value.replaceAll("_", " ").replace(/^\w/, (ch) => ch.toUpperCase());
+}
+
+/** Redirects only to validated http(s) URLs. */
+export function navigateExternalUrl(url: string): boolean {
+  if (!isHttpUrl(url)) return false;
+  window.location.assign(url);
+  return true;
 }
 
 export interface ServerDraft {
@@ -237,7 +272,14 @@ type PipelineStepDto = CreatePipelineRequest["steps"][number];
 
 export const MAX_STEPS = 4;
 
+let nextStepUid = 1;
+function makeStepKey(): string {
+  nextStepUid += 1;
+  return `st-${nextStepUid}`;
+}
+
 export interface StepDraft {
+  clientId?: string;
   name: string;
   toolName: string;
   requiresApproval: boolean;
@@ -254,7 +296,7 @@ export interface PipelineDraft {
 }
 
 export function newStep(n: number): StepDraft {
-  return { name: `Step ${n}`, toolName: "echo", requiresApproval: false };
+  return { clientId: makeStepKey(), name: `Step ${n}`, toolName: "echo", requiresApproval: false };
 }
 
 export function emptyPipelineDraft(): PipelineDraft {
@@ -266,6 +308,7 @@ export function draftFromPipeline(pipeline: PipelineDto): PipelineDraft {
     name: pipeline.name,
     description: pipeline.description,
     steps: pipeline.steps.map((s) => ({
+      clientId: makeStepKey(),
       name: s.name,
       toolName: s.toolName,
       requiresApproval: Boolean(s.requiresApproval),
@@ -287,6 +330,33 @@ export function addStep(draft: PipelineDraft): PipelineDraft {
 export function removeStep(draft: PipelineDraft, at: number): PipelineDraft {
   if (draft.steps.length <= 1) return draft;
   return { ...draft, steps: draft.steps.filter((_, i) => i !== at) };
+}
+
+export function moveStep(draft: PipelineDraft, from: number, delta: -1 | 1): PipelineDraft {
+  const to = from + delta;
+  if (to < 0 || to >= draft.steps.length) return draft;
+  const next = [...draft.steps];
+  const item = next[from];
+  const swapWith = next[to];
+  if (!item || !swapWith) return draft;
+  next[from] = swapWith;
+  next[to] = item;
+  return { ...draft, steps: next };
+}
+
+export function pipelineDraftError(draft: PipelineDraft): string | null {
+  if (!draft.name.trim()) return "Enter a pipeline name.";
+  if (draft.steps.length === 0 || draft.steps.length > MAX_STEPS) {
+    return `A pipeline must have between 1 and ${MAX_STEPS} steps.`;
+  }
+  for (let i = 0; i < draft.steps.length; i += 1) {
+    const s = draft.steps[i];
+    if (!s?.name.trim()) return `Step ${i + 1} needs a name.`;
+    if (s.inputMapping?.trim() && !parseArgs(s.inputMapping).ok) {
+      return `Step ${i + 1} input mapping must be valid JSON.`;
+    }
+  }
+  return null;
 }
 
 export function updateStep(
@@ -388,14 +458,18 @@ export function startRun(
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 
-/** Approves a tool call via durable `mcp_invocations` when available, falling back to legacy mint. */
-export async function approveToolRequest(api: RantaiApi, req: McpApprovalRequest): Promise<void> {
+/** Approves (and optionally executes directly) a durable `mcp_invocations` request. */
+export async function approveToolRequest(
+  api: RantaiApi,
+  req: McpApprovalRequest,
+  options?: { execute?: boolean },
+): Promise<McpInvocationDto | null> {
   if (req.invocationId && req.invocationId !== NIL_UUID) {
-    await api.decideMcpRequest(req.invocationId, {
+    return api.decideMcpRequest(req.invocationId, {
       decision: "approved",
+      ...(options?.execute ? { execute: true } : {}),
       ...(req.securityRevision !== undefined ? { expectedRevision: req.securityRevision } : {}),
     });
-    return;
   }
   await api.createMcpApproval({
     serverId: req.serverId,
@@ -404,6 +478,7 @@ export async function approveToolRequest(api: RantaiApi, req: McpApprovalRequest
     toolSchemaSha256: req.toolSchemaSha256,
     args: req.args,
   });
+  return null;
 }
 
 /** Persists denial on a durable `mcp_invocations` request when an invocation id is attached. */

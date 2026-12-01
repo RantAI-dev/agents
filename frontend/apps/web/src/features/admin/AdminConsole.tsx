@@ -1,6 +1,6 @@
 import type { MeProfileDto } from "@rantai/api-client";
 import { Badge, Button, EmptyState, Icon } from "@rantai/ui";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import {
   type Edition,
@@ -32,6 +32,7 @@ function SectionBody({
   features,
   tenantId,
   orgName,
+  onOpenTools,
 }: {
   id: AdminSectionId;
   edition: Edition | null;
@@ -40,6 +41,7 @@ function SectionBody({
   features: readonly string[];
   tenantId: string;
   orgName: string;
+  onOpenTools: () => void;
 }) {
   switch (id) {
     case "overview":
@@ -49,7 +51,7 @@ function SectionBody({
     case "roles":
       return <RolesSection api={api} access={access} features={features} tenantId={tenantId} />;
     case "tools":
-      return <ToolsSection api={api} />;
+      return <ToolsSection api={api} onOpenTools={onOpenTools} />;
     case "sso":
       return <SsoSection api={api} />;
     case "audit":
@@ -111,6 +113,7 @@ export function AdminGateView({
 }
 
 export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
+  const navigate = useNavigate();
   const health = useHealth();
   const [caps, reloadCaps] = useResource(() => api.getCapabilities(), api);
   const [me] = useResource(() => api.getMe(), api);
@@ -211,6 +214,7 @@ export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
               features={features}
               tenantId={tenantId}
               orgName={orgName}
+              onOpenTools={() => void navigate({ to: "/tools" })}
             />
           </div>
         </div>

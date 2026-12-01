@@ -315,13 +315,12 @@ describe("approvals", () => {
     expect(html).toContain("Share");
   });
 
-  test("built-in catalog hides admin-disabled apps and shows 1-click Connect or Manage", () => {
+  test("built-in catalog hides admin-disabled and already-connected apps and shows 1-click Connect", () => {
     const html = renderToStaticMarkup(
       <McpCatalogGrid
         connectingId={null}
         busy={false}
         onConnect={noop}
-        onManage={noop}
         items={[
           {
             id: "linear",
@@ -364,9 +363,8 @@ describe("approvals", () => {
       />,
     );
     expect(html).toContain("Linear");
-    expect(html).toContain("Connect");
-    expect(html).toContain("Connected · 12 tools");
-    expect(html).toContain("Manage");
+    expect(html).toContain("Connect Linear");
+    expect(html).not.toContain("GitHub");
     expect(html).not.toContain("Stripe");
   });
 });
@@ -449,7 +447,7 @@ describe("pipelines", () => {
       <PipelineCard pipeline={PIPE} run={run} busy={false} onRun={noop} onDelete={noop} />,
     );
     expect(html).toContain("Run pipeline");
-    expect(html).toContain("Run with approvals");
+    expect(html).not.toContain("Run with approvals");
     expect(html).toContain('data-status="succeeded"');
     expect(html).toContain('data-status="awaiting_approval"');
     expect(html).toContain("Awaiting approval");

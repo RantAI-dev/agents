@@ -21,39 +21,63 @@ export function toPixelGlyph(raw: string): PixelGlyph {
 
 export interface McpCatalogGridProps {
   items: readonly McpCatalogItemDto[];
+  loading?: boolean;
   connectingId: string | null;
   busy: boolean;
   onConnect: (item: McpCatalogItemDto) => void;
-  onManage: (serverId: string) => void;
 }
 
-/** Always-available built-in MCP apps (filtered by Admin policy) with 1-click OAuth connect. */
+function authBadgeLabel(item: McpCatalogItemDto): string {
+  if (item.authMode === "none") return "Open · No login";
+  if (item.supportsOneClickOauth) return "One-click OAuth";
+  if (item.authCapabilities?.includes("bearer_token")) return "Token / OAuth";
+  return "OAuth";
+}
+
+/** Built-in MCP integrations available to add (already-connected apps live in Connected Servers). */
 export function McpCatalogGrid({
   items,
+  loading = false,
   connectingId,
   busy,
   onConnect,
-  onManage,
 }: McpCatalogGridProps) {
-  const available = items.filter((item) => item.enabledByAdmin);
+  if (loading && items.length === 0) {
+    return (
+      <div className="tl-catalog" aria-busy="true" aria-label="Loading built-in integrations">
+        <div className="tl-section__head">
+          <h2 className="tl-heading">Available integrations</h2>
+        </div>
+        <div className="tl-catalog__grid">
+          <div className="tl-skel tl-skel--card" />
+          <div className="tl-skel tl-skel--card" />
+          <div className="tl-skel tl-skel--card" />
+        </div>
+      </div>
+    );
+  }
+
+  const available = items.filter(
+    (item) =>
+      item.enabledByAdmin &&
+      !(item.connectionStatus === "connected" && Boolean(item.connectedServerId)),
+  );
   if (available.length === 0) return null;
 
   return (
     <div className="tl-catalog">
       <div className="tl-section__head">
-        <span className="tl-eyebrow">Integrations</span>
-        <span className="tl-conn__meta">Click to connect with one-click OAuth sign-in</span>
+        <h2 className="tl-heading">Available integrations</h2>
+        <span className="tl-note">Connect workspace-approved MCP apps</span>
       </div>
       <ul className="tl-catalog__grid" aria-label="Built-in MCP integrations">
         {available.map((item) => {
           const isConnecting = connectingId === item.id;
-          const connected =
-            item.connectionStatus === "connected" && Boolean(item.connectedServerId);
           const needsSignIn =
             (item.connectionStatus === "needs_auth" || item.connectionStatus === "needs_reauth") &&
             Boolean(item.connectedServerId);
           return (
-            <li key={item.id} className={`tl-app${connected ? " is-connected" : ""}`}>
+            <li key={item.id} className="tl-app">
               <div className="tl-app__top">
                 <span className="tl-app__icon" aria-hidden="true">
                   <PixelIcon glyph={toPixelGlyph(item.glyph)} size={22} />
@@ -64,41 +88,23 @@ export function McpCatalogGrid({
                 </div>
               </div>
               <div className="tl-app__foot">
-                {connected ? (
-                  <Badge tone="success" dot>
-                    {item.toolCount > 0 ? `Connected · ${item.toolCount} tools` : "Connected"}
-                  </Badge>
-                ) : needsSignIn ? (
+                {needsSignIn ? (
                   <Badge tone="warning" dot>
                     Sign in required
                   </Badge>
-                ) : item.authMode === "none" ? (
-                  <Badge tone="neutral">Open · No login</Badge>
                 ) : (
-                  <Badge tone="neutral">OAuth</Badge>
+                  <Badge tone="neutral">{authBadgeLabel(item)}</Badge>
                 )}
 
-                <span className="tl-app__actions">
-                  {connected && item.connectedServerId ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy || isConnecting}
-                      onClick={() => onManage(item.connectedServerId as string)}
-                    >
-                      Manage
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={busy || isConnecting}
-                      onClick={() => onConnect(item)}
-                    >
-                      {isConnecting ? "Connecting…" : needsSignIn ? "Sign in" : "Connect"}
-                    </Button>
-                  )}
-                </span>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || isConnecting}
+                  aria-label={needsSignIn ? `Sign in to ${item.name}` : `Connect ${item.name}`}
+                  onClick={() => onConnect(item)}
+                >
+                  {isConnecting ? "Connecting…" : needsSignIn ? "Sign in" : "Connect"}
+                </Button>
               </div>
             </li>
           );

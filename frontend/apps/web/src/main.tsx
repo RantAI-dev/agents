@@ -15,6 +15,7 @@ import "./styles/projects.css";
 import "./features/projects/projectWorkspace.css";
 import "./styles/knowledge.css";
 import "./styles/tools.css";
+import "./styles/toolsDetail.css";
 import "./styles/citations.css";
 import "./styles/ownership-modal.css";
 import "./styles/motion.css";

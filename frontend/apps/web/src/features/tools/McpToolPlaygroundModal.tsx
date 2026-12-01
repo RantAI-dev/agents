@@ -1,9 +1,18 @@
 import type { McpPreviewResponse, McpServerDto, McpToolDto } from "@rantai/api-client";
-import { Badge, Button, Icon, Modal, Switch } from "@rantai/ui";
+import { Badge, Button, Icon, Modal, SelectMenu, Switch } from "@rantai/ui";
 import { useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
-import { parseArgs, shortPin } from "./tools";
+import { SchemaDiffView } from "./SchemaDiffView";
+import { SchemaForm } from "./SchemaForm";
+import { humanizeEnum, isToolDrifted, parseArgs, shortPin } from "./tools";
+
+const CAPABILITY_OPTIONS = [
+  { value: "unknown", label: "Unreviewed (requires approval)" },
+  { value: "read_only", label: "Read-only (exempt from write floor)" },
+  { value: "write", label: "Write (requires approval)" },
+  { value: "destructive", label: "Destructive (requires approval)" },
+] as const;
 
 export interface McpToolPlaygroundModalProps {
   api: RantaiApi;
@@ -13,7 +22,7 @@ export interface McpToolPlaygroundModalProps {
   onToolUpdated: (tool: McpToolDto) => void;
 }
 
-/** Per-tool modal: schema drift review, server-pinned parameter editor, and Tool Playground. */
+/** Per-tool inspector: real schema diff, server-pinned params, and schema-driven Tool Playground. */
 export function McpToolPlaygroundModal({
   api,
   server,
@@ -39,8 +48,28 @@ export function McpToolPlaygroundModal({
     !Array.isArray(parsedPinned.value);
   const parsedArgs = parseArgs(argsText);
 
-  const isDrifted =
-    tool.catalogState === "drift" || tool.approvedSchemaSha256 !== tool.observedSchemaSha256;
+  const drifted = isToolDrifted(tool);
+  const observedSchema = tool.observedInputSchema ?? tool.inputSchema;
+  const annotationsObj =
+    tool.annotations && typeof tool.annotations === "object" && !Array.isArray(tool.annotations)
+      ? (tool.annotations as Record<string, unknown>)
+      : null;
+  const annotationEntries = annotationsObj ? Object.entries(annotationsObj) : [];
+
+  const updateClassification = async (capabilityClassification: string) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await api.updateMcpTool(server.id, tool.id, { capabilityClassification });
+      onToolUpdated(updated);
+      setNotice(`Capability classification set to ${humanizeEnum(capabilityClassification)}.`);
+    } catch (err) {
+      setError(failureOf(err).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const savePinned = async () => {
     if (!pinnedIsObject || !parsedPinned.ok) return;
@@ -97,52 +126,95 @@ export function McpToolPlaygroundModal({
 
   return (
     <Modal open onClose={onClose} title={`${server.name} · ${tool.toolName}`}>
-      <div className="tl-play">
-        <div className="tl-play__block">
-          <div className="tl-play__head">
-            <span className="tl-eyebrow">Schema pin</span>
+      <div className="tl-form">
+        <div className="tl-divider-section">
+          <div className="tl-section__head">
+            <h3 className="tl-subhead">Schema pin</h3>
             <Badge
-              tone={tool.catalogState === "removed" ? "danger" : isDrifted ? "warning" : "success"}
+              tone={tool.catalogState === "removed" ? "danger" : drifted ? "warning" : "success"}
               dot
             >
               {tool.catalogState === "removed"
                 ? "Removed upstream"
-                : isDrifted
+                : drifted
                   ? "Schema drift"
                   : "Pinned"}
             </Badge>
           </div>
-          <div className="tl-play__hashes rai-mono">
-            <span>Approved: {shortPin(tool.approvedSchemaSha256)}</span>
-            <span>Observed: {shortPin(tool.observedSchemaSha256)}</span>
-          </div>
-          {isDrifted ? (
-            <div className="tl-play__drift">
-              <p className="tl-note">
-                This tool&apos;s upstream input schema changed since it was last approved. Execution
-                is blocked until an admin reviews and approves the new schema.
-              </p>
-              {server.canManageAccess ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={busy}
-                  onClick={() => void approveSchema()}
-                >
-                  Approve observed schema
-                </Button>
-              ) : null}
-            </div>
+          <p className="tl-card__sub rai-mono">
+            Approved {shortPin(tool.approvedSchemaSha256)} · Observed{" "}
+            {shortPin(tool.observedSchemaSha256)}
+          </p>
+          {drifted ? (
+            <>
+              <div className="tl-banner tl-banner--warn">
+                <span>
+                  Upstream schema changed since approval. Execution is blocked until an admin
+                  approves the update.
+                </span>
+                {server.canManageAccess ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => void approveSchema()}
+                  >
+                    Approve schema update
+                  </Button>
+                ) : null}
+              </div>
+              <SchemaDiffView approvedSchema={tool.inputSchema} observedSchema={observedSchema} />
+            </>
           ) : null}
-          <details className="tl-play__schema">
-            <summary>Input JSON schema</summary>
-            <pre className="tl-pre rai-mono">{JSON.stringify(tool.inputSchema ?? {}, null, 2)}</pre>
+          <details className="tl-disclosure">
+            <summary>Approved input JSON schema</summary>
+            <div className="tl-disclosure__body">
+              <pre className="tl-pre rai-mono">
+                {JSON.stringify(tool.inputSchema ?? {}, null, 2)}
+              </pre>
+            </div>
           </details>
         </div>
 
-        <div className="tl-play__block">
-          <div className="tl-play__head">
-            <span className="tl-eyebrow">Server-pinned parameters</span>
+        <div className="tl-divider-section">
+          <div className="tl-section__head">
+            <h3 className="tl-subhead">Capability classification</h3>
+            <Badge tone={tool.capabilityClassification === "read_only" ? "neutral" : "warning"} dot>
+              {humanizeEnum(tool.capabilityClassification ?? "unknown")}
+            </Badge>
+          </div>
+          <p className="tl-note">
+            Workspace write-floor protection requires human approval for every tool except those
+            explicitly classified as Read-only by an admin.
+          </p>
+          {server.canManageAccess ? (
+            <SelectMenu
+              ariaLabel={`Capability classification for ${tool.toolName}`}
+              value={tool.capabilityClassification ?? "unknown"}
+              options={CAPABILITY_OPTIONS}
+              onChange={(val) => void updateClassification(val)}
+            />
+          ) : null}
+          {annotationEntries.length > 0 ? (
+            <details className="tl-disclosure">
+              <summary>Upstream MCP annotations (untrusted hint)</summary>
+              <div className="tl-disclosure__body">
+                <dl className="tl-kv">
+                  {annotationEntries.map(([k, v]) => (
+                    <div key={k} style={{ display: "contents" }}>
+                      <dt>{k}</dt>
+                      <dd>{String(v)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            </details>
+          ) : null}
+        </div>
+
+        <div className="tl-divider-section">
+          <div className="tl-section__head">
+            <h3 className="tl-subhead">Server-pinned parameters</h3>
             {server.canEdit ? (
               <Button
                 size="sm"
@@ -155,21 +227,24 @@ export function McpToolPlaygroundModal({
             ) : null}
           </div>
           <textarea
-            className="field__area rai-mono"
+            className="cmodal__input rai-mono tl-json-area"
             rows={3}
+            spellCheck={false}
             aria-label="Pinned parameters JSON"
             readOnly={!server.canEdit}
             value={pinnedText}
             onChange={(e) => setPinnedText(e.target.value)}
           />
           {!pinnedIsObject ? (
-            <p className="tl-error">Pinned parameters must be a JSON object.</p>
+            <p className="tl-error" role="alert">
+              Pinned parameters must be a JSON object.
+            </p>
           ) : null}
         </div>
 
-        <div className="tl-play__block">
-          <div className="tl-play__head">
-            <span className="tl-eyebrow">Tool Playground</span>
+        <div className="tl-divider-section">
+          <div className="tl-section__head">
+            <h3 className="tl-subhead">Tool Playground</h3>
             <span className="tl-pin__switch">
               <span className="tl-pin__label">Execute live call</span>
               <Switch
@@ -180,18 +255,23 @@ export function McpToolPlaygroundModal({
               />
             </span>
           </div>
-          <textarea
-            className="field__area rai-mono"
-            rows={4}
-            aria-label="Test arguments JSON"
-            value={argsText}
-            onChange={(e) => setArgsText(e.target.value)}
+          {executeLive ? (
+            <p className="tl-banner tl-banner--warn" role="alert">
+              Live execution sends a real request to {server.name} using your active credentials and
+              may modify external data.
+            </p>
+          ) : null}
+          <SchemaForm
+            schema={tool.inputSchema}
+            valueText={argsText}
+            onChangeText={setArgsText}
+            label="Test arguments"
+            readOnly={busy}
           />
-          {!parsedArgs.ok ? <p className="tl-error">Arguments must be valid JSON.</p> : null}
           <div className="tl-form__actions">
             <Button
               size="sm"
-              variant="primary"
+              variant={executeLive ? "danger" : "primary"}
               disabled={busy || !parsedArgs.ok}
               icon={<Icon name="zap" size={14} />}
               onClick={() => void runPreview()}
@@ -201,7 +281,11 @@ export function McpToolPlaygroundModal({
           </div>
         </div>
 
-        {notice ? <p className="tl-ok">{notice}</p> : null}
+        {notice ? (
+          <output className="tl-ok" aria-live="polite">
+            {notice}
+          </output>
+        ) : null}
         {error ? (
           <p className="tl-error" role="alert">
             {error}
@@ -209,17 +293,32 @@ export function McpToolPlaygroundModal({
         ) : null}
 
         {preview ? (
-          <div className="tl-play__out">
-            <div className="tl-play__head">
-              <Badge tone={preview.valid ? "success" : "danger"} dot>
-                {preview.valid ? "Valid" : "Rejected"}
+          <div className="tl-divider-section">
+            <div className="tl-section__head">
+              <Badge
+                tone={
+                  preview.status === "executed" || preview.status === "ready" || preview.valid
+                    ? "success"
+                    : "danger"
+                }
+                dot
+              >
+                {preview.status
+                  ? humanizeEnum(preview.status)
+                  : preview.valid
+                    ? "Valid"
+                    : "Rejected"}
               </Badge>
-              <span className="tl-conn__meta">
+              <span className="tl-note">
                 {preview.approvalRequired ? "Approval required" : "No approval required"} ·{" "}
-                {preview.effectiveCredentialMode}
+                {humanizeEnum(preview.effectiveCredentialMode)}
               </span>
             </div>
-            {preview.error ? <p className="tl-error">{preview.error}</p> : null}
+            {preview.error ? (
+              <p className="tl-error" role="alert">
+                {preview.error}
+              </p>
+            ) : null}
             <pre className="tl-pre rai-mono">
               {JSON.stringify(
                 preview.executed ? (preview.output ?? preview.preparedArgs) : preview.preparedArgs,

@@ -91,6 +91,23 @@ export function createMcpMethods(
           params: { path: { id: serverId, principal_id: principalId } },
         }),
       ),
+    listMcpDelegations: (serverId: string) =>
+      unwrap(
+        client.GET("/v1/mcp/servers/{id}/delegations", { params: { path: { id: serverId } } }),
+      ),
+    createMcpDelegation: (serverId: string, body: McpTypes.CreateMcpDelegationRequest) =>
+      unwrap(
+        client.POST("/v1/mcp/servers/{id}/delegations", {
+          params: { path: { id: serverId } },
+          body,
+        }),
+      ),
+    revokeMcpDelegation: (serverId: string, delegationId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/mcp/servers/{id}/delegations/{delegation_id}", {
+          params: { path: { id: serverId, delegation_id: delegationId } },
+        }),
+      ),
     listMcpRequests: (opts?: { state?: string; cursor?: string; limit?: number }) =>
       unwrap(
         client.GET("/v1/mcp/requests", {
@@ -107,6 +124,8 @@ export function createMcpMethods(
       unwrap(client.GET("/v1/mcp/requests/{id}", { params: { path: { id } } })),
     decideMcpRequest: (id: string, body: McpTypes.McpDecisionRequest) =>
       unwrap(client.POST("/v1/mcp/requests/{id}/decision", { params: { path: { id } }, body })),
+    executeMcpRequest: (id: string, body: McpTypes.McpExecuteRequest = {}) =>
+      unwrap(client.POST("/v1/mcp/requests/{id}/execute", { params: { path: { id } }, body })),
     listMcpApprovals: (cursor?: string) =>
       unwrap(client.GET("/v1/mcp/approvals", { params: { query: pageQuery(cursor) } })),
     createMcpApproval: (body: McpTypes.CreateApprovalRequest) =>

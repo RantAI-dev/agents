@@ -498,8 +498,11 @@ export function WorkspaceShell({
             onRetry={retry}
             onEdit={retry}
             onApproveTool={async (req) => {
-              await approveToolRequest(api, req);
-              send("Proceed with the approved tool call.", { prismIds: [], attachments: [] });
+              const executed = await approveToolRequest(api, req, { execute: true });
+              if (!executed) {
+                send("Proceed with the approved tool call.", { prismIds: [], attachments: [] });
+              }
+              return executed;
             }}
             onDenyTool={(req) => denyToolRequest(api, req)}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}

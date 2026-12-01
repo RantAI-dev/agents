@@ -3,13 +3,17 @@ import { Badge, Button, Icon, Modal, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
+import { humanizeEnum, navigateExternalUrl } from "./tools";
 
-export interface McpConnectionModalProps {
+export interface McpAuthPanelProps {
   api: RantaiApi;
   server: McpServerDto;
-  hint?: string | null;
+  hint?: string | null | undefined;
+  onChanged?: (() => void) | undefined;
+}
+
+export interface McpConnectionModalProps extends McpAuthPanelProps {
   onClose: () => void;
-  onChanged?: () => void;
 }
 
 const ADVANCED_KINDS = [
@@ -42,14 +46,8 @@ function statusTone(status: string): "success" | "warning" | "danger" | "neutral
   }
 }
 
-/** Simple 1-click OAuth sign-in + quick token input, with advanced options collapsed. */
-export function McpConnectionModal({
-  api,
-  server,
-  hint = null,
-  onClose,
-  onChanged,
-}: McpConnectionModalProps) {
+/** Reusable inline authentication workspace (used inside McpServerDetail and McpConnectionModal). */
+export function McpAuthPanel({ api, server, hint = null, onChanged }: McpAuthPanelProps) {
   const [conn, setConn] = useState<McpConnectionDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [bearerToken, setBearerToken] = useState("");
@@ -64,6 +62,7 @@ export function McpConnectionModal({
   const [busy, setBusy] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [testResult, setTestResult] = useState<McpTestResponse | null>(null);
   const [notice, setNotice] = useState<string | null>(hint);
   const [error, setError] = useState<string | null>(null);
@@ -93,12 +92,15 @@ export function McpConnectionModal({
     try {
       const res = await api.startMcpOAuth(server.id, {});
       if (res.mode === "oauth_redirect" && res.authorizeRedirectUrl) {
-        window.location.assign(res.authorizeRedirectUrl);
+        if (navigateExternalUrl(res.authorizeRedirectUrl)) return;
+        setError("OAuth provider returned an unsafe redirect URL.");
         return;
       }
       setNotice(
         res.message ??
-          `Automatic OAuth isn't enabled on ${server.name}. Paste a personal access token or API key below.`,
+          (res.reasonCode
+            ? `${humanizeEnum(res.reasonCode)}: paste a personal access token or API key below.`
+            : `Automatic OAuth is unavailable on ${server.name}. Paste a personal access token or API key below.`),
       );
     } catch (err) {
       setError(failureOf(err).message);
@@ -110,7 +112,10 @@ export function McpConnectionModal({
   const saveQuickToken = async (event: FormEvent) => {
     event.preventDefault();
     const token = bearerToken.trim();
-    if (!token) return;
+    if (!token) {
+      setError("Paste an access token first.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -125,7 +130,7 @@ export function McpConnectionModal({
         await api.syncMcpServer(server.id);
         setNotice("Signed in and synced tools.");
       } catch {
-        setNotice("Token encrypted and saved.");
+        setNotice("Token encrypted and saved. Run Sync tools to verify connectivity.");
       }
       onChanged?.();
     } catch (err) {
@@ -153,7 +158,8 @@ export function McpConnectionModal({
           ...(scopes.length > 0 ? { scopes } : {}),
         });
         if (started.authorizeRedirectUrl) {
-          window.location.assign(started.authorizeRedirectUrl);
+          if (navigateExternalUrl(started.authorizeRedirectUrl)) return;
+          setError("OAuth provider returned an unsafe redirect URL.");
           return;
         }
         setNotice(started.message ?? "OAuth discovery returned manual token mode.");
@@ -203,8 +209,9 @@ export function McpConnectionModal({
     setNotice(null);
     try {
       await api.deleteMcpConnection(server.id);
+      setConfirmDisconnect(false);
       await load();
-      setNotice("Disconnected credentials.");
+      setNotice("Credentials disconnected.");
       onChanged?.();
     } catch (err) {
       setError(failureOf(err).message);
@@ -214,232 +221,284 @@ export function McpConnectionModal({
   };
 
   return (
-    <Modal open onClose={onClose} title={`Connect ${server.name}`}>
-      <div className="tl-conn">
-        {loading ? (
-          <p className="tl-note">Checking connection…</p>
-        ) : conn?.configured ? (
-          <div className="tl-conn__status">
-            <Badge tone={statusTone(conn.status)} dot>
-              {conn.authKind} · {conn.status}
-            </Badge>
-            {conn.headerNames.length > 0 ? (
-              <span className="tl-conn__meta rai-mono">{conn.headerNames.join(", ")}</span>
-            ) : null}
-          </div>
-        ) : null}
-
-        <div className="tl-play__block">
-          <div className="tl-play__head">
-            <span className="tl-eyebrow">One-click web sign-in</span>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy || oauthLoading}
-              icon={<Icon name="globe" size={14} />}
-              onClick={() => void startAutoOAuth()}
-            >
-              {oauthLoading ? "Redirecting…" : `Continue with ${server.name}`}
-            </Button>
-          </div>
-          <p className="tl-note">
-            Automatically discovers OAuth 2.1 settings, redirects you to {server.name}, and syncs
-            available tools when you return.
-          </p>
+    <div className="tl-form">
+      {loading ? (
+        <div className="tl-skel" aria-busy="true" aria-label="Checking connection status" />
+      ) : conn?.configured ? (
+        <div className="tl-banner tl-banner--ok">
+          <span>
+            {humanizeEnum(conn.authKind)} · {humanizeEnum(conn.status)}
+            {conn.headerNames.length > 0 ? ` (${conn.headerNames.join(", ")})` : ""}
+          </span>
+          <Badge tone={statusTone(conn.status)} dot>
+            {humanizeEnum(conn.status)}
+          </Badge>
         </div>
+      ) : null}
 
-        <form className="tl-play__block" onSubmit={(e) => void saveQuickToken(e)}>
-          <span className="tl-eyebrow">Or paste an access token / PAT</span>
+      <div className="tl-divider-section">
+        <div className="tl-section__head">
+          <h3 className="tl-subhead">One-click web sign-in</h3>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy || oauthLoading}
+            icon={<Icon name="globe" size={14} />}
+            onClick={() => void startAutoOAuth()}
+          >
+            {oauthLoading ? "Redirecting…" : `Continue with ${server.name}`}
+          </Button>
+        </div>
+        <p className="tl-note">
+          Automatically discovers OAuth 2.1 metadata, redirects you to {server.name}, and syncs
+          tools when you return.
+        </p>
+      </div>
+
+      <form className="tl-divider-section" onSubmit={(e) => void saveQuickToken(e)}>
+        <label className="cmodal__field">
+          <span className="tl-subhead">Access token / PAT</span>
           <div className="tl-token-row">
             <input
               className="cmodal__input rai-mono"
               type="password"
               autoComplete="off"
+              spellCheck={false}
               aria-label="Access token"
               placeholder="Paste token (encrypted write-only)"
               value={bearerToken}
               onChange={(e) => setBearerToken(e.target.value)}
             />
-            <Button
-              size="sm"
-              variant="secondary"
-              type="submit"
-              disabled={busy || !bearerToken.trim()}
-            >
+            <Button size="sm" variant="secondary" type="submit" disabled={busy}>
               {busy ? "Saving…" : "Save & Sync"}
             </Button>
           </div>
-        </form>
+        </label>
+      </form>
 
-        {notice ? <p className="tl-ok">{notice}</p> : null}
-        {error ? (
-          <p className="tl-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {testResult ? (
-          <output className="tl-test-box">
-            <Badge tone={testResult.ok ? "success" : "danger"} dot>
-              {testResult.ok ? "Connected" : testResult.status}
-            </Badge>
-            <span className="rai-mono">{testResult.latencyMs}ms</span>
-            <span>{testResult.toolCount} tools</span>
-          </output>
-        ) : null}
+      {notice ? (
+        <output className="tl-ok" aria-live="polite">
+          {notice}
+        </output>
+      ) : null}
+      {error ? (
+        <p className="tl-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {testResult ? (
+        <output className="tl-banner" aria-live="polite">
+          <Badge tone={testResult.ok ? "success" : "danger"} dot>
+            {testResult.ok ? "Connected" : humanizeEnum(testResult.reasonCode ?? testResult.status)}
+          </Badge>
+          <span className="rai-mono">
+            {testResult.latencyMs}ms · {testResult.toolCount} tools
+          </span>
+        </output>
+      ) : null}
 
-        <details className="tl-play__schema">
-          <summary>Advanced authentication &amp; diagnostics</summary>
-          <form className="cmodal tl-adv-form" onSubmit={(e) => void saveAdvanced(e)}>
-            <div className="cmodal__field">
-              <span>Method</span>
-              <SelectMenu
-                ariaLabel="Advanced authentication method"
-                value={advKind}
-                options={ADVANCED_KINDS}
-                onChange={setAdvKind}
-              />
+      <div className="tl-divider-section">
+        <div className="tl-form__actions tl-form__actions--split">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || testing}
+            onClick={() => void runTest()}
+          >
+            {testing ? "Testing…" : "Test connection"}
+          </Button>
+          {conn?.configured ? (
+            confirmDisconnect ? (
+              <span className="tl-card__actions">
+                <span className="tl-note">Disconnect credentials?</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setConfirmDisconnect(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={busy}
+                  onClick={() => void removeCredentials()}
+                >
+                  {busy ? "Disconnecting…" : "Confirm disconnect"}
+                </Button>
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setConfirmDisconnect(true)}
+              >
+                Disconnect auth
+              </Button>
+            )
+          ) : null}
+        </div>
+      </div>
+
+      <details className="tl-disclosure">
+        <summary>Advanced authentication (API key, custom headers, manual OAuth)</summary>
+        <form className="tl-disclosure__body" onSubmit={(e) => void saveAdvanced(e)}>
+          <div className="cmodal__field">
+            <span>Method</span>
+            <SelectMenu
+              ariaLabel="Advanced authentication method"
+              value={advKind}
+              options={ADVANCED_KINDS}
+              onChange={setAdvKind}
+            />
+          </div>
+
+          {advKind === "api_key" ? (
+            <div className="cmodal__grid2">
+              <label className="cmodal__field">
+                <span>Header name</span>
+                <input
+                  className="cmodal__input rai-mono"
+                  spellCheck={false}
+                  value={apiKeyHeader}
+                  onChange={(e) => setApiKeyHeader(e.target.value)}
+                />
+              </label>
+              <label className="cmodal__field">
+                <span>API key</span>
+                <input
+                  className="cmodal__input rai-mono"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                />
+              </label>
             </div>
+          ) : null}
 
-            {advKind === "api_key" ? (
-              <div className="cmodal__grid2">
-                <label className="cmodal__field">
-                  <span>Header name</span>
+          {advKind === "custom_headers" ? (
+            <div className="tl-headers">
+              {headers.map((row, idx) => (
+                <div key={row.id} className="tl-headers__row">
                   <input
                     className="cmodal__input rai-mono"
-                    value={apiKeyHeader}
-                    onChange={(e) => setApiKeyHeader(e.target.value)}
+                    spellCheck={false}
+                    aria-label={`Header ${idx + 1} name`}
+                    placeholder="X-Workspace-Id"
+                    value={row.name}
+                    onChange={(e) =>
+                      setHeaders((prev) =>
+                        prev.map((h) => (h.id === row.id ? { ...h, name: e.target.value } : h)),
+                      )
+                    }
                   />
-                </label>
-                <label className="cmodal__field">
-                  <span>API key</span>
                   <input
                     className="cmodal__input rai-mono"
                     type="password"
                     autoComplete="off"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
+                    spellCheck={false}
+                    aria-label={`Header ${idx + 1} value`}
+                    placeholder="Value"
+                    value={row.value}
+                    onChange={(e) =>
+                      setHeaders((prev) =>
+                        prev.map((h) => (h.id === row.id ? { ...h, value: e.target.value } : h)),
+                      )
+                    }
                   />
-                </label>
-              </div>
-            ) : null}
-
-            {advKind === "custom_headers" ? (
-              <div className="tl-headers">
-                {headers.map((row, idx) => (
-                  <div key={row.id} className="tl-headers__row">
-                    <input
-                      className="cmodal__input rai-mono"
-                      aria-label={`Header ${idx + 1} name`}
-                      placeholder="X-Workspace-Id"
-                      value={row.name}
-                      onChange={(e) =>
-                        setHeaders((prev) =>
-                          prev.map((h) => (h.id === row.id ? { ...h, name: e.target.value } : h)),
-                        )
-                      }
-                    />
-                    <input
-                      className="cmodal__input rai-mono"
-                      type="password"
-                      autoComplete="off"
-                      aria-label={`Header ${idx + 1} value`}
-                      placeholder="Value"
-                      value={row.value}
-                      onChange={(e) =>
-                        setHeaders((prev) =>
-                          prev.map((h) => (h.id === row.id ? { ...h, value: e.target.value } : h)),
-                        )
-                      }
-                    />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      iconOnly
-                      disabled={headers.length <= 1}
-                      aria-label={`Remove header ${idx + 1}`}
-                      icon={<Icon name="x" size={14} />}
-                      onClick={() => setHeaders((prev) => prev.filter((h) => h.id !== row.id))}
-                    />
-                  </div>
-                ))}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<Icon name="plus" size={14} />}
-                  onClick={() =>
-                    setHeaders((prev) => [...prev, { id: Date.now(), name: "", value: "" }])
-                  }
-                >
-                  Add header
-                </Button>
-              </div>
-            ) : null}
-
-            {advKind === "oauth2" ? (
-              <div className="cmodal__grid2">
-                <label className="cmodal__field">
-                  <span>Authorize URL</span>
-                  <input
-                    className="cmodal__input rai-mono"
-                    value={oauthAuthorizeUrl}
-                    onChange={(e) => setOauthAuthorizeUrl(e.target.value)}
-                  />
-                </label>
-                <label className="cmodal__field">
-                  <span>Token URL</span>
-                  <input
-                    className="cmodal__input rai-mono"
-                    value={oauthTokenUrl}
-                    onChange={(e) => setOauthTokenUrl(e.target.value)}
-                  />
-                </label>
-                <label className="cmodal__field">
-                  <span>Client ID</span>
-                  <input
-                    className="cmodal__input rai-mono"
-                    value={oauthClientId}
-                    onChange={(e) => setOauthClientId(e.target.value)}
-                  />
-                </label>
-                <label className="cmodal__field">
-                  <span>Scopes</span>
-                  <input
-                    className="cmodal__input rai-mono"
-                    value={oauthScopes}
-                    onChange={(e) => setOauthScopes(e.target.value)}
-                  />
-                </label>
-              </div>
-            ) : null}
-
-            <div className="tl-form__actions tl-form__actions--split">
-              <span className="tl-form__actions">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy || testing}
-                  onClick={() => void runTest()}
-                >
-                  {testing ? "Testing…" : "Test connection"}
-                </Button>
-                {conn?.configured ? (
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={busy}
-                    onClick={() => void removeCredentials()}
-                  >
-                    Disconnect auth
-                  </Button>
-                ) : null}
-              </span>
-              <Button size="sm" variant="secondary" type="submit" disabled={busy}>
-                {advKind === "oauth2" ? "Start OAuth" : "Save"}
+                    iconOnly
+                    disabled={headers.length <= 1}
+                    aria-label={`Remove header ${idx + 1}`}
+                    icon={<Icon name="x" size={14} />}
+                    onClick={() => setHeaders((prev) => prev.filter((h) => h.id !== row.id))}
+                  />
+                </div>
+              ))}
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Icon name="plus" size={14} />}
+                onClick={() =>
+                  setHeaders((prev) => [...prev, { id: Date.now(), name: "", value: "" }])
+                }
+              >
+                Add header
               </Button>
             </div>
-          </form>
-        </details>
-      </div>
+          ) : null}
+
+          {advKind === "oauth2" ? (
+            <div className="cmodal__grid2">
+              <label className="cmodal__field">
+                <span>Authorize URL</span>
+                <input
+                  className="cmodal__input rai-mono"
+                  type="url"
+                  spellCheck={false}
+                  value={oauthAuthorizeUrl}
+                  onChange={(e) => setOauthAuthorizeUrl(e.target.value)}
+                />
+              </label>
+              <label className="cmodal__field">
+                <span>Token URL</span>
+                <input
+                  className="cmodal__input rai-mono"
+                  type="url"
+                  spellCheck={false}
+                  value={oauthTokenUrl}
+                  onChange={(e) => setOauthTokenUrl(e.target.value)}
+                />
+              </label>
+              <label className="cmodal__field">
+                <span>Client ID</span>
+                <input
+                  className="cmodal__input rai-mono"
+                  spellCheck={false}
+                  value={oauthClientId}
+                  onChange={(e) => setOauthClientId(e.target.value)}
+                />
+              </label>
+              <label className="cmodal__field">
+                <span>Scopes</span>
+                <input
+                  className="cmodal__input rai-mono"
+                  spellCheck={false}
+                  value={oauthScopes}
+                  onChange={(e) => setOauthScopes(e.target.value)}
+                />
+              </label>
+            </div>
+          ) : null}
+
+          <div className="tl-form__actions">
+            <Button size="sm" variant="secondary" type="submit" disabled={busy}>
+              {advKind === "oauth2" ? "Start OAuth" : "Save credentials"}
+            </Button>
+          </div>
+        </form>
+      </details>
+    </div>
+  );
+}
+
+/** Modal wrapper around McpAuthPanel for quick auth triggers. */
+export function McpConnectionModal({
+  api,
+  server,
+  hint = null,
+  onClose,
+  onChanged,
+}: McpConnectionModalProps) {
+  return (
+    <Modal open onClose={onClose} title={`Connect ${server.name}`}>
+      <McpAuthPanel api={api} server={server} hint={hint} onChanged={onChanged} />
     </Modal>
   );
 }

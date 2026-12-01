@@ -181,8 +181,11 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
             entry={m}
             disabled={busy}
             onApproveTool={async (req) => {
-              await approveToolRequest(api, req);
-              send("Proceed with the approved tool call.");
+              const executed = await approveToolRequest(api, req, { execute: true });
+              if (!executed) {
+                send("Proceed with the approved tool call.");
+              }
+              return executed;
             }}
             onDenyTool={(req) => denyToolRequest(api, req)}
           />
@@ -229,7 +232,9 @@ export function TestMessage({
 }: {
   entry: TestEntry;
   disabled?: boolean;
-  onApproveTool?: (req: McpApprovalRequest) => Promise<void>;
+  onApproveTool?: (
+    req: McpApprovalRequest,
+  ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>;
   onDenyTool?: (req: McpApprovalRequest) => Promise<void>;
 }) {
   const [active, setActive] = useState<number | null>(null);

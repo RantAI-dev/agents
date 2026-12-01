@@ -1,259 +1,68 @@
-import type { McpCatalogItemDto, McpServerDto, McpToolDto } from "@rantai/api-client";
-import { Badge, Button, Icon, Modal, Segmented, Switch } from "@rantai/ui";
+import type { McpCatalogItemDto, McpServerDto } from "@rantai/api-client";
+import { Badge, Button, EmptyState, Icon, Modal, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { type OwnershipScope, filterByOwnership } from "../../components/OwnershipTabs";
 import type { RantaiApi } from "../../lib/api";
-import { failureCopy, failureOf, useResource } from "../../lib/resource";
+import { type Resource, failureCopy, failureOf, useResource } from "../../lib/resource";
 import { ConnectServerForm } from "./ConnectServerForm";
 import { McpCatalogGrid } from "./McpCatalogGrid";
-import { McpConnectionModal } from "./McpConnectionModal";
-import { McpShareModal } from "./McpShareModal";
-import { McpToolPlaygroundModal } from "./McpToolPlaygroundModal";
+import { McpServerDetail, type ServerDetailTab } from "./McpServerDetail";
+import { ServerCard, type ServerCardProps } from "./ServerCard";
 import {
-  APPROVAL_POLICIES,
-  type ApprovalPolicy,
-  asApprovalPolicy,
   connectServer,
   credentialLabel,
   disconnectServer,
   filterServers,
+  isToolDrifted,
+  navigateExternalUrl,
   setServerEnabled,
   setToolDelegated,
   setToolPolicy,
-  shortPin,
   syncServer,
 } from "./tools";
 
-export { ConnectServerForm };
+export { ConnectServerForm, ServerCard, type ServerCardProps };
 
-export interface ServerCardProps {
-  server: McpServerDto;
-  busy: boolean;
-  syncing?: boolean;
-  defaultToolsOpen?: boolean;
-  onSync?: () => void;
-  onAuth?: () => void;
-  onShare?: () => void;
-  onInspectTool?: (tool: McpToolDto) => void;
-  onToggle: (enabled: boolean) => void;
-  onToggleTool: (tool: McpToolDto, enabled: boolean) => void;
-  onPolicy: (tool: McpToolDto, policy: ApprovalPolicy) => void;
-  onDelete: () => void;
-}
-
-export function ServerCard({
-  server,
-  busy,
-  syncing = false,
-  defaultToolsOpen = true,
-  onSync,
-  onAuth,
-  onShare,
-  onInspectTool,
-  onToggle,
-  onToggleTool,
-  onPolicy,
-  onDelete,
-}: ServerCardProps) {
-  const driftCount = server.tools.filter(
-    (t) => t.catalogState === "drift" || t.approvedSchemaSha256 !== t.observedSchemaSha256,
-  ).length;
-  const [toolsOpen, setToolsOpen] = useState(defaultToolsOpen || driftCount > 0);
-  useEffect(() => {
-    if (defaultToolsOpen) setToolsOpen(true);
-  }, [defaultToolsOpen]);
-
-  return (
-    <li className="tl-card" id={`mcp-server-${server.id}`}>
-      <div className="tl-card__head">
-        <span className="tl-tile" aria-hidden="true">
-          <Icon name="server" size={15} />
-        </span>
-        <div className="tl-card__meta">
-          <span className="tl-card__name">{server.name}</span>
-          <span className="tl-card__url rai-mono">{server.endpointUrl}</span>
-        </div>
-        <Badge tone="neutral">{credentialLabel(server.credentialMode)}</Badge>
-        {driftCount > 0 ? (
-          <Badge tone="warning" dot>
-            {driftCount} schema drift
-          </Badge>
-        ) : server.lastSyncStatus === "error" ? (
-          <Badge tone="danger" dot>
-            Sync failed
-          </Badge>
-        ) : server.lastSyncStatus === "ok" ? (
-          <Badge tone="success" dot>
-            Connected · {server.tools.length} tools
-          </Badge>
-        ) : null}
-        {onAuth ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            aria-label={`Sign in to ${server.name}`}
-            onClick={onAuth}
-          >
-            Sign in / Auth
-          </Button>
-        ) : null}
-        {onSync ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy || syncing}
-            aria-label={`Sync tools for ${server.name}`}
-            onClick={onSync}
-          >
-            {syncing ? "Syncing…" : "Sync tools"}
-          </Button>
-        ) : null}
-        {onShare && server.canManageAccess ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            aria-label={`Share ${server.name}`}
-            onClick={onShare}
-          >
-            Share
-          </Button>
-        ) : null}
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-expanded={toolsOpen}
-          onClick={() => setToolsOpen((o) => !o)}
-        >
-          {toolsOpen ? "Hide tools" : `Tools (${server.tools.length})`}
-        </Button>
-        <Switch
-          checked={server.isEnabled}
-          disabled={busy}
-          label={`${server.isEnabled ? "Disable" : "Enable"} ${server.name}`}
-          onCheckedChange={onToggle}
-        />
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy}
-          aria-label={`Delete ${server.name}`}
-          onClick={onDelete}
-        >
-          Remove
-        </Button>
-      </div>
-      {server.lastSyncError ? (
-        <p className="tl-error" role="alert">
-          Last sync error: {server.lastSyncError}
-        </p>
-      ) : null}
-      {toolsOpen ? (
-        <div className="tl-pins">
-          <span className="tl-eyebrow">Pinned tools</span>
-          {server.tools.length === 0 ? (
-            <p className="tl-note">No tools synced yet. Sign in or click Sync tools.</p>
-          ) : (
-            <ul className="tl-pins__list">
-              {server.tools.map((t) => {
-                const drifted =
-                  t.catalogState === "drift" ||
-                  (Boolean(t.approvedSchemaSha256) &&
-                    Boolean(t.observedSchemaSha256) &&
-                    t.approvedSchemaSha256 !== t.observedSchemaSha256);
-                const removed = t.catalogState === "removed";
-                return (
-                  <li key={t.id} className="tl-pin">
-                    <span className="tl-pin__name rai-mono">{t.toolName}</span>
-                    {t.description ? <span className="tl-pin__desc">{t.description}</span> : null}
-                    {removed ? (
-                      <Badge tone="danger" dot>
-                        Removed
-                      </Badge>
-                    ) : drifted ? (
-                      <Badge tone="warning" dot>
-                        Drift
-                      </Badge>
-                    ) : null}
-                    <span className="tl-pin__sha rai-mono" title={t.schemaSha256}>
-                      <Icon name="lock" size={11} />
-                      {shortPin(t.schemaSha256)}
-                    </span>
-                    {onInspectTool ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        aria-label={`Configure and test ${t.toolName}`}
-                        onClick={() => onInspectTool(t)}
-                      >
-                        {drifted ? "Review drift" : "Test"}
-                      </Button>
-                    ) : null}
-                    <Segmented
-                      className="tl-policy"
-                      label={`Approval policy for ${t.toolName}`}
-                      options={APPROVAL_POLICIES}
-                      value={asApprovalPolicy(t.approvalPolicy)}
-                      onChange={(policy) => {
-                        if (!busy) onPolicy(t, policy);
-                      }}
-                    />
-                    <span className="tl-pin__switch">
-                      <span className="tl-pin__label">Delegated</span>
-                      <Switch
-                        checked={t.isDelegatedEnabled}
-                        disabled={busy || !server.isEnabled}
-                        label={`Delegated approval for ${t.toolName}`}
-                        onCheckedChange={(on) => onToggleTool(t, on)}
-                      />
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      ) : null}
-    </li>
-  );
-}
-
-/** Simplified MCP Servers hub: 1-click built-in integrations + OAuth auto-redirect + custom servers. */
+/** Master-Detail MCP Servers hub: 1-click integrations + scannable rows + Server Detail view. */
 export function McpServersPanel({
   api,
   defaultConnecting = false,
   initialQuery = "",
   ownershipScope = "all",
+  sharedServers,
+  onServersChanged,
 }: {
   api: RantaiApi;
   defaultConnecting?: boolean;
   initialQuery?: string;
   ownershipScope?: OwnershipScope;
+  sharedServers?: Resource<{ data: McpServerDto[]; nextCursor?: string | null }>;
+  onServersChanged?: () => void;
 }) {
-  const [resource, reloadServers] = useResource(() => api.listMcpServers(), api);
+  const [localServersRes, reloadLocalServers] = useResource(
+    (skip: boolean) =>
+      skip ? Promise.resolve({ data: [] as McpServerDto[] }) : api.listMcpServers(),
+    Boolean(sharedServers),
+  );
+  const resource = sharedServers ?? localServersRes;
+  const reloadServers = onServersChanged ?? reloadLocalServers;
+
   const [catalogRes, reloadCatalog] = useResource(() => api.listMcpCatalog(), api);
   const [policyRes] = useResource(() => api.getMcpPolicy(), api);
+
   const [servers, setServers] = useState<McpServerDto[] | null>(null);
   const [connecting, setConnecting] = useState(defaultConnecting);
   const [connectingCatalogId, setConnectingCatalogId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [syncingId, setSyncingId] = useState<string | null>(null);
-  const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{
+    id: string;
+    tab: ServerDetailTab;
+    hint?: string | null;
+  } | null>(null);
   const [oauthNotice, setOauthNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState(initialQuery);
-  const [confirming, setConfirming] = useState<McpServerDto | null>(null);
-  const [authModal, setAuthModal] = useState<{
-    server: McpServerDto;
-    hint?: string | null;
-  } | null>(null);
-  const [shareServer, setShareServer] = useState<McpServerDto | null>(null);
-  const [inspectTarget, setInspectTarget] = useState<{
-    server: McpServerDto;
-    tool: McpToolDto;
-  } | null>(null);
 
   useEffect(() => {
     if (resource.kind === "ready") setServers(resource.data.data);
@@ -267,7 +76,7 @@ export function McpServersPanel({
     if (!connectedId && !oauthErr) return;
     if (connectedId) {
       setOauthNotice("Connected and synced your MCP tools.");
-      setExpandedServerId(connectedId);
+      setSelected({ id: connectedId, tab: "tools" });
       reloadServers();
       reloadCatalog();
     } else if (oauthErr) {
@@ -291,15 +100,25 @@ export function McpServersPanel({
   const scoped = filterByOwnership(list, ownershipScope);
   const shown = filterServers(scoped, query);
 
-  const refreshAll = () => {
-    reloadServers();
-    reloadCatalog();
+  const withBusy = async <T,>(id: string, fn: () => Promise<T>): Promise<T> => {
+    setBusyIds((prev) => new Set(prev).add(id));
+    try {
+      return await fn();
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
   };
 
-  const run = async (change: () => Promise<McpServerDto[] | null>): Promise<boolean> => {
-    setBusy(true);
+  const runServerOp = async (
+    id: string,
+    change: () => Promise<McpServerDto[] | null>,
+  ): Promise<boolean> => {
     try {
-      const next = await change();
+      const next = await withBusy(id, change);
       if (next) setServers(next);
       setError(null);
       reloadCatalog();
@@ -307,8 +126,6 @@ export function McpServersPanel({
     } catch (err) {
       setError(failureOf(err).message);
       return false;
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -322,14 +139,14 @@ export function McpServersPanel({
       if (item.authMode === "none") {
         setOauthNotice(`${item.name} connected (${srv.tools.length} tools).`);
         reloadCatalog();
+        setSelected({ id: srv.id, tab: "tools" });
         return;
       }
       const oauth = await api.startMcpOAuth(srv.id, {});
       if (oauth.mode === "oauth_redirect" && oauth.authorizeRedirectUrl) {
-        window.location.assign(oauth.authorizeRedirectUrl);
-        return;
+        if (navigateExternalUrl(oauth.authorizeRedirectUrl)) return;
       }
-      setAuthModal({ server: srv, hint: oauth.message ?? item.authHint });
+      setSelected({ id: srv.id, tab: "auth", hint: oauth.message ?? item.authHint });
       reloadCatalog();
     } catch (err) {
       setError(failureOf(err).message);
@@ -338,16 +155,88 @@ export function McpServersPanel({
     }
   };
 
-  const handleManage = (serverId: string) => {
-    setExpandedServerId(serverId);
-    const el = document.getElementById(`mcp-server-${serverId}`);
-    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  };
+  const selectedServer = selected ? (list.find((s) => s.id === selected.id) ?? null) : null;
+
+  if (selectedServer && selected) {
+    const busy = busyIds.has(selectedServer.id);
+    return (
+      <section className="tl-section" aria-label={`MCP server ${selectedServer.name}`}>
+        {oauthNotice ? (
+          <output className="tl-banner tl-banner--ok" aria-live="polite">
+            {oauthNotice}
+          </output>
+        ) : null}
+        {error ? (
+          <p className="tl-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <McpServerDetail
+          api={api}
+          server={selectedServer}
+          initialTab={selected.tab}
+          authHint={selected.hint ?? null}
+          busy={busy}
+          syncing={syncingId === selectedServer.id}
+          onBack={() => setSelected(null)}
+          onSync={() => {
+            setSyncingId(selectedServer.id);
+            void runServerOp(selectedServer.id, () =>
+              syncServer(api, list, selectedServer.id),
+            ).finally(() => setSyncingId(null));
+          }}
+          onToggleServer={(on) =>
+            void runServerOp(selectedServer.id, () =>
+              setServerEnabled(api, list, selectedServer.id, on),
+            )
+          }
+          onToggleTool={(tool, on) =>
+            void runServerOp(selectedServer.id, () =>
+              setToolDelegated(api, list, selectedServer.id, tool, on),
+            )
+          }
+          onPolicy={(tool, policy) =>
+            void runServerOp(selectedServer.id, () =>
+              setToolPolicy(api, list, selectedServer.id, tool, policy),
+            )
+          }
+          onBulkPolicy={async (toolIds, policy) => {
+            await runServerOp(selectedServer.id, async () => {
+              const updated = await api.updateMcpServer(selectedServer.id, {
+                toolUpdates: toolIds.map((toolId) => ({ toolId, approvalPolicy: policy })),
+              });
+              return list.map((s) => (s.id === selectedServer.id ? updated : s));
+            });
+          }}
+          onToolUpdated={(updated) =>
+            setServers((prev) =>
+              (prev ?? []).map((srv) =>
+                srv.id === selectedServer.id
+                  ? { ...srv, tools: srv.tools.map((t) => (t.id === updated.id ? updated : t)) }
+                  : srv,
+              ),
+            )
+          }
+          onDelete={() => {
+            void runServerOp(selectedServer.id, () =>
+              disconnectServer(api, list, selectedServer.id),
+            ).then((ok) => {
+              if (ok) setSelected(null);
+            });
+          }}
+          onChanged={() => {
+            reloadServers();
+            reloadCatalog();
+          }}
+        />
+      </section>
+    );
+  }
 
   return (
     <section className="tl-section" aria-label="MCP servers">
-      <div className="tl-section__head">
-        <label className="tl-search tl-search--grow">
+      <div className="tl-toolbar">
+        <label className="tl-search">
           <Icon name="search" size={14} />
           <input
             type="search"
@@ -367,7 +256,11 @@ export function McpServersPanel({
         </Button>
       </div>
 
-      {oauthNotice ? <p className="tl-ok">{oauthNotice}</p> : null}
+      {oauthNotice ? (
+        <output className="tl-banner tl-banner--ok" aria-live="polite">
+          {oauthNotice}
+        </output>
+      ) : null}
       {error ? (
         <p className="tl-error" role="alert">
           {error}
@@ -376,33 +269,64 @@ export function McpServersPanel({
 
       <McpCatalogGrid
         items={filteredCatalog}
+        loading={catalogRes.kind === "loading"}
         connectingId={connectingCatalogId}
-        busy={busy}
+        busy={connectingCatalogId !== null}
         onConnect={(item) => void handleCatalogConnect(item)}
-        onManage={handleManage}
       />
 
       <Modal open={connecting} onClose={() => setConnecting(false)} title="Connect MCP server">
         <ConnectServerForm
-          busy={busy}
+          busy={busyIds.has("__create__")}
           policy={policyRes.kind === "ready" ? policyRes.data : null}
           onCancel={() => setConnecting(false)}
           onConnect={async (draft) => {
-            const ok = await run(() => connectServer(api, list, draft));
-            if (ok) setConnecting(false);
+            let created: McpServerDto | null = null;
+            const ok = await runServerOp("__create__", async () => {
+              const next = await connectServer(api, list, draft);
+              if (next && next.length > list.length) created = next[0] ?? null;
+              return next;
+            });
+            if (ok) {
+              setConnecting(false);
+              if (created) {
+                setSelected({ id: (created as McpServerDto).id, tab: "auth" });
+              }
+            }
             return ok;
           }}
         />
       </Modal>
 
       <div className="tl-section__head">
-        <span className="tl-eyebrow">Connected servers ({shown.length})</span>
+        <h2 className="tl-heading">Connected servers ({shown.length})</h2>
       </div>
 
-      {resource.kind === "loading" ? <p className="tl-note">Loading servers…</p> : null}
-      {resource.kind === "error" ? <p className="tl-note">{failureCopy(resource.reason)}</p> : null}
+      {resource.kind === "loading" && list.length === 0 ? (
+        <div className="tl-cards" aria-busy="true" aria-label="Loading connected servers">
+          <div className="tl-skel" />
+          <div className="tl-skel" />
+        </div>
+      ) : null}
+      {resource.kind === "error" ? (
+        <div className="tl-banner tl-banner--err" role="alert">
+          <span>{failureCopy(resource.reason)}</span>
+          <Button size="sm" variant="ghost" onClick={reloadServers}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
       {resource.kind === "ready" && list.length === 0 ? (
-        <p className="tl-note">Pick an integration above to connect in one click.</p>
+        <EmptyState
+          icon="server"
+          title="No connected MCP servers"
+          description="Pick a built-in integration above to sign in with one click, or connect any custom Streamable HTTP server."
+          action={
+            <Button size="sm" variant="secondary" onClick={() => setConnecting(true)}>
+              Connect custom server
+            </Button>
+          }
+        />
       ) : null}
       {list.length > 0 && shown.length === 0 ? (
         <p className="tl-note">
@@ -413,94 +337,72 @@ export function McpServersPanel({
       ) : null}
 
       <ul className="tl-cards">
-        {shown.map((s) => (
-          <ServerCard
-            key={s.id}
-            server={s}
-            busy={busy}
-            syncing={syncingId === s.id}
-            defaultToolsOpen={expandedServerId === s.id}
-            onAuth={() => setAuthModal({ server: s })}
-            onShare={() => setShareServer(s)}
-            onInspectTool={(tool) => setInspectTarget({ server: s, tool })}
-            onSync={() => {
-              setSyncingId(s.id);
-              void run(() => syncServer(api, list, s.id)).finally(() => setSyncingId(null));
-            }}
-            onToggle={(on) => void run(() => setServerEnabled(api, list, s.id, on))}
-            onToggleTool={(tool, on) => void run(() => setToolDelegated(api, list, s.id, tool, on))}
-            onPolicy={(tool, policy) =>
-              void run(() => setToolPolicy(api, list, s.id, tool, policy))
-            }
-            onDelete={() => setConfirming(s)}
-          />
-        ))}
+        {shown.map((s) => {
+          const driftCount = s.tools.filter(isToolDrifted).length;
+          const rowBusy = busyIds.has(s.id);
+          return (
+            <li key={s.id} className="tl-card" id={`mcp-server-${s.id}`}>
+              <div className="tl-card__head">
+                <div className="tl-card__id">
+                  <span className="tl-tile" aria-hidden="true">
+                    <Icon name="server" size={15} />
+                  </span>
+                  <div className="tl-card__meta">
+                    <span className="tl-card__name">{s.name}</span>
+                    <span className="tl-card__url rai-mono">
+                      {s.endpointUrl} · {credentialLabel(s.credentialMode)}
+                    </span>
+                  </div>
+                </div>
+                <div className="tl-card__actions">
+                  {driftCount > 0 ? (
+                    <Badge tone="warning" dot>
+                      {driftCount} schema drift
+                    </Badge>
+                  ) : s.lastSyncStatus === "error" ? (
+                    <Badge tone="danger" dot>
+                      Sync failed
+                    </Badge>
+                  ) : s.lastSyncStatus === "ok" ? (
+                    <Badge tone="success" dot>
+                      {s.tools.length} {s.tools.length === 1 ? "tool" : "tools"}
+                    </Badge>
+                  ) : (
+                    <Badge tone="neutral">Needs setup</Badge>
+                  )}
+                  <Switch
+                    checked={s.isEnabled}
+                    disabled={rowBusy}
+                    label={`${s.isEnabled ? "Disable" : "Enable"} ${s.name}`}
+                    onCheckedChange={(on) =>
+                      void runServerOp(s.id, () => setServerEnabled(api, list, s.id, on))
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    variant={driftCount > 0 ? "primary" : "secondary"}
+                    disabled={rowBusy}
+                    aria-label={`Manage ${s.name}`}
+                    onClick={() =>
+                      setSelected({
+                        id: s.id,
+                        tab: s.lastSyncStatus === "ok" || s.tools.length > 0 ? "tools" : "auth",
+                      })
+                    }
+                  >
+                    {driftCount > 0 ? "Review drift" : "Manage"}
+                  </Button>
+                </div>
+              </div>
+              {s.lastSyncError ? (
+                <p className="tl-error" role="alert">
+                  Last sync error: {s.lastSyncError}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
-
-      {authModal ? (
-        <McpConnectionModal
-          api={api}
-          server={authModal.server}
-          hint={authModal.hint ?? null}
-          onClose={() => setAuthModal(null)}
-          onChanged={refreshAll}
-        />
-      ) : null}
-      {shareServer ? (
-        <McpShareModal
-          api={api}
-          server={shareServer}
-          onClose={() => setShareServer(null)}
-          onChanged={refreshAll}
-        />
-      ) : null}
-      {inspectTarget ? (
-        <McpToolPlaygroundModal
-          api={api}
-          server={inspectTarget.server}
-          tool={inspectTarget.tool}
-          onClose={() => setInspectTarget(null)}
-          onToolUpdated={(updated) => {
-            setServers((prev) =>
-              (prev ?? []).map((srv) =>
-                srv.id === inspectTarget.server.id
-                  ? { ...srv, tools: srv.tools.map((t) => (t.id === updated.id ? updated : t)) }
-                  : srv,
-              ),
-            );
-            setInspectTarget((cur) => (cur ? { ...cur, tool: updated } : null));
-          }}
-        />
-      ) : null}
-      <Modal
-        open={confirming !== null}
-        onClose={() => setConfirming(null)}
-        title="Remove MCP server?"
-      >
-        <p className="tl-confirm">
-          <b>{confirming?.name}</b> and its synced tools will be removed. You can reconnect it
-          anytime.
-        </p>
-        <div className="tl-form__actions">
-          <Button size="sm" onClick={() => setConfirming(null)}>
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={busy}
-            onClick={() => {
-              const target = confirming;
-              if (!target) return;
-              void run(() => disconnectServer(api, list, target.id)).then(() =>
-                setConfirming(null),
-              );
-            }}
-          >
-            {busy ? "Removing…" : "Remove"}
-          </Button>
-        </div>
-      </Modal>
     </section>
   );
 }

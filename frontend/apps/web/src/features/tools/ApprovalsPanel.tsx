@@ -1,9 +1,18 @@
 import type { McpApprovalDto, McpInvocationDto, McpServerDto } from "@rantai/api-client";
-import { Badge, Button, Icon } from "@rantai/ui";
+import { Badge, Button, EmptyState, Icon, Modal, SelectMenu } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
-import { failureCopy, failureOf, useResource } from "../../lib/resource";
-import { APPROVAL_TONE, approvalState, formatExpiry, mintAndVerify, parseArgs } from "./tools";
+import { type Resource, failureCopy, failureOf, useResource } from "../../lib/resource";
+import { SchemaForm } from "./SchemaForm";
+import {
+  APPROVAL_TONE,
+  approvalState,
+  formatExpiry,
+  formatLocalTime,
+  humanizeEnum,
+  mintAndVerify,
+  parseArgs,
+} from "./tools";
 
 function decisionTone(decision: string): "warning" | "success" | "danger" | "neutral" {
   switch (decision) {
@@ -18,6 +27,13 @@ function decisionTone(decision: string): "warning" | "success" | "danger" | "neu
   }
 }
 
+function formatPreviewValue(val: unknown): string {
+  if (val === null || val === undefined) return "—";
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  return JSON.stringify(val);
+}
+
 export function PendingInvocationList({
   requests,
   busyId,
@@ -28,48 +44,84 @@ export function PendingInvocationList({
   onDecide: (req: McpInvocationDto, decision: "approved" | "denied") => void;
 }) {
   if (requests.length === 0) {
-    return <p className="tl-note">No pending approval requests.</p>;
+    return (
+      <EmptyState
+        icon="check"
+        title="No pending approval requests"
+        description="When an agent or pipeline pauses for human review before running a write tool, it appears here."
+      />
+    );
   }
   return (
     <ul className="tl-cards">
       {requests.map((req) => {
         const busy = busyId === req.id;
+        const previewObj =
+          req.argsPreview && typeof req.argsPreview === "object" && !Array.isArray(req.argsPreview)
+            ? (req.argsPreview as Record<string, unknown>)
+            : null;
+        const entries = previewObj ? Object.entries(previewObj) : [];
         return (
           <li key={req.id} className="tl-card">
             <div className="tl-card__head">
-              <span className="tl-tile" aria-hidden="true">
-                <Icon name="lock" size={15} />
-              </span>
-              <div className="tl-card__meta">
-                <span className="tl-card__name">
-                  {req.serverName} · <span className="rai-mono">{req.toolName}</span>
+              <div className="tl-card__id">
+                <span className="tl-tile" aria-hidden="true">
+                  <Icon name="lock" size={15} />
                 </span>
-                <span className="tl-card__sub">
-                  Origin: {req.originKind} · Rev {req.securityRevision} · Expires{" "}
-                  {req.expiresAt.replace("T", " ").slice(0, 16)}
-                </span>
+                <div className="tl-card__meta">
+                  <span className="tl-card__name">
+                    {req.serverName} · <span className="rai-mono">{req.toolName}</span>
+                  </span>
+                  <span className="tl-card__sub">
+                    {humanizeEnum(req.originKind)} · Rev {req.securityRevision} · Expires{" "}
+                    {formatLocalTime(req.expiresAt)}
+                  </span>
+                </div>
               </div>
-              <Badge tone="warning" dot>
-                Pending
-              </Badge>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => onDecide(req, "denied")}
-              >
-                Deny
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy}
-                onClick={() => onDecide(req, "approved")}
-              >
-                {busy ? "Saving…" : "Approve"}
-              </Button>
+              <div className="tl-card__actions">
+                <Badge tone="warning" dot>
+                  Pending
+                </Badge>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={`Deny ${req.toolName} on ${req.serverName}`}
+                  onClick={() => onDecide(req, "denied")}
+                >
+                  Deny
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy}
+                  aria-label={`Approve ${req.toolName} on ${req.serverName}`}
+                  onClick={() => onDecide(req, "approved")}
+                >
+                  {busy ? "Saving…" : "Approve"}
+                </Button>
+              </div>
             </div>
-            <pre className="tl-pre rai-mono">{JSON.stringify(req.argsPreview ?? {}, null, 2)}</pre>
+            {entries.length > 0 ? (
+              <dl className="tl-kv">
+                {entries.map(([k, v]) => (
+                  <div key={k} style={{ display: "contents" }}>
+                    <dt>{k}</dt>
+                    <dd>{formatPreviewValue(v)}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="tl-note">No arguments supplied.</p>
+            )}
+            <details className="tl-disclosure">
+              <summary>Raw JSON arguments</summary>
+              <div className="tl-disclosure__body">
+                <pre className="tl-pre rai-mono">
+                  {JSON.stringify(req.argsPreview ?? {}, null, 2)}
+                </pre>
+              </div>
+            </details>
           </li>
         );
       })}
@@ -80,34 +132,36 @@ export function PendingInvocationList({
 export function InvocationHistoryRows({ requests }: { requests: readonly McpInvocationDto[] }) {
   if (requests.length === 0) return null;
   return (
-    <table className="tl-table">
-      <thead>
-        <tr>
-          <th scope="col">Tool</th>
-          <th scope="col">Origin</th>
-          <th scope="col">Decision</th>
-          <th scope="col">Execution</th>
-          <th scope="col">Created</th>
-        </tr>
-      </thead>
-      <tbody>
-        {requests.map((r) => (
-          <tr key={r.id}>
-            <td>
-              {r.serverName} · <span className="rai-mono">{r.toolName}</span>
-            </td>
-            <td>{r.originKind}</td>
-            <td>
-              <Badge tone={decisionTone(r.decision)} dot>
-                {r.decision}
-              </Badge>
-            </td>
-            <td>{r.executionState}</td>
-            <td className="rai-mono">{r.createdAt.replace("T", " ").slice(0, 16)}</td>
+    <div className="tl-table-wrap">
+      <table className="tl-table">
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col">Origin</th>
+            <th scope="col">Decision</th>
+            <th scope="col">Execution</th>
+            <th scope="col">Created</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {requests.map((r) => (
+            <tr key={r.id}>
+              <td>
+                {r.serverName} · <span className="rai-mono">{r.toolName}</span>
+              </td>
+              <td>{humanizeEnum(r.originKind)}</td>
+              <td>
+                <Badge tone={decisionTone(r.decision)} dot>
+                  {humanizeEnum(r.decision)}
+                </Badge>
+              </td>
+              <td>{humanizeEnum(r.executionState)}</td>
+              <td className="rai-mono">{formatLocalTime(r.createdAt)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -118,35 +172,45 @@ export function ApprovalRows({
   approvals: readonly McpApprovalDto[];
   nowUnix: number;
 }) {
-  if (approvals.length === 0) return <p className="tl-note">No approvals yet.</p>;
+  if (approvals.length === 0) {
+    return (
+      <EmptyState
+        icon="key"
+        title="No single-use approvals"
+        description="Pre-authorized single-use tokens appear here with their schema pin and expiry."
+      />
+    );
+  }
   return (
-    <table className="tl-table">
-      <thead>
-        <tr>
-          <th scope="col">Tool</th>
-          <th scope="col">Status</th>
-          <th scope="col">Version</th>
-          <th scope="col">Expires</th>
-        </tr>
-      </thead>
-      <tbody>
-        {approvals.map((a) => {
-          const state = APPROVAL_TONE[approvalState(a, nowUnix)];
-          return (
-            <tr key={a.approvalId}>
-              <td className="rai-mono">{a.toolName}</td>
-              <td>
-                <Badge tone={state.tone} dot>
-                  {state.label}
-                </Badge>
-              </td>
-              <td className="rai-mono">v{a.resourceVersion}</td>
-              <td className="rai-mono">{formatExpiry(a.expiresAtUnix, nowUnix)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="tl-table-wrap">
+      <table className="tl-table">
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col">Status</th>
+            <th scope="col">Version</th>
+            <th scope="col">Expires</th>
+          </tr>
+        </thead>
+        <tbody>
+          {approvals.map((a) => {
+            const state = APPROVAL_TONE[approvalState(a, nowUnix)];
+            return (
+              <tr key={a.approvalId}>
+                <td className="rai-mono">{a.toolName}</td>
+                <td>
+                  <Badge tone={state.tone} dot>
+                    {state.label}
+                  </Badge>
+                </td>
+                <td className="rai-mono">v{a.resourceVersion}</td>
+                <td className="rai-mono">{formatExpiry(a.expiresAtUnix, nowUnix)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -166,23 +230,31 @@ export function ApprovalDrawer({
   onDone: () => void;
   onClose: () => void;
 }) {
-  const options = servers.flatMap((s) => s.tools.map((t) => ({ server: s, tool: t })));
-  const [pick, setPick] = useState(0);
-  const [args, setArgs] = useState('{"query": "Q3 invoices"}');
+  const options = servers.flatMap((s) =>
+    s.tools.map((t) => ({
+      value: `${s.id}:${t.id}`,
+      label: `${s.name} · ${t.toolName}`,
+      server: s,
+      tool: t,
+    })),
+  );
+  const [selectedValue, setSelectedValue] = useState(options[0]?.value ?? "");
+  const [argsText, setArgsText] = useState("{}");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<MintResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const chosen = options[pick];
-  const parsed = parseArgs(args);
+  const chosen = options.find((o) => o.value === selectedValue) ?? options[0];
+  const parsedArgs = parseArgs(argsText);
 
   const submit = async () => {
-    if (!chosen || !parsed.ok) return;
+    if (!chosen || !parsedArgs.ok) return;
     setBusy(true);
     try {
       const out = await mintAndVerify(api, {
-        ...chosen,
-        args: parsed.value,
-        verifyArgs: parsed.value,
+        server: chosen.server,
+        tool: chosen.tool,
+        args: parsedArgs.value,
+        verifyArgs: parsedArgs.value,
         ttlSeconds: 120,
       });
       setResult(out);
@@ -196,18 +268,7 @@ export function ApprovalDrawer({
   };
 
   return (
-    <aside className="tl-drawer" aria-label="Approve a tool call">
-      <header className="tl-drawer__head">
-        <span className="tl-drawer__title">Approve a tool call</span>
-        <Button
-          size="sm"
-          variant="ghost"
-          iconOnly
-          aria-label="Close"
-          icon={<Icon name="x" size={14} />}
-          onClick={onClose}
-        />
-      </header>
+    <Modal open onClose={onClose} title="Approve a tool call">
       {options.length === 0 ? (
         <p className="tl-note">Connect a server with a pinned tool first.</p>
       ) : (
@@ -218,39 +279,38 @@ export function ApprovalDrawer({
             void submit();
           }}
         >
-          <label className="field">
-            <span className="field__label">Tool</span>
-            <select
-              className="field__input"
-              value={pick}
-              onChange={(e) => setPick(Number(e.target.value))}
-            >
-              {options.map((o, i) => (
-                <option key={o.tool.id} value={i}>
-                  {o.server.name} · {o.tool.toolName}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span className="field__label">Arguments (JSON)</span>
-            <textarea
-              className="field__area rai-mono"
-              rows={4}
-              value={args}
-              onChange={(e) => setArgs(e.target.value)}
+          <div className="cmodal__field">
+            <span>Tool</span>
+            <SelectMenu
+              ariaLabel="Tool"
+              value={chosen?.value ?? ""}
+              options={options.map((o) => ({ value: o.value, label: o.label }))}
+              onChange={(val) => {
+                setSelectedValue(val);
+                setArgsText("{}");
+              }}
             />
-          </label>
-          {parsed.ok ? null : <p className="tl-error">Arguments must be valid JSON.</p>}
+          </div>
+          <SchemaForm
+            key={chosen?.value ?? "none"}
+            schema={chosen?.tool.inputSchema}
+            valueText={argsText}
+            onChangeText={setArgsText}
+            label="Arguments"
+            readOnly={busy}
+          />
           <div className="tl-form__actions">
-            <Button type="submit" size="sm" variant="primary" disabled={busy || !parsed.ok}>
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" variant="primary" disabled={busy || !parsedArgs.ok}>
               {busy ? "Approving…" : "Approve"}
             </Button>
           </div>
         </form>
       )}
       {result ? (
-        <output className="tl-result">
+        <output className="tl-banner tl-banner--ok" aria-live="polite">
           <Badge tone={result.verified ? "success" : "danger"} dot>
             {result.verified ? "Verified" : "Rejected"}
           </Badge>
@@ -262,24 +322,58 @@ export function ApprovalDrawer({
           {error}
         </p>
       ) : null}
-    </aside>
+    </Modal>
   );
 }
 
 /** Durable approval requests inbox + decision history + single-use token audit log. */
-export function ApprovalsPanel({ api }: { api: RantaiApi }) {
-  const [requests, reloadRequests] = useResource(() => api.listMcpRequests(), api);
+export function ApprovalsPanel({
+  api,
+  sharedServers,
+  sharedRequests,
+  onRequestsChanged,
+}: {
+  api: RantaiApi;
+  sharedServers?: readonly McpServerDto[];
+  sharedRequests?: Resource<{ data: McpInvocationDto[] }>;
+  onRequestsChanged?: () => void;
+}) {
+  const [localRequests, reloadLocalRequests] = useResource(
+    (skip: boolean) =>
+      skip ? Promise.resolve({ data: [] as McpInvocationDto[] }) : api.listMcpRequests(),
+    Boolean(sharedRequests),
+  );
+  const requests = sharedRequests ?? localRequests;
+  const reloadRequests = onRequestsChanged ?? reloadLocalRequests;
+
   const [approvals, reloadApprovals] = useResource(() => api.listMcpApprovals(), api);
-  const [servers] = useResource(() => api.listMcpServers(), api);
+  const [localServers] = useResource(
+    (skip: boolean) =>
+      skip ? Promise.resolve({ data: [] as McpServerDto[] }) : api.listMcpServers(),
+    Boolean(sharedServers),
+  );
+  const servers = sharedServers ?? (localServers.kind === "ready" ? localServers.data.data : []);
+
   const [drawer, setDrawer] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
+  const approvalList = approvals.kind === "ready" ? approvals.data.data : [];
+  const hasActiveApprovals = approvalList.some((a) => approvalState(a, now) === "active");
+
   useEffect(() => {
-    const t = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 15_000);
-    return () => clearInterval(t);
-  }, []);
+    if (!hasActiveApprovals || typeof document === "undefined") return;
+    const tick = () => {
+      if (!document.hidden) setNow(Math.floor(Date.now() / 1000));
+    };
+    const timer = setInterval(tick, 15_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [hasActiveApprovals]);
 
   const allRequests = requests.kind === "ready" ? requests.data.data : [];
   const pending = allRequests.filter((r) => r.decision === "pending");
@@ -305,7 +399,7 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
   return (
     <section className="tl-section" aria-label="Approvals">
       <div className="tl-section__head">
-        <span className="tl-eyebrow">Pending approval requests</span>
+        <h2 className="tl-heading">Pending approval requests ({pending.length})</h2>
         <Button size="sm" variant="ghost" onClick={reloadRequests}>
           Refresh
         </Button>
@@ -315,8 +409,17 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
           {error}
         </p>
       ) : null}
-      {requests.kind === "loading" ? <p className="tl-note">Loading pending requests…</p> : null}
-      {requests.kind === "error" ? <p className="tl-note">{failureCopy(requests.reason)}</p> : null}
+      {requests.kind === "loading" ? (
+        <div className="tl-skel" aria-busy="true" aria-label="Loading pending approval requests" />
+      ) : null}
+      {requests.kind === "error" ? (
+        <div className="tl-banner tl-banner--err" role="alert">
+          <span>{failureCopy(requests.reason)}</span>
+          <Button size="sm" variant="ghost" onClick={reloadRequests}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
       {requests.kind === "ready" ? (
         <PendingInvocationList
           requests={pending}
@@ -328,14 +431,14 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
       {history.length > 0 ? (
         <>
           <div className="tl-section__head">
-            <span className="tl-eyebrow">Recent decisions</span>
+            <h2 className="tl-heading">Recent decisions</h2>
           </div>
           <InvocationHistoryRows requests={history} />
         </>
       ) : null}
 
       <div className="tl-section__head">
-        <span className="tl-eyebrow">Single-use approvals</span>
+        <h2 className="tl-heading">Single-use approvals</h2>
         <Button
           size="sm"
           variant="secondary"
@@ -345,17 +448,22 @@ export function ApprovalsPanel({ api }: { api: RantaiApi }) {
           New approval
         </Button>
       </div>
-      {approvals.kind === "loading" ? <p className="tl-note">Loading approvals…</p> : null}
+      {approvals.kind === "loading" ? (
+        <div className="tl-skel" aria-busy="true" aria-label="Loading approvals" />
+      ) : null}
       {approvals.kind === "error" ? (
-        <p className="tl-note">{failureCopy(approvals.reason)}</p>
+        <div className="tl-banner tl-banner--err" role="alert">
+          <span>{failureCopy(approvals.reason)}</span>
+          <Button size="sm" variant="ghost" onClick={reloadApprovals}>
+            Retry
+          </Button>
+        </div>
       ) : null}
-      {approvals.kind === "ready" ? (
-        <ApprovalRows approvals={approvals.data.data} nowUnix={now} />
-      ) : null}
+      {approvals.kind === "ready" ? <ApprovalRows approvals={approvalList} nowUnix={now} /> : null}
       {drawer ? (
         <ApprovalDrawer
           api={api}
-          servers={servers.kind === "ready" ? servers.data.data : []}
+          servers={servers}
           onDone={() => {
             setNow(Math.floor(Date.now() / 1000));
             reloadApprovals();

@@ -93,9 +93,7 @@
   list-style: none;
   border: 1px solid var(--rai-hair-strong);
   border-radius: 10px;
-  background: var(--rai-glass-strong);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  backdrop-filter: blur(18px) saturate(140%);
+  background: var(--rai-bg-elevated);
   color: var(--rai-text-primary);
   box-shadow: var(--rai-shadow-float);
   outline: none;

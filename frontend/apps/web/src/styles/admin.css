@@ -115,16 +115,6 @@
   font-weight: 500;
   box-shadow: inset 0 0 0 1px var(--rai-hair-strong);
 }
-.adm-nav[aria-current="page"]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2.5px;
-  border-radius: 0 2px 2px 0;
-  background: var(--rai-accent);
-}
 .adm-nav[aria-current="page"] .rai-icon {
   color: var(--rai-accent);
 }
@@ -325,14 +315,40 @@
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px;
-  border-radius: 14px;
+  border-radius: var(--rai-radius-lg);
   background: color-mix(in srgb, var(--rai-bg-surface) 55%, var(--rai-bg-base));
   border: 1px solid var(--rai-hair);
 }
-.rule div {
+.rule > div {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+}
+.rule__lead {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.rule__lead-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.adm-tbl-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.adm-tbl-wrap td {
+  font-variant-numeric: tabular-nums;
+}
+.adm-tbl-url {
+  max-width: 280px;
+  overflow-wrap: anywhere;
 }
 .rule b {
   font-size: 13px;
@@ -420,17 +436,48 @@
   .adm-page {
     padding: 20px 16px 40px;
   }
+  .rule-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Live data states and inline create forms. */
 .adm-live {
   margin: 0;
-  padding: 12px 0;
+  padding: 8px 0;
   font-size: 12.5px;
   color: var(--rai-text-muted);
 }
 .adm-live--danger {
   color: var(--rai-danger);
+}
+.adm-live--ok {
+  color: var(--rai-success);
+}
+.adm-muted {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--rai-text-muted);
+}
+.adm-integ-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--rai-hair);
+}
+.adm-integ-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--rai-hair);
+}
+@media (max-width: 760px) {
+  .adm-integ-list {
+    grid-template-columns: 1fr;
+  }
 }
 .adm-inline {
   display: flex;

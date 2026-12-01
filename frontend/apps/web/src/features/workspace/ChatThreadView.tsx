@@ -53,7 +53,11 @@ export interface ChatThreadViewProps {
   /** The artifact canvas split pane; while it is open the citation viewer stays closed. */
   canvas?: ReactNode;
   /** Mints a single-use MCP approval and resumes the turn when the user clicks Approve & Run. */
-  onApproveTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
+  onApproveTool?:
+    | ((
+        req: McpApprovalRequest,
+      ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>)
+    | undefined;
   /** Persists denial of a durable MCP approval request. */
   onDenyTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
