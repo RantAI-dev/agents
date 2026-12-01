@@ -10,7 +10,6 @@ import { DocumentInspector } from "./DocumentInspector";
 import { KbCollections } from "./KbCollections";
 import { KbCorpusPanel } from "./KbCorpusPanel";
 import { AddDocumentPanel, type DocSubmission, DocumentRows } from "./KbDocuments";
-import { KbEnginePill } from "./KbEngine";
 import { KbShareModal } from "./KbShareModal";
 import { PassageHits, SearchInsightsStrip } from "./PassageHits";
 import { NO_FILTERS, type SearchFilters, type SearchInsights, searchKnowledge } from "./kbSearch";
@@ -436,7 +435,6 @@ export function KnowledgeView({
         <span className="kb-page__meta">
           {list.length} {list.length === 1 ? "collection" : "collections"}
         </span>
-        {caps ? <KbEnginePill caps={caps} /> : null}
       </header>
       {resource.kind === "loading" ? <p className="kb-note">Loading knowledge bases…</p> : null}
       {resource.kind === "error" ? <p className="kb-note">{failureCopy(resource.reason)}</p> : null}
