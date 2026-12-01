@@ -356,6 +356,8 @@ pub(crate) async fn search_local_visible_kbs(
                 snippet,
                 page,
                 score: hit.score,
+                // `hybrid_kb_search` stamps this after the whole result is assembled.
+                evidence_id: None,
             })
         })
         .collect())

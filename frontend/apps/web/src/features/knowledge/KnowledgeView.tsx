@@ -8,6 +8,7 @@ import "../../styles/kbStatus.css";
 import { CitationViewer } from "./CitationViewer";
 import { DocumentInspector } from "./DocumentInspector";
 import { KbCollections } from "./KbCollections";
+import { KbCorpusPanel } from "./KbCorpusPanel";
 import { AddDocumentPanel, type DocSubmission, DocumentRows } from "./KbDocuments";
 import { KbEnginePill } from "./KbEngine";
 import { KbShareModal } from "./KbShareModal";
@@ -170,6 +171,7 @@ function DocumentsPanel({
   const [search, setSearch] = useState<KbSearchState>(IDLE_SEARCH);
   const [viewer, setViewer] = useState<number | null>(null);
   const [inspecting, setInspecting] = useState<KbDocumentDto | null>(null);
+  const [showCorpus, setShowCorpus] = useState(false);
   const jobs = useKbJobs(api, kb, docs, (settled) =>
     setDocs((cur) => (cur ? patchDoc(cur, settled.id, settled) : cur)),
   );
@@ -237,10 +239,31 @@ function DocumentsPanel({
           <h2 className="kb-panel__title">{kb.name}</h2>
           {kb.description ? <p className="kb-panel__desc">{kb.description}</p> : null}
         </div>
-        <span className="kb-panel__count">
-          {kb.documentCount} {kb.documentCount === 1 ? "document" : "documents"}
-        </span>
+        <div className="kb-col__acts">
+          <Button
+            size="sm"
+            variant={showCorpus ? "secondary" : "ghost"}
+            onClick={() => setShowCorpus((cur) => !cur)}
+          >
+            {showCorpus ? "Hide diagnostics" : "Diagnostics & connectors"}
+          </Button>
+          <span className="kb-panel__count">
+            {kb.documentCount} {kb.documentCount === 1 ? "document" : "documents"}
+          </span>
+        </div>
       </header>
+      {showCorpus ? (
+        <KbCorpusPanel
+          api={api}
+          kb={kb}
+          onDocumentsChanged={() => {
+            void api.listKbDocuments(kb.id).then((page) => {
+              setDocs(page.data);
+              setDocCursor(page.nextCursor ?? null);
+            });
+          }}
+        />
+      ) : null}
       <KbSearchBar
         state={search}
         onQueryChange={(query) => setSearch((s) => ({ ...s, query }))}

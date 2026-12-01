@@ -16,6 +16,7 @@ use super::dto::{
     CreateKbDocumentRequest, CreateKbRequest, KbDocumentDetailDto, KbDocumentDto, KbDocumentsPage,
     KbDto, KbPage, KbSearchRequest, KbSearchResponse, UpdateKbRequest,
 };
+use super::kb_evidence::{content_sha256, enqueue_deletion, find_duplicate_doc};
 use super::kb_grants::{KbAccess, evaluate_kb_access, kb_visibility_summary, require_kb_access};
 use super::kb_remote::{HybridSearchOptions, hybrid_kb_search, normalize_job_status};
 use super::retrieval::{caller_acl_principals, resolve_authorized_kb_scope, visible_kbs};
@@ -67,7 +68,7 @@ fn kb_dto(row: KbListRow, access: KbAccess, owned_by_me: bool, visibility: Strin
 
 pub(super) const DOCUMENT_COLUMNS: &str = "id, kb_id, title, source_type, filename, content_text,
     page_count, status, error_message, external_doc_id, ingest_job_id, doc_key, doc_version,
-    effective_from, effective_to, created_at";
+    effective_from, effective_to, content_sha256, created_at";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct DocumentRow {
@@ -86,6 +87,7 @@ pub(super) struct DocumentRow {
     pub doc_version: Option<String>,
     pub effective_from: Option<DateTime<Utc>>,
     pub effective_to: Option<DateTime<Utc>>,
+    pub content_sha256: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -107,6 +109,9 @@ impl From<DocumentRow> for KbDocumentDto {
             doc_version: row.doc_version,
             effective_from: row.effective_from.map(format_iso_utc),
             effective_to: row.effective_to.map(format_iso_utc),
+            content_sha256: row.content_sha256,
+            // Callers that detected a duplicate set this explicitly; a plain read has no opinion.
+            duplicate_of_doc_id: None,
             created_at: format_iso_utc(row.created_at),
         }
     }
@@ -115,7 +120,10 @@ impl From<DocumentRow> for KbDocumentDto {
 /// Splits content on blank lines into at least one paragraph-aware page. Paragraphs are kept
 /// intact and packed towards `page_count` roughly equal character budgets; short inputs yield one
 /// page, and empty inputs still yield a single (empty) page.
-fn split_pages(content: &str, page_count: i32) -> Vec<String> {
+///
+/// `pub(super)` because `kb_evidence` re-derives `pageText` from the live document when someone
+/// opens an evidence receipt; both paths must slice pages identically or a quote points elsewhere.
+pub(super) fn split_pages(content: &str, page_count: i32) -> Vec<String> {
     let count = usize::try_from(page_count.clamp(1, MAX_DOC_PAGES)).unwrap_or(1);
     let paragraphs: Vec<&str> = content
         .split("\n\n")
@@ -386,16 +394,32 @@ async fn delete_kb(
         };
         // Remote first: committing the local delete while leaving the upstream collection alive
         // would make the KB unreachable from our side but still searchable by anyone holding the
-        // remote id. A `404` is already-deleted and is treated as success by the KB client.
-        if upstream.1 == "rantai_kb"
-            && let Some(rkb) = state.rantai_kb.as_ref()
-        {
-            rkb.delete_kb(&upstream.0)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
-        }
+        // remote id. A `404` is already-deleted and is treated as success by the KB client. Any
+        // other failure is queued in the outbox instead of blocking the local delete forever.
+        let remote_error = if upstream.1 == "rantai_kb" {
+            match state.rantai_kb.as_ref() {
+                Some(rkb) => rkb.delete_kb(&upstream.0).await.err(),
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        if let Some(err) = remote_error {
+            enqueue_deletion(
+                &mut tx,
+                "kb",
+                id,
+                // The KB row is about to disappear, so this id no longer resolves through a route.
+                // It is kept for an operator sweep and to make the dead collection identifiable.
+                Some(id),
+                &upstream.0,
+                None,
+                &format!("delete_kb: {err:?}"),
+            )
+            .await?;
+        }
         let deleted: Option<(Uuid,)> =
             sqlx::query_as("DELETE FROM knowledge_base_refs WHERE id = $1 RETURNING id")
                 .bind(id)
@@ -660,12 +684,16 @@ async fn create_document(
 
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        // Dedupe is checked before the insert: computing it afterwards would race a concurrent
+        // paste and always report `None` on the first duplicate.
+        let sha = content_sha256(&body.content_text);
+        let duplicate_of = find_duplicate_doc(&mut tx, id, &sha).await?;
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents (id, tenant_id, kb_id, title, source_type, filename,
                                        content_text, page_count, status, error_message,
                                        external_doc_id, ingest_job_id, doc_key, doc_version,
-                                       effective_from, effective_to)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                                       effective_from, effective_to, content_sha256)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
              RETURNING {DOCUMENT_COLUMNS}",
         ))
         .bind(doc_id)
@@ -694,11 +722,14 @@ async fn create_document(
         )
         .bind(effective_from)
         .bind(effective_to)
+        .bind(&sha)
         .fetch_one(tx.conn())
         .await
         .map_err(write_error)?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::CREATED, Json(KbDocumentDto::from(row))).into_response())
+        let mut dto = KbDocumentDto::from(row);
+        dto.duplicate_of_doc_id = duplicate_of;
+        Ok((StatusCode::CREATED, Json(dto)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -719,11 +750,15 @@ async fn delete_document(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let external_doc_id: Option<String> = {
+        // Both ids come from one query: `external_kb_id` is only needed to build a resumable
+        // outbox row if the upstream delete below fails.
+        let (external_doc_id, external_kb_id): (Option<String>, String) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let row: Option<(Option<String>,)> = sqlx::query_as(
-                "SELECT external_doc_id FROM kb_documents WHERE kb_id = $1 AND id = $2",
+            let row: Option<(Option<String>, String)> = sqlx::query_as(
+                "SELECT d.external_doc_id, k.external_kb_id FROM kb_documents d \
+                 JOIN knowledge_base_refs k ON k.id = d.kb_id \
+                 WHERE d.kb_id = $1 AND d.id = $2",
             )
             .bind(id)
             .bind(doc_id)
@@ -731,17 +766,29 @@ async fn delete_document(
             .await
             .map_err(|_| internal())?;
             tx.commit().await.map_err(|_| internal())?;
-            row.ok_or_else(not_found)?.0
+            row.ok_or_else(not_found)?
         };
-        // Upstream first (a `404` upstream is already-deleted); never commit a local delete that
-        // leaves an orphaned remote document behind.
-        if let (Some(rkb), Some(ext_id)) = (state.rantai_kb.as_ref(), external_doc_id.as_deref()) {
-            rkb.delete_document(ext_id)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
-        }
+        // Upstream first: a `404` upstream is already-deleted. A genuine failure keeps the local
+        // delete (the user asked for the document to disappear) but queues the remote one in
+        // `kb_deletion_outbox`, so `POST /v1/kb/{id}/reconcile` can finish the job later.
+        let remote_error = match (state.rantai_kb.as_ref(), external_doc_id.as_deref()) {
+            (Some(rkb), Some(ext_id)) => rkb.delete_document(ext_id).await.err(),
+            _ => None,
+        };
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        if let Some(err) = remote_error {
+            enqueue_deletion(
+                &mut tx,
+                "document",
+                doc_id,
+                Some(id),
+                &external_kb_id,
+                external_doc_id.as_deref(),
+                &format!("delete_document: {err:?}"),
+            )
+            .await?;
+        }
         let deleted = sqlx::query("DELETE FROM kb_documents WHERE kb_id = $1 AND id = $2")
             .bind(id)
             .bind(doc_id)

@@ -31,6 +31,7 @@ use super::dto::{
     KbTableQueryRequest, KbTablesResponse, UploadKbFileRequest,
 };
 use super::kb::{DOCUMENT_COLUMNS, DocumentRow, MAX_DOC_PAGES, require_kb};
+use super::kb_evidence::{created_document_dto, hash_document_content, persist_citation_evidence};
 use super::retrieval::{AuthorizedKbScope, caller_acl_principals, search_local_visible_kbs};
 use super::{invalid, not_found, write_error};
 use crate::AppState;
@@ -40,7 +41,7 @@ use crate::routes_workspace::common::{ApiResult, ChatCitationDto, internal};
 use crate::routes_workspace::file_extract::extract_file;
 
 const MAX_KB_UPLOAD_BODY_BYTES: usize = 24 * 1024 * 1024;
-const MAX_KB_RAW_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_KB_RAW_FILE_BYTES: usize = 16 * 1024 * 1024;
 const LOCAL_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "csv", "json", "yaml", "yml", "xml", "html", "pdf", "docx", "xlsx",
     "pptx",
@@ -229,6 +230,7 @@ pub(crate) async fn hybrid_kb_search(
                         snippet,
                         page: chunk.page.unwrap_or(1).max(1),
                         score: chunk.similarity.unwrap_or(0.0),
+                        evidence_id: None,
                     });
                 }
             }
@@ -264,6 +266,9 @@ pub(crate) async fn hybrid_kb_search(
         }
     }
 
+    // Receipts are written once, after the whole result is assembled, so the REST search route and
+    // the chat tool loop both hand out verifiable citations.
+    persist_citation_evidence(state, principal, &mut out.hits).await;
     Ok(out)
 }
 
@@ -556,11 +561,13 @@ async fn upload_kb_file(
         // 3. Short write tx: persist local document row.
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let (sha, duplicate_of) = hash_document_content(&mut tx, id, &extracted_text).await?;
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents \
              (id, tenant_id, kb_id, title, source_type, filename, content_text, page_count, status, \
-              external_doc_id, ingest_job_id, doc_key, doc_version, effective_from, effective_to, acl_principals) \
-             VALUES ($1, $2, $3, $4, 'document', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+              external_doc_id, ingest_job_id, doc_key, doc_version, effective_from, effective_to, \
+              acl_principals, content_sha256) \
+             VALUES ($1, $2, $3, $4, 'document', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
              RETURNING {DOCUMENT_COLUMNS}"
         ))
         .bind(doc_id)
@@ -578,11 +585,12 @@ async fn upload_kb_file(
         .bind(effective_from)
         .bind(effective_to)
         .bind(&acl_principals)
+        .bind(&sha)
         .fetch_one(tx.conn())
         .await
         .map_err(write_error)?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::CREATED, Json(KbDocumentDto::from(row))).into_response())
+        Ok((StatusCode::CREATED, Json(created_document_dto(row, duplicate_of))).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

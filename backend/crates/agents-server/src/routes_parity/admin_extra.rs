@@ -642,15 +642,30 @@ async fn update_sso(
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        // The provider secret never lands in the database in clear: it is sealed with AES-256-GCM
+        // bound to `(tenant, identity_providers, id, secret_envelope)` so a copied ciphertext from
+        // another tenant or row fails authentication instead of decrypting.
+        let sealed_secret = match secret_value {
+            Some(secret) => Some(
+                crate::oauth_config::seal_stored_secret(
+                    "sso",
+                    state.preview_signing_secret.as_deref(),
+                    principal.tenant_id,
+                    "identity_providers",
+                    &id.to_string(),
+                    secret,
+                )
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?,
+            ),
+            None => None,
+        };
         sqlx::query(
             "UPDATE identity_providers SET \
                display_name = COALESCE($2, display_name), \
                issuer_url = COALESCE($3, issuer_url), \
                client_id = COALESCE($4, client_id), \
                is_enabled = COALESCE($5, is_enabled), \
-               client_secret_envelope = CASE WHEN $6 THEN \
-                 (CASE WHEN $7::text IS NULL THEN NULL \
-                  ELSE jsonb_build_object('clientSecret', $7::text) END) \
+               client_secret_envelope = CASE WHEN $6 THEN $7::jsonb \
                  ELSE client_secret_envelope END, \
                pending_domain = CASE WHEN $8 THEN $9 ELSE pending_domain END, \
                dns_txt_token = CASE WHEN $8 THEN $10 ELSE dns_txt_token END, \
@@ -663,7 +678,7 @@ async fn update_sso(
         .bind(body.client_id.as_deref().map(str::trim))
         .bind(body.is_enabled)
         .bind(secret_provided)
-        .bind(secret_value)
+        .bind(sealed_secret)
         .bind(pending_provided)
         .bind(pending_value.as_deref())
         .bind(dns_value.as_deref())

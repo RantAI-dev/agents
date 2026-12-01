@@ -42,6 +42,7 @@ describe("admin gate", () => {
 describe("overview export", () => {
   test("CSV has day, model and total rows with USD cost", () => {
     const summary: UsageSummaryDto = {
+      scope: "workspace",
       windowDays: 30,
       totalRequests: 3,
       totalInputTokens: 30,

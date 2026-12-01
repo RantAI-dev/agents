@@ -72,6 +72,8 @@ export type AgentDraftOverride = Schemas["AgentDraftOverride"];
 export type RiskTier = Schemas["RiskTier"];
 export type * from "./prismTypes";
 import type * as PrismTypes from "./prismTypes";
+export type * from "./accountTypes";
+import { createAccountMethods } from "./accountApi";
 export type * from "./kbTypes";
 import { createKbMethods } from "./kbApi";
 export type McpServerDto = Schemas["McpServerDto"];
@@ -208,7 +210,9 @@ export function createRantaiApi(config: ApiClientConfig) {
     revokeOtherMySessions: () => unwrap(client.DELETE("/v1/me/sessions")),
     revokeMySession: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/me/sessions/{id}", { params: { path: { id } } })),
-    getUsageSummary: () => unwrap(client.GET("/v1/usage/summary")),
+    ...createAccountMethods(client, unwrap, unwrapEmpty, rawText, (p) =>
+      joinUrl(config.baseUrl, p),
+    ),
 
     // Workspace
     ...createProjectMethods(client, unwrap, unwrapEmpty, pageQuery, (p) =>

@@ -95,6 +95,7 @@ describe("account", () => {
 
 describe("usage", () => {
   const SUMMARY: UsageSummaryDto = {
+    scope: "workspace",
     windowDays: 30,
     totalRequests: 1250,
     totalInputTokens: 900_000,

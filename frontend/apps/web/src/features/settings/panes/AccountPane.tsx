@@ -16,6 +16,7 @@ import {
   signOutOtherSessions,
   signOutSession,
 } from "../account";
+import { AccountSecuritySection } from "./AccountSecuritySection";
 
 export interface AccountPaneProps {
   api: RantaiApi;
@@ -31,6 +32,7 @@ export function AccountPane({ api, user, initialMe, initialSessions }: AccountPa
     <>
       <ProfileSection api={api} user={user} {...(initialMe ? { initialMe } : {})} />
       <SessionsSection api={api} {...(initialSessions ? { initialSessions } : {})} />
+      {initialMe || initialSessions ? null : <AccountSecuritySection api={api} />}
     </>
   );
 }

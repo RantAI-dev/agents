@@ -1,4 +1,4 @@
-import type { ChatCitationDto, KbDocumentDetailDto } from "@rantai/api-client";
+import type { ChatCitationDto, EvidenceDetailDto, KbDocumentDetailDto } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
@@ -15,7 +15,8 @@ import {
   textFilename,
 } from "./citations";
 
-export type DocumentLoader = Pick<RantaiApi, "getKbDocument">;
+export type DocumentLoader = Pick<RantaiApi, "getKbDocument"> &
+  Partial<Pick<RantaiApi, "getEvidence">>;
 
 export interface CitationViewerProps {
   citations: readonly ChatCitationDto[];
@@ -158,7 +159,28 @@ export function CitationViewer({
   const active = sources.find((s) => s.index === activeIndex) ?? sources[0];
   const position = active ? sources.indexOf(active) : -1;
   const docState = useDocument(api, active);
+  const [evidence, setEvidence] = useState<EvidenceDetailDto | null>(null);
+  const [evidenceDenied, setEvidenceDenied] = useState(false);
   const [page, setPage] = useState(active?.page ?? 1);
+
+  useEffect(() => {
+    const evId = active?.evidenceId;
+    setEvidence(null);
+    setEvidenceDenied(false);
+    if (!evId || !api?.getEvidence) return;
+    let alive = true;
+    api
+      .getEvidence(evId)
+      .then((res) => {
+        if (alive) setEvidence(res);
+      })
+      .catch(() => {
+        if (alive) setEvidenceDenied(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, active?.evidenceId]);
 
   // Each newly opened source starts on its own cited page.
   const activeKey = active ? `${active.docId}:${active.index}` : "";
@@ -232,6 +254,18 @@ export function CitationViewer({
             </span>
           </div>
           <h3 className="src-paper__title">{active.title || active.filename}</h3>
+          {evidence ? (
+            <p className="kb-note">
+              Verified receipt · {evidence.kind}
+              {evidence.docVersion ? ` · ${evidence.docVersion}` : ""}
+              {evidence.effectiveFrom ? ` · effective ${evidence.effectiveFrom.slice(0, 10)}` : ""}
+            </p>
+          ) : null}
+          {evidenceDenied ? (
+            <p className="kb-doc__error" role="alert">
+              Source access was revoked or removed; cached quote cannot be re-verified.
+            </p>
+          ) : null}
           {doc ? (
             <DocumentPages doc={doc} citation={active} page={page} onPage={setPage} />
           ) : (

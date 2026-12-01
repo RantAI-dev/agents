@@ -1899,6 +1899,76 @@
         ]
       }
     },
+    "/v1/billing/invoices": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "list_invoices",
+        "responses": {
+          "200": {
+            "description": "Tenant invoices, newest first (empty when none)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/billing/invoices/{id}/receipt": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "invoice_receipt",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invoice UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain-text receipt for this tenant's invoice"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Invoice not found for this tenant"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/billing/plans": {
       "get": {
         "tags": [
@@ -1917,6 +1987,37 @@
             }
           }
         }
+      }
+    },
+    "/v1/billing/subscription": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "get_subscription",
+        "responses": {
+          "200": {
+            "description": "Real subscription row, or the honest free default",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/chats": {
@@ -2553,6 +2654,51 @@
         ]
       }
     },
+    "/v1/evidence/{id}": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_evidence",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceDetailDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/files": {
       "post": {
         "tags": [
@@ -2942,6 +3088,311 @@
         ]
       }
     },
+    "/v1/kb/{id}/connectors": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "list_connectors",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbConnectorsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "create_connector",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKbConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbConnectorDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/connectors/{connectorId}": {
+      "delete": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "delete_connector",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "connectorId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/connectors/{connectorId}/runs": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "list_sync_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "connectorId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbSyncRunsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/connectors/{connectorId}/sync": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "trigger_sync",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "connectorId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerKbSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbSyncRunDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/diagnostics": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "kb_diagnostics",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbDiagnosticsDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/kb/{id}/documents": {
       "get": {
         "tags": [
@@ -3313,6 +3764,60 @@
         ]
       }
     },
+    "/v1/kb/{id}/documents/{docId}/reindex": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "reindex_document",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbDocumentDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/kb/{id}/documents/{docId}/structure": {
       "get": {
         "tags": [
@@ -3397,6 +3902,57 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/KbTablesResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/documents/{docId}/versions": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "list_document_versions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbDocumentVersionsResponse"
                 }
               }
             }
@@ -3657,6 +4213,51 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/kb/{id}/reconcile": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "reconcile_deletions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbReconcileResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
           },
           "404": {
             "description": ""
@@ -4274,6 +4875,121 @@
         ]
       }
     },
+    "/v1/me/api-keys": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "list_api_keys",
+        "responses": {
+          "200": {
+            "description": "Caller's API keys (hashes are never returned)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "create_api_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Key created; the raw secret is returned once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyCreatedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name, scope, or expiry"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Too many active keys"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/api-keys/{id}": {
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "revoke_api_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "API key UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Key revoked"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Key not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/me/capabilities": {
       "get": {
         "tags": [
@@ -4290,6 +5006,469 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/consent-history": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "consent_history",
+        "responses": {
+          "200": {
+            "description": "Caller's 50 most recent consent changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentHistoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/exports": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "list_exports",
+        "responses": {
+          "200": {
+            "description": "Caller's data exports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataExportsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "create_export",
+        "responses": {
+          "201": {
+            "description": "Export built and available for 24 hours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataExportDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/exports/{id}/download": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "download_export",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Data export UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Export snapshot as JSON attachment"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Export not found for this caller or already expired"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/governance": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "get_governance",
+        "responses": {
+          "200": {
+            "description": "Tenant governance policy (defaults when unset)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GovernancePolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "patch_governance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGovernanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated tenant governance policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GovernancePolicyDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Retention or budget outside the allowed range"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Tenant admin role required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/linked-accounts": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "list_linked_accounts",
+        "responses": {
+          "200": {
+            "description": "Password state plus linked social identities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedAccountsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/linked-accounts/{provider}": {
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "unlink_linked_account",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "google | apple | github",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Provider unlinked"
+          },
+          "400": {
+            "description": "Refused: this is the account's only way to sign in"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Provider is not linked to this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/mfa": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "get_mfa",
+        "responses": {
+          "200": {
+            "description": "Caller's MFA state (secrets are never returned)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "disable_mfa",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaDisableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP factor and recovery codes removed"
+          },
+          "400": {
+            "description": "Re-authentication failed or MFA is not enabled"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/mfa/totp/enroll": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "enroll_mfa_totp",
+        "responses": {
+          "200": {
+            "description": "New TOTP seed and recovery codes, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaEnrollResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/mfa/totp/verify": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "verify_mfa_totp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Second factor confirmed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaVerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not enrolled yet, or the code is wrong/expired"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/password": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Password changed and every other session revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangePasswordResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Wrong current password, no password set, or new password too short"
           },
           "401": {
             "description": "Authentication required"
@@ -4515,7 +5694,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Optional search query",
+            "description": "Case-insensitive substring filter over title, summary, and content",
             "required": false,
             "schema": {
               "type": "string"
@@ -4534,7 +5713,7 @@
           {
             "name": "cursor",
             "in": "query",
-            "description": "Last entry id from the previous page",
+            "description": "Last card id from the previous page (resolved to its full sort key)",
             "required": false,
             "schema": {
               "type": "string",
@@ -4650,6 +5829,53 @@
           },
           "404": {
             "description": "Project not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/memories/command-preview": {
+      "post": {
+        "tags": [
+          "memory"
+        ],
+        "operationId": "memory_command_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryCommandPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Dry-run of what the command would change; the database is untouched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryCommandPreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty or oversized command"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Project not found or access revoked"
           }
         },
         "security": [
@@ -6957,15 +8183,84 @@
         ]
       }
     },
+    "/v1/usage/export.csv": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "usage_export_csv",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Window in days (clamped 1-90, default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "`workspace` (tenant) or `me` (caller only)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daily usage CSV reconciled with GET /v1/usage/summary"
+          },
+          "400": {
+            "description": "Invalid scope"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/usage/summary": {
       "get": {
         "tags": [
           "billing"
         ],
         "operationId": "usage_summary",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Window in days (clamped 1-90, default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "`workspace` (tenant) or `me` (caller only)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Real tenant usage over the last 30 days",
+            "description": "Real tenant or caller usage for the window",
             "content": {
               "application/json": {
                 "schema": {
@@ -6973,6 +8268,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid scope"
           },
           "401": {
             "description": "Authentication required"
@@ -7119,6 +8417,27 @@
           },
           "userId": {
             "$ref": "#/components/schemas/UserId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AffectedMemoryCard": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "section"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "section": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -7875,6 +9194,88 @@
           }
         }
       },
+      "ApiKeyCreatedResponse": {
+        "type": "object",
+        "required": [
+          "key",
+          "secret"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/ApiKeyDto"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Returned exactly once; only its SHA-256 hash is stored."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiKeyDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "keyPrefix",
+          "scopes",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "keyPrefix": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiKeysResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "ApprovalDto": {
         "type": "object",
         "required": [
@@ -8140,6 +9541,39 @@
         },
         "additionalProperties": false
       },
+      "ChangePasswordRequest": {
+        "type": "object",
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ],
+        "properties": {
+          "currentPassword": {
+            "type": "string"
+          },
+          "newPassword": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangePasswordResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "revokedOtherSessions"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "revokedOtherSessions": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "ChatAttachmentDto": {
         "type": "object",
         "required": [
@@ -8205,6 +9639,14 @@
           "docId": {
             "type": "string",
             "format": "uuid"
+          },
+          "evidenceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Durable `kb_evidence_items` receipt for this citation. `None` when the citation came from a\npath that does not persist evidence, so an unverifiable quote never looks verified."
           },
           "filename": {
             "type": "string"
@@ -8534,6 +9976,46 @@
           "typescript"
         ]
       },
+      "ConsentEventDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "consentKind",
+          "granted",
+          "createdAt"
+        ],
+        "properties": {
+          "consentKind": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "granted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConsentHistoryResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsentEventDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateAgentRequest": {
         "type": "object",
         "required": [
@@ -8650,6 +10132,34 @@
             "items": {
               "type": "string",
               "format": "uuid"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateApiKeyRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "expiresInDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
             }
           }
         },
@@ -8811,6 +10321,29 @@
             "type": "string"
           },
           "pendingDomain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateKbConnectorRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "configJson": {},
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scheduleCron": {
             "type": [
               "string",
               "null"
@@ -9317,6 +10850,46 @@
           "USD"
         ]
       },
+      "DataExportDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "expiresAt",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DataExportsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataExportDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "DayUsageRow": {
         "type": "object",
         "required": [
@@ -9618,6 +11191,103 @@
         },
         "additionalProperties": false
       },
+      "EvidenceDetailDto": {
+        "type": "object",
+        "description": "One citation receipt plus the context needed to verify it without trusting the cache.\n\n`pageText` is re-derived from the live document at read time, so a caller who lost the KB grant\nor the document ACL cannot read a quote out of a stored evidence row.",
+        "required": [
+          "id",
+          "kbId",
+          "docId",
+          "kind",
+          "title",
+          "filename",
+          "pageNumber",
+          "quote",
+          "score",
+          "documentStatus",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "docId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "docVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documentStatus": {
+            "type": "string",
+            "description": "`\"missing\"` when the document behind the receipt no longer exists."
+          },
+          "effectiveFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kbId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "pageCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "pageNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pageText": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quote": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
+          },
+          "sectionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tableReceipt": {},
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "FieldError": {
         "type": "object",
         "required": [
@@ -9638,6 +11308,49 @@
             "type": "string"
           }
         }
+      },
+      "GovernancePolicyDto": {
+        "type": "object",
+        "required": [
+          "chatRetentionDays",
+          "kbRetentionDays",
+          "enforceMfa",
+          "allowModelTrainingOptIn",
+          "canManagePolicy"
+        ],
+        "properties": {
+          "allowModelTrainingOptIn": {
+            "type": "boolean"
+          },
+          "canManagePolicy": {
+            "type": "boolean"
+          },
+          "chatRetentionDays": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "enforceMfa": {
+            "type": "boolean"
+          },
+          "kbRetentionDays": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "monthlyBudgetUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "HealthResponse": {
         "type": "object",
@@ -9809,6 +11522,68 @@
         },
         "additionalProperties": false
       },
+      "InvoiceDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "invoiceNumber",
+          "description",
+          "amountIdr",
+          "status",
+          "issuedAt"
+        ],
+        "properties": {
+          "amountIdr": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invoiceNumber": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "type": "string"
+          },
+          "orderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "paidAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvoicesResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InvoiceDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "KbCapabilitiesDto": {
         "type": "object",
         "required": [
@@ -9868,6 +11643,149 @@
           },
           "version": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbConnectorDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "kbId",
+          "kind",
+          "name",
+          "configJson",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "configJson": {},
+          "createdAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kbId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastSyncAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "scheduleCron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbConnectorsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KbConnectorDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbDiagnosticsDto": {
+        "type": "object",
+        "required": [
+          "kbId",
+          "backendKind",
+          "totalDocuments",
+          "readyDocuments",
+          "indexingDocuments",
+          "failedDocuments",
+          "duplicateDocuments",
+          "pendingOutboxDeletions",
+          "connectorsCount",
+          "maxFileBytes",
+          "maxPages"
+        ],
+        "properties": {
+          "backendKind": {
+            "type": "string"
+          },
+          "connectorsCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "duplicateDocuments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Documents whose `content_sha256` is shared with at least one sibling in the same KB."
+          },
+          "failedDocuments": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "indexingDocuments": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kbId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "lastIngestAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxFileBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxPages": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pendingOutboxDeletions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "readyDocuments": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalDocuments": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -9983,6 +11901,13 @@
           "createdAt"
         ],
         "properties": {
+          "contentSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lowercase hex SHA-256 of `content_text`; `None` for documents indexed before Wave 2."
+          },
           "contentText": {
             "type": "string"
           },
@@ -10000,6 +11925,14 @@
               "string",
               "null"
             ]
+          },
+          "duplicateOfDocId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Set when another document in the same KB already had this exact content. The document is\nstill created — the flag tells the client it did not add new information."
           },
           "effectiveFrom": {
             "type": [
@@ -10054,6 +11987,79 @@
           },
           "title": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbDocumentVersionDto": {
+        "type": "object",
+        "required": [
+          "docId",
+          "title",
+          "filename",
+          "status",
+          "pageCount",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "docId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "docVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "pageCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbDocumentVersionsResponse": {
+        "type": "object",
+        "required": [
+          "versions"
+        ],
+        "properties": {
+          "docKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KbDocumentVersionDto"
+            }
           }
         },
         "additionalProperties": false
@@ -10233,6 +12239,29 @@
         },
         "additionalProperties": false
       },
+      "KbReconcileResponse": {
+        "type": "object",
+        "required": [
+          "processed",
+          "succeeded",
+          "remaining"
+        ],
+        "properties": {
+          "processed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "remaining": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "succeeded": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "KbRetryJobResponse": {
         "type": "object",
         "required": [
@@ -10384,6 +12413,90 @@
         },
         "additionalProperties": false
       },
+      "KbSyncRunDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "connectorId",
+          "kbId",
+          "status",
+          "itemsTotal",
+          "itemsIndexed",
+          "itemsDeduped",
+          "itemsFailed",
+          "startedAt"
+        ],
+        "properties": {
+          "connectorId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "errorSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "itemsDeduped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "itemsFailed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "itemsIndexed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "itemsTotal": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kbId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KbSyncRunsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KbSyncRunDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "KbTableQueryRequest": {
         "type": "object",
         "required": [
@@ -10512,6 +12625,51 @@
           "kbId": {
             "type": "string",
             "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkedAccountsResponse": {
+        "type": "object",
+        "required": [
+          "hasPassword",
+          "social"
+        ],
+        "properties": {
+          "hasPassword": {
+            "type": "boolean"
+          },
+          "social": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedSocialAccountDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkedSocialAccountDto": {
+        "type": "object",
+        "required": [
+          "provider",
+          "isPrivateRelay",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "isPrivateRelay": {
+            "type": "boolean"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "verifiedEmail": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -10974,6 +13132,50 @@
         },
         "additionalProperties": false
       },
+      "MemoryCommandPreviewRequest": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MemoryCommandPreviewResponse": {
+        "type": "object",
+        "description": "What `POST /v1/memories/command` would do, computed without writing a single row.",
+        "required": [
+          "action",
+          "summary",
+          "affectedCards"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`create`, `update`, or `delete`."
+          },
+          "affectedCards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AffectedMemoryCard"
+            }
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MemoryCommandRequest": {
         "type": "object",
         "required": [
@@ -11117,6 +13319,102 @@
           "people",
           "projects"
         ]
+      },
+      "MfaDisableRequest": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MfaEnrollResponse": {
+        "type": "object",
+        "required": [
+          "secretBase32",
+          "otpauthUri",
+          "recoveryCodes"
+        ],
+        "properties": {
+          "otpauthUri": {
+            "type": "string"
+          },
+          "recoveryCodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Shown once. Only SHA-256 hashes are stored."
+          },
+          "secretBase32": {
+            "type": "string",
+            "description": "Base32 seed. Shown once; the server keeps only the sealed envelope."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MfaStatusDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "recoveryCodesRemaining"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recoveryCodesRemaining": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "verifiedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MfaVerifyRequest": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MfaVerifyResponse": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "MidtransWebhookBody": {
         "type": "object",
@@ -13341,6 +15639,72 @@
         },
         "additionalProperties": false
       },
+      "SubscriptionDto": {
+        "type": "object",
+        "required": [
+          "planTier",
+          "status",
+          "seatCount",
+          "hasSubscription"
+        ],
+        "properties": {
+          "hasSubscription": {
+            "type": "boolean",
+            "description": "False when no `billing_subscriptions` row exists for this tenant."
+          },
+          "planTier": {
+            "type": "string"
+          },
+          "renewsAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seatCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SyncItemInput": {
+        "type": "object",
+        "required": [
+          "title",
+          "contentText"
+        ],
+        "properties": {
+          "contentText": {
+            "type": "string"
+          },
+          "docKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "TenantId": {
         "type": "string",
         "format": "uuid",
@@ -13422,6 +15786,27 @@
           },
           "sessionId": {
             "$ref": "#/components/schemas/SessionId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TriggerKbSyncRequest": {
+        "type": "object",
+        "properties": {
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SyncItemInput"
+            }
           }
         },
         "additionalProperties": false
@@ -13580,6 +15965,46 @@
         "properties": {
           "title": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateGovernanceRequest": {
+        "type": "object",
+        "properties": {
+          "allowModelTrainingOptIn": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "chatRetentionDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "enforceMfa": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kbRetentionDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "monthlyBudgetUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "`None` leaves the budget untouched; an explicit `null` clears it."
           }
         },
         "additionalProperties": false
@@ -14052,6 +16477,7 @@
         "type": "object",
         "required": [
           "windowDays",
+          "scope",
           "totalRequests",
           "totalInputTokens",
           "totalOutputTokens",
@@ -14071,6 +16497,10 @@
             "items": {
               "$ref": "#/components/schemas/ModelUsageRow"
             }
+          },
+          "scope": {
+            "type": "string",
+            "description": "Echoes the effective scope so a caller can tell workspace totals from its own."
           },
           "totalCostMicroUsd": {
             "type": "integer",

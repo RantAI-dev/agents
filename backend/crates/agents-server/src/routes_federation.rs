@@ -808,12 +808,16 @@ async fn sso_callback(
     let Some(endpoints) = discover_oidc(config, &issuer).await else {
         return login_error("provider_error", dev);
     };
-    let secret = pool
-        .identity_provider_client_secret(tenant_id, provider_id)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // The provider secret is sealed at rest (AES-256-GCM, AAD bound to this tenant and row) and is
+    // opened here; legacy plaintext rows are still readable in dev.
+    let secret = crate::oauth_config::load_identity_provider_client_secret(
+        pool,
+        tenant_id,
+        provider_id,
+        state.preview_signing_secret.as_deref(),
+    )
+    .await
+    .unwrap_or_default();
     let verifier = state_row.pkce_verifier.clone().unwrap_or_default();
     let nonce = state_row.nonce.clone().unwrap_or_default();
     let verified = exchange_enterprise(

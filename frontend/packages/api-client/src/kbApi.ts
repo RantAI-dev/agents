@@ -95,5 +95,48 @@ export function createKbMethods(
         client.DELETE("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } }),
       ),
     searchKb: (body: KbTypes.KbSearchRequest) => unwrap(client.POST("/v1/kb/search", { body })),
+
+    // Wave 2 & 3 — verifiable evidence, versions, diagnostics, reconcile, reindex, connectors
+    getEvidence: (id: string) =>
+      unwrap(client.GET("/v1/evidence/{id}", { params: { path: { id } } })),
+    listKbDocumentVersions: (id: string, docId: string) =>
+      unwrap(
+        client.GET("/v1/kb/{id}/documents/{docId}/versions", {
+          params: { path: { id, docId } },
+        }),
+      ),
+    reindexKbDocument: (id: string, docId: string) =>
+      unwrap(
+        client.POST("/v1/kb/{id}/documents/{docId}/reindex", {
+          params: { path: { id, docId } },
+        }),
+      ),
+    getKbDiagnostics: (id: string) =>
+      unwrap(client.GET("/v1/kb/{id}/diagnostics", { params: { path: { id } } })),
+    reconcileKb: (id: string) =>
+      unwrap(client.POST("/v1/kb/{id}/reconcile", { params: { path: { id } } })),
+    listKbConnectors: (id: string) =>
+      unwrap(client.GET("/v1/kb/{id}/connectors", { params: { path: { id } } })),
+    createKbConnector: (id: string, body: KbTypes.CreateKbConnectorRequest) =>
+      unwrap(client.POST("/v1/kb/{id}/connectors", { params: { path: { id } }, body })),
+    deleteKbConnector: (id: string, connectorId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/kb/{id}/connectors/{connectorId}", {
+          params: { path: { id, connectorId } },
+        }),
+      ),
+    triggerKbSync: (id: string, connectorId: string, body: KbTypes.TriggerKbSyncRequest = {}) =>
+      unwrap(
+        client.POST("/v1/kb/{id}/connectors/{connectorId}/sync", {
+          params: { path: { id, connectorId } },
+          body,
+        }),
+      ),
+    listKbSyncRuns: (id: string, connectorId: string) =>
+      unwrap(
+        client.GET("/v1/kb/{id}/connectors/{connectorId}/runs", {
+          params: { path: { id, connectorId } },
+        }),
+      ),
   };
 }

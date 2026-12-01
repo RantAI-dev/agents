@@ -1,10 +1,18 @@
-//! Caller profile (`/v1/me`), session management, and tenant usage summary routes.
+//! Caller profile (`/v1/me`), session management, and tenant usage (Wave 3).
+//!
+//! The account self-service surface (`security`) and the tenant governance / authoritative billing
+//! surface (`governance_billing`) live in sibling modules and are merged into this router, so the
+//! composition root (`lib.rs`) only ever sees one vertical.
+
+pub mod governance_billing;
+pub mod security;
 
 use agents_db::rbac::RbacStore;
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,6 +27,7 @@ use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::ApiResult;
 
 const WINDOW_DAYS: i64 = 30;
+const MAX_WINDOW_DAYS: i64 = 90;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -94,12 +103,25 @@ pub struct DayUsageRow {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageSummaryDto {
     pub window_days: i64,
+    /// Echoes the effective scope so a caller can tell workspace totals from its own.
+    pub scope: String,
     pub total_requests: i64,
     pub total_input_tokens: i64,
     pub total_output_tokens: i64,
     pub total_cost_micro_usd: i64,
     pub by_model: Vec<ModelUsageRow>,
     pub by_day: Vec<DayUsageRow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageQuery {
+    /// Window in days, clamped to `1..=90` (default 30).
+    #[serde(default)]
+    pub days: Option<i64>,
+    /// `workspace` (tenant totals) or `me` (caller-only totals). Defaults to `workspace`.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -110,6 +132,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(revoke_other_sessions))
         .routes(routes!(revoke_session))
         .routes(routes!(usage_summary))
+        .routes(routes!(usage_export_csv))
+        .merge(security::router())
+        .merge(governance_billing::router())
 }
 
 type MeRow = (String, String, String, String, String, String);
@@ -397,10 +422,103 @@ async fn revoke_session(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        Ok(axum::http::StatusCode::NO_CONTENT.into_response())
+        Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+// ---------------------------------------------------------------------------
+// Usage Wave 3: one reconciled query feeding both the summary and the CSV export
+// ---------------------------------------------------------------------------
+
+struct UsageSlice {
+    window_days: i64,
+    scope: String,
+    totals: (i64, i64, i64, i64),
+    by_model: Vec<(String, i64, i64, i64, i64)>,
+    by_day: Vec<(String, i64, i64, i64, i64)>,
+}
+
+/// Validates the window/scope pair once so the summary and the CSV export can never disagree.
+fn usage_window(query: &UsageQuery) -> Result<(i64, Option<String>), ApiError> {
+    let days = query.days.unwrap_or(WINDOW_DAYS).clamp(1, MAX_WINDOW_DAYS);
+    match query.scope.as_deref().unwrap_or("workspace") {
+        "workspace" => Ok((days, None)),
+        "me" => Ok((days, Some("me".to_owned()))),
+        _ => Err(ApiError::invalid(vec![agents_kernel::FieldError::new(
+            "scope",
+            "invalid_value",
+            "scope must be `workspace` or `me`.",
+        )])),
+    }
+}
+
+async fn load_usage(
+    tx: &mut agents_db::TenantTx<'_>,
+    principal: &agents_auth::sessions::Principal,
+    days: i64,
+    scope: &Option<String>,
+) -> Result<UsageSlice, ApiError> {
+    // `scope == "me"` narrows the very same predicate, so `summary` and `export.csv` always agree.
+    let me = scope
+        .as_deref()
+        .is_some_and(|value| value == "me")
+        .then_some(principal.user_id.as_uuid());
+    let totals = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+        "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0)::bigint, \
+                COALESCE(SUM(output_tokens), 0)::bigint, COALESCE(SUM(cost_micro_usd), 0)::bigint \
+         FROM usage_events \
+         WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int) \
+           AND ($3::uuid IS NULL OR user_id = $3::uuid)",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(days)
+    .bind(me)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let by_model = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
+        "SELECT catalog_model, COUNT(*), COALESCE(SUM(input_tokens), 0)::bigint, \
+                COALESCE(SUM(output_tokens), 0)::bigint, COALESCE(SUM(cost_micro_usd), 0)::bigint \
+         FROM usage_events \
+         WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int) \
+           AND ($3::uuid IS NULL OR user_id = $3::uuid) \
+         GROUP BY catalog_model ORDER BY COUNT(*) DESC, catalog_model ASC",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(days)
+    .bind(me)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let by_day = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
+        "SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), COUNT(*), \
+                COALESCE(SUM(input_tokens), 0)::bigint, COALESCE(SUM(output_tokens), 0)::bigint, \
+                COALESCE(SUM(cost_micro_usd), 0)::bigint \
+         FROM usage_events \
+         WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int) \
+           AND ($3::uuid IS NULL OR user_id = $3::uuid) \
+         GROUP BY 1 ORDER BY 1",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(days)
+    .bind(me)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(UsageSlice {
+        window_days: days,
+        scope: scope.clone().unwrap_or_else(|| "workspace".to_owned()),
+        totals,
+        by_model,
+        by_day,
+    })
+}
+
+/// Micro-USD to a six-decimal USD string. Never used for money movement, only for display/export.
+fn usd(micro: i64) -> String {
+    format!("{:.6}", micro as f64 / 1_000_000.0)
 }
 
 #[utoipa::path(
@@ -408,8 +526,13 @@ async fn revoke_session(
     path = "/v1/usage/summary",
     tag = "billing",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("days" = Option<i64>, Query, description = "Window in days (clamped 1-90, default 30)"),
+        ("scope" = Option<String>, Query, description = "`workspace` (tenant) or `me` (caller only)")
+    ),
     responses(
-        (status = 200, description = "Real tenant usage over the last 30 days", body = UsageSummaryDto),
+        (status = 200, description = "Real tenant or caller usage for the window", body = UsageSummaryDto),
+        (status = 400, description = "Invalid scope"),
         (status = 401, description = "Authentication required")
     )
 )]
@@ -418,55 +541,26 @@ async fn usage_summary(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    Query(query): Query<UsageQuery>,
 ) -> Response {
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let (days, scope) = usage_window(&query)?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let totals = sqlx::query_as::<_, (i64, i64, i64, i64)>(
-            "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0)::bigint, \
-                    COALESCE(SUM(output_tokens), 0)::bigint, COALESCE(SUM(cost_micro_usd), 0)::bigint \
-             FROM usage_events \
-             WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int)",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(WINDOW_DAYS)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let model_rows = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
-            "SELECT catalog_model, COUNT(*), COALESCE(SUM(input_tokens), 0)::bigint, \
-                    COALESCE(SUM(output_tokens), 0)::bigint, COALESCE(SUM(cost_micro_usd), 0)::bigint \
-             FROM usage_events \
-             WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int) \
-             GROUP BY catalog_model ORDER BY COUNT(*) DESC, catalog_model ASC",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(WINDOW_DAYS)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let day_rows = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
-            "SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), COUNT(*), \
-                    COALESCE(SUM(input_tokens), 0)::bigint, COALESCE(SUM(output_tokens), 0)::bigint, \
-                    COALESCE(SUM(cost_micro_usd), 0)::bigint \
-             FROM usage_events \
-             WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int) \
-             GROUP BY 1 ORDER BY 1",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(WINDOW_DAYS)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let slice = load_usage(&mut tx, &principal, days, &scope).await?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(UsageSummaryDto {
-            window_days: WINDOW_DAYS,
-            total_requests: totals.0,
-            total_input_tokens: totals.1,
-            total_output_tokens: totals.2,
-            total_cost_micro_usd: totals.3,
-            by_model: model_rows
+            window_days: slice.window_days,
+            scope: slice.scope,
+            total_requests: slice.totals.0,
+            total_input_tokens: slice.totals.1,
+            total_output_tokens: slice.totals.2,
+            total_cost_micro_usd: slice.totals.3,
+            by_model: slice
+                .by_model
                 .into_iter()
                 .map(|row| ModelUsageRow {
                     model: row.0,
@@ -476,7 +570,8 @@ async fn usage_summary(
                     cost_micro_usd: row.4,
                 })
                 .collect(),
-            by_day: day_rows
+            by_day: slice
+                .by_day
                 .into_iter()
                 .map(|row| DayUsageRow {
                     day: row.0,
@@ -488,6 +583,72 @@ async fn usage_summary(
                 .collect(),
         })
         .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/usage/export.csv",
+    tag = "billing",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("days" = Option<i64>, Query, description = "Window in days (clamped 1-90, default 30)"),
+        ("scope" = Option<String>, Query, description = "`workspace` (tenant) or `me` (caller only)")
+    ),
+    responses(
+        (status = 200, description = "Daily usage CSV reconciled with GET /v1/usage/summary"),
+        (status = 400, description = "Invalid scope"),
+        (status = 401, description = "Authentication required")
+    )
+)]
+async fn usage_export_csv(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<UsageQuery>,
+) -> Response {
+    let req_id = request_id::current();
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let (days, scope) = usage_window(&query)?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let slice = load_usage(&mut tx, &principal, days, &scope).await?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let mut csv = String::from("date,requests,input_tokens,output_tokens,estimated_cost_usd\n");
+        for row in &slice.by_day {
+            csv.push_str(&format!(
+                "{},{},{},{},{}\n",
+                row.0,
+                row.1,
+                row.2,
+                row.3,
+                usd(row.4)
+            ));
+        }
+        // Summary footer comes from the totals query, not from summing the day rows: the export
+        // must reconcile with `GET /v1/usage/summary` by construction.
+        csv.push_str(&format!(
+            "summary,{},{},{},{}\n",
+            slice.totals.0,
+            slice.totals.1,
+            slice.totals.2,
+            usd(slice.totals.3)
+        ));
+        let filename = format!("usage-{days}d-{}.csv", slice.scope);
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            )
+            .body(Body::from(csv))
+            .map_err(|_| ApiError::new(ErrorCode::Internal))
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))

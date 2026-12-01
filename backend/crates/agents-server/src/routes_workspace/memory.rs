@@ -34,6 +34,8 @@ use super::memory_engine::run_memory_command;
 use crate::AppState;
 use crate::http::request_id;
 
+mod preview;
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_memories))
@@ -43,6 +45,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(memory_command))
         .routes(routes!(get_personalization))
         .routes(routes!(patch_personalization))
+        .merge(preview::router())
 }
 
 #[derive(sqlx::FromRow)]
@@ -128,6 +131,12 @@ pub(crate) async fn user_sensitive_topics_enabled(
 // Memory CRUD & Natural-Language Command Bar
 // ---------------------------------------------------------------------------
 
+// The list endpoint pages over `ORDER BY pinned DESC, updated_at DESC, id DESC`. The wire cursor
+// is the last returned card's id; the server resolves that row's full `(pinned, updated_at, id)`
+// sort key in SQL (see the row-comparison predicate below), so a tie between two cards with the
+// same `updated_at` can never repeat or skip a row across pages. Keeping the token a UUID also
+// keeps the existing contract/frontend generation unchanged.
+
 #[utoipa::path(
     get,
     path = "/v1/memories",
@@ -137,9 +146,9 @@ pub(crate) async fn user_sensitive_topics_enabled(
         ("projectId" = Option<Uuid>, Query, description = "Project silo; omit for general memory only"),
         ("section" = Option<agents_memory::MemorySection>, Query, description = "Filter by section (you|topics|areas|people|projects)"),
         ("includeAllProjects" = Option<bool>, Query, description = "Include cards across all currently authorized projects"),
-        ("q" = Option<String>, Query, description = "Optional search query"),
+        ("q" = Option<String>, Query, description = "Case-insensitive substring filter over title, summary, and content"),
         ("limit" = Option<i64>, Query, description = "Page size (1-100)"),
-        ("cursor" = Option<Uuid>, Query, description = "Last entry id from the previous page")
+        ("cursor" = Option<Uuid>, Query, description = "Last card id from the previous page (resolved to its full sort key)")
     ),
     responses(
         (status = 200, description = "Active structured memories in authorized scope(s)", body = MemoryPage),
@@ -183,6 +192,7 @@ async fn list_memories(
             .map(|s| format!("%{s}%"));
         let section_str = query.section.map(|s| s.as_str().to_owned());
         let limit = page_limit(query.limit);
+        let cursor = query.cursor;
 
         let rows = if include_all {
             sqlx::query_as::<_, MemoryRow>(
@@ -202,13 +212,15 @@ async fn list_memories(
                               OR g.principal_kind = 'tenant'))))) \
                    AND ($2::text IS NULL OR m.section = $2::text) \
                    AND ($3::text IS NULL OR m.title ILIKE $3 OR m.summary ILIKE $3 OR m.content ILIKE $3) \
-                   AND ($4::uuid IS NULL OR m.id < $4::uuid) \
+                   AND ($4::uuid IS NULL OR (m.pinned, m.updated_at, m.id) < ( \
+                     SELECT c.pinned, c.updated_at, c.id FROM memory_entries c \
+                     WHERE c.id = $4::uuid AND c.user_id = $1 AND c.superseded_at IS NULL)) \
                  ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT $5",
             )
             .bind(principal.user_id.as_uuid())
             .bind(section_str)
             .bind(search_q)
-            .bind(query.cursor)
+            .bind(cursor)
             .bind(limit)
             .fetch_all(tx.conn())
             .await
@@ -224,14 +236,16 @@ async fn list_memories(
                    AND (($2::uuid IS NULL AND m.project_id IS NULL) OR m.project_id = $2::uuid) \
                    AND ($3::text IS NULL OR m.section = $3::text) \
                    AND ($4::text IS NULL OR m.title ILIKE $4 OR m.summary ILIKE $4 OR m.content ILIKE $4) \
-                   AND ($5::uuid IS NULL OR m.id < $5::uuid) \
+                   AND ($5::uuid IS NULL OR (m.pinned, m.updated_at, m.id) < ( \
+                     SELECT c.pinned, c.updated_at, c.id FROM memory_entries c \
+                     WHERE c.id = $5::uuid AND c.user_id = $1 AND c.superseded_at IS NULL)) \
                  ORDER BY m.pinned DESC, m.updated_at DESC, m.id DESC LIMIT $6",
             )
             .bind(principal.user_id.as_uuid())
             .bind(query.project_id)
             .bind(section_str)
             .bind(search_q)
-            .bind(query.cursor)
+            .bind(cursor)
             .bind(limit)
             .fetch_all(tx.conn())
             .await
@@ -251,6 +265,8 @@ async fn list_memories(
             data.push(row_to_dto(row));
         }
         tx.commit().await.map_err(|_| internal())?;
+        // The cursor is the last card's id; the row-comparison predicate above resolves the full
+        // `(pinned, updated_at, id)` key so tied timestamps cannot repeat or skip a card.
         Ok(Json(MemoryPage {
             next_cursor: next_cursor(&data, |row| row.id, limit),
             data,
@@ -725,6 +741,19 @@ async fn patch_personalization(
             .begin_tenant(principal.tenant_id, Some(principal.user_id))
             .await
             .map_err(|_| internal())?;
+        // Consent history records *changes*, not state: capture the previous training opt-in so a
+        // no-op save never fabricates a consent event.
+        let previous_prefs: Option<Jsonb<Value>> = sqlx::query_scalar(
+            "SELECT preferences_json FROM user_personalization WHERE user_id = $1",
+        )
+        .bind(principal.user_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let previous_training = previous_prefs
+            .as_ref()
+            .and_then(|value| value.0.get("improveModels"))
+            .and_then(Value::as_bool);
         sqlx::query(
             // `preferencesJson` is merged in SQL, not replaced: two tabs (or a phone and a laptop)
             // editing different keys concurrently must both survive. `|| '{}'` keeps the stored
@@ -772,6 +801,23 @@ async fn patch_personalization(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
+        let current_training = row
+            .as_ref()
+            .and_then(|value| value.9.0.get("improveModels"))
+            .and_then(Value::as_bool);
+        if previous_training != current_training {
+            sqlx::query(
+                "INSERT INTO consent_events (id, tenant_id, user_id, consent_kind, granted) \
+                 VALUES ($1, $2, $3, 'improve_models', $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(principal.tenant_id.as_uuid())
+            .bind(principal.user_id.as_uuid())
+            .bind(current_training.unwrap_or(false))
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+        }
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(personalization_dto(row)).into_response())
     }

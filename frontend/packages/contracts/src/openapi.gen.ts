@@ -596,6 +596,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/invoices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_invoices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/invoices/{id}/receipt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["invoice_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/billing/plans": {
         parameters: {
             query?: never;
@@ -604,6 +636,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_billing_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_subscription"];
         put?: never;
         post?: never;
         delete?: never;
@@ -756,6 +804,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/evidence/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_evidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files": {
         parameters: {
             query?: never;
@@ -884,6 +948,86 @@ export interface paths {
         patch: operations["update_kb"];
         trace?: never;
     };
+    "/v1/kb/{id}/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_connectors"];
+        put?: never;
+        post: operations["create_connector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/connectors/{connectorId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_connector"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/connectors/{connectorId}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_sync_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/connectors/{connectorId}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["trigger_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["kb_diagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/kb/{id}/documents": {
         parameters: {
             query?: never;
@@ -948,6 +1092,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/kb/{id}/documents/{docId}/reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reindex_document"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/kb/{id}/documents/{docId}/structure": {
         parameters: {
             query?: never;
@@ -972,6 +1132,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_document_tables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/documents/{docId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_document_versions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1038,6 +1214,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["retry_kb_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/kb/{id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reconcile_deletions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1188,6 +1380,38 @@ export interface paths {
         patch: operations["patch_me"];
         trace?: never;
     };
+    "/v1/me/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_api_keys"];
+        put?: never;
+        post: operations["create_api_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/api-keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_api_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/capabilities": {
         parameters: {
             query?: never;
@@ -1198,6 +1422,166 @@ export interface paths {
         get: operations["me_capabilities"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/consent-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["consent_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_exports"];
+        put?: never;
+        post: operations["create_export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/exports/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["download_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/governance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_governance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["patch_governance"];
+        trace?: never;
+    };
+    "/v1/me/linked-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_linked_accounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/linked-accounts/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["unlink_linked_account"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_mfa"];
+        put?: never;
+        post?: never;
+        delete: operations["disable_mfa"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/mfa/totp/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["enroll_mfa_totp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/mfa/totp/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["verify_mfa_totp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["change_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1278,6 +1662,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["memory_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/memories/command-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["memory_command_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1812,6 +2212,22 @@ export interface paths {
         patch: operations["scim_patch_user"];
         trace?: never;
     };
+    "/v1/usage/export.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["usage_export_csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/usage/summary": {
         parameters: {
             query?: never;
@@ -1872,6 +2288,12 @@ export interface components {
             roleSlug: string;
             status: string;
             userId: components["schemas"]["UserId"];
+        };
+        AffectedMemoryCard: {
+            /** Format: uuid */
+            id: string;
+            section: string;
+            title: string;
         };
         AgentAnalyticsDto: {
             /** Format: int64 */
@@ -2065,6 +2487,25 @@ export interface components {
         ApiErrorEnvelope: {
             error: components["schemas"]["ApiErrorBody"];
         };
+        ApiKeyCreatedResponse: {
+            key: components["schemas"]["ApiKeyDto"];
+            /** @description Returned exactly once; only its SHA-256 hash is stored. */
+            secret: string;
+        };
+        ApiKeyDto: {
+            createdAt: string;
+            expiresAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            keyPrefix: string;
+            lastUsedAt?: string | null;
+            name: string;
+            revokedAt?: string | null;
+            scopes: string[];
+        };
+        ApiKeysResponse: {
+            data: components["schemas"]["ApiKeyDto"][];
+        };
         ApprovalDto: {
             /** Format: uuid */
             approvalId: string;
@@ -2137,6 +2578,15 @@ export interface components {
             tenantId: components["schemas"]["TenantId"];
             userId: components["schemas"]["UserId"];
         };
+        ChangePasswordRequest: {
+            currentPassword: string;
+            newPassword: string;
+        };
+        ChangePasswordResponse: {
+            ok: boolean;
+            /** Format: int64 */
+            revokedOtherSessions: number;
+        };
         ChatAttachmentDto: {
             /** Format: int64 */
             byteSize: number;
@@ -2159,6 +2609,12 @@ export interface components {
         ChatCitationDto: {
             /** Format: uuid */
             docId: string;
+            /**
+             * Format: uuid
+             * @description Durable `kb_evidence_items` receipt for this citation. `None` when the citation came from a
+             *     path that does not persist evidence, so an unverifiable quote never looks verified.
+             */
+            evidenceId?: string | null;
             filename: string;
             /** Format: int32 */
             index: number;
@@ -2251,6 +2707,16 @@ export interface components {
         };
         /** @enum {string} */
         CodeLanguage: "python" | "javascript" | "typescript";
+        ConsentEventDto: {
+            consentKind: string;
+            createdAt: string;
+            granted: boolean;
+            /** Format: uuid */
+            id: string;
+        };
+        ConsentHistoryResponse: {
+            data: components["schemas"]["ConsentEventDto"][];
+        };
         CreateAgentRequest: {
             answerLength?: string | null;
             citeSources?: boolean | null;
@@ -2268,6 +2734,12 @@ export interface components {
             status?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
+        };
+        CreateApiKeyRequest: {
+            /** Format: int64 */
+            expiresInDays?: number | null;
+            name: string;
+            scopes?: string[] | null;
         };
         CreateApprovalRequest: {
             /** @description Raw JSON arguments; canonicalized and hashed server-side into JCS form. */
@@ -2310,6 +2782,12 @@ export interface components {
             issuerUrl: string;
             kind: string;
             pendingDomain?: string | null;
+        };
+        CreateKbConnectorRequest: {
+            configJson?: unknown;
+            kind: string;
+            name: string;
+            scheduleCron?: string | null;
         };
         CreateKbDocumentRequest: {
             contentText: string;
@@ -2432,6 +2910,16 @@ export interface components {
         };
         /** @enum {string} */
         Currency: "IDR" | "USD";
+        DataExportDto: {
+            createdAt: string;
+            expiresAt: string;
+            /** Format: uuid */
+            id: string;
+            status: string;
+        };
+        DataExportsResponse: {
+            data: components["schemas"]["DataExportDto"][];
+        };
         DayUsageRow: {
             /** Format: int64 */
             costMicroUsd: number;
@@ -2508,12 +2996,55 @@ export interface components {
             replyPreview: string;
             toolsCalled: string[];
         };
+        /** @description One citation receipt plus the context needed to verify it without trusting the cache.
+         *
+         *     `pageText` is re-derived from the live document at read time, so a caller who lost the KB grant
+         *     or the document ACL cannot read a quote out of a stored evidence row. */
+        EvidenceDetailDto: {
+            createdAt: string;
+            /** Format: uuid */
+            docId: string;
+            docVersion?: string | null;
+            /** @description `"missing"` when the document behind the receipt no longer exists. */
+            documentStatus: string;
+            effectiveFrom?: string | null;
+            effectiveTo?: string | null;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            kbId: string;
+            kind: string;
+            /** Format: int32 */
+            pageCount?: number | null;
+            /** Format: int32 */
+            pageNumber: number;
+            pageText?: string | null;
+            quote: string;
+            /** Format: double */
+            score: number;
+            sectionId?: string | null;
+            tableReceipt?: unknown;
+            title: string;
+        };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
             code: string;
             /** @description A JSON Pointer into the body (`/modelConfig/temperature`), or a query/path parameter name. */
             field: string;
             message: string;
+        };
+        GovernancePolicyDto: {
+            allowModelTrainingOptIn: boolean;
+            canManagePolicy: boolean;
+            /** Format: int32 */
+            chatRetentionDays: number;
+            enforceMfa: boolean;
+            /** Format: int32 */
+            kbRetentionDays: number;
+            /** Format: double */
+            monthlyBudgetUsd?: number | null;
+            updatedAt?: string | null;
         };
         HealthResponse: {
             checkedAt: string;
@@ -2556,6 +3087,22 @@ export interface components {
             /** Format: uuid */
             userId: string;
         };
+        InvoiceDto: {
+            /** Format: int64 */
+            amountIdr: number;
+            description: string;
+            /** Format: uuid */
+            id: string;
+            invoiceNumber: string;
+            issuedAt: string;
+            /** Format: uuid */
+            orderId?: string | null;
+            paidAt?: string | null;
+            status: string;
+        };
+        InvoicesResponse: {
+            data: components["schemas"]["InvoiceDto"][];
+        };
         KbCapabilitiesDto: {
             backend: string;
             backends?: null | components["schemas"]["RemoteBackendHealth"];
@@ -2569,6 +3116,51 @@ export interface components {
             supportsTemporalSearch: boolean;
             tier: string;
             version: string;
+        };
+        KbConnectorDto: {
+            configJson: unknown;
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            kbId: string;
+            kind: string;
+            lastError?: string | null;
+            lastSyncAt?: string | null;
+            name: string;
+            scheduleCron?: string | null;
+            status: string;
+            updatedAt: string;
+        };
+        KbConnectorsResponse: {
+            data: components["schemas"]["KbConnectorDto"][];
+        };
+        KbDiagnosticsDto: {
+            backendKind: string;
+            /** Format: int64 */
+            connectorsCount: number;
+            /**
+             * Format: int64
+             * @description Documents whose `content_sha256` is shared with at least one sibling in the same KB.
+             */
+            duplicateDocuments: number;
+            /** Format: int64 */
+            failedDocuments: number;
+            /** Format: int64 */
+            indexingDocuments: number;
+            /** Format: uuid */
+            kbId: string;
+            lastIngestAt?: string | null;
+            /** Format: int64 */
+            maxFileBytes: number;
+            /** Format: int32 */
+            maxPages: number;
+            /** Format: int64 */
+            pendingOutboxDeletions: number;
+            /** Format: int64 */
+            readyDocuments: number;
+            /** Format: int64 */
+            totalDocuments: number;
         };
         KbDocumentDetailDto: {
             contentText: string;
@@ -2594,10 +3186,18 @@ export interface components {
             title: string;
         };
         KbDocumentDto: {
+            /** @description Lowercase hex SHA-256 of `content_text`; `None` for documents indexed before Wave 2. */
+            contentSha256?: string | null;
             contentText: string;
             createdAt: string;
             docKey?: string | null;
             docVersion?: string | null;
+            /**
+             * Format: uuid
+             * @description Set when another document in the same KB already had this exact content. The document is
+             *     still created — the flag tells the client it did not add new information.
+             */
+            duplicateOfDocId?: string | null;
             effectiveFrom?: string | null;
             effectiveTo?: string | null;
             errorMessage?: string | null;
@@ -2613,6 +3213,23 @@ export interface components {
             sourceType: string;
             status: string;
             title: string;
+        };
+        KbDocumentVersionDto: {
+            createdAt: string;
+            /** Format: uuid */
+            docId: string;
+            docVersion?: string | null;
+            effectiveFrom?: string | null;
+            effectiveTo?: string | null;
+            filename: string;
+            /** Format: int32 */
+            pageCount: number;
+            status: string;
+            title: string;
+        };
+        KbDocumentVersionsResponse: {
+            docKey?: string | null;
+            versions: components["schemas"]["KbDocumentVersionDto"][];
         };
         KbDocumentsPage: {
             data: components["schemas"]["KbDocumentDto"][];
@@ -2660,6 +3277,14 @@ export interface components {
             /** Format: uuid */
             nextCursor?: string | null;
         };
+        KbReconcileResponse: {
+            /** Format: int64 */
+            processed: number;
+            /** Format: int64 */
+            remaining: number;
+            /** Format: int64 */
+            succeeded: number;
+        };
         KbRetryJobResponse: {
             jobId: string;
             status: string;
@@ -2691,6 +3316,30 @@ export interface components {
         KbShareDirectoryResponse: {
             data: components["schemas"]["KbShareDirectoryEntryDto"][];
         };
+        KbSyncRunDto: {
+            /** Format: uuid */
+            connectorId: string;
+            errorSummary?: string | null;
+            finishedAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            idempotencyKey?: string | null;
+            /** Format: int32 */
+            itemsDeduped: number;
+            /** Format: int32 */
+            itemsFailed: number;
+            /** Format: int32 */
+            itemsIndexed: number;
+            /** Format: int32 */
+            itemsTotal: number;
+            /** Format: uuid */
+            kbId: string;
+            startedAt: string;
+            status: string;
+        };
+        KbSyncRunsResponse: {
+            data: components["schemas"]["KbSyncRunDto"][];
+        };
         KbTableQueryRequest: {
             query: unknown;
         };
@@ -2719,6 +3368,16 @@ export interface components {
         LinkProjectKbRequest: {
             /** Format: uuid */
             kbId: string;
+        };
+        LinkedAccountsResponse: {
+            hasPassword: boolean;
+            social: components["schemas"]["LinkedSocialAccountDto"][];
+        };
+        LinkedSocialAccountDto: {
+            createdAt: string;
+            isPrivateRelay: boolean;
+            provider: string;
+            verifiedEmail?: string | null;
         };
         ListResponse_AdminUserRow: {
             data: {
@@ -2839,6 +3498,18 @@ export interface components {
             section: components["schemas"]["MemorySection"];
             title: string;
         };
+        MemoryCommandPreviewRequest: {
+            command: string;
+            /** Format: uuid */
+            projectId?: string | null;
+        };
+        /** @description What `POST /v1/memories/command` would do, computed without writing a single row. */
+        MemoryCommandPreviewResponse: {
+            /** @description `create`, `update`, or `delete`. */
+            action: string;
+            affectedCards: components["schemas"]["AffectedMemoryCard"][];
+            summary: string;
+        };
         MemoryCommandRequest: {
             instruction: string;
             /** Format: uuid */
@@ -2882,6 +3553,30 @@ export interface components {
          * @enum {string}
          */
         MemorySection: "you" | "topics" | "areas" | "people" | "projects";
+        MfaDisableRequest: {
+            code?: string | null;
+            password?: string | null;
+        };
+        MfaEnrollResponse: {
+            otpauthUri: string;
+            /** @description Shown once. Only SHA-256 hashes are stored. */
+            recoveryCodes: string[];
+            /** @description Base32 seed. Shown once; the server keeps only the sealed envelope. */
+            secretBase32: string;
+        };
+        MfaStatusDto: {
+            enabled: boolean;
+            label?: string | null;
+            /** Format: int64 */
+            recoveryCodesRemaining: number;
+            verifiedAt?: string | null;
+        };
+        MfaVerifyRequest: {
+            code: string;
+        };
+        MfaVerifyResponse: {
+            enabled: boolean;
+        };
         MidtransWebhookBody: {
             fraudStatus?: string | null;
             grossAmount: string;
@@ -3464,6 +4159,22 @@ export interface components {
             providerId?: string | null;
             startPath?: string | null;
         };
+        SubscriptionDto: {
+            /** @description False when no `billing_subscriptions` row exists for this tenant. */
+            hasSubscription: boolean;
+            planTier: string;
+            renewsAt?: string | null;
+            /** Format: int32 */
+            seatCount: number;
+            status: string;
+        };
+        SyncItemInput: {
+            contentText: string;
+            docKey?: string | null;
+            docVersion?: string | null;
+            filename?: string | null;
+            title: string;
+        };
         /**
          * Format: uuid
          * @description Unique tenant/workspace identifier (UUID v7).
@@ -3486,6 +4197,10 @@ export interface components {
             expiresAt: string;
             refreshToken: string;
             sessionId: components["schemas"]["SessionId"];
+        };
+        TriggerKbSyncRequest: {
+            idempotencyKey?: string | null;
+            items?: components["schemas"]["SyncItemInput"][] | null;
         };
         UpdateAgentRequest: {
             answerLength?: string | null;
@@ -3512,6 +4227,19 @@ export interface components {
         };
         UpdateChatRequest: {
             title: string;
+        };
+        UpdateGovernanceRequest: {
+            allowModelTrainingOptIn?: boolean | null;
+            /** Format: int32 */
+            chatRetentionDays?: number | null;
+            enforceMfa?: boolean | null;
+            /** Format: int32 */
+            kbRetentionDays?: number | null;
+            /**
+             * Format: double
+             * @description `None` leaves the budget untouched; an explicit `null` clears it.
+             */
+            monthlyBudgetUsd?: number | null;
         };
         UpdateIdentityProviderRequest: {
             clientId?: string | null;
@@ -3623,6 +4351,8 @@ export interface components {
         UsageSummaryDto: {
             byDay: components["schemas"]["DayUsageRow"][];
             byModel: components["schemas"]["ModelUsageRow"][];
+            /** @description Echoes the effective scope so a caller can tell workspace totals from its own. */
+            scope: string;
             /** Format: int64 */
             totalCostMicroUsd: number;
             /** Format: int64 */
@@ -5305,6 +6035,68 @@ export interface operations {
             };
         };
     };
+    list_invoices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant invoices, newest first (empty when none) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvoicesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    invoice_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Invoice UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plain-text receipt for this tenant's invoice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invoice not found for this tenant */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_billing_plans: {
         parameters: {
             query?: never;
@@ -5322,6 +6114,33 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["BillingPlansResponse"];
                 };
+            };
+        };
+    };
+    get_subscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Real subscription row, or the honest free default */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -5822,6 +6641,39 @@ export interface operations {
             };
         };
     };
+    get_evidence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceDetailDto"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     upload_file: {
         parameters: {
             query?: never;
@@ -6115,6 +6967,207 @@ export interface operations {
             };
         };
     };
+    list_connectors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbConnectorsResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_connector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateKbConnectorRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbConnectorDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_connector: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                connectorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_sync_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                connectorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbSyncRunsResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    trigger_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                connectorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TriggerKbSyncRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbSyncRunDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    kb_diagnostics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDiagnosticsDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_documents: {
         parameters: {
             query?: {
@@ -6306,6 +7359,40 @@ export interface operations {
             };
         };
     };
+    reindex_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDocumentDto"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_document_structure: {
         parameters: {
             query?: never;
@@ -6352,6 +7439,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KbTablesResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_document_versions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbDocumentVersionsResponse"];
                 };
             };
             404: {
@@ -6535,6 +7650,39 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["KbRetryJobResponse"];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reconcile_deletions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbReconcileResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -6987,6 +8135,113 @@ export interface operations {
             };
         };
     };
+    list_api_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller's API keys (hashes are never returned) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeysResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Key created; the raw secret is returned once */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyCreatedResponse"];
+                };
+            };
+            /** @description Invalid name, scope, or expiry */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many active keys */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description API key UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Key revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Key not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     me_capabilities: {
         parameters: {
             query?: never;
@@ -7004,6 +8259,429 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CapabilitiesResponse"];
                 };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    consent_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller's 50 most recent consent changes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsentHistoryResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_exports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller's data exports */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataExportsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Export built and available for 24 hours */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataExportDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    download_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Data export UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Export snapshot as JSON attachment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Export not found for this caller or already expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_governance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant governance policy (defaults when unset) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GovernancePolicyDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_governance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGovernanceRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated tenant governance policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GovernancePolicyDto"];
+                };
+            };
+            /** @description Retention or budget outside the allowed range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Tenant admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_linked_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Password state plus linked social identities */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkedAccountsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    unlink_linked_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description google | apple | github */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider unlinked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Refused: this is the account's only way to sign in */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Provider is not linked to this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_mfa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller's MFA state (secrets are never returned) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaStatusDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    disable_mfa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaDisableRequest"];
+            };
+        };
+        responses: {
+            /** @description TOTP factor and recovery codes removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Re-authentication failed or MFA is not enabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    enroll_mfa_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New TOTP seed and recovery codes, shown once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaEnrollResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    verify_mfa_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Second factor confirmed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaVerifyResponse"];
+                };
+            };
+            /** @description Not enrolled yet, or the code is wrong/expired */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    change_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password changed and every other session revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangePasswordResponse"];
+                };
+            };
+            /** @description Wrong current password, no password set, or new password too short */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication required */
             401: {
@@ -7177,11 +8855,11 @@ export interface operations {
                 section?: components["schemas"]["MemorySection"];
                 /** @description Include cards across all currently authorized projects */
                 includeAllProjects?: boolean;
-                /** @description Optional search query */
+                /** @description Case-insensitive substring filter over title, summary, and content */
                 q?: string;
                 /** @description Page size (1-100) */
                 limit?: number;
-                /** @description Last entry id from the previous page */
+                /** @description Last card id from the previous page (resolved to its full sort key) */
                 cursor?: string;
             };
             header?: never;
@@ -7297,6 +8975,51 @@ export interface operations {
                 content?: never;
             };
             /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    memory_command_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCommandPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Dry-run of what the command would change; the database is untouched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryCommandPreviewResponse"];
+                };
+            };
+            /** @description Empty or oversized command */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found or access revoked */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -9030,16 +10753,58 @@ export interface operations {
             };
         };
     };
-    usage_summary: {
+    usage_export_csv: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Window in days (clamped 1-90, default 30) */
+                days?: number;
+                /** @description `workspace` (tenant) or `me` (caller only) */
+                scope?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Real tenant usage over the last 30 days */
+            /** @description Daily usage CSV reconciled with GET /v1/usage/summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    usage_summary: {
+        parameters: {
+            query?: {
+                /** @description Window in days (clamped 1-90, default 30) */
+                days?: number;
+                /** @description `workspace` (tenant) or `me` (caller only) */
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Real tenant or caller usage for the window */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9047,6 +10812,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["UsageSummaryDto"];
                 };
+            };
+            /** @description Invalid scope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication required */
             401: {

@@ -477,3 +477,31 @@
 .sr-row:hover {
   background: var(--rai-hover);
 }
+
+.kb-corpus {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  background: color-mix(in srgb, var(--rai-bg-surface) 45%, var(--rai-bg-base));
+}
+.kb-diag,
+.kb-connectors {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kb-diag__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kb-diag__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

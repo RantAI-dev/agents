@@ -25,6 +25,7 @@ use super::mcp_dispatch::{
 };
 use super::memory_tools::{execute_memory_tool, is_memory_tool};
 use crate::AppState;
+use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
     HybridSearchOptions, build_local_content, build_local_structure, hybrid_kb_search,
     normalize_table_query,
@@ -529,7 +530,7 @@ async fn execute_kb_tool(
                 .unwrap_or(1)
                 .max(1);
             let chars_read = content.text.chars().count();
-            let cite = ChatCitationDto {
+            let mut cite = ChatCitationDto {
                 index: u32::try_from(citation_offset.saturating_add(1)).unwrap_or(1),
                 doc_id,
                 kb_id,
@@ -538,7 +539,10 @@ async fn execute_kb_tool(
                 snippet,
                 page,
                 score: 1.0,
+                evidence_id: None,
             };
+            // A read is a `section` receipt: the quoted text is a slice of the document, not a chunk.
+            cite.evidence_id = persist_tool_evidence(state, principal, &cite, "section").await;
             ToolExecOutput {
                 ok: true,
                 summary: format!("Read {chars_read} chars (p.{page})"),
@@ -638,7 +642,7 @@ async fn execute_kb_tool(
                     .chars()
                     .take(360)
                     .collect();
-                    let receipt = ChatCitationDto {
+                    let mut receipt = ChatCitationDto {
                         index: u32::try_from(citation_offset.saturating_add(1)).unwrap_or(1),
                         doc_id,
                         kb_id,
@@ -647,7 +651,11 @@ async fn execute_kb_tool(
                         snippet,
                         page: 1,
                         score: 1.0,
+                        evidence_id: None,
                     };
+                    // Durable, or the figures this receipt supports cannot be re-checked later.
+                    receipt.evidence_id =
+                        persist_tool_evidence(state, principal, &receipt, "table_query").await;
                     ToolExecOutput {
                         ok: true,
                         summary,
@@ -999,6 +1007,7 @@ mod tests {
             snippet: "snippet".to_owned(),
             page: 1,
             score: 1.0,
+            evidence_id: None,
         }
     }
 

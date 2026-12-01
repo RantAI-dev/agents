@@ -179,6 +179,10 @@ pub struct ChatCitationDto {
     pub snippet: String,
     pub page: i32,
     pub score: f64,
+    /// Durable `kb_evidence_items` receipt for this citation. `None` when the citation came from a
+    /// path that does not persist evidence, so an unverifiable quote never looks verified.
+    #[serde(default)]
+    pub evidence_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

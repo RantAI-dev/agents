@@ -12,6 +12,7 @@ import {
   PrivacyPane,
 } from "./panes/PreferencePanes";
 import { UsagePane } from "./panes/UsagePane";
+import { syncSettingsParam } from "./settingsUrl";
 import { SETTINGS_TABS, type SettingsTabId, filterTabs, tabAfterKey } from "./tabs";
 
 export interface SettingsModalProps {
@@ -78,7 +79,8 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) setQuery("");
-  }, [open]);
+    syncSettingsParam(open, tab, initialMemoryOpen);
+  }, [open, tab, initialMemoryOpen]);
 
   const onRailKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const next = tabAfterKey(tab, event.key, visible);

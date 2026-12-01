@@ -5,6 +5,7 @@ use agents_kb::{
     RemoteTableDto, RemoteTableRefDto,
 };
 use agents_sandbox::{DeckDocument, LayoutAuditReport, LayoutViolation};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -136,6 +137,13 @@ pub(super) struct KbDocumentDto {
     pub effective_from: Option<String>,
     #[serde(default)]
     pub effective_to: Option<String>,
+    /// Lowercase hex SHA-256 of `content_text`; `None` for documents indexed before Wave 2.
+    #[serde(default)]
+    pub content_sha256: Option<String>,
+    /// Set when another document in the same KB already had this exact content. The document is
+    /// still created — the flag tells the client it did not add new information.
+    #[serde(default)]
+    pub duplicate_of_doc_id: Option<Uuid>,
     pub created_at: String,
 }
 
@@ -515,4 +523,222 @@ pub(super) struct DeckFieldError {
     pub field: String,
     pub code: String,
     pub message: String,
+}
+
+// =============================================================================
+// Wave 2 — verifiable evidence, version timeline, diagnostics
+// =============================================================================
+
+/// One citation receipt plus the context needed to verify it without trusting the cache.
+///
+/// `pageText` is re-derived from the live document at read time, so a caller who lost the KB grant
+/// or the document ACL cannot read a quote out of a stored evidence row.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct EvidenceDetailDto {
+    pub id: Uuid,
+    pub kb_id: Uuid,
+    pub doc_id: Uuid,
+    pub kind: String,
+    pub title: String,
+    pub filename: String,
+    pub page_number: i32,
+    #[serde(default)]
+    pub section_id: Option<String>,
+    pub quote: String,
+    #[serde(default)]
+    pub table_receipt: Option<Value>,
+    pub score: f64,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    #[serde(default)]
+    pub effective_to: Option<String>,
+    /// `"missing"` when the document behind the receipt no longer exists.
+    pub document_status: String,
+    #[serde(default)]
+    pub page_text: Option<String>,
+    #[serde(default)]
+    pub page_count: Option<i32>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbDocumentVersionDto {
+    pub doc_id: Uuid,
+    pub title: String,
+    pub filename: String,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    #[serde(default)]
+    pub effective_to: Option<String>,
+    pub status: String,
+    pub page_count: i32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbDocumentVersionsResponse {
+    #[serde(default)]
+    pub doc_key: Option<String>,
+    pub versions: Vec<KbDocumentVersionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbDiagnosticsDto {
+    pub kb_id: Uuid,
+    pub backend_kind: String,
+    pub total_documents: i64,
+    pub ready_documents: i64,
+    pub indexing_documents: i64,
+    pub failed_documents: i64,
+    /// Documents whose `content_sha256` is shared with at least one sibling in the same KB.
+    pub duplicate_documents: i64,
+    pub pending_outbox_deletions: i64,
+    pub connectors_count: i64,
+    pub max_file_bytes: u64,
+    pub max_pages: i32,
+    #[serde(default)]
+    pub last_ingest_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbReconcileResponse {
+    pub processed: i64,
+    pub succeeded: i64,
+    pub remaining: i64,
+}
+
+// =============================================================================
+// Wave 3 — enterprise corpus connectors and idempotent sync
+// =============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbConnectorRow {
+    pub id: Uuid,
+    pub kb_id: Uuid,
+    pub kind: String,
+    pub name: String,
+    pub config_json: Value,
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub last_sync_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbConnectorDto {
+    pub id: Uuid,
+    pub kb_id: Uuid,
+    pub kind: String,
+    pub name: String,
+    pub config_json: Value,
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub last_sync_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbConnectorsResponse {
+    pub data: Vec<KbConnectorDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CreateKbConnectorRequest {
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub config_json: Option<Value>,
+    #[serde(default)]
+    pub schedule_cron: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SyncItemInput {
+    pub title: String,
+    #[serde(default)]
+    pub filename: Option<String>,
+    pub content_text: String,
+    #[serde(default)]
+    pub doc_key: Option<String>,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TriggerKbSyncRequest {
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub items: Option<Vec<SyncItemInput>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbSyncRunRow {
+    pub id: Uuid,
+    pub connector_id: Uuid,
+    pub kb_id: Uuid,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    pub status: String,
+    pub items_total: i32,
+    pub items_indexed: i32,
+    pub items_deduped: i32,
+    pub items_failed: i32,
+    #[serde(default)]
+    pub error_summary: Option<String>,
+    pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbSyncRunDto {
+    pub id: Uuid,
+    pub connector_id: Uuid,
+    pub kb_id: Uuid,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    pub status: String,
+    pub items_total: i32,
+    pub items_indexed: i32,
+    pub items_deduped: i32,
+    pub items_failed: i32,
+    #[serde(default)]
+    pub error_summary: Option<String>,
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct KbSyncRunsResponse {
+    pub data: Vec<KbSyncRunDto>,
 }

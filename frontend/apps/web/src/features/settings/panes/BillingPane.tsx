@@ -47,6 +47,8 @@ function OnPremBilling() {
 
 function CloudBilling({ api }: { api: RantaiApi }) {
   const [me, reloadMe] = useResource(() => api.getMe(), api);
+  const [subscription] = useResource(() => api.getBillingSubscription(), api);
+  const [invoices] = useResource(() => api.listBillingInvoices(), api);
   const [plans, reloadPlans] = useResource(() => api.listBillingPlans(), api);
   const [credits, reloadCredits] = useResource(() => api.getBillingCredits(), api);
   const [pending, setPending] = useState<PendingPurchase | null>(null);
@@ -79,12 +81,14 @@ function CloudBilling({ api }: { api: RantaiApi }) {
     }
   };
 
-  const currentTier = me.kind === "ready" ? me.data.planTier : null;
+  const sub = subscription.kind === "ready" ? subscription.data : null;
+  const currentTier = sub?.planTier ?? (me.kind === "ready" ? me.data.planTier : null);
   const currentPlan =
     plans.kind === "ready" && currentTier
       ? (plans.data.data.find((p) => p.tier === currentTier) ?? null)
       : null;
   const creditSummary = credits.kind === "ready" ? creditBreakdown(credits.data) : null;
+  const invoiceList = invoices.kind === "ready" ? invoices.data.data : [];
 
   return (
     <>
@@ -218,10 +222,50 @@ function CloudBilling({ api }: { api: RantaiApi }) {
       </Section>
 
       <Section title="Invoices">
-        <p className="s-sec__sub">
-          No paid invoices yet. Completed workspace billing statements will appear here once payment
-          settlement is enabled for your account.
-        </p>
+        {invoices.kind === "loading" ? <LiveNote>Loading invoices…</LiveNote> : null}
+        {invoices.kind === "error" ? <LiveNote>{failureCopy(invoices.reason)}</LiveNote> : null}
+        {invoices.kind === "ready" && invoiceList.length === 0 ? (
+          <p className="s-sec__sub">
+            No invoices yet. Completed workspace billing statements will appear here with
+            downloadable receipts.
+          </p>
+        ) : null}
+        {invoiceList.length > 0 ? (
+          <table className="s-table">
+            <thead>
+              <tr>
+                <th>Invoice</th>
+                <th>Description</th>
+                <th>Amount</th>
+                <th>Status</th>
+                <th>
+                  <span className="sr-only">Receipt</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {invoiceList.map((inv) => (
+                <tr key={inv.id}>
+                  <td className="rai-mono">{inv.invoiceNumber}</td>
+                  <td>{inv.description}</td>
+                  <td>{formatMoney({ amount: inv.amountIdr, currency: "IDR" })}</td>
+                  <td>
+                    <Badge tone={inv.status === "paid" ? "success" : "neutral"}>{inv.status}</Badge>
+                  </td>
+                  <td className="s-table__end">
+                    <a
+                      className="rai-btn rai-btn--ghost rai-btn--sm"
+                      href={api.billingInvoiceReceiptUrl(inv.id)}
+                      download
+                    >
+                      Receipt
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
       </Section>
     </>
   );

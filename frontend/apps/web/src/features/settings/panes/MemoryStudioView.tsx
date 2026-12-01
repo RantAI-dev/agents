@@ -1,4 +1,4 @@
-import type { MemoryDto, MemorySection } from "@rantai/api-client";
+import type { MemoryCommandPreviewResponse, MemoryDto, MemorySection } from "@rantai/api-client";
 import { Badge, Button, Icon, cx } from "@rantai/ui";
 import { useEffect, useMemo, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
@@ -105,10 +105,13 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
     api,
   );
   const [items, setItems] = useState<MemoryDto[]>(initialItems ?? []);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<CardDraft | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [command, setCommand] = useState("");
+  const [cmdPreview, setCmdPreview] = useState<MemoryCommandPreviewResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -116,8 +119,31 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
   useEffect(() => {
     if (resource.kind === "ready") {
       setItems(resource.data.data);
+      setNextCursor(resource.data.nextCursor ?? null);
     }
   }, [resource]);
+
+  const loadMoreMemories = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await api.listMemories({
+        includeAllProjects: true,
+        limit: 100,
+        cursor: nextCursor,
+        ...(query.trim() ? { q: query.trim() } : {}),
+      });
+      setItems((cur) => {
+        const seen = new Set(cur.map((m) => m.id));
+        return [...cur, ...page.data.filter((m) => !seen.has(m.id))];
+      });
+      setNextCursor(page.nextCursor ?? null);
+    } catch (err) {
+      setError(failureOf(err).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -199,8 +225,7 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
     }
   };
 
-  const handleCommand = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const applyCommand = async () => {
     if (!command.trim() || busy) return;
     setBusy(true);
     setError(null);
@@ -209,6 +234,7 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
       const res = await sendMemoryCommand(api, command);
       if (res) {
         setCommand("");
+        setCmdPreview(null);
         setNotice(res.summary);
         reload();
       }
@@ -217,6 +243,25 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleCommand = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!command.trim() || busy) return;
+    // Preview destructive commands before executing so users confirm affected cards first.
+    if (!cmdPreview && /\b(forget|delete|remove|clear|erase)\b/i.test(command)) {
+      setBusy(true);
+      setError(null);
+      try {
+        const preview = await api.previewMemoryCommand({ command: command.trim() });
+        setCmdPreview(preview);
+        setBusy(false);
+        return;
+      } catch {
+        setBusy(false);
+      }
+    }
+    await applyCommand();
   };
 
   const toggleProject = (pid: string) =>
@@ -395,7 +440,40 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
             </div>
           )}
         </section>
+        {nextCursor ? (
+          <div className="s-form__actions">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={loadingMore}
+              onClick={() => void loadMoreMemories()}
+            >
+              {loadingMore ? "Loading…" : "Load more memories"}
+            </Button>
+          </div>
+        ) : null}
       </div>
+
+      {cmdPreview ? (
+        <section className="s-confirm" aria-label="Confirm memory command">
+          <div className="s-confirm__copy">
+            <b>
+              Preview ({cmdPreview.action}): {cmdPreview.summary}
+            </b>
+            {cmdPreview.affectedCards.length > 0 ? (
+              <span>Affected: {cmdPreview.affectedCards.map((c) => c.title).join(", ")}</span>
+            ) : null}
+          </div>
+          <div className="s-confirm__acts">
+            <Button size="sm" variant="ghost" onClick={() => setCmdPreview(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => void applyCommand()}>
+              Confirm
+            </Button>
+          </div>
+        </section>
+      ) : null}
 
       {notice ? <LiveNote>{notice}</LiveNote> : null}
       {error ? <LiveNote tone="danger">{error}</LiveNote> : null}

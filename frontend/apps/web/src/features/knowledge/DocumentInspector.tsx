@@ -10,6 +10,7 @@ import { Button, Modal, Segmented, cx } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import "../../styles/kbInspector.css";
+import { DocumentVersionsPane } from "./DocumentVersionsPane";
 import {
   LOADING,
   type Load,
@@ -26,7 +27,7 @@ import {
 } from "./inspector";
 import { versionPill } from "./kbUpload";
 
-type Tab = "outline" | "tables";
+type Tab = "outline" | "tables" | "versions";
 
 /** Structural markers (`bab`, `pasal`, `ayat`) are worth a badge; a generic `heading` is not. */
 const GENERIC_MARKERS = new Set(["heading", "section", "paragraph"]);
@@ -532,6 +533,7 @@ export function DocumentInspector({
           options={[
             { value: "outline", label: "Outline & reader" },
             { value: "tables", label: "Tables" },
+            { value: "versions", label: "Versions" },
           ]}
         />
       </div>
@@ -544,8 +546,10 @@ export function DocumentInspector({
           loadingMore={loadingMore}
           onLoadMore={loadMoreContent}
         />
-      ) : (
+      ) : tab === "tables" ? (
         <TablesPane tables={tables} results={results} onRun={run} />
+      ) : (
+        <DocumentVersionsPane api={api} kbId={kbId} doc={doc} />
       )}
     </Modal>
   );

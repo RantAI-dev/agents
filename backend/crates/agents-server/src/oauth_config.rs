@@ -12,7 +12,11 @@ use std::time::Duration;
 use agents_auth::oidc::{IdTokenVerification, apple_client_secret_jwt, verify_id_token_json};
 use agents_db::DbPool;
 use axum::http::header;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 use url::Url;
+use uuid::Uuid;
 
 use crate::Edition;
 
@@ -725,6 +729,153 @@ pub async fn exchange_enterprise(
         },
     )
     .ok()
+}
+
+// ---------------------------------------------------------------------------
+// At-rest sealing for write-only credentials (`identity_providers.client_secret_envelope`,
+// `user_mfa_factors.secret_envelope`)
+// ---------------------------------------------------------------------------
+
+/// Column name shared by every sealed credential, bound into the AES-GCM AAD.
+const SECRET_ENVELOPE_COLUMN: &str = "secret_envelope";
+/// Legacy dev rows from `0010` stored `{"clientSecret": "..."}` in clear. Reading them still works
+/// (so an existing local database does not lose its provider) but every write reseals them.
+const LEGACY_SECRET_KEY: &str = "clientSecret";
+/// Only used when neither `RANTAI_SSO_ENCRYPTION_KEY` nor `RANTAI_PREVIEW_SIGNING_SECRET` is set.
+/// That combination is a development/test configuration: production must configure a real key,
+/// and a ciphertext sealed with this constant provides no confidentiality against a source reader.
+const DEV_FALLBACK_KEK_MATERIAL: &[u8] = b"rantai-dev-only-envelope-kek-do-not-ship";
+
+/// Derives the 32-byte KEK for one purpose from the configured material.
+///
+/// SHA-256 over `purpose || 0x00 || material` keeps SSO provider secrets and TOTP secrets on
+/// different keys even when both are sealed under the same configured secret, and accepts any
+/// sufficiently long configured value (raw text or base64) without a length requirement.
+fn envelope_kek(purpose: &str, preview_signing_secret: Option<&[u8]>) -> [u8; 32] {
+    let material: Vec<u8> = non_empty("RANTAI_SSO_ENCRYPTION_KEY")
+        .map(String::into_bytes)
+        .or_else(|| preview_signing_secret.map(<[u8]>::to_vec))
+        .unwrap_or_else(|| DEV_FALLBACK_KEK_MATERIAL.to_vec());
+    let mut hasher = Sha256::new();
+    hasher.update(b"rantai-envelope-kek-v1\x00");
+    hasher.update(purpose.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(&material);
+    hasher.finalize().into()
+}
+
+/// Builds the key ring used by every sealed column, for one purpose (`"sso"` / `"mfa"`).
+///
+/// # Errors
+/// Returns `CryptoError` when the derived key cannot be installed in the ring.
+fn envelope_ring(
+    purpose: &str,
+    preview_signing_secret: Option<&[u8]>,
+) -> Result<agents_crypto::KeyRingKekProvider, agents_crypto::CryptoError> {
+    // Base64 is the ring's input format; the derived bytes are already exactly 32 long.
+    agents_crypto::KeyRingKekProvider::from_base64_pairs(
+        1,
+        [(
+            1,
+            STANDARD.encode(envelope_kek(purpose, preview_signing_secret)),
+        )],
+    )
+}
+
+/// Seals one write-only secret into the JSONB value stored in its row.
+///
+/// AAD binds `(tenant_id, table, row_id, column, key_version)`, so a ciphertext copied to another
+/// tenant, row, or column fails authentication instead of decrypting.
+///
+/// # Errors
+/// Returns `CryptoError` when the KEK is unavailable or AEAD sealing fails.
+pub fn seal_stored_secret(
+    purpose: &str,
+    preview_signing_secret: Option<&[u8]>,
+    tenant_id: agents_kernel::TenantId,
+    table: &str,
+    row_id: &str,
+    secret: &str,
+) -> Result<serde_json::Value, agents_crypto::CryptoError> {
+    let ring = envelope_ring(purpose, preview_signing_secret)?;
+    let sealed = agents_crypto::seal(
+        &ring,
+        tenant_id,
+        table,
+        row_id,
+        SECRET_ENVELOPE_COLUMN,
+        secret.as_bytes(),
+    )?;
+    serde_json::to_value(sealed).map_err(|_| agents_crypto::CryptoError::EncryptFailed)
+}
+
+/// Opens one stored secret, accepting both the sealed envelope and the legacy plaintext shape.
+///
+/// Returns `None` when the row carries no secret or the envelope fails authentication (a rotated
+/// or foreign ciphertext is treated as "no secret configured" rather than trusted).
+#[must_use]
+pub fn open_stored_secret(
+    purpose: &str,
+    preview_signing_secret: Option<&[u8]>,
+    tenant_id: agents_kernel::TenantId,
+    table: &str,
+    row_id: &str,
+    stored: &serde_json::Value,
+) -> Option<String> {
+    if let Some(legacy) = stored
+        .get(LEGACY_SECRET_KEY)
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(legacy.to_owned());
+    }
+    let envelope: agents_crypto::SealedEnvelope = serde_json::from_value(stored.clone()).ok()?;
+    let ring = envelope_ring(purpose, preview_signing_secret).ok()?;
+    let opened = agents_crypto::open(
+        &ring,
+        tenant_id,
+        table,
+        row_id,
+        SECRET_ENVELOPE_COLUMN,
+        &envelope,
+    )
+    .ok()?;
+    String::from_utf8(opened.to_vec()).ok()
+}
+
+/// Loads and decrypts one provider's client secret inside the tenant's RLS context.
+///
+/// # Errors
+/// There is no error variant: a missing row, a database error, or an envelope that fails
+/// authentication all mean "no usable secret", which is what the caller must assume anyway.
+pub async fn load_identity_provider_client_secret(
+    pool: &agents_db::DbPool,
+    tenant_id: agents_kernel::TenantId,
+    provider_id: Uuid,
+    preview_signing_secret: Option<&[u8]>,
+) -> Option<String> {
+    let mut tx = pool.begin_tenant(tenant_id, None).await.ok()?;
+    let row: Option<(Option<serde_json::Value>,)> = sqlx::query_as(
+        "SELECT client_secret_envelope FROM identity_providers \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(provider_id)
+    .fetch_optional(tx.conn())
+    .await
+    .ok()?;
+    let opened = row.and_then(|(stored,)| {
+        let stored = stored?;
+        open_stored_secret(
+            "sso",
+            preview_signing_secret,
+            tenant_id,
+            "identity_providers",
+            &provider_id.to_string(),
+            &stored,
+        )
+    });
+    let _ = tx.commit().await;
+    opened
 }
 
 #[cfg(test)]
