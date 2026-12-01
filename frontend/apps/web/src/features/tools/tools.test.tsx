@@ -3,6 +3,7 @@ import type { McpApprovalDto, McpServerDto, PipelineDto, PipelineRunDto } from "
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
 import { ApprovalDrawer, ApprovalRows, PendingInvocationList } from "./ApprovalsPanel";
+import { McpCatalogGrid } from "./McpCatalogGrid";
 import { ServerCard } from "./McpServersPanel";
 import { PipelineCard } from "./PipelinesPanel";
 import { TOOLS_TABS, tabAfter } from "./ToolsView";
@@ -300,7 +301,6 @@ describe("approvals", () => {
         server={drifted}
         busy={false}
         onAuth={noop}
-        onTest={noop}
         onShare={noop}
         onInspectTool={noop}
         onToggle={noop}
@@ -311,8 +311,63 @@ describe("approvals", () => {
     );
     expect(html).toContain("1 schema drift");
     expect(html).toContain("Review drift");
-    expect(html).toContain("Auth");
+    expect(html).toContain("Sign in / Auth");
     expect(html).toContain("Share");
+  });
+
+  test("built-in catalog hides admin-disabled apps and shows 1-click Connect or Manage", () => {
+    const html = renderToStaticMarkup(
+      <McpCatalogGrid
+        connectingId={null}
+        busy={false}
+        onConnect={noop}
+        onManage={noop}
+        items={[
+          {
+            id: "linear",
+            name: "Linear",
+            description: "Issues and cycles",
+            endpointUrl: "https://mcp.linear.app/mcp",
+            authMode: "oauth2",
+            authHint: "OAuth",
+            glyph: "auto",
+            enabledByAdmin: true,
+            connectionStatus: "not_connected",
+            toolCount: 0,
+          },
+          {
+            id: "github",
+            name: "GitHub",
+            description: "Repos and PRs",
+            endpointUrl: "https://api.githubcopilot.com/mcp/",
+            authMode: "oauth2",
+            authHint: "OAuth",
+            glyph: "workflow",
+            enabledByAdmin: true,
+            connectedServerId: "srv-gh",
+            connectionStatus: "connected",
+            toolCount: 12,
+          },
+          {
+            id: "stripe",
+            name: "Stripe",
+            description: "Billing",
+            endpointUrl: "https://mcp.stripe.com",
+            authMode: "oauth2",
+            authHint: "OAuth",
+            glyph: "slides",
+            enabledByAdmin: false,
+            connectionStatus: "disabled",
+            toolCount: 0,
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("Linear");
+    expect(html).toContain("Connect");
+    expect(html).toContain("Connected · 12 tools");
+    expect(html).toContain("Manage");
+    expect(html).not.toContain("Stripe");
   });
 });
 

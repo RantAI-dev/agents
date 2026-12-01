@@ -1332,6 +1332,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_mcp_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/catalog/{catalog_id}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["connect_mcp_catalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp/oauth/callback": {
         parameters: {
             query?: never;
@@ -3735,6 +3767,25 @@ export interface components {
             /** Format: uuid */
             nextCursor?: string | null;
         };
+        McpCatalogItemDto: {
+            authHint: string;
+            authMode: string;
+            /** Format: uuid */
+            connectedServerId?: string | null;
+            /** @description `not_connected`, `connected`, `needs_auth`, `needs_reauth`, or `disabled`. */
+            connectionStatus: string;
+            description: string;
+            enabledByAdmin: boolean;
+            endpointUrl: string;
+            glyph: string;
+            id: string;
+            name: string;
+            /** Format: int64 */
+            toolCount: number;
+        };
+        McpCatalogResponse: {
+            data: components["schemas"]["McpCatalogItemDto"][];
+        };
         /** @description Redacted credential state handed to the client. */
         McpConnectionDto: {
             authKind: string;
@@ -3803,6 +3854,7 @@ export interface components {
             allowSharedDelegation: boolean;
             allowedOrigins: string[];
             canManagePolicy: boolean;
+            disabledCatalogIds?: string[];
             requireApprovalForWrites: boolean;
             updatedAt?: string | null;
             /** Format: uuid */
@@ -3827,6 +3879,8 @@ export interface components {
             canManageAccess?: boolean;
             /** Format: int64 */
             catalogGeneration?: number;
+            /** @description Set when the server was created from a built-in catalog entry. */
+            catalogId?: string | null;
             createdAt: string;
             credentialMode: string;
             endpointUrl: string;
@@ -4611,14 +4665,17 @@ export interface components {
             startPath?: string | null;
         };
         StartMcpOauthRequest: {
-            authorizeUrl: string;
-            clientId: string;
+            authorizeUrl?: string | null;
+            clientId?: string | null;
             scopes?: string[] | null;
-            tokenUrl: string;
+            tokenUrl?: string | null;
         };
         StartMcpOauthResponse: {
-            authorizeRedirectUrl: string;
-            state: string;
+            authorizeRedirectUrl?: string | null;
+            message?: string | null;
+            /** @description `oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise. */
+            mode: string;
+            state?: string | null;
         };
         SubscriptionDto: {
             /** @description False when no `billing_subscriptions` row exists for this tenant. */
@@ -4720,6 +4777,7 @@ export interface components {
             allowPersonalServers?: boolean | null;
             allowSharedDelegation?: boolean | null;
             allowedOrigins?: string[] | null;
+            disabledCatalogIds?: string[] | null;
             requireApprovalForWrites?: boolean | null;
         };
         UpdateMcpServerRequest: {
@@ -8464,6 +8522,76 @@ export interface operations {
             };
             /** @description Approval missing, already consumed, expired, or mismatched */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_mcp_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpCatalogResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    connect_mcp_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                catalog_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

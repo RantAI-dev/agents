@@ -3,14 +3,21 @@ import { WorkspaceShell } from "../features/workspace/WorkspaceShell";
 import { routeTargetFromPath } from "../features/workspace/workspaceUrl";
 
 export function IndexRoute() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const location = useRouterState({ select: (state) => state.location });
   const navigate = useNavigate();
-  const target = routeTargetFromPath(pathname);
+  const baseTarget = routeTargetFromPath(location.pathname);
+  const viewParam =
+    typeof location.search === "object" && location.search !== null && "view" in location.search
+      ? String((location.search as Record<string, unknown>).view ?? "")
+      : new URLSearchParams(typeof location.searchStr === "string" ? location.searchStr : "").get(
+          "view",
+        );
+  const routeView = viewParam === "tools" ? "tools" : baseTarget.view;
   return (
     <WorkspaceShell
-      routeView={target.view}
-      routeChatId={target.chatId}
-      routeProjectId={target.projectId}
+      routeView={routeView}
+      routeChatId={baseTarget.chatId}
+      routeProjectId={baseTarget.projectId}
       onNavigatePath={(to, replace) => void navigate({ to, ...(replace ? { replace } : {}) })}
     />
   );

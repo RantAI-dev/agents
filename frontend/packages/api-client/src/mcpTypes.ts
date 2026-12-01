@@ -32,3 +32,5 @@ export type McpGrantsResponse = Schemas["McpGrantsResponse"];
 export type UpsertMcpGrantRequest = Schemas["UpsertMcpGrantRequest"];
 export type McpPolicyDto = Schemas["McpPolicyDto"];
 export type UpdateMcpPolicyRequest = Schemas["UpdateMcpPolicyRequest"];
+export type McpCatalogItemDto = Schemas["McpCatalogItemDto"];
+export type McpCatalogResponse = Schemas["McpCatalogResponse"];

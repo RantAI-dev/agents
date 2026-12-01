@@ -30,7 +30,8 @@ use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 
 const SERVER_COLUMNS: &str = "id, name, endpoint_url, credential_mode, is_enabled, created_at, \
-     security_revision, catalog_generation, last_sync_at, last_sync_status, last_sync_error";
+     security_revision, catalog_generation, last_sync_at, last_sync_status, last_sync_error, \
+     catalog_id";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ServerRow {
@@ -45,6 +46,7 @@ struct ServerRow {
     last_sync_at: Option<DateTime<Utc>>,
     last_sync_status: Option<String>,
     last_sync_error: Option<String>,
+    catalog_id: Option<String>,
 }
 
 fn server_dto(row: ServerRow, tools: Vec<McpToolDto>, access: AccessLevels) -> McpServerDto {
@@ -62,6 +64,7 @@ fn server_dto(row: ServerRow, tools: Vec<McpToolDto>, access: AccessLevels) -> M
         last_sync_at: row.last_sync_at.map(format_iso_utc),
         last_sync_status: row.last_sync_status,
         last_sync_error: row.last_sync_error,
+        catalog_id: row.catalog_id,
         can_edit: access.can_edit,
         can_manage_access: access.can_manage_access,
     }
@@ -112,6 +115,18 @@ async fn fetch_server(tx: &mut TenantTx<'_>, id: Uuid) -> Result<ServerRow, ApiE
         .await
         .map_err(|_| internal())?
         .ok_or_else(not_found)
+}
+
+/// Full DTO for one server inside an existing transaction: row, caller capabilities, and tools.
+pub(super) async fn server_dto_by_id(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    id: Uuid,
+) -> Result<McpServerDto, ApiError> {
+    let row = fetch_server(tx, id).await?;
+    let access = server_access(tx, user, id).await?;
+    let tools = tools_for(tx, id).await?;
+    Ok(server_dto(row, tools, access))
 }
 
 /// `None` means "leave the database default (`ask`) in place"; a present value must satisfy the
@@ -530,165 +545,172 @@ async fn sync_server_tools(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (endpoint_url, origins) = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let url: Option<String> =
-                sqlx::query_scalar("SELECT endpoint_url FROM mcp_servers WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-            let policy = load_mcp_policy(&mut tx).await?;
-            tx.commit().await.map_err(|_| internal())?;
-            (url.ok_or_else(not_found)?, policy.allowed_origins)
-        };
-        if !endpoint_allowed_by_policy(&endpoint_url, &origins) {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
-        }
-        let credential = super::mcp_connections::resolve_mcp_credentials(&state, &principal, id)
-            .await
-            .map_err(|err| {
-                if err.code == ErrorCode::NotFound {
-                    not_found()
-                } else {
-                    err
-                }
-            })?;
-        if credential.auth_kind == "oauth2" && credential.status == "needs_reauth" {
-            return Err(ApiError::new(ErrorCode::PermissionDenied));
-        }
+        Ok(Json(sync_server_tools_by_id(&state, &principal, id).await?).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
 
-        // Network `tools/list` runs strictly OUTSIDE TenantTx with egress pinning.
-        let client = agents_mcp::McpHttpClient::connect(
-            &endpoint_url,
-            Some(credential.headers),
-            state.allow_loopback_mcp_for_tests,
-        )
-        .await
-        .map_err(|err| client_error(&err))?;
-        let remote_tools = match client.list_tools().await {
-            Ok(tools) => tools,
-            Err(err) => {
-                mark_sync_failed(&state, &principal, id, &err.to_string()).await;
-                return Err(client_error(&err));
-            }
-        };
-
-        let mut tx = tenant_tx(&state, &principal).await?;
+/// Live `tools/list` sync for one server, reusable outside the HTTP handler: the OAuth callback and
+/// catalog connect both populate tools immediately so the browser lands on a ready Tools view.
+pub(super) async fn sync_server_tools_by_id(
+    state: &AppState,
+    principal: &agents_auth::sessions::Principal,
+    id: Uuid,
+) -> Result<McpServerDto, ApiError> {
+    let (endpoint_url, origins) = {
+        let mut tx = tenant_tx(state, principal).await?;
         require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let tenant = principal.tenant_id.as_uuid();
-        let generation: i64 = sqlx::query_scalar(
-            "UPDATE mcp_servers SET catalog_generation = catalog_generation + 1, \
-                 last_sync_at = now(), last_sync_status = 'ok', last_sync_error = NULL \
-             WHERE id = $1 RETURNING catalog_generation",
-        )
-        .bind(id)
-        .fetch_one(tx.conn())
+        let url: Option<String> =
+            sqlx::query_scalar("SELECT endpoint_url FROM mcp_servers WHERE id = $1")
+                .bind(id)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+        let policy = load_mcp_policy(&mut tx).await?;
+        tx.commit().await.map_err(|_| internal())?;
+        (url.ok_or_else(not_found)?, policy.allowed_origins)
+    };
+    if !endpoint_allowed_by_policy(&endpoint_url, &origins) {
+        return Err(ApiError::new(ErrorCode::InvalidRequest));
+    }
+    let credential = super::mcp_connections::resolve_mcp_credentials(state, principal, id)
         .await
-        .map_err(|_| internal())?;
+        .map_err(|err| {
+            if err.code == ErrorCode::NotFound {
+                not_found()
+            } else {
+                err
+            }
+        })?;
+    if credential.auth_kind == "oauth2" && credential.status == "needs_reauth" {
+        return Err(ApiError::new(ErrorCode::PermissionDenied));
+    }
 
-        #[derive(Debug, sqlx::FromRow)]
-        struct ExistingToolRow {
-            tool_name: String,
-            id: Uuid,
-            approved_schema_sha256: String,
+    // Network `tools/list` runs strictly OUTSIDE TenantTx with egress pinning.
+    let client = agents_mcp::McpHttpClient::connect(
+        &endpoint_url,
+        Some(credential.headers),
+        state.allow_loopback_mcp_for_tests,
+    )
+    .await
+    .map_err(|err| client_error(&err))?;
+    let remote_tools = match client.list_tools().await {
+        Ok(tools) => tools,
+        Err(err) => {
+            mark_sync_failed(state, principal, id, &err.to_string()).await;
+            return Err(client_error(&err));
         }
-        let existing: Vec<ExistingToolRow> = sqlx::query_as(
-            "SELECT tool_name, id, approved_schema_sha256 \
+    };
+
+    let mut tx = tenant_tx(state, principal).await?;
+    require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+    let tenant = principal.tenant_id.as_uuid();
+    let generation: i64 = sqlx::query_scalar(
+        "UPDATE mcp_servers SET catalog_generation = catalog_generation + 1, \
+             last_sync_at = now(), last_sync_status = 'ok', last_sync_error = NULL \
+         WHERE id = $1 RETURNING catalog_generation",
+    )
+    .bind(id)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+
+    #[derive(Debug, sqlx::FromRow)]
+    struct ExistingToolRow {
+        tool_name: String,
+        id: Uuid,
+        approved_schema_sha256: String,
+    }
+    let existing: Vec<ExistingToolRow> = sqlx::query_as(
+        "SELECT tool_name, id, approved_schema_sha256 \
              FROM mcp_tools WHERE server_id = $1",
-        )
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        for remote in remote_tools {
-            let schema = remote.input_schema.unwrap_or_else(|| json!({}));
-            let new_hash = agents_mcp::compute_schema_hash(&schema);
-            if let Some(found) = existing
-                .iter()
-                .find(|row| row.tool_name == remote.name)
-            {
-                let tool_id = found.id;
-                let approved = &found.approved_schema_sha256;
-                if *approved == new_hash {
-                    sqlx::query(
-                        "UPDATE mcp_tools SET description = $2, observed_schema_sha256 = $3, \
+    )
+    .bind(id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    for remote in remote_tools {
+        let schema = remote.input_schema.unwrap_or_else(|| json!({}));
+        let new_hash = agents_mcp::compute_schema_hash(&schema);
+        if let Some(found) = existing.iter().find(|row| row.tool_name == remote.name) {
+            let tool_id = found.id;
+            let approved = &found.approved_schema_sha256;
+            if *approved == new_hash {
+                sqlx::query(
+                    "UPDATE mcp_tools SET description = $2, observed_schema_sha256 = $3, \
                              input_schema = $4, catalog_state = 'active', \
                              last_seen_generation = $5, updated_at = now() \
                          WHERE id = $1",
-                    )
-                    .bind(tool_id)
-                    .bind(
-                        remote
-                            .description
-                            .unwrap_or_else(|| String::from("MCP tool")),
-                    )
-                    .bind(&new_hash)
-                    .bind(&schema)
-                    .bind(generation)
-                    .execute(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-                } else {
-                    // Drift: preserve the *approved* pin and schema until an editor re-approves.
-                    // Only the observed hash and catalog state move, so nothing silently widens.
-                    sqlx::query(
-                        "UPDATE mcp_tools SET observed_schema_sha256 = $2, catalog_state = 'drift', \
+                )
+                .bind(tool_id)
+                .bind(
+                    remote
+                        .description
+                        .unwrap_or_else(|| String::from("MCP tool")),
+                )
+                .bind(&new_hash)
+                .bind(&schema)
+                .bind(generation)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+            } else {
+                // Drift: preserve the *approved* pin and schema until an editor re-approves.
+                // Only the observed hash and catalog state move, so nothing silently widens.
+                sqlx::query(
+                    "UPDATE mcp_tools SET observed_schema_sha256 = $2, catalog_state = 'drift', \
                              is_delegated_enabled = false, last_seen_generation = $3, \
                              input_schema = $4, updated_at = now() \
                          WHERE id = $1",
-                    )
-                    .bind(tool_id)
-                    .bind(&new_hash)
-                    .bind(generation)
-                    .bind(&schema)
-                    .execute(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-                }
-            } else {
-                sqlx::query(
-                    "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description, \
+                )
+                .bind(tool_id)
+                .bind(&new_hash)
+                .bind(generation)
+                .bind(&schema)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?;
+            }
+        } else {
+            sqlx::query(
+                "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description, \
                                             schema_sha256, input_schema, pinned_params, \
                                             is_delegated_enabled, approval_policy, \
                                             approved_schema_sha256, observed_schema_sha256, \
                                             catalog_state, last_seen_generation) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb, false, 'ask', $6, $6, \
                              'active', $8)",
-                )
-                .bind(Uuid::now_v7())
-                .bind(tenant)
-                .bind(id)
-                .bind(remote.name.trim())
-                .bind(remote.description.unwrap_or_default())
-                .bind(&new_hash)
-                .bind(&schema)
-                .bind(generation)
-                .execute(tx.conn())
-                .await
-                .map_err(write_error)?;
-            }
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant)
+            .bind(id)
+            .bind(remote.name.trim())
+            .bind(remote.description.unwrap_or_default())
+            .bind(&new_hash)
+            .bind(&schema)
+            .bind(generation)
+            .execute(tx.conn())
+            .await
+            .map_err(write_error)?;
         }
-        sqlx::query(
-            "UPDATE mcp_tools SET catalog_state = 'removed', is_delegated_enabled = false, \
+    }
+    sqlx::query(
+        "UPDATE mcp_tools SET catalog_state = 'removed', is_delegated_enabled = false, \
                  updated_at = now() \
              WHERE server_id = $1 AND last_seen_generation <> $2 AND catalog_state <> 'removed'",
-        )
-        .bind(id)
-        .bind(generation)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+    )
+    .bind(id)
+    .bind(generation)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| internal())?;
 
-        let row = fetch_server(&mut tx, id).await?;
-        let access = server_access(&mut tx, principal.user_id, id).await?;
-        let tools = tools_for(&mut tx, id).await?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(server_dto(row, tools, access)).into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+    let row = fetch_server(&mut tx, id).await?;
+    let access = server_access(&mut tx, principal.user_id, id).await?;
+    let tools = tools_for(&mut tx, id).await?;
+    tx.commit().await.map_err(|_| internal())?;
+    Ok(server_dto(row, tools, access))
 }
 
 // -----------------------------------------------------------------------------

@@ -56,11 +56,18 @@ export function createMcpMethods(
       unwrapEmpty(
         client.DELETE("/v1/mcp/servers/{id}/connection", { params: { path: { id: serverId } } }),
       ),
-    startMcpOAuth: (serverId: string, body: McpTypes.StartMcpOauthRequest) =>
+    startMcpOAuth: (serverId: string, body: McpTypes.StartMcpOauthRequest = {}) =>
       unwrap(
         client.POST("/v1/mcp/servers/{id}/oauth/start", {
           params: { path: { id: serverId } },
           body,
+        }),
+      ),
+    listMcpCatalog: () => unwrap(client.GET("/v1/mcp/catalog")),
+    connectMcpCatalog: (catalogId: string) =>
+      unwrap(
+        client.POST("/v1/mcp/catalog/{catalog_id}/connect", {
+          params: { path: { catalog_id: catalogId } },
         }),
       ),
     listMcpServerShareDirectory: (serverId: string) =>

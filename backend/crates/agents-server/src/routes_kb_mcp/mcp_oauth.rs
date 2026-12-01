@@ -3,12 +3,16 @@
 //! Transactions live for five minutes, are single-use, bind the originating browser with a cookie,
 //! and can only be created/consumed through `SECURITY DEFINER` helpers: a tenant session has no
 //! direct table access to pending state or PKCE verifiers.
+//!
+//! The start route is zero-config: when the caller supplies no endpoints, the server's own OAuth
+//! metadata is discovered (RFC 9728 → RFC 8414 → RFC 7591). A server that publishes no usable
+//! metadata is not an error — it answers `mode: "manual_token"` so the UI can ask for a PAT.
 
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_kernel::{ApiError, ErrorCode};
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{LOCATION, SET_COOKIE};
+use axum::http::header::{LOCATION, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
@@ -24,6 +28,8 @@ use super::mcp_connections::{
     CredentialMaterial, credential_write_scope, post_form_json, seal_material,
     tenant_tx_for_tenant, valid_oauth_url,
 };
+use super::mcp_oauth_discovery::{DiscoveredOauth, discover_oauth_for_server};
+use super::mcp_servers::sync_server_tools_by_id;
 use crate::AppState;
 use crate::http::request_id;
 use crate::oauth_config::{open_stored_secret, seal_stored_secret};
@@ -33,13 +39,19 @@ use crate::routes_workspace::common::{ApiResult, internal};
 const OAUTH_STATE_TTL_SECONDS: i64 = 300;
 const OAUTH_BINDING_COOKIE: &str = "mcp_oauth_binding";
 const OAUTH_CALLBACK_PATH: &str = "/v1/mcp/oauth/callback";
+const OAUTH_TX_TABLE: &str = "mcp_oauth_transactions";
+const MANUAL_TOKEN_MESSAGE: &str =
+    "This server does not support automatic OAuth sign-in; paste an API token or PAT instead.";
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StartMcpOauthRequest {
-    pub authorize_url: String,
-    pub token_url: String,
-    pub client_id: String,
+    #[serde(default)]
+    pub authorize_url: Option<String>,
+    #[serde(default)]
+    pub token_url: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
     #[serde(default)]
     pub scopes: Option<Vec<String>>,
 }
@@ -47,8 +59,25 @@ pub(crate) struct StartMcpOauthRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StartMcpOauthResponse {
-    pub authorize_redirect_url: String,
-    pub state: String,
+    /// `oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise.
+    pub mode: String,
+    #[serde(default)]
+    pub authorize_redirect_url: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+impl StartMcpOauthResponse {
+    fn manual_token() -> Self {
+        Self {
+            mode: "manual_token".to_owned(),
+            authorize_redirect_url: None,
+            state: None,
+            message: Some(MANUAL_TOKEN_MESSAGE.to_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -73,6 +102,49 @@ fn sha256_bytes(value: &str) -> Vec<u8> {
     hex_to_bytes(&agents_mcp::sha256_hex(value))
 }
 
+fn non_empty(value: Option<&String>) -> Option<&str> {
+    value
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+}
+
+fn clean_scopes(scopes: Option<Vec<String>>) -> Vec<String> {
+    scopes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|scope| scope.trim().to_owned())
+        .filter(|scope| !scope.is_empty())
+        .collect()
+}
+
+/// The OAuth `redirect_uri` must be an origin the browser can actually come back to. A dashboard
+/// origin the CSRF policy trusts (or a loopback dev origin) wins; otherwise the content origin is
+/// used, which is the only host guaranteed to be reachable from the browser in production.
+fn callback_redirect_uri(state: &AppState, headers: &HeaderMap) -> String {
+    let fallback = format!(
+        "{}{}",
+        state.content_origin_base.trim_end_matches('/'),
+        OAUTH_CALLBACK_PATH
+    );
+    let Some(origin) = headers
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return fallback;
+    };
+    let trimmed = origin.trim_end_matches('/');
+    let loopback_ok = state.dev_insecure_cookie || state.allow_loopback_mcp_for_tests;
+    let is_loopback = loopback_ok
+        && (trimmed.starts_with("http://localhost:") || trimmed.starts_with("http://127.0.0.1:"));
+    if state.csrf_policy.is_allowed(trimmed) || is_loopback {
+        format!("{trimmed}{OAUTH_CALLBACK_PATH}")
+    } else {
+        fallback
+    }
+}
+
 #[utoipa::path(
     post, path = "/v1/mcp/servers/{id}/oauth/start", tag = "mcp",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
@@ -90,71 +162,122 @@ async fn start_oauth(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if !valid_oauth_url(&body.authorize_url, state.allow_loopback_mcp_for_tests)
-            || !valid_oauth_url(&body.token_url, state.allow_loopback_mcp_for_tests)
-            || body.client_id.trim().is_empty()
-        {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
-        }
-        let scopes = body
-            .scopes
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|scope| scope.trim().to_owned())
-            .filter(|scope| !scope.is_empty())
-            .collect::<Vec<_>>();
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let (_, can_write) = credential_write_scope(&mut tx, principal.user_id, id).await?;
-        if !can_write {
-            return Err(ApiError::new(ErrorCode::PermissionDenied));
-        }
-        tx.commit().await.map_err(|_| internal())?;
+        let server = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let (_, can_write) = credential_write_scope(&mut tx, principal.user_id, id).await?;
+            if !can_write {
+                return Err(ApiError::new(ErrorCode::PermissionDenied));
+            }
+            let row: Option<(String, Option<String>)> =
+                sqlx::query_as("SELECT endpoint_url, catalog_id FROM mcp_servers WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(tx.conn())
+                    .await
+                    .map_err(|_| internal())?;
+            tx.commit().await.map_err(|_| internal())?;
+            row.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
+        };
+        let (endpoint_url, catalog_id) = server;
+
+        let redirect_uri = callback_redirect_uri(&state, &headers);
+        let explicit = non_empty(body.authorize_url.as_ref())
+            .zip(non_empty(body.token_url.as_ref()))
+            .zip(non_empty(body.client_id.as_ref()))
+            .map(|((authorize_url, token_url), client_id)| DiscoveredOauth {
+                authorize_url: authorize_url.to_owned(),
+                token_url: token_url.to_owned(),
+                client_id: client_id.to_owned(),
+                client_secret: None,
+                scopes: Vec::new(),
+            });
+        let config = match explicit {
+            Some(config) => {
+                if !valid_oauth_url(&config.authorize_url, state.allow_loopback_mcp_for_tests)
+                    || !valid_oauth_url(&config.token_url, state.allow_loopback_mcp_for_tests)
+                {
+                    return Err(ApiError::new(ErrorCode::InvalidRequest));
+                }
+                config
+            }
+            None => {
+                match discover_oauth_for_server(
+                    &state,
+                    &endpoint_url,
+                    catalog_id.as_deref(),
+                    &redirect_uri,
+                    body.client_id.as_deref(),
+                )
+                .await
+                {
+                    Some(config) => config,
+                    None => return Ok(Json(StartMcpOauthResponse::manual_token()).into_response()),
+                }
+            }
+        };
+        let caller_scopes = clean_scopes(body.scopes.clone());
+        let scopes = if caller_scopes.is_empty() {
+            config.scopes.clone()
+        } else {
+            caller_scopes
+        };
 
         let state_token = random_token();
         let code_verifier = random_token();
         let code_challenge = URL_SAFE_NO_PAD.encode(sha256_bytes(&code_verifier));
         let binding = random_token();
-        let redirect_uri = format!(
-            "{}{}",
-            state.content_origin_base.trim_end_matches('/'),
-            OAUTH_CALLBACK_PATH
-        );
+        let state_hash_hex = agents_mcp::sha256_hex(&state_token);
         let sealed_verifier = seal_stored_secret(
             "mcp",
             state.preview_signing_secret.as_deref(),
             principal.tenant_id,
-            "mcp_oauth_transactions",
-            &agents_mcp::sha256_hex(&state_token),
+            OAUTH_TX_TABLE,
+            &state_hash_hex,
             &code_verifier,
         )
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let sealed_client_secret = match config.client_secret.as_deref() {
+            Some(secret) => Some(
+                seal_stored_secret(
+                    "mcp",
+                    state.preview_signing_secret.as_deref(),
+                    principal.tenant_id,
+                    OAUTH_TX_TABLE,
+                    &state_hash_hex,
+                    secret,
+                )
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?,
+            ),
+            None => None,
+        };
         let state_hash = sha256_bytes(&state_token);
         let binding_hash = sha256_bytes(&binding);
         let mut tx = tenant_tx_for_tenant(&state, principal.tenant_id).await?;
-        sqlx::query("SELECT create_mcp_oauth_tx($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)")
-            .bind(state_hash)
-            .bind(binding_hash)
-            .bind(principal.tenant_id.as_uuid())
-            .bind(principal.user_id.as_uuid())
-            .bind(id)
-            .bind(body.token_url.trim())
-            .bind(body.client_id.trim())
-            .bind(&redirect_uri)
-            .bind(&sealed_verifier)
-            .bind(&scopes)
-            .bind(Utc::now() + TimeDelta::seconds(OAUTH_STATE_TTL_SECONDS))
-            .execute(tx.conn())
-            .await
-            .map_err(|_| internal())?;
+        sqlx::query(
+            "SELECT create_mcp_oauth_tx($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(state_hash)
+        .bind(binding_hash)
+        .bind(principal.tenant_id.as_uuid())
+        .bind(principal.user_id.as_uuid())
+        .bind(id)
+        .bind(config.token_url.trim())
+        .bind(config.client_id.trim())
+        .bind(&redirect_uri)
+        .bind(&sealed_verifier)
+        .bind(&scopes)
+        .bind(Utc::now() + TimeDelta::seconds(OAUTH_STATE_TTL_SECONDS))
+        .bind(sealed_client_secret.as_ref())
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
 
-        let mut redirect = body.authorize_url.trim().to_owned();
+        let mut redirect = config.authorize_url.trim().to_owned();
         let separator = if redirect.contains('?') { '&' } else { '?' };
         let encoded_scope = scopes.join(" ");
         let query = [
             ("response_type", "code"),
-            ("client_id", body.client_id.trim()),
+            ("client_id", config.client_id.trim()),
             ("redirect_uri", redirect_uri.as_str()),
             ("state", state_token.as_str()),
             ("code_challenge", code_challenge.as_str()),
@@ -168,16 +291,23 @@ async fn start_oauth(
         .join("&");
         redirect.push(separator);
         redirect.push_str(&query);
+        let secure = if state.dev_insecure_cookie {
+            ""
+        } else {
+            "; Secure"
+        };
         let cookie = format!(
             "{OAUTH_BINDING_COOKIE}={binding}; Path={OAUTH_CALLBACK_PATH}; HttpOnly; \
-             SameSite=Lax; Max-Age={OAUTH_STATE_TTL_SECONDS}"
+             SameSite=Lax; Max-Age={OAUTH_STATE_TTL_SECONDS}{secure}"
         );
         Ok((
             StatusCode::OK,
             [(SET_COOKIE, cookie)],
             Json(StartMcpOauthResponse {
-                authorize_redirect_url: redirect,
-                state: state_token,
+                mode: "oauth_redirect".to_owned(),
+                authorize_redirect_url: Some(redirect),
+                state: Some(state_token),
+                message: None,
             }),
         )
             .into_response())
@@ -204,6 +334,11 @@ fn redirect_to(location: &str) -> Response {
     (StatusCode::SEE_OTHER, [(LOCATION, location)]).into_response()
 }
 
+/// The SPA reads `view=tools` and the `mcp_*` query flags; `/tools` alone lands on a dead route.
+fn tools_redirect(query: &str) -> Response {
+    redirect_to(&format!("/?view=tools&{query}"))
+}
+
 #[utoipa::path(
     get, path = "/v1/mcp/oauth/callback", tag = "mcp",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
@@ -219,9 +354,8 @@ async fn mcp_oauth_callback(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if let Some(error) = query.error.as_deref() {
-            let _ = error;
-            return Ok(redirect_to("/tools?mcp_oauth_error=provider_error"));
+        if query.error.is_some() {
+            return Ok(tools_redirect("mcp_oauth_error=provider_error"));
         }
         let (Some(code), Some(state_token)) = (query.code.as_deref(), query.state.as_deref())
         else {
@@ -236,13 +370,21 @@ async fn mcp_oauth_callback(
             .find(|(name, _)| name.trim() == OAUTH_BINDING_COOKIE)
             .map(|(_, value)| value.trim().to_owned());
         let Some(binding) = binding else {
-            return Ok(redirect_to("/tools?mcp_oauth_error=missing_binding"));
+            return Ok(tools_redirect("mcp_oauth_error=missing_binding"));
         };
-        type ConsumedRow = (Uuid, String, String, String, Value, Vec<String>);
+        type ConsumedRow = (
+            Uuid,
+            String,
+            String,
+            String,
+            Value,
+            Vec<String>,
+            Option<Value>,
+        );
         let mut tx = tenant_tx_for_tenant(&state, principal.tenant_id).await?;
         let consumed: Option<ConsumedRow> = sqlx::query_as(
             "SELECT server_id, token_endpoint, client_id, redirect_uri, \
-                    pkce_verifier_sealed, scopes \
+                    pkce_verifier_sealed, scopes, client_secret_sealed \
              FROM consume_mcp_oauth_tx($1, $2, $3, $4)",
         )
         .bind(sha256_bytes(state_token))
@@ -252,39 +394,61 @@ async fn mcp_oauth_callback(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let Some((server_id, token_endpoint, client_id, redirect_uri, sealed_verifier, scopes)) =
-            consumed
+        let Some((
+            server_id,
+            token_endpoint,
+            client_id,
+            redirect_uri,
+            sealed_verifier,
+            scopes,
+            sealed_client_secret,
+        )) = consumed
         else {
-            return Ok(redirect_to("/tools?mcp_oauth_error=invalid_state"));
+            return Ok(tools_redirect("mcp_oauth_error=invalid_state"));
         };
         tx.commit().await.map_err(|_| internal())?;
+        let state_hash_hex = agents_mcp::sha256_hex(state_token);
         let Some(verifier) = open_stored_secret(
             "mcp",
             state.preview_signing_secret.as_deref(),
             principal.tenant_id,
-            "mcp_oauth_transactions",
-            &agents_mcp::sha256_hex(state_token),
+            OAUTH_TX_TABLE,
+            &state_hash_hex,
             &sealed_verifier,
         ) else {
-            return Ok(redirect_to("/tools?mcp_oauth_error=invalid_state"));
+            return Ok(tools_redirect("mcp_oauth_error=invalid_state"));
         };
-        let form = [
+        // A confidential client registered through RFC 7591 sends its secret with the exchange.
+        let client_secret = sealed_client_secret.as_ref().and_then(|sealed| {
+            open_stored_secret(
+                "mcp",
+                state.preview_signing_secret.as_deref(),
+                principal.tenant_id,
+                OAUTH_TX_TABLE,
+                &state_hash_hex,
+                sealed,
+            )
+        });
+        let mut form = vec![
             ("grant_type", "authorization_code".to_owned()),
             ("code", code.to_owned()),
             ("redirect_uri", redirect_uri),
             ("client_id", client_id.clone()),
             ("code_verifier", verifier),
         ];
+        if let Some(secret) = client_secret {
+            form.push(("client_secret", secret));
+        }
         let payload = match post_form_json(&state, &token_endpoint, &form).await {
             Ok(payload) => payload,
-            Err(_) => return Ok(redirect_to("/tools?mcp_oauth_error=exchange_failed")),
+            Err(_) => return Ok(tools_redirect("mcp_oauth_error=exchange_failed")),
         };
         let Some(access_token) = payload
             .get("access_token")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
         else {
-            return Ok(redirect_to("/tools?mcp_oauth_error=exchange_failed"));
+            return Ok(tools_redirect("mcp_oauth_error=exchange_failed"));
         };
         let material = CredentialMaterial {
             access_token: Some(access_token.to_owned()),
@@ -356,7 +520,10 @@ async fn mcp_oauth_callback(
         .await
         .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok(redirect_to("/tools?mcp_oauth=connected"))
+        // Best effort: the browser is about to land on Tools, so the tool list should already be
+        // populated. A slow vendor must not turn a successful sign-in into an error page.
+        let _ = sync_server_tools_by_id(&state, &principal, server_id).await;
+        Ok(tools_redirect(&format!("mcp_connected={server_id}")))
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -379,5 +546,14 @@ mod tests {
             url_encode("https://x.example/a?b=1"),
             "https%3A%2F%2Fx.example%2Fa%3Fb%3D1"
         );
+    }
+
+    #[test]
+    fn manual_token_response_carries_a_hint_and_no_redirect() {
+        let response = StartMcpOauthResponse::manual_token();
+        assert_eq!(response.mode, "manual_token");
+        assert!(response.authorize_redirect_url.is_none());
+        assert!(response.state.is_none());
+        assert!(response.message.is_some());
     }
 }

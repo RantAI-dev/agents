@@ -6,10 +6,12 @@ mod kb_connectors;
 pub(crate) mod kb_evidence;
 mod kb_grants;
 pub(crate) mod kb_remote;
+pub(crate) mod mcp_catalog;
 pub(crate) mod mcp_connections;
 pub(crate) mod mcp_grants;
 pub(crate) mod mcp_invocations;
 mod mcp_oauth;
+pub(crate) mod mcp_oauth_discovery;
 mod mcp_servers;
 pub(crate) mod pipeline_execution;
 pub(crate) mod pipeline_runs;
@@ -36,6 +38,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(kb_grants::router())
         .merge(kb_remote::router())
         .merge(mcp_servers::router())
+        .merge(mcp_catalog::router())
         .merge(mcp_connections::router())
         .merge(mcp_grants::router())
         .merge(mcp_invocations::router())

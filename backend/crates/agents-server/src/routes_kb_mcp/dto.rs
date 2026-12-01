@@ -345,6 +345,9 @@ pub(super) struct McpServerDto {
     pub can_edit: bool,
     #[serde(default)]
     pub can_manage_access: bool,
+    /// Set when the server was created from a built-in catalog entry.
+    #[serde(default)]
+    pub catalog_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]

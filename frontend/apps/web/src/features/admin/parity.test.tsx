@@ -204,8 +204,23 @@ describe("admin tools governance", () => {
           requireApprovalForWrites: true,
           allowSharedDelegation: true,
           allowedOrigins: ["https://mcp.linear.app"],
+          disabledCatalogIds: ["stripe"],
           canManagePolicy: true,
         }}
+        initialCatalog={[
+          {
+            id: "linear",
+            name: "Linear",
+            description: "Issues",
+            endpointUrl: "https://mcp.linear.app/mcp",
+            authMode: "oauth2",
+            authHint: "",
+            glyph: "auto",
+            enabledByAdmin: true,
+            connectionStatus: "not_connected",
+            toolCount: 0,
+          },
+        ]}
         initialServers={[
           {
             id: "srv-1",

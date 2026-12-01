@@ -1,8 +1,9 @@
-import type { McpPolicyDto, McpServerDto } from "@rantai/api-client";
-import { Badge, Button, Card, Icon, Switch } from "@rantai/ui";
+import type { McpCatalogItemDto, McpPolicyDto, McpServerDto } from "@rantai/api-client";
+import { Badge, Button, Card, Icon, PixelIcon, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../../lib/resource";
+import { toPixelGlyph } from "../../tools/McpCatalogGrid";
 import { PageHead } from "./PageHead";
 
 const RULE_DEFS = [
@@ -40,13 +41,16 @@ export function ToolsSection({
   api,
   initialPolicy,
   initialServers,
+  initialCatalog,
 }: {
   api: RantaiApi;
   initialPolicy?: McpPolicyDto;
   initialServers?: McpServerDto[];
+  initialCatalog?: McpCatalogItemDto[];
 }) {
   const [policyRes, reloadPolicy] = useResource(() => api.getAdminMcpPolicy(), api);
   const [serversRes, reloadServers] = useResource(() => api.listMcpServers(), api);
+  const [catalogRes, reloadCatalog] = useResource(() => api.listMcpCatalog(), api);
   const [policy, setPolicy] = useState<McpPolicyDto | null>(initialPolicy ?? null);
   const [originsDraft, setOriginsDraft] = useState(() =>
     (initialPolicy?.allowedOrigins ?? []).join("\n"),
@@ -63,12 +67,15 @@ export function ToolsSection({
   }, [policyRes]);
 
   const servers = serversRes.kind === "ready" ? serversRes.data.data : (initialServers ?? []);
+  const catalog = catalogRes.kind === "ready" ? catalogRes.data.data : (initialCatalog ?? []);
+  const disabledSet = new Set(policy?.disabledCatalogIds ?? []);
 
   const updatePolicy = async (patch: {
     allowPersonalServers?: boolean;
     requireApprovalForWrites?: boolean;
     allowSharedDelegation?: boolean;
     allowedOrigins?: string[];
+    disabledCatalogIds?: string[];
   }) => {
     setSaving(true);
     setError(null);
@@ -77,12 +84,20 @@ export function ToolsSection({
       const next = await api.updateAdminMcpPolicy(patch);
       setPolicy(next);
       setOriginsDraft(next.allowedOrigins.join("\n"));
+      reloadCatalog();
       setNotice("Workspace MCP policy updated.");
     } catch (err) {
       setError(failureOf(err).message);
     } finally {
       setSaving(false);
     }
+  };
+
+  const toggleCatalogApp = (catalogId: string, enabled: boolean) => {
+    const next = new Set(policy?.disabledCatalogIds ?? []);
+    if (enabled) next.delete(catalogId);
+    else next.add(catalogId);
+    void updatePolicy({ disabledCatalogIds: [...next].sort() });
   };
 
   const saveOrigins = () => {
@@ -97,11 +112,11 @@ export function ToolsSection({
     <>
       <PageHead
         title="Tools & MCP"
-        description="Choose which MCP servers people can connect and enforce workspace approval rules."
+        description="Choose which open MCP integrations are available to members and enforce approval rules."
         actions={
-          <a href="/" className="rai-btn rai-btn--primary rai-btn--sm">
+          <a href="/tools" className="rai-btn rai-btn--primary rai-btn--sm">
             <Icon name="plus" size={15} />
-            Manage in workspace
+            Open Tools
           </a>
         }
       />
@@ -134,6 +149,37 @@ export function ToolsSection({
               </div>
             ))}
           </div>
+
+          {catalog.length > 0 ? (
+            <Card title="Built-in MCP integrations">
+              <p className="adm-muted">
+                Enabled integrations appear in every member&apos;s Tools menu for one-click OAuth
+                connect. Turn an integration off to hide and block it workspace-wide.
+              </p>
+              <div className="rule-grid">
+                {catalog.map((item) => {
+                  const enabled = !disabledSet.has(item.id);
+                  return (
+                    <div key={item.id} className="rule">
+                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <PixelIcon glyph={toPixelGlyph(item.glyph)} size={20} />
+                        <div>
+                          <b>{item.name}</b>
+                          <span>{item.description}</span>
+                        </div>
+                      </div>
+                      <Switch
+                        checked={enabled}
+                        disabled={saving || !policy.canManagePolicy}
+                        label={`${enabled ? "Disable" : "Enable"} ${item.name} integration`}
+                        onCheckedChange={(on) => toggleCatalogApp(item.id, on)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          ) : null}
 
           <Card
             title="Allowed MCP endpoint origins"
@@ -174,6 +220,7 @@ export function ToolsSection({
             onClick={() => {
               reloadPolicy();
               reloadServers();
+              reloadCatalog();
             }}
           >
             Refresh

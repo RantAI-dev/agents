@@ -4652,6 +4652,87 @@
         ]
       }
     },
+    "/v1/mcp/catalog": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "list_mcp_catalog",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpCatalogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/catalog/{catalog_id}/connect": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "connect_mcp_catalog",
+        "parameters": [
+          {
+            "name": "catalog_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/mcp/oauth/callback": {
       "get": {
         "tags": [
@@ -14169,6 +14250,78 @@
         },
         "additionalProperties": false
       },
+      "McpCatalogItemDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "endpointUrl",
+          "authMode",
+          "authHint",
+          "glyph",
+          "enabledByAdmin",
+          "connectionStatus",
+          "toolCount"
+        ],
+        "properties": {
+          "authHint": {
+            "type": "string"
+          },
+          "authMode": {
+            "type": "string"
+          },
+          "connectedServerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "connectionStatus": {
+            "type": "string",
+            "description": "`not_connected`, `connected`, `needs_auth`, `needs_reauth`, or `disabled`."
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabledByAdmin": {
+            "type": "boolean"
+          },
+          "endpointUrl": {
+            "type": "string"
+          },
+          "glyph": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "toolCount": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpCatalogResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpCatalogItemDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "McpConnectionDto": {
         "type": "object",
         "description": "Redacted credential state handed to the client.",
@@ -14443,6 +14596,12 @@
           "canManagePolicy": {
             "type": "boolean"
           },
+          "disabledCatalogIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "requireApprovalForWrites": {
             "type": "boolean"
           },
@@ -14533,6 +14692,13 @@
           "catalogGeneration": {
             "type": "integer",
             "format": "int64"
+          },
+          "catalogId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the server was created from a built-in catalog entry."
           },
           "createdAt": {
             "type": "string"
@@ -17472,17 +17638,18 @@
       },
       "StartMcpOauthRequest": {
         "type": "object",
-        "required": [
-          "authorizeUrl",
-          "tokenUrl",
-          "clientId"
-        ],
         "properties": {
           "authorizeUrl": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "clientId": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "scopes": {
             "type": [
@@ -17494,7 +17661,10 @@
             }
           },
           "tokenUrl": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -17502,15 +17672,30 @@
       "StartMcpOauthResponse": {
         "type": "object",
         "required": [
-          "authorizeRedirectUrl",
-          "state"
+          "mode"
         ],
         "properties": {
           "authorizeRedirectUrl": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "description": "`oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise."
           },
           "state": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -17963,6 +18148,15 @@
             ]
           },
           "allowedOrigins": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "disabledCatalogIds": {
             "type": [
               "array",
               "null"

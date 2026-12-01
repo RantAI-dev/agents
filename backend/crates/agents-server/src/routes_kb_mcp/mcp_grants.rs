@@ -223,6 +223,8 @@ pub(crate) struct McpPolicy {
     pub require_approval_for_writes: bool,
     pub allow_shared_delegation: bool,
     pub allowed_origins: Vec<String>,
+    /// Built-in catalog entries an admin switched off for the whole tenant.
+    pub disabled_catalog_ids: Vec<String>,
     pub updated_at: Option<DateTime<Utc>>,
     pub updated_by: Option<Uuid>,
 }
@@ -234,6 +236,7 @@ impl Default for McpPolicy {
             require_approval_for_writes: true,
             allow_shared_delegation: false,
             allowed_origins: Vec::new(),
+            disabled_catalog_ids: Vec::new(),
             updated_at: None,
             updated_by: None,
         }
@@ -241,10 +244,18 @@ impl Default for McpPolicy {
 }
 
 pub(crate) async fn load_mcp_policy(tx: &mut TenantTx<'_>) -> Result<McpPolicy, ApiError> {
-    type Row = (bool, bool, bool, Vec<String>, Option<Uuid>, DateTime<Utc>);
+    type Row = (
+        bool,
+        bool,
+        bool,
+        Vec<String>,
+        Vec<String>,
+        Option<Uuid>,
+        DateTime<Utc>,
+    );
     let row: Option<Row> = sqlx::query_as(
         "SELECT allow_personal_servers, require_approval_for_writes, allow_shared_delegation, \
-                allowed_origins, updated_by, updated_at \
+                allowed_origins, disabled_catalog_ids, updated_by, updated_at \
          FROM tenant_mcp_policies WHERE tenant_id = $1",
     )
     .bind(tx.tenant_id().as_uuid())
@@ -257,6 +268,7 @@ pub(crate) async fn load_mcp_policy(tx: &mut TenantTx<'_>) -> Result<McpPolicy, 
             require_approval_for_writes,
             allow_shared_delegation,
             allowed_origins,
+            disabled_catalog_ids,
             updated_by,
             updated_at,
         )) => McpPolicy {
@@ -264,6 +276,7 @@ pub(crate) async fn load_mcp_policy(tx: &mut TenantTx<'_>) -> Result<McpPolicy, 
             require_approval_for_writes,
             allow_shared_delegation,
             allowed_origins,
+            disabled_catalog_ids,
             updated_at: Some(updated_at),
             updated_by,
         },
@@ -295,7 +308,10 @@ pub(crate) fn endpoint_allowed_by_policy(endpoint: &str, allowed_origins: &[Stri
     })
 }
 
-async fn is_tenant_admin(tx: &mut TenantTx<'_>, user_id: UserId) -> Result<bool, ApiError> {
+pub(crate) async fn is_tenant_admin(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+) -> Result<bool, ApiError> {
     let role: Option<String> = sqlx::query_scalar(
         "SELECT role_slug FROM tenant_memberships \
          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
@@ -378,6 +394,8 @@ pub(crate) struct McpPolicyDto {
     pub allow_shared_delegation: bool,
     pub allowed_origins: Vec<String>,
     #[serde(default)]
+    pub disabled_catalog_ids: Vec<String>,
+    #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
     pub updated_by: Option<Uuid>,
@@ -391,6 +409,7 @@ impl McpPolicyDto {
             require_approval_for_writes: policy.require_approval_for_writes,
             allow_shared_delegation: policy.allow_shared_delegation,
             allowed_origins: policy.allowed_origins,
+            disabled_catalog_ids: policy.disabled_catalog_ids,
             updated_at: policy.updated_at.map(format_iso_utc),
             updated_by: policy.updated_by,
             can_manage_policy,
@@ -409,6 +428,8 @@ pub(crate) struct UpdateMcpPolicyRequest {
     pub allow_shared_delegation: Option<bool>,
     #[serde(default)]
     pub allowed_origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub disabled_catalog_ids: Option<Vec<String>>,
 }
 
 fn parse_level(value: &str) -> Option<AccessLevel> {
@@ -870,16 +891,25 @@ async fn update_admin_policy(
             .into_iter()
             .map(|origin| origin.trim().trim_end_matches('/').to_ascii_lowercase())
             .collect::<Vec<_>>();
+        let disabled_catalog_ids = body
+            .disabled_catalog_ids
+            .unwrap_or(current.disabled_catalog_ids)
+            .into_iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect::<Vec<_>>();
         sqlx::query(
             "INSERT INTO tenant_mcp_policies \
                (tenant_id, allow_personal_servers, require_approval_for_writes, \
-                allow_shared_delegation, allowed_origins, updated_by, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, now()) \
+                allow_shared_delegation, allowed_origins, disabled_catalog_ids, updated_by, \
+                updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
              ON CONFLICT (tenant_id) DO UPDATE SET \
                allow_personal_servers = EXCLUDED.allow_personal_servers, \
                require_approval_for_writes = EXCLUDED.require_approval_for_writes, \
                allow_shared_delegation = EXCLUDED.allow_shared_delegation, \
                allowed_origins = EXCLUDED.allowed_origins, \
+               disabled_catalog_ids = EXCLUDED.disabled_catalog_ids, \
                updated_by = EXCLUDED.updated_by, \
                updated_at = now()",
         )
@@ -897,6 +927,7 @@ async fn update_admin_policy(
                 .unwrap_or(current.allow_shared_delegation),
         )
         .bind(&origins)
+        .bind(&disabled_catalog_ids)
         .bind(principal.user_id.as_uuid())
         .execute(tx.conn())
         .await
@@ -911,7 +942,10 @@ async fn update_admin_policy(
                 outcome: AuditOutcome::Allowed,
                 ip_addr: None,
                 request_id: request_id::current(),
-                metadata: json!({ "allowedOrigins": origins }),
+                metadata: json!({
+                    "allowedOrigins": origins,
+                    "disabledCatalogIds": disabled_catalog_ids,
+                }),
             },
         )
         .await
