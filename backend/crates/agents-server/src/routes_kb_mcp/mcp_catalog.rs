@@ -22,6 +22,8 @@ use super::mcp_grants::evaluate_mcp_access;
 use super::mcp_oauth_discovery::catalog_client_id;
 use super::mcp_policy::{endpoint_allowed_by_policy, is_tenant_admin, load_mcp_policy};
 use super::mcp_servers::{server_dto_by_id, sync_server_tools_by_id};
+use super::mcp_skills::default_skill_md;
+use super::workspace_features::{WorkspaceFeature, require_member_feature};
 use super::{grant_creator, invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
@@ -213,6 +215,7 @@ struct CatalogServerRow {
     catalog_id: Option<String>,
     endpoint_url: String,
     is_enabled: bool,
+    is_global: bool,
 }
 
 fn connection_status(
@@ -257,7 +260,7 @@ async fn list_mcp_catalog(
         let policy = load_mcp_policy(&mut tx).await?;
         let visible = super::mcp_grants::visible_mcp_server_ids(&mut tx, principal.user_id).await?;
         let servers: Vec<CatalogServerRow> = sqlx::query_as(
-            "SELECT id, catalog_id, endpoint_url, is_enabled FROM mcp_servers \
+            "SELECT id, catalog_id, endpoint_url, is_enabled, is_global FROM mcp_servers \
              WHERE id = ANY($1) ORDER BY id ASC",
         )
         .bind(&visible)
@@ -347,11 +350,11 @@ async fn existing_catalog_server(
     tx: &mut TenantTx<'_>,
     user: UserId,
     entry: &CatalogEntry,
-) -> Result<Option<(Uuid, bool, bool)>, ApiError> {
+) -> Result<Option<(Uuid, bool, bool, bool)>, ApiError> {
     let target = normalized_endpoint(entry.endpoint_url);
     let authority = endpoint_authority(entry.endpoint_url);
     let rows: Vec<CatalogServerRow> = sqlx::query_as(
-        "SELECT id, catalog_id, endpoint_url, is_enabled FROM mcp_servers \
+        "SELECT id, catalog_id, endpoint_url, is_enabled, is_global FROM mcp_servers \
          WHERE catalog_id = $1 OR ($2::text IS NOT NULL AND lower(split_part(endpoint_url, '/', 3)) = $2) \
          ORDER BY (catalog_id = $1) DESC, id ASC",
     )
@@ -369,7 +372,12 @@ async fn existing_catalog_server(
         if let Some(access) = evaluate_mcp_access(tx, user, row.id).await?
             && access.can_view
         {
-            return Ok(Some((row.id, row.is_enabled, access.can_edit)));
+            return Ok(Some((
+                row.id,
+                row.is_enabled,
+                access.can_edit,
+                row.is_global,
+            )));
         }
     }
     Ok(None)
@@ -403,32 +411,47 @@ async fn connect_mcp_catalog(
         if !endpoint_allowed_by_policy(entry.endpoint_url, &policy.allowed_origins) {
             return Err(invalid());
         }
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Tools).await?;
+        let is_admin = is_tenant_admin(&mut tx, principal.user_id).await?;
         let credential_mode = if entry.auth_mode == "none" || policy.allow_personal_servers {
             entry.default_credential_mode
-        } else if is_tenant_admin(&mut tx, principal.user_id).await? {
+        } else if is_admin {
             "tenant_service"
         } else {
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         };
+        // Built-in catalog apps are workspace integrations: the row is visible to every member and
+        // its configuration is tenant-admin-only, while each member supplies their own credential.
+        let skill_md = default_skill_md(entry.id);
 
         let existing = existing_catalog_server(&mut tx, principal.user_id, entry).await?;
         let (server_id, created) = match existing {
-            Some((id, enabled, can_edit)) => {
-                if !enabled && can_edit {
-                    sqlx::query("UPDATE mcp_servers SET is_enabled = true WHERE id = $1")
-                        .bind(id)
-                        .execute(tx.conn())
-                        .await
-                        .map_err(|_| internal())?;
-                }
+            Some((id, enabled, can_edit, is_global)) => {
+                // Re-enabling a workspace integration is global configuration. A member's Connect
+                // click may reuse and sign in to it, but never flip the workspace switch back on.
+                let may_enable = can_edit && (is_admin || !is_global);
+                sqlx::query(
+                    "UPDATE mcp_servers SET \
+                       is_enabled = CASE WHEN $2 THEN true ELSE is_enabled END, \
+                       is_global = true, \
+                       skill_md = CASE WHEN skill_md = '' THEN $3 ELSE skill_md END \
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(may_enable && !enabled)
+                .bind(skill_md)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?;
                 (id, false)
             }
             None => {
                 let id = Uuid::now_v7();
                 sqlx::query(
                     "INSERT INTO mcp_servers \
-                       (id, tenant_id, name, endpoint_url, credential_mode, owner_user_id, catalog_id) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                       (id, tenant_id, name, endpoint_url, credential_mode, owner_user_id, catalog_id, \
+                        skill_md, is_global) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)",
                 )
                 .bind(id)
                 .bind(principal.tenant_id.as_uuid())
@@ -437,6 +460,7 @@ async fn connect_mcp_catalog(
                 .bind(credential_mode)
                 .bind(principal.user_id.as_uuid())
                 .bind(entry.id)
+                .bind(skill_md)
                 .execute(tx.conn())
                 .await
                 .map_err(super::write_error)?;

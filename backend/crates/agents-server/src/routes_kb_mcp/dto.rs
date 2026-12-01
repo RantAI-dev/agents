@@ -321,7 +321,7 @@ pub(super) struct KbSearchResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct McpServerDto {
+pub(crate) struct McpServerDto {
     pub id: Uuid,
     pub name: String,
     pub endpoint_url: String,
@@ -348,11 +348,32 @@ pub(super) struct McpServerDto {
     /// Set when the server was created from a built-in catalog entry.
     #[serde(default)]
     pub catalog_id: Option<String>,
+    /// Workspace-level integration (built-in catalog app or `tenant_service` server). Its
+    /// configuration is tenant-admin-only; every member may still connect and use it.
+    #[serde(default)]
+    pub is_global: bool,
+    /// Built-in usage guidance for the LLM, editable by a tenant admin.
+    #[serde(default)]
+    pub skill_md: String,
+    /// `true` when this caller may change the server's configuration: a tenant admin, or the
+    /// owner/manager of a non-global (personal or individually shared) server.
+    #[serde(default)]
+    pub can_admin_server: bool,
+    /// The caller's own activation switch, independent of the workspace-wide `is_enabled`.
+    #[serde(default = "default_user_enabled")]
+    pub user_enabled: bool,
+    /// Tools the caller personally switched off. Never changes what anyone else can run.
+    #[serde(default)]
+    pub user_disabled_tool_ids: Vec<Uuid>,
+}
+
+fn default_user_enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct McpToolDto {
+pub(crate) struct McpToolDto {
     pub id: Uuid,
     pub tool_name: String,
     pub description: String,
@@ -429,6 +450,10 @@ pub(super) struct UpdateMcpServerRequest {
     pub is_enabled: Option<bool>,
     #[serde(default)]
     pub tool_updates: Option<Vec<UpdateMcpToolInput>>,
+    /// Built-in LLM guidance for this integration. Capped so prompt size stays an availability
+    /// control rather than an admin footgun.
+    #[serde(default)]
+    pub skill_md: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

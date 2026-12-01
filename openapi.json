@@ -715,6 +715,82 @@
         ]
       }
     },
+    "/v1/admin/workspace-features": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_admin_workspace_features",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceFeaturesDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "update_admin_workspace_features",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkspaceFeaturesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceFeaturesDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/agents": {
       "get": {
         "tags": [
@@ -1361,6 +1437,169 @@
             "description": ""
           },
           "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/mcp-profiles": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "list_agent_mcp_profiles",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentMcpProfilesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/mcp-profiles/{server_id}": {
+      "put": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "upsert_agent_mcp_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertAgentMcpProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentMcpProfileDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "delete_agent_mcp_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
             "description": ""
           },
           "404": {
@@ -5114,6 +5353,9 @@
           "400": {
             "description": ""
           },
+          "403": {
+            "description": ""
+          },
           "409": {
             "description": ""
           }
@@ -5147,6 +5389,9 @@
         ],
         "responses": {
           "204": {
+            "description": ""
+          },
+          "403": {
             "description": ""
           },
           "404": {
@@ -5200,6 +5445,9 @@
             }
           },
           "400": {
+            "description": ""
+          },
+          "403": {
             "description": ""
           },
           "404": {
@@ -5673,6 +5921,67 @@
         ]
       }
     },
+    "/v1/mcp/servers/{id}/my-preferences": {
+      "put": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "update_my_preferences",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMyMcpPreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/mcp/servers/{id}/oauth/start": {
       "post": {
         "tags": [
@@ -5809,6 +6118,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": ""
           },
           "404": {
             "description": ""
@@ -9860,6 +10172,37 @@
           }
         }
       }
+    },
+    "/v1/workspace/features": {
+      "get": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "get_workspace_features",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceFeaturesDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -10533,6 +10876,111 @@
             "items": {
               "$ref": "#/components/schemas/AgentGrantDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentMcpProfileDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "agentId",
+          "serverId",
+          "serverName",
+          "endpointUrl",
+          "isEnabled",
+          "skillMd",
+          "defaultSkillMd",
+          "hitlPolicy",
+          "toolOverrides",
+          "tools",
+          "updatedAt"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "defaultSkillMd": {
+            "type": "string",
+            "description": "The server's current built-in guidance, so the editor can offer \"reset\" without guessing."
+          },
+          "endpointUrl": {
+            "type": "string"
+          },
+          "hitlPolicy": {
+            "type": "string",
+            "description": "`inherit`, `automatic`, `ask`, or `disabled`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "serverId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "serverName": {
+            "type": "string"
+          },
+          "skillMd": {
+            "type": "string"
+          },
+          "toolOverrides": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgentMcpToolOverrideDto"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpToolDto"
+            }
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentMcpProfilesResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentMcpProfileDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentMcpToolOverrideDto": {
+        "type": "object",
+        "properties": {
+          "approvalPolicy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`inherit`, `automatic`, `ask`, or `disabled`."
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -15095,6 +15543,10 @@
           "createdAt"
         ],
         "properties": {
+          "canAdminServer": {
+            "type": "boolean",
+            "description": "`true` when this caller may change the server's configuration: a tenant admin, or the\nowner/manager of a non-global (personal or individually shared) server."
+          },
           "canEdit": {
             "type": "boolean"
           },
@@ -15128,6 +15580,10 @@
           "isEnabled": {
             "type": "boolean"
           },
+          "isGlobal": {
+            "type": "boolean",
+            "description": "Workspace-level integration (built-in catalog app or `tenant_service` server). Its\nconfiguration is tenant-admin-only; every member may still connect and use it."
+          },
           "lastSyncAt": {
             "type": [
               "string",
@@ -15156,11 +15612,27 @@
             "type": "integer",
             "format": "int64"
           },
+          "skillMd": {
+            "type": "string",
+            "description": "Built-in usage guidance for the LLM, editable by a tenant admin."
+          },
           "tools": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/McpToolDto"
             }
+          },
+          "userDisabledToolIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Tools the caller personally switched off. Never changes what anyone else can run."
+          },
+          "userEnabled": {
+            "type": "boolean",
+            "description": "The caller's own activation switch, independent of the workspace-wide `is_enabled`."
           }
         },
         "additionalProperties": false
@@ -18625,6 +19097,13 @@
               "null"
             ]
           },
+          "skillMd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Built-in LLM guidance for this integration. Capped so prompt size stays an availability\ncontrol rather than an admin footgun."
+          },
           "toolUpdates": {
             "type": [
               "array",
@@ -18712,6 +19191,28 @@
           "workType": {
             "type": [
               "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateMyMcpPreferencesRequest": {
+        "type": "object",
+        "properties": {
+          "disabledToolIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "isEnabled": {
+            "type": [
+              "boolean",
               "null"
             ]
           }
@@ -18811,6 +19312,36 @@
             "format": "uuid"
           },
           "useAccountMemory": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateWorkspaceFeaturesRequest": {
+        "type": "object",
+        "properties": {
+          "allowMemberAgentsPage": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allowMemberKnowledgePage": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allowMemberPrismsPage": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allowMemberToolsPage": {
             "type": [
               "boolean",
               "null"
@@ -18941,6 +19472,49 @@
           },
           "principalKind": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpsertAgentMcpProfileRequest": {
+        "type": "object",
+        "properties": {
+          "hitlPolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resetSkillMd": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "skillMd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "toolOverrides": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgentMcpToolOverrideDto"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         },
         "additionalProperties": false
@@ -19399,6 +19973,63 @@
           },
           "status": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceFeaturesDto": {
+        "type": "object",
+        "required": [
+          "allowMemberAgentsPage",
+          "allowMemberToolsPage",
+          "allowMemberKnowledgePage",
+          "allowMemberPrismsPage",
+          "isAdmin",
+          "canAccessAgentsPage",
+          "canAccessToolsPage",
+          "canAccessKnowledgePage",
+          "canAccessPrismsPage"
+        ],
+        "properties": {
+          "allowMemberAgentsPage": {
+            "type": "boolean"
+          },
+          "allowMemberKnowledgePage": {
+            "type": "boolean"
+          },
+          "allowMemberPrismsPage": {
+            "type": "boolean"
+          },
+          "allowMemberToolsPage": {
+            "type": "boolean"
+          },
+          "canAccessAgentsPage": {
+            "type": "boolean"
+          },
+          "canAccessKnowledgePage": {
+            "type": "boolean"
+          },
+          "canAccessPrismsPage": {
+            "type": "boolean"
+          },
+          "canAccessToolsPage": {
+            "type": "boolean"
+          },
+          "isAdmin": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false

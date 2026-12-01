@@ -19,16 +19,22 @@ use super::dto::{
 };
 use super::mcp_grants::{evaluate_mcp_access, require_mcp_access, visible_mcp_server_ids};
 use super::mcp_live_cache;
-use super::mcp_policy::{endpoint_allowed_by_policy, load_mcp_policy};
+use super::mcp_policy::{endpoint_allowed_by_policy, is_tenant_admin, load_mcp_policy};
+use super::mcp_server_preferences::{UserPrefs, load_user_prefs, load_user_prefs_batch};
+use super::mcp_skills::classify_catalog_tool;
+use super::workspace_features::{WorkspaceFeature, require_member_feature};
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 
+/// Upper bound for one server's `skill_md`: prompt budget, not a document store.
+const MAX_SKILL_MD_BYTES: usize = 16_384;
+
 const SERVER_COLUMNS: &str = "id, name, endpoint_url, credential_mode, is_enabled, created_at, \
      security_revision, catalog_generation, last_sync_at, last_sync_status, last_sync_error, \
-     catalog_id";
+     catalog_id, skill_md, is_global";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ServerRow {
@@ -44,9 +50,26 @@ struct ServerRow {
     last_sync_status: Option<String>,
     last_sync_error: Option<String>,
     catalog_id: Option<String>,
+    skill_md: String,
+    is_global: bool,
 }
 
-fn server_dto(row: ServerRow, tools: Vec<McpToolDto>, access: AccessLevels) -> McpServerDto {
+/// Everything about the caller that is the same for every server on a page.
+#[derive(Debug, Clone, Copy)]
+struct Viewer {
+    is_tenant_admin: bool,
+}
+
+fn server_dto(
+    row: ServerRow,
+    tools: Vec<McpToolDto>,
+    access: AccessLevels,
+    viewer: Viewer,
+    prefs: UserPrefs,
+) -> McpServerDto {
+    // A global integration is workspace property: only a tenant admin may reconfigure it. A
+    // personal/individually-shared server stays under its owner's control.
+    let can_admin_server = viewer.is_tenant_admin || (!row.is_global && access.can_manage_access);
     McpServerDto {
         id: row.id,
         name: row.name,
@@ -64,6 +87,11 @@ fn server_dto(row: ServerRow, tools: Vec<McpToolDto>, access: AccessLevels) -> M
         catalog_id: row.catalog_id,
         can_edit: access.can_edit,
         can_manage_access: access.can_manage_access,
+        is_global: row.is_global,
+        skill_md: row.skill_md,
+        can_admin_server,
+        user_enabled: prefs.enabled,
+        user_disabled_tool_ids: prefs.disabled_tool_ids,
     }
 }
 
@@ -89,12 +117,28 @@ async fn server_access(
     })
 }
 
+/// Rejects a global-configuration mutation by anyone who is not a tenant admin.
+///
+/// Members may still connect, sign in, sync, test, and set their own preferences; what they must
+/// never do is change what the workspace has configured for everybody.
+pub(super) async fn require_global_admin(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    server_id: Uuid,
+) -> Result<(), ApiError> {
+    let row = fetch_server(tx, server_id).await?;
+    if row.is_global && !is_tenant_admin(tx, user).await? {
+        return Err(ApiError::new(ErrorCode::PermissionDenied));
+    }
+    Ok(())
+}
+
 pub(super) const TOOL_COLUMNS: &str = "id, tool_name, description, schema_sha256, input_schema, pinned_params, \
      is_delegated_enabled, approval_policy, approved_schema_sha256, observed_schema_sha256, \
      catalog_state, last_seen_generation, annotations_json AS annotations, observed_input_schema, \
      capability_classification";
 
-pub(super) async fn tools_for(
+pub(crate) async fn tools_for(
     tx: &mut TenantTx<'_>,
     server: Uuid,
 ) -> Result<Vec<McpToolDto>, ApiError> {
@@ -150,8 +194,9 @@ async fn fetch_server(tx: &mut TenantTx<'_>, id: Uuid) -> Result<ServerRow, ApiE
         .ok_or_else(not_found)
 }
 
-/// Full DTO for one server inside an existing transaction: row, caller capabilities, and tools.
-pub(super) async fn server_dto_by_id(
+/// Full DTO for one server inside an existing transaction: row, caller capabilities, personal
+/// preferences, and tools.
+pub(crate) async fn server_dto_by_id(
     tx: &mut TenantTx<'_>,
     user: UserId,
     id: Uuid,
@@ -159,7 +204,11 @@ pub(super) async fn server_dto_by_id(
     let row = fetch_server(tx, id).await?;
     let access = server_access(tx, user, id).await?;
     let tools = tools_for(tx, id).await?;
-    Ok(server_dto(row, tools, access))
+    let prefs = load_user_prefs(tx, user, id).await?;
+    let viewer = Viewer {
+        is_tenant_admin: is_tenant_admin(tx, user).await?,
+    };
+    Ok(server_dto(row, tools, access, viewer, prefs))
 }
 
 /// `None` means "leave the database default (`ask`) in place"; a present value must satisfy the
@@ -243,11 +292,19 @@ async fn list_servers(
         let next_cursor = next_cursor(&rows, |row| row.id, limit);
         let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
         let mut tools_by_server = tools_for_servers(&mut tx, &ids).await?;
+        let mut prefs_by_server = load_user_prefs_batch(&mut tx, principal.user_id, &ids).await?;
+        let viewer = Viewer {
+            is_tenant_admin: is_tenant_admin(&mut tx, principal.user_id).await?,
+        };
         let mut data = Vec::with_capacity(rows.len());
         for row in rows {
             let access = server_access(&mut tx, principal.user_id, row.id).await?;
             let tools = tools_by_server.remove(&row.id).unwrap_or_default();
-            data.push(server_dto(row, tools, access));
+            let prefs = prefs_by_server.remove(&row.id).unwrap_or(UserPrefs {
+                enabled: true,
+                disabled_tool_ids: Vec::new(),
+            });
+            data.push(server_dto(row, tools, access, viewer, prefs));
         }
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(McpServersPage { data, next_cursor }).into_response())
@@ -260,7 +317,7 @@ async fn list_servers(
     post, path = "/v1/mcp/servers", tag = "mcp",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     request_body = CreateMcpServerRequest,
-    responses((status = 201, body = McpServerDto), (status = 400), (status = 409))
+    responses((status = 201, body = McpServerDto), (status = 400), (status = 403), (status = 409))
 )]
 async fn create_server(
     State(state): State<AppState>,
@@ -294,6 +351,7 @@ async fn create_server(
             return Err(invalid());
         }
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Tools).await?;
         let policy = load_mcp_policy(&mut tx).await?;
         if body.credential_mode == "personal" && !policy.allow_personal_servers {
             return Err(invalid());
@@ -327,13 +385,18 @@ async fn create_server(
         for tool in tools {
             let schema = tool.input_schema.unwrap_or_else(|| json!({}));
             let hash = agents_mcp::compute_schema_hash(&schema);
+            // A server registered by hand is untrusted: the fail-safe classifier keeps it `unknown`
+            // unless the caller explicitly asked for a policy.
+            let (classification, _) =
+                classify_catalog_tool(tool.tool_name.trim(), &json!({}), false);
             sqlx::query(
                 "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description,
                                         schema_sha256, input_schema, pinned_params,
                                         is_delegated_enabled, approval_policy,
                                         approved_schema_sha256, observed_schema_sha256,
-                                        catalog_state, last_seen_generation)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $6, $6, 'active', 0)",
+                                        catalog_state, last_seen_generation,
+                                        capability_classification)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $6, $6, 'active', 0, $11)",
             )
             .bind(Uuid::now_v7())
             .bind(tenant)
@@ -345,11 +408,15 @@ async fn create_server(
             .bind(tool.pinned_params.unwrap_or_else(|| json!({})))
             .bind(tool.is_delegated_enabled.unwrap_or(false))
             .bind(tool.approval_policy.as_deref().unwrap_or("ask"))
+            .bind(classification)
             .execute(tx.conn())
             .await
             .map_err(write_error)?;
         }
         let tools = tools_for(&mut tx, id).await?;
+        let viewer = Viewer {
+            is_tenant_admin: is_tenant_admin(&mut tx, principal.user_id).await?,
+        };
         tx.commit().await.map_err(|_| internal())?;
         Ok((
             StatusCode::CREATED,
@@ -360,6 +427,11 @@ async fn create_server(
                     owned_by_me: true,
                     can_edit: true,
                     can_manage_access: true,
+                },
+                viewer,
+                UserPrefs {
+                    enabled: true,
+                    disabled_tool_ids: Vec::new(),
                 },
             )),
         )
@@ -374,7 +446,10 @@ async fn create_server(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
     request_body = UpdateMcpServerRequest,
-    responses((status = 200, body = McpServerDto), (status = 400), (status = 404))
+    responses(
+        (status = 200, body = McpServerDto),
+        (status = 400), (status = 403), (status = 404)
+    )
 )]
 async fn update_server(
     State(state): State<AppState>,
@@ -386,7 +461,12 @@ async fn update_server(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if body.name.as_deref().is_some_and(|name| !valid_name(name)) {
+        if body.name.as_deref().is_some_and(|name| !valid_name(name))
+            || body
+                .skill_md
+                .as_deref()
+                .is_some_and(|skill| skill.len() > MAX_SKILL_MD_BYTES)
+        {
             return Err(invalid());
         }
         let updates = body.tool_updates.unwrap_or_default();
@@ -401,14 +481,18 @@ async fn update_server(
         if !updates.is_empty() {
             require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
         }
+        // Global configuration is admin-only; personal servers stay with their owner.
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         let sql = format!(
-            "UPDATE mcp_servers SET name = COALESCE($2, name), is_enabled = COALESCE($3, is_enabled)
+            "UPDATE mcp_servers SET name = COALESCE($2, name), is_enabled = COALESCE($3, is_enabled),
+                    skill_md = COALESCE($4, skill_md)
              WHERE id = $1 RETURNING {SERVER_COLUMNS}",
         );
         let row: ServerRow = sqlx::query_as(&sql)
             .bind(id)
             .bind(body.name.as_deref().map(str::trim))
             .bind(body.is_enabled)
+            .bind(body.skill_md.as_deref())
             .fetch_optional(tx.conn())
             .await
             .map_err(write_error)?
@@ -433,9 +517,13 @@ async fn update_server(
         }
         let access = server_access(&mut tx, principal.user_id, id).await?;
         let tools = tools_for(&mut tx, id).await?;
+        let prefs = load_user_prefs(&mut tx, principal.user_id, id).await?;
+        let viewer = Viewer {
+            is_tenant_admin: is_tenant_admin(&mut tx, principal.user_id).await?,
+        };
         tx.commit().await.map_err(|_| internal())?;
         mcp_live_cache::invalidate_server(principal.tenant_id.as_uuid(), id);
-        Ok(Json(server_dto(row, tools, access)).into_response())
+        Ok(Json(server_dto(row, tools, access, viewer, prefs)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -445,7 +533,7 @@ async fn update_server(
     delete, path = "/v1/mcp/servers/{id}", tag = "mcp",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204), (status = 404))
+    responses((status = 204), (status = 403), (status = 404))
 )]
 async fn delete_server(
     State(state): State<AppState>,
@@ -458,6 +546,7 @@ async fn delete_server(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         let deleted = sqlx::query("DELETE FROM mcp_servers WHERE id = $1")
             .bind(id)
             .execute(tx.conn())
@@ -571,7 +660,7 @@ async fn mark_sync_failed(
     post, path = "/v1/mcp/servers/{id}/sync", tag = "mcp",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = McpServerDto), (status = 404), (status = 504), (status = 502))
+    responses((status = 200, body = McpServerDto), (status = 403), (status = 404), (status = 504), (status = 502))
 )]
 async fn sync_server_tools(
     State(state): State<AppState>,
@@ -590,23 +679,26 @@ async fn sync_server_tools(
 
 /// Live `tools/list` sync for one server, reusable outside the HTTP handler: the OAuth callback and
 /// catalog connect both populate tools immediately so the browser lands on a ready Tools view.
-pub(super) async fn sync_server_tools_by_id(
+pub(crate) async fn sync_server_tools_by_id(
     state: &AppState,
     principal: &agents_auth::sessions::Principal,
     id: Uuid,
 ) -> Result<McpServerDto, ApiError> {
-    let (endpoint_url, origins) = {
+    let (endpoint_url, catalog_id, origins) = {
         let mut tx = tenant_tx(state, principal).await?;
-        require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let url: Option<String> =
-            sqlx::query_scalar("SELECT endpoint_url FROM mcp_servers WHERE id = $1")
+        // Catalog sync is a page action any member may trigger on a workspace integration; it
+        // refreshes the shared tool list rather than changing workspace policy.
+        require_viewer_may_operate(&mut tx, principal.user_id, id).await?;
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT endpoint_url, catalog_id FROM mcp_servers WHERE id = $1")
                 .bind(id)
                 .fetch_optional(tx.conn())
                 .await
                 .map_err(|_| internal())?;
         let policy = load_mcp_policy(&mut tx).await?;
         tx.commit().await.map_err(|_| internal())?;
-        (url.ok_or_else(not_found)?, policy.allowed_origins)
+        let (endpoint_url, catalog_id) = row.ok_or_else(not_found)?;
+        (endpoint_url, catalog_id, policy.allowed_origins)
     };
     if !endpoint_allowed_by_policy(&endpoint_url, &origins) {
         return Err(ApiError::new(ErrorCode::InvalidRequest));
@@ -623,6 +715,7 @@ pub(super) async fn sync_server_tools_by_id(
     if credential.auth_kind == "oauth2" && credential.status == "needs_reauth" {
         return Err(ApiError::new(ErrorCode::PermissionDenied));
     }
+    let is_trusted_catalog = catalog_id.is_some();
 
     // Network `tools/list` runs strictly OUTSIDE TenantTx with egress pinning.
     let client = agents_mcp::McpHttpClient::connect(
@@ -644,7 +737,7 @@ pub(super) async fn sync_server_tools_by_id(
     let remote_tools = listing.tools;
 
     let mut tx = tenant_tx(state, principal).await?;
-    require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+    require_viewer_may_operate(&mut tx, principal.user_id, id).await?;
     let tenant = principal.tenant_id.as_uuid();
     // An incomplete walk is reported as `partial`: the tools we did see were written, but pruning
     // was skipped, so an operator can tell "the vendor listed fewer tools" apart from "the vendor
@@ -684,6 +777,8 @@ pub(super) async fn sync_server_tools_by_id(
         let schema = input_schema.unwrap_or_else(|| json!({}));
         let new_hash = agents_mcp::compute_schema_hash(&schema);
         let annotations = serde_json::to_value(&annotations).unwrap_or_else(|_| json!({}));
+        let (classification, default_policy) =
+            classify_catalog_tool(&name, &annotations, is_trusted_catalog);
         if let Some(found) = existing.iter().find(|row| row.tool_name == name) {
             let tool_id = found.id;
             let approved = &found.approved_schema_sha256;
@@ -692,7 +787,14 @@ pub(super) async fn sync_server_tools_by_id(
                     "UPDATE mcp_tools SET description = $2, observed_schema_sha256 = $3, \
                              input_schema = $4, observed_input_schema = $4, \
                              annotations_json = $6, catalog_state = 'active', \
-                             last_seen_generation = $5, updated_at = now() \
+                             last_seen_generation = $5, updated_at = now(), \
+                             capability_classification = CASE \
+                               WHEN $7::boolean AND capability_classification = 'unknown' \
+                                 THEN $8 ELSE capability_classification END, \
+                             approval_policy = CASE \
+                               WHEN $7::boolean AND capability_classification = 'unknown' \
+                                    AND $8 = 'read_only' AND approval_policy = 'ask' \
+                                 THEN 'automatic' ELSE approval_policy END \
                          WHERE id = $1",
                 )
                 .bind(tool_id)
@@ -701,6 +803,8 @@ pub(super) async fn sync_server_tools_by_id(
                 .bind(&schema)
                 .bind(generation)
                 .bind(&annotations)
+                .bind(is_trusted_catalog)
+                .bind(classification)
                 .execute(tx.conn())
                 .await
                 .map_err(|_| internal())?;
@@ -710,7 +814,14 @@ pub(super) async fn sync_server_tools_by_id(
                 sqlx::query(
                     "UPDATE mcp_tools SET observed_schema_sha256 = $2, catalog_state = 'drift', \
                              is_delegated_enabled = false, last_seen_generation = $3, \
-                             observed_input_schema = $4, annotations_json = $5, updated_at = now() \
+                             observed_input_schema = $4, annotations_json = $5, updated_at = now(), \
+                             capability_classification = CASE \
+                               WHEN $6::boolean AND capability_classification = 'unknown' \
+                                 THEN $7 ELSE capability_classification END, \
+                             approval_policy = CASE \
+                               WHEN $6::boolean AND capability_classification = 'unknown' \
+                                    AND $7 = 'read_only' AND approval_policy = 'ask' \
+                                 THEN 'automatic' ELSE approval_policy END \
                          WHERE id = $1",
                 )
                 .bind(tool_id)
@@ -718,6 +829,8 @@ pub(super) async fn sync_server_tools_by_id(
                 .bind(generation)
                 .bind(&schema)
                 .bind(&annotations)
+                .bind(is_trusted_catalog)
+                .bind(classification)
                 .execute(tx.conn())
                 .await
                 .map_err(|_| internal())?;
@@ -728,9 +841,10 @@ pub(super) async fn sync_server_tools_by_id(
                                             schema_sha256, input_schema, observed_input_schema, \
                                             pinned_params, is_delegated_enabled, approval_policy, \
                                             approved_schema_sha256, observed_schema_sha256, \
-                                            annotations_json, catalog_state, last_seen_generation) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, '{}'::jsonb, false, 'ask', $6, $6, \
-                             $9, 'active', $8)",
+                                            annotations_json, catalog_state, last_seen_generation, \
+                                            capability_classification) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, '{}'::jsonb, false, $10, $6, $6, \
+                             $9, 'active', $8, $11)",
             )
             .bind(Uuid::now_v7())
             .bind(tenant)
@@ -741,6 +855,8 @@ pub(super) async fn sync_server_tools_by_id(
             .bind(&schema)
             .bind(generation)
             .bind(&annotations)
+            .bind(default_policy)
+            .bind(classification)
             .execute(tx.conn())
             .await
             .map_err(write_error)?;
@@ -762,11 +878,35 @@ pub(super) async fn sync_server_tools_by_id(
     }
     mcp_live_cache::invalidate_server(tenant, id);
 
-    let row = fetch_server(&mut tx, id).await?;
-    let access = server_access(&mut tx, principal.user_id, id).await?;
-    let tools = tools_for(&mut tx, id).await?;
+    let dto = server_dto_by_id(&mut tx, principal.user_id, id).await?;
     tx.commit().await.map_err(|_| internal())?;
-    Ok(server_dto(row, tools, access))
+    Ok(dto)
+}
+
+/// A member may refresh or test a workspace integration even though they may not reconfigure it;
+/// a personal server still requires the Edit grant.
+pub(super) async fn require_viewer_may_operate(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    server_id: Uuid,
+) -> Result<(), ApiError> {
+    let Some(access) = evaluate_mcp_access(tx, user, server_id).await? else {
+        return Err(not_found());
+    };
+    if access.can_edit {
+        return Ok(());
+    }
+    let is_global: bool = sqlx::query_scalar("SELECT is_global FROM mcp_servers WHERE id = $1")
+        .bind(server_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .unwrap_or(false);
+    if access.can_view && is_global {
+        Ok(())
+    } else {
+        Err(ApiError::new(ErrorCode::PermissionDenied))
+    }
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {

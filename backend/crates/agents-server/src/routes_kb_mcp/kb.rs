@@ -23,6 +23,7 @@ use super::retrieval::{caller_acl_principals, resolve_authorized_kb_scope, visib
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 
@@ -250,6 +251,15 @@ async fn create_kb(
         let name = body.name.trim().to_owned();
         let description = body.description.unwrap_or_default();
 
+        // The page gate is checked BEFORE any upstream provisioning: a member whose Knowledge page
+        // is switched off must not be able to create a remote collection as a side effect.
+        {
+            let mut gate_tx = tenant_tx(&state, &principal).await?;
+            require_member_feature(&mut gate_tx, principal.user_id, WorkspaceFeature::Knowledge)
+                .await?;
+            gate_tx.commit().await.map_err(|_| internal())?;
+        }
+
         // The remote collection is server-owned: a client-supplied `externalKbId` can never point
         // two tenants at the same `rantai-kb` collection. Provision strictly OUTSIDE `TenantTx`.
         let (external_id, backend_kind) = if let Some(rkb) = state.rantai_kb.as_ref() {
@@ -332,6 +342,7 @@ async fn update_kb(
             return Err(invalid());
         }
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Knowledge).await?;
         let access = require_kb_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
         let principals =
             caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
@@ -381,6 +392,7 @@ async fn delete_kb(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let upstream = {
             let mut tx = tenant_tx(&state, &principal).await?;
+            require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Knowledge).await?;
             require_kb(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
             let row: Option<(String, String)> = sqlx::query_as(
                 "SELECT external_kb_id, backend_kind FROM knowledge_base_refs WHERE id = $1",

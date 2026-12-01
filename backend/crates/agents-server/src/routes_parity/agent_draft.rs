@@ -17,6 +17,7 @@ use super::dto::{AgentDraftPayload, DraftAgentRequest, DraftAgentResponse};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::visible_resource_ids;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::ApiResult;
 
@@ -246,6 +247,8 @@ async fn draft_agent(
         // KBs/tools, committed strictly BEFORE outbound LLM I/O so no DB connection is held.
         let workspace_context = {
             let mut tx = tenant_tx(&state, &principal).await?;
+            require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents)
+                .await?;
             let kb_ids: Vec<Uuid> =
                 visible_resource_ids(&mut tx, principal.user_id, "kb", "kb", &[])
                     .await

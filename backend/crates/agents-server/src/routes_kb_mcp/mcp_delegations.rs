@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::mcp_grants::require_mcp_access;
 use super::mcp_policy::load_mcp_policy;
+use super::mcp_servers::require_global_admin;
 use super::{invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
@@ -210,6 +211,7 @@ async fn create_mcp_delegation(
         let expires_at = parse_expiry(body.expires_at.as_deref())?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         let policy = load_mcp_policy(&mut tx).await?;
         if !policy.allow_shared_delegation {
             // Creating a delegation while the tenant forbids shared delegation would silently do
@@ -414,6 +416,7 @@ async fn revoke_mcp_delegation(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         let revoked = sqlx::query(
             "UPDATE mcp_delegations SET revoked_at = now() \
              WHERE tenant_id = $1 AND server_id = $2 AND id = $3 AND revoked_at IS NULL",

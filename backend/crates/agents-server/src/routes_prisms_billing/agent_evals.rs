@@ -28,6 +28,7 @@ use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
 use crate::routes_workspace::chat_context::{
     AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt,
@@ -38,8 +39,7 @@ use crate::routes_workspace::kb_tools::{
     AgenticLoopContext, SseEmitter, kb_tool_definitions, run_agentic_llm_loop,
 };
 use crate::routes_workspace::mcp_dispatch::{
-    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines,
-    load_authorized_mcp_tools,
+    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
 };
 
 const MAX_EVAL_CASES_PER_AGENT: i64 = 30;
@@ -548,8 +548,15 @@ async fn run_agent_evals(
             let user_ctx =
                 load_user_context(&mut tx, principal.user_id, None, true, true, false, false)
                     .await?;
-            let mcp_tools =
-                load_authorized_mcp_tools(&mut tx, principal.user_id, &agent_cfg.tool_ids).await?;
+            let mcp_runtime = load_mcp_runtime(
+                &mut tx,
+                principal.user_id,
+                Some(agent_cfg.agent_id),
+                &agent_cfg.tool_ids,
+            )
+            .await?;
+            let mcp_tools = mcp_runtime.tools;
+            let mcp_skills = render_mcp_skills_block(&mcp_runtime.skills);
             let bound_pipelines = load_authorized_bound_pipelines(
                 &mut tx,
                 principal.user_id,
@@ -579,6 +586,7 @@ async fn run_agent_evals(
                 design_system: None,
                 attached_prisms: None,
                 attached_files: None,
+                mcp_skills: mcp_skills.as_deref(),
                 sources: &[],
                 cite_sources: agent_cfg.cite_sources,
                 is_knowledge_chat: is_kc,

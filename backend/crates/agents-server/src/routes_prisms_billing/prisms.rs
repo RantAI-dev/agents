@@ -22,6 +22,7 @@ use super::prism_sync::resolve_design_snapshot;
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 
 pub(super) fn prism_kind_str(kind: PrismKind) -> &'static str {
     match kind {
@@ -205,6 +206,11 @@ async fn create_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
+    if let Err(err) =
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Prisms).await
+    {
+        return err.into_response(&req_id);
+    }
     let (design_system_id, design_snapshot) =
         match resolve_design_snapshot(&mut tx, body.design_system_id).await {
             Ok(v) => v,
@@ -617,6 +623,7 @@ async fn update_prism(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Prisms).await?;
         let req = resource_request(
             principal.user_id,
             "prisms",
@@ -677,6 +684,7 @@ async fn delete_prism(
     let result: Result<_, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Prisms).await?;
         let req = resource_request(principal.user_id, "prisms", "prism", id, "delete", AccessLevel::Admin);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
         let updated = sqlx::query("UPDATE prisms SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL")

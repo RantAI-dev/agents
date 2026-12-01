@@ -178,15 +178,69 @@ impl McpToolLiveState {
     /// here, because it is remote-controlled evidence rather than an authorization decision.
     #[must_use]
     pub fn requires_approval(&self, force_approval: bool) -> bool {
-        force_approval
-            || self.approval_policy == "ask"
-            || (self.policy.require_approval_for_writes
-                && self.capability_classification != "read_only")
+        self.requires_approval_with(force_approval, None)
+    }
+
+    /// The same decision, composed with an agent profile's per-tool HITL choice for this turn.
+    ///
+    /// The tenant floor always wins: a pipeline step's own gate (`force_approval`) and
+    /// `require_approval_for_writes` on a non-`read_only` tool can never be weakened. A profile can
+    /// therefore tighten any tool to `ask`, or select `automatic` only where the floor already
+    /// leaves the call open (a `read_only` tool, or a tenant that turned the write floor off).
+    /// `disabled` never reaches this decision: dispatch refuses it first and the resolver drops it.
+    #[must_use]
+    pub fn requires_approval_with(
+        &self,
+        force_approval: bool,
+        agent_override: Option<AgentToolPolicyOverride>,
+    ) -> bool {
+        if force_approval {
+            return true;
+        }
+        match agent_override {
+            Some(AgentToolPolicyOverride::Ask | AgentToolPolicyOverride::Disabled) => true,
+            Some(AgentToolPolicyOverride::Automatic) => {
+                // `automatic` is only honored where the tenant floor already leaves the call open:
+                // a `read_only` tool, or a tenant that switched `require_approval_for_writes` off.
+                self.policy.require_approval_for_writes
+                    && self.capability_classification != "read_only"
+            }
+            Some(AgentToolPolicyOverride::Inherit) | None => {
+                self.approval_policy == "ask"
+                    || (self.policy.require_approval_for_writes
+                        && self.capability_classification != "read_only")
+            }
+        }
     }
 
     #[must_use]
     pub fn drift_detected(&self) -> bool {
         self.catalog_state != "active" || self.approved_schema_sha256 != self.observed_schema_sha256
+    }
+}
+
+/// An agent profile's HITL choice for one tool in one turn.
+///
+/// `Inherit` is the server/tool policy; `Disabled` removes the tool from the turn entirely (the
+/// dispatch path also refuses it, so a stale alias cannot slip through).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentToolPolicyOverride {
+    Inherit,
+    Automatic,
+    Ask,
+    Disabled,
+}
+
+impl AgentToolPolicyOverride {
+    #[must_use]
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "inherit" => Some(Self::Inherit),
+            "automatic" => Some(Self::Automatic),
+            "ask" => Some(Self::Ask),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
     }
 }
 
@@ -421,6 +475,55 @@ mod tests {
             delegation_active: false,
             policy,
         }
+    }
+
+    #[test]
+    fn agent_profile_tightens_but_never_weakens_the_tenant_floor() {
+        let read_only = live_state("read_only", McpPolicy::default());
+        // A profile may force a prompt even for a read-only tool.
+        assert!(read_only.requires_approval_with(false, Some(AgentToolPolicyOverride::Ask)));
+        // A profile may not turn a read-only tool off in place of a refusal, but the override is
+        // still conservative here; dispatch refuses `Disabled` before this decision.
+        assert!(read_only.requires_approval_with(false, Some(AgentToolPolicyOverride::Disabled)));
+        assert!(!read_only.requires_approval_with(false, Some(AgentToolPolicyOverride::Automatic)));
+        assert!(!read_only.requires_approval(false));
+
+        // The tenant write floor on a write tool cannot be weakened by `automatic`.
+        let write = live_state("write", McpPolicy::default());
+        assert!(write.requires_approval_with(false, Some(AgentToolPolicyOverride::Automatic)));
+
+        // With the floor off, a profile may select automatic for a write tool.
+        let no_floor = live_state(
+            "write",
+            McpPolicy {
+                require_approval_for_writes: false,
+                ..McpPolicy::default()
+            },
+        );
+        assert!(!no_floor.requires_approval_with(false, Some(AgentToolPolicyOverride::Automatic)));
+        // ...but a pipeline's own gate still wins over every profile choice.
+        assert!(no_floor.requires_approval_with(true, Some(AgentToolPolicyOverride::Automatic)));
+    }
+
+    #[test]
+    fn override_policy_parses_only_the_four_documented_values() {
+        assert_eq!(
+            AgentToolPolicyOverride::parse("inherit"),
+            Some(AgentToolPolicyOverride::Inherit)
+        );
+        assert_eq!(
+            AgentToolPolicyOverride::parse("automatic"),
+            Some(AgentToolPolicyOverride::Automatic)
+        );
+        assert_eq!(
+            AgentToolPolicyOverride::parse("ask"),
+            Some(AgentToolPolicyOverride::Ask)
+        );
+        assert_eq!(
+            AgentToolPolicyOverride::parse("disabled"),
+            Some(AgentToolPolicyOverride::Disabled)
+        );
+        assert_eq!(AgentToolPolicyOverride::parse("always"), None);
     }
 
     #[test]

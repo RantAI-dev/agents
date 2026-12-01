@@ -20,7 +20,10 @@ use super::dto::McpToolDto;
 use super::mcp_grants::require_mcp_access;
 use super::mcp_live_cache;
 use super::mcp_policy::{endpoint_allowed_by_policy, load_mcp_policy};
-use super::mcp_servers::{TOOL_COLUMNS, client_error, valid_approval_policy};
+use super::mcp_servers::{
+    TOOL_COLUMNS, client_error, require_global_admin, require_viewer_may_operate,
+    valid_approval_policy,
+};
 use super::{invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
@@ -97,6 +100,8 @@ async fn update_tool(
         {
             require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
         }
+        // Tool policy on a workspace integration is global configuration: tenant-admin only.
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         let updated = if body.approve_observed_schema == Some(true) {
             // Re-pinning is the one action that may move the approved hash. It also bumps the
             // server's security revision so pending consent rows for the old schema go stale.
@@ -192,7 +197,7 @@ async fn test_server(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let (endpoint_url, origins) = {
             let mut tx = tenant_tx(&state, &principal).await?;
-            require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            require_viewer_may_operate(&mut tx, principal.user_id, id).await?;
             let url: Option<String> =
                 sqlx::query_scalar("SELECT endpoint_url FROM mcp_servers WHERE id = $1")
                     .bind(id)

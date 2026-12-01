@@ -1,6 +1,6 @@
 //! Tenant-scoped knowledge, MCP configuration, pipeline runs, and deck validation.
 
-mod dto;
+pub(crate) mod dto;
 mod kb;
 mod kb_connectors;
 pub(crate) mod kb_evidence;
@@ -18,8 +18,10 @@ pub(crate) mod mcp_oauth_discovery;
 mod mcp_oauth_token;
 pub(crate) mod mcp_policy;
 pub(crate) mod mcp_preview;
+mod mcp_server_preferences;
 mod mcp_server_tools;
-mod mcp_servers;
+pub(crate) mod mcp_servers;
+pub(crate) mod mcp_skills;
 pub(crate) mod pipeline_execution;
 pub(crate) mod pipeline_mapping;
 pub(crate) mod pipeline_runs;
@@ -27,6 +29,7 @@ mod pipeline_runs_api;
 mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
+pub(crate) mod workspace_features;
 
 use agents_db::TenantTx;
 use agents_db::rbac::{AccessLevel, OrgUnitStore, PrincipalKind, RbacStore};
@@ -47,6 +50,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(kb_remote::router())
         .merge(mcp_servers::router())
         .merge(mcp_server_tools::router())
+        .merge(mcp_server_preferences::router())
         .merge(mcp_catalog::router())
         .merge(mcp_connection_routes::router())
         .merge(mcp_grants::router())
@@ -56,6 +60,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(mcp_oauth::router())
         .merge(pipeline_runs_api::router())
         .merge(pipelines_sandbox::router())
+        .merge(workspace_features::router())
 }
 
 async fn grant_creator(

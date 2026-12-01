@@ -24,6 +24,7 @@ use super::pipeline_runs::{StartRun, start};
 use super::{grant_creator, invalid, not_found, valid_name, visible_resource_ids, write_error};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 
@@ -149,6 +150,7 @@ async fn create_pipeline(
             step.args_hash = Some(def.args_hash);
         }
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Tools).await?;
         let id = Uuid::now_v7();
         let row: PipelineRow = sqlx::query_as(&format!(
             "INSERT INTO pipelines (id, tenant_id, owner_user_id, name, description, steps_json)
@@ -206,6 +208,7 @@ async fn delete_pipeline(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Tools).await?;
         let req = resource_request(principal.user_id, "pipelines", "pipeline", id, "delete", AccessLevel::Admin);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
         let deleted = sqlx::query(
@@ -239,6 +242,7 @@ async fn update_pipeline(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Tools).await?;
         let req = resource_request(
             principal.user_id,
             "pipelines",

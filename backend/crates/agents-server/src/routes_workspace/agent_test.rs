@@ -33,13 +33,14 @@ use super::chat_replies::{build_llm_request, resolve_model_for_turn};
 use super::common::{ApiResult, internal, sse_stream_response};
 use super::kb_tools::{AgenticLoopContext, SseEmitter, kb_tool_definitions, run_agentic_llm_loop};
 use super::mcp_dispatch::{
-    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines,
-    load_authorized_mcp_tools,
+    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
 };
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
 use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
 
@@ -161,6 +162,8 @@ async fn test_agent(
             attachments_empty,
         ) = {
             let mut tx = tenant_tx(&state, &principal).await?;
+            require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents)
+                .await?;
             let auth_req = resource_request(
                 principal.user_id,
                 "agents",
@@ -230,8 +233,15 @@ async fn test_agent(
                 }
                 _ => LoadedAttachmentMeta::default(),
             };
-            let mcp_tools =
-                load_authorized_mcp_tools(&mut tx, principal.user_id, &agent.tool_ids).await?;
+            let mcp_runtime = load_mcp_runtime(
+                &mut tx,
+                principal.user_id,
+                Some(agent.agent_id),
+                &agent.tool_ids,
+            )
+            .await?;
+            let mcp_tools = mcp_runtime.tools;
+            let mcp_skills = render_mcp_skills_block(&mcp_runtime.skills);
             let bound_pipelines =
                 load_authorized_bound_pipelines(&mut tx, principal.user_id, &agent.pipeline_ids)
                     .await?;
@@ -256,6 +266,7 @@ async fn test_agent(
                 design_system: None,
                 attached_prisms: None,
                 attached_files: meta.text_block.as_deref(),
+                mcp_skills: mcp_skills.as_deref(),
                 sources: &[],
                 cite_sources,
                 is_knowledge_chat,

@@ -21,6 +21,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::mcp_policy::{McpPolicy, is_tenant_admin, load_mcp_policy, valid_origin};
+use super::mcp_servers::require_global_admin;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
@@ -58,13 +59,13 @@ pub(crate) async fn evaluate_mcp_access(
     user_id: UserId,
     server_id: Uuid,
 ) -> Result<Option<McpAccess>, ApiError> {
-    let owner: Option<Option<Uuid>> =
-        sqlx::query_scalar("SELECT owner_user_id FROM mcp_servers WHERE id = $1")
+    let owner: Option<(Option<Uuid>, bool)> =
+        sqlx::query_as("SELECT owner_user_id, is_global FROM mcp_servers WHERE id = $1")
             .bind(server_id)
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
-    let Some(owner_user_id) = owner else {
+    let Some((owner_user_id, is_global)) = owner else {
         return Ok(None);
     };
     if owner_user_id == Some(user_id.as_uuid()) {
@@ -96,7 +97,7 @@ pub(crate) async fn evaluate_mcp_access(
             .map_err(|_| internal())?,
         );
         if !can_view {
-            return Ok(None);
+            return view_only_if_global(tx, tenant_uuid, user_id, owner_user_id, is_global).await;
         }
         let can_edit = allowed(
             RbacStore::authorize(
@@ -154,7 +155,7 @@ pub(crate) async fn evaluate_mcp_access(
     .await
     .map_err(|_| internal())?;
     if levels.is_empty() {
-        return Ok(None);
+        return view_only_if_global(tx, tenant_uuid, user_id, owner_user_id, is_global).await;
     }
     let can_edit = levels
         .iter()
@@ -165,6 +166,36 @@ pub(crate) async fn evaluate_mcp_access(
         can_view: true,
         can_edit,
         can_manage_access,
+    }))
+}
+
+/// A workspace integration (`is_global`) is visible to every active member of the tenant, but only a
+/// tenant admin (or an explicit grant) may edit or administer it. This is what makes a catalog app
+/// usable by everyone while its configuration stays governed centrally.
+async fn view_only_if_global(
+    tx: &mut TenantTx<'_>,
+    tenant_uuid: Uuid,
+    user_id: UserId,
+    owner_user_id: Option<Uuid>,
+    is_global: bool,
+) -> Result<Option<McpAccess>, ApiError> {
+    if !is_global {
+        return Ok(None);
+    }
+    let active_member: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tenant_memberships \
+          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active')",
+    )
+    .bind(tenant_uuid)
+    .bind(user_id.as_uuid())
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(active_member.then_some(McpAccess {
+        owner_user_id,
+        can_view: true,
+        can_edit: false,
+        can_manage_access: false,
     }))
 }
 
@@ -223,6 +254,7 @@ pub(crate) async fn visible_mcp_server_ids(
     let granted: Vec<Uuid> = sqlx::query_scalar(
         "SELECT s.id FROM mcp_servers s \
          WHERE s.owner_user_id = $2 \
+            OR s.is_global \
             OR EXISTS (SELECT 1 FROM resource_grants g \
                        WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
                          AND g.resource_id = s.id \
@@ -578,6 +610,7 @@ async fn upsert_mcp_grant(
         };
         let mut tx = tenant_tx(&state, &principal).await?;
         let access = require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         let tenant_uuid = principal.tenant_id.as_uuid();
 
         let (target_id, label, email_out) = match kind {
@@ -696,6 +729,7 @@ async fn delete_mcp_grant(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         let access = require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
+        require_global_admin(&mut tx, principal.user_id, id).await?;
         // Revoking the owner would orphan the server: nobody could administer it again.
         if Some(principal_id) == access.owner_user_id {
             return Err(ApiError::new(ErrorCode::InvalidRequest));

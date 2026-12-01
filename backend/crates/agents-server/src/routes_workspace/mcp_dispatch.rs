@@ -8,12 +8,15 @@
 //! tool_id, approved schema hash, canonical argument hash, security revision)`. A consent can be
 //! spent once, by one caller, for one revision. Anything else asks again.
 
+use std::collections::{BTreeMap, HashMap};
+
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, UserId};
 use agents_mcp::{ApprovalBinding, canonical_json, sha256_hex, verify_approval_binding};
 use chrono::Utc;
 use serde_json::{Value, json};
+use sqlx::types::Json as Jsonb;
 use uuid::Uuid;
 
 use super::mcp_execute::{PreparedCallOutcome, execute_prepared_call, prepare_arguments};
@@ -23,9 +26,11 @@ use crate::routes_kb_mcp::mcp_invocations::{
     finish_invocation, redact_args_preview, seal_pending_args,
 };
 use crate::routes_kb_mcp::mcp_policy::{
-    McpPolicyRefusal, evaluate_dispatch_policy, load_live_tool_state,
+    AgentToolPolicyOverride, McpPolicyRefusal, evaluate_dispatch_policy, load_live_tool_state,
 };
+use crate::routes_kb_mcp::mcp_skills::load_server_skills;
 use crate::routes_kb_mcp::visible_resource_ids;
+use crate::routes_prisms_billing::agent_mcp_profiles::AgentMcpToolOverrideDto;
 use crate::routes_prisms_billing::shared::tenant_tx;
 use crate::routes_workspace::common::internal;
 
@@ -42,6 +47,9 @@ pub(crate) struct AuthorizedMcpTool {
     pub tool_name: String,
     pub description: String,
     pub input_schema: Value,
+    /// The agent profile's HITL choice for this tool in this turn, when the tool was resolved
+    /// through an agent MCP profile. `None` means "use the server/tool policy".
+    pub policy_override: Option<AgentToolPolicyOverride>,
 }
 
 impl AuthorizedMcpTool {
@@ -175,16 +183,23 @@ pub(crate) async fn load_authorized_mcp_tools(
         return Ok(Vec::new());
     }
     type Row = (Uuid, Uuid, String, String, String, Value);
+    // Personal activation is a narrowing applied here, at the single resolution boundary: a member
+    // who switched a server or tool off never sees it in a chat turn, and nobody else is affected.
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT t.id, s.id, s.name, t.tool_name, t.description, t.input_schema \
          FROM mcp_tools t \
          JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
+         LEFT JOIN user_mcp_preferences p \
+           ON p.tenant_id = t.tenant_id AND p.user_id = $3 AND p.server_id = s.id \
          WHERE t.id = ANY($1) AND s.id = ANY($2) AND s.is_enabled = true \
            AND t.approval_policy <> 'disabled' \
+           AND (p.is_enabled IS NULL OR p.is_enabled) \
+           AND (p.disabled_tool_ids IS NULL OR NOT (t.id = ANY(p.disabled_tool_ids))) \
          ORDER BY t.tool_name, t.id LIMIT 24",
     )
     .bind(tool_ids)
     .bind(&visible_servers)
+    .bind(user.as_uuid())
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -202,9 +217,147 @@ pub(crate) async fn load_authorized_mcp_tools(
             tool_name,
             description,
             input_schema,
+            policy_override: None,
         });
     }
     Ok(out)
+}
+
+/// Everything a chat turn needs from MCP: the callable tools and the integrations' prompt guidance.
+#[derive(Debug, Default)]
+pub(crate) struct McpRuntimeTools {
+    pub tools: Vec<AuthorizedMcpTool>,
+    pub skills: Vec<(String, String)>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ProfileBindingRow {
+    server_id: Uuid,
+    server_name: String,
+    is_enabled: bool,
+    skill_md: String,
+    hitl_policy: String,
+    tool_overrides_json: Jsonb<BTreeMap<Uuid, AgentMcpToolOverrideDto>>,
+}
+
+/// Resolves the MCP tools and `skill.md` guidance for one turn.
+///
+/// With an `agent_id`, `agent_mcp_profiles` is authoritative for every server it covers: its enabled
+/// flag, HITL posture and per-tool overrides decide what the model sees, and its `skill_md` (a copy
+/// of the server guidance that the author may have rewritten) is what the prompt gets. Legacy
+/// `tool_ids` keep working for every server without a profile row, so an agent saved before profiles
+/// existed behaves exactly as before.
+pub(crate) async fn load_mcp_runtime(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    agent_id: Option<Uuid>,
+    legacy_tool_ids: &[Uuid],
+) -> Result<McpRuntimeTools, ApiError> {
+    let profiles: Vec<ProfileBindingRow> = sqlx::query_as(
+        "SELECT p.server_id, s.name AS server_name, p.is_enabled, p.skill_md, p.hitl_policy, \
+                p.tool_overrides_json \
+         FROM agent_mcp_profiles p \
+         JOIN mcp_servers s ON s.tenant_id = p.tenant_id AND s.id = p.server_id \
+         WHERE p.agent_id = $1 ORDER BY s.name ASC, p.server_id ASC",
+    )
+    .bind(agent_id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+
+    let mut candidate_ids: Vec<Uuid> = Vec::new();
+    if !legacy_tool_ids.is_empty() {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT t.id FROM mcp_tools t WHERE t.id = ANY($1) \
+             AND NOT EXISTS (SELECT 1 FROM agent_mcp_profiles p \
+                             WHERE p.agent_id = $2 AND p.server_id = t.server_id)",
+        )
+        .bind(legacy_tool_ids)
+        .bind(agent_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        candidate_ids.extend(ids);
+    }
+    let profile_server_ids: Vec<Uuid> = profiles
+        .iter()
+        .filter(|profile| profile.is_enabled)
+        .map(|profile| profile.server_id)
+        .collect();
+    if !profile_server_ids.is_empty() {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT t.id FROM mcp_tools t \
+             JOIN agent_mcp_profiles p \
+               ON p.tenant_id = t.tenant_id AND p.server_id = t.server_id AND p.agent_id = $2 \
+             WHERE t.server_id = ANY($1) AND t.approval_policy <> 'disabled' \
+               AND p.is_enabled AND p.hitl_policy <> 'disabled'",
+        )
+        .bind(&profile_server_ids)
+        .bind(agent_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        candidate_ids.extend(ids);
+    }
+    candidate_ids.sort_unstable();
+    candidate_ids.dedup();
+
+    let mut tools = load_authorized_mcp_tools(tx, user, &candidate_ids).await?;
+    let profile_by_server: HashMap<Uuid, &ProfileBindingRow> = profiles
+        .iter()
+        .map(|profile| (profile.server_id, profile))
+        .collect();
+    let mut kept: Vec<AuthorizedMcpTool> = Vec::with_capacity(tools.len());
+    for mut tool in tools.drain(..) {
+        if let Some(profile) = profile_by_server.get(&tool.server_id) {
+            // Fail closed even though the candidate query already filtered these: an override read
+            // from JSON must never be the only thing standing between a tool and the model.
+            if !profile.is_enabled || profile.hitl_policy == "disabled" {
+                continue;
+            }
+            if let Some(over) = profile.tool_overrides_json.0.get(&tool.tool_id) {
+                if over.enabled == Some(false)
+                    || over.approval_policy.as_deref() == Some("disabled")
+                {
+                    continue;
+                }
+                tool.policy_override = over
+                    .approval_policy
+                    .as_deref()
+                    .and_then(AgentToolPolicyOverride::parse)
+                    .filter(|policy| *policy != AgentToolPolicyOverride::Inherit);
+            }
+            if tool.policy_override.is_none() {
+                tool.policy_override = AgentToolPolicyOverride::parse(&profile.hitl_policy)
+                    .filter(|policy| *policy != AgentToolPolicyOverride::Inherit);
+            }
+        }
+        kept.push(tool);
+    }
+
+    // Guidance follows the tools the model can actually call: a skill for a tool that is not in
+    // this turn is prompt noise, and for an agent it is the profile's own copy.
+    let skills = if agent_id.is_some() {
+        profiles
+            .iter()
+            .filter(|profile| {
+                profile.is_enabled
+                    && !profile.skill_md.trim().is_empty()
+                    && kept.iter().any(|tool| tool.server_id == profile.server_id)
+            })
+            .map(|profile| (profile.server_name.clone(), profile.skill_md.clone()))
+            .collect()
+    } else {
+        let mut server_ids: Vec<Uuid> = kept.iter().map(|tool| tool.server_id).collect();
+        server_ids.sort_unstable();
+        server_ids.dedup();
+        load_server_skills(tx, &server_ids).await?
+    };
+
+    Ok(McpRuntimeTools {
+        tools: kept,
+        skills,
+    })
 }
 
 /// Loads authorized pipelines bound to an agent so they can be invoked as tools.
@@ -358,6 +511,13 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
     if let Some(refusal) = evaluate_dispatch_policy(&live) {
         return refusal_outcome(refusal);
     }
+    // A profile that disabled the tool must not be reachable through a stale alias either.
+    if tool.policy_override == Some(AgentToolPolicyOverride::Disabled) {
+        return refusal_outcome(McpPolicyRefusal {
+            code: "mcp_tool_disabled",
+            message: format!("MCP tool '{}' is disabled for this agent", live.tool_name),
+        });
+    }
 
     // 3. Schema pin, pinned parameters, and real JSON Schema validation.
     let prepared_args = match prepare_arguments(&live, raw_args) {
@@ -373,7 +533,7 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
 
     // 4. Consent gate.
     let jcs_hash = sha256_hex(&canonical_json(&prepared_args));
-    if live.requires_approval(force_approval) {
+    if live.requires_approval_with(force_approval, tool.policy_override) {
         let consumed = match consume_durable_consent(
             state,
             principal,

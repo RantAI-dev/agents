@@ -24,6 +24,7 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::mcp_grants::evaluate_mcp_access;
 use crate::routes_kb_mcp::visible_resource_ids;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 
 pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
     risk_tier, system_prompt, model_id, opening_questions, cite_sources, only_from_sources, \
@@ -224,6 +225,11 @@ async fn create_agent(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
+    if let Err(err) =
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await
+    {
+        return err.into_response(&req_id);
+    }
     let agent_uuid = Uuid::now_v7();
     let is_draft = body.status.as_deref() == Some("draft");
     let mut row: AgentRow = match sqlx::query_as(&format!(
@@ -407,6 +413,7 @@ async fn update_agent(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         let req = resource_request(principal.user_id, "agents", "agent", id, "edit", AccessLevel::Edit);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
 
@@ -602,6 +609,7 @@ async fn delete_agent(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         let req = resource_request(principal.user_id, "agents", "agent", id, "delete", AccessLevel::Admin);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
         let updated = sqlx::query("UPDATE agents SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL")

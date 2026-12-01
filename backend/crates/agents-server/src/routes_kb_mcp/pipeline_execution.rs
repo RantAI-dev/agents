@@ -183,6 +183,7 @@ async fn resolve_mcp_tool(
             tool_name: t_name,
             description,
             input_schema,
+            policy_override: None,
         },
     ))
 }

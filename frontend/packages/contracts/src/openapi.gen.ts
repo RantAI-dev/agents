@@ -196,6 +196,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/workspace-features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_admin_workspace_features"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_admin_workspace_features"];
+        trace?: never;
+    };
     "/v1/agents": {
         parameters: {
             query?: never;
@@ -351,6 +367,38 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["delete_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/mcp-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_agent_mcp_profiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/mcp-profiles/{server_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["upsert_agent_mcp_profile"];
+        post?: never;
+        delete: operations["delete_agent_mcp_profile"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1572,6 +1620,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/servers/{id}/my-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_my_preferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp/servers/{id}/oauth/start": {
         parameters: {
             query?: never;
@@ -2628,6 +2692,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workspace/features": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_workspace_features"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2808,6 +2888,35 @@ export interface components {
         };
         AgentGrantsResponse: {
             data: components["schemas"]["AgentGrantDto"][];
+        };
+        AgentMcpProfileDto: {
+            /** Format: uuid */
+            agentId: string;
+            /** @description The server's current built-in guidance, so the editor can offer "reset" without guessing. */
+            defaultSkillMd: string;
+            endpointUrl: string;
+            /** @description `inherit`, `automatic`, `ask`, or `disabled`. */
+            hitlPolicy: string;
+            /** Format: uuid */
+            id: string;
+            isEnabled: boolean;
+            /** Format: uuid */
+            serverId: string;
+            serverName: string;
+            skillMd: string;
+            toolOverrides: {
+                [key: string]: components["schemas"]["AgentMcpToolOverrideDto"];
+            };
+            tools: components["schemas"]["McpToolDto"][];
+            updatedAt: string;
+        };
+        AgentMcpProfilesResponse: {
+            data: components["schemas"]["AgentMcpProfileDto"][];
+        };
+        AgentMcpToolOverrideDto: {
+            /** @description `inherit`, `automatic`, `ask`, or `disabled`. */
+            approvalPolicy?: string | null;
+            enabled?: boolean | null;
         };
         AgentVersionDto: {
             /** Format: uuid */
@@ -3978,6 +4087,9 @@ export interface components {
             valid: boolean;
         };
         McpServerDto: {
+            /** @description `true` when this caller may change the server's configuration: a tenant admin, or the
+             *     owner/manager of a non-global (personal or individually shared) server. */
+            canAdminServer?: boolean;
             canEdit?: boolean;
             canManageAccess?: boolean;
             /** Format: int64 */
@@ -3990,6 +4102,9 @@ export interface components {
             /** Format: uuid */
             id: string;
             isEnabled: boolean;
+            /** @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
+             *     configuration is tenant-admin-only; every member may still connect and use it. */
+            isGlobal?: boolean;
             lastSyncAt?: string | null;
             lastSyncError?: string | null;
             lastSyncStatus?: string | null;
@@ -3997,7 +4112,13 @@ export interface components {
             ownedByMe?: boolean;
             /** Format: int64 */
             securityRevision?: number;
+            /** @description Built-in usage guidance for the LLM, editable by a tenant admin. */
+            skillMd?: string;
             tools: components["schemas"]["McpToolDto"][];
+            /** @description Tools the caller personally switched off. Never changes what anyone else can run. */
+            userDisabledToolIds?: string[];
+            /** @description The caller's own activation switch, independent of the workspace-wide `is_enabled`. */
+            userEnabled?: boolean;
         };
         McpServersPage: {
             data: components["schemas"]["McpServerDto"][];
@@ -4910,6 +5031,9 @@ export interface components {
         UpdateMcpServerRequest: {
             isEnabled?: boolean | null;
             name?: string | null;
+            /** @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
+             *     control rather than an admin footgun. */
+            skillMd?: string | null;
             toolUpdates?: components["schemas"]["UpdateMcpToolInput"][] | null;
         };
         UpdateMcpToolInput: {
@@ -4932,6 +5056,10 @@ export interface components {
             nickname?: string | null;
             workType?: string | null;
         };
+        UpdateMyMcpPreferencesRequest: {
+            disabledToolIds?: string[] | null;
+            isEnabled?: boolean | null;
+        };
         UpdatePipelineRequest: {
             description?: string | null;
             name?: string | null;
@@ -4953,6 +5081,12 @@ export interface components {
             /** Format: uuid */
             orgUnitId?: string | null;
             useAccountMemory?: boolean | null;
+        };
+        UpdateWorkspaceFeaturesRequest: {
+            allowMemberAgentsPage?: boolean | null;
+            allowMemberKnowledgePage?: boolean | null;
+            allowMemberPrismsPage?: boolean | null;
+            allowMemberToolsPage?: boolean | null;
         };
         UploadFileRequest: {
             dataBase64: string;
@@ -4980,6 +5114,15 @@ export interface components {
             /** Format: uuid */
             principalId: string;
             principalKind: string;
+        };
+        UpsertAgentMcpProfileRequest: {
+            hitlPolicy?: string | null;
+            isEnabled?: boolean | null;
+            resetSkillMd?: boolean | null;
+            skillMd?: string | null;
+            toolOverrides?: {
+                [key: string]: components["schemas"]["AgentMcpToolOverrideDto"];
+            } | null;
         };
         UpsertChatPrismOccurrenceRequest: {
             contentSha256: string;
@@ -5098,6 +5241,20 @@ export interface components {
             credited: boolean;
             received: boolean;
             status: string;
+        };
+        WorkspaceFeaturesDto: {
+            allowMemberAgentsPage: boolean;
+            allowMemberKnowledgePage: boolean;
+            allowMemberPrismsPage: boolean;
+            allowMemberToolsPage: boolean;
+            canAccessAgentsPage: boolean;
+            canAccessKnowledgePage: boolean;
+            canAccessPrismsPage: boolean;
+            canAccessToolsPage: boolean;
+            isAdmin: boolean;
+            updatedAt?: string | null;
+            /** Format: uuid */
+            updatedBy?: string | null;
         };
     };
     responses: never;
@@ -5763,6 +5920,72 @@ export interface operations {
             };
         };
     };
+    get_admin_workspace_features: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFeaturesDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_admin_workspace_features: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWorkspaceFeaturesRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFeaturesDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_agents: {
         parameters: {
             query?: {
@@ -6258,6 +6481,127 @@ export interface operations {
                 content?: never;
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_agent_mcp_profiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMcpProfilesResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    upsert_agent_mcp_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertAgentMcpProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMcpProfileDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_agent_mcp_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9001,6 +9345,12 @@ export interface operations {
                 };
                 content?: never;
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9021,6 +9371,12 @@ export interface operations {
         requestBody?: never;
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9058,6 +9414,12 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9442,6 +9804,55 @@ export interface operations {
             };
         };
     };
+    update_my_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMyMcpPreferencesRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     start_oauth: {
         parameters: {
             query?: never;
@@ -9548,6 +9959,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["McpServerDto"];
                 };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {
@@ -12733,6 +13150,31 @@ export interface operations {
             };
             /** @description Webhook signing key is not configured */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_workspace_features: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFeaturesDto"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
