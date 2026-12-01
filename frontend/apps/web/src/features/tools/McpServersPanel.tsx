@@ -339,7 +339,12 @@ export function McpServersPanel({
       <ul className="tl-cards">
         {shown.map((s) => {
           const driftCount = s.tools.filter(isToolDrifted).length;
-          const rowBusy = busyIds.has(s.id);
+          const catalogItem = catalog.find((c) => c.connectedServerId === s.id) ?? null;
+          const needsAuth =
+            catalogItem?.connectionStatus === "needs_auth" ||
+            catalogItem?.connectionStatus === "needs_reauth";
+          const rowBusy =
+            busyIds.has(s.id) || (catalogItem !== null && connectingCatalogId === catalogItem.id);
           return (
             <li key={s.id} className="tl-card" id={`mcp-server-${s.id}`}>
               <div className="tl-card__head">
@@ -355,7 +360,11 @@ export function McpServersPanel({
                   </div>
                 </div>
                 <div className="tl-card__actions">
-                  {driftCount > 0 ? (
+                  {needsAuth ? (
+                    <Badge tone="warning" dot>
+                      Sign in required
+                    </Badge>
+                  ) : driftCount > 0 ? (
                     <Badge tone="warning" dot>
                       {driftCount} schema drift
                     </Badge>
@@ -378,23 +387,37 @@ export function McpServersPanel({
                       void runServerOp(s.id, () => setServerEnabled(api, list, s.id, on))
                     }
                   />
+                  {needsAuth && catalogItem ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={rowBusy}
+                      aria-label={`Sign in to ${s.name}`}
+                      onClick={() => void handleCatalogConnect(catalogItem)}
+                    >
+                      {connectingCatalogId === catalogItem.id ? "Connecting…" : "Sign in"}
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
-                    variant={driftCount > 0 ? "primary" : "secondary"}
+                    variant={!needsAuth && driftCount > 0 ? "primary" : "secondary"}
                     disabled={rowBusy}
                     aria-label={`Manage ${s.name}`}
                     onClick={() =>
                       setSelected({
                         id: s.id,
-                        tab: s.lastSyncStatus === "ok" || s.tools.length > 0 ? "tools" : "auth",
+                        tab:
+                          !needsAuth && (s.lastSyncStatus === "ok" || s.tools.length > 0)
+                            ? "tools"
+                            : "auth",
                       })
                     }
                   >
-                    {driftCount > 0 ? "Review drift" : "Manage"}
+                    {!needsAuth && driftCount > 0 ? "Review drift" : "Manage"}
                   </Button>
                 </div>
               </div>
-              {s.lastSyncError ? (
+              {s.lastSyncError && !needsAuth ? (
                 <p className="tl-error" role="alert">
                   Last sync error: {s.lastSyncError}
                 </p>

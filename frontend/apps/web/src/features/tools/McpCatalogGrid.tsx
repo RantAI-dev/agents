@@ -57,11 +57,7 @@ export function McpCatalogGrid({
     );
   }
 
-  const available = items.filter(
-    (item) =>
-      item.enabledByAdmin &&
-      !(item.connectionStatus === "connected" && Boolean(item.connectedServerId)),
-  );
+  const available = items.filter((item) => item.enabledByAdmin && !item.connectedServerId);
   if (available.length === 0) return null;
 
   return (
