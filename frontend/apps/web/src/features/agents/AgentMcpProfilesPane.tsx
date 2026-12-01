@@ -328,7 +328,7 @@ export function AgentMcpProfilesPane({
       </div>
 
       {attachable.length > 0 ? (
-        <div className="tl-token-row">
+        <div className="ag-attach-row">
           <SelectMenu
             ariaLabel="Choose MCP server to attach"
             value={selectedId}

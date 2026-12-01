@@ -270,7 +270,19 @@ export function AgentEditorView({
             {tab === "tools" ? (
               <div className="ag-pane">
                 <AgentMcpProfilesPane api={api} agentId={agent.id} servers={sources.servers} />
-                <ToolsPane draft={draft} onChange={setDraft} servers={sources.servers} />
+                {sources.servers.some((s) => s.tools.length > 0) ? (
+                  <details className="tl-disclosure" open={draft.toolIds.length > 0}>
+                    <summary>Direct tool bindings ({draft.toolIds.length} selected)</summary>
+                    <div className="tl-disclosure__body">
+                      <ToolsPane
+                        draft={draft}
+                        onChange={setDraft}
+                        servers={sources.servers}
+                        embedded
+                      />
+                    </div>
+                  </details>
+                ) : null}
               </div>
             ) : null}
             {tab === "pipeline" ? (

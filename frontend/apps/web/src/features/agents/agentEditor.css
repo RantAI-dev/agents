@@ -41,7 +41,7 @@
   font-weight: 500;
   color: var(--rai-text-secondary);
 }
-.ag-field :is(input, select, textarea),
+.ag-field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
 .ag-inline input {
   width: 100%;
   min-height: 38px;
@@ -53,7 +53,7 @@
   font-size: 13.5px;
   font-weight: 400;
 }
-.ag-field :is(input, select, textarea):focus,
+.ag-field :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus,
 .ag-inline input:focus {
   outline: none;
   border-color: var(--rai-accent);
@@ -115,17 +115,35 @@
 }
 .ag-list__text span {
   font-size: 12px;
+  line-height: 1.4;
   color: var(--rai-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .ag-check {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   flex: 1;
+  min-width: 0;
   cursor: pointer;
 }
-.ag-check input {
+.ag-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+  flex: none;
   accent-color: var(--rai-accent);
+}
+.ag-attach-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
 }
 .ag-group {
   border: 1px solid var(--rai-hair);

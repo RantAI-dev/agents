@@ -181,10 +181,11 @@ export function ToolsPane({
   draft,
   onChange,
   servers,
-}: PaneProps & { servers: readonly McpServerDto[] }) {
+  embedded = false,
+}: PaneProps & { servers: readonly McpServerDto[]; embedded?: boolean }) {
   const tools = servers.flatMap((s) => s.tools.map((t) => ({ server: s, tool: t })));
   if (tools.length === 0) {
-    return (
+    return embedded ? null : (
       <div className="ag-pane">
         <EmptyState
           icon="plug"
@@ -195,7 +196,7 @@ export function ToolsPane({
     );
   }
   return (
-    <div className="ag-pane">
+    <div className={embedded ? "tl-section" : "ag-pane"}>
       {servers.map((server) =>
         server.tools.length === 0 ? null : (
           <div key={server.id} className="ag-field">
