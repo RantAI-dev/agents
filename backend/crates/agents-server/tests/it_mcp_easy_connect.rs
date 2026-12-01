@@ -517,7 +517,8 @@ async fn zero_config_oauth_discovery_dcr_callback_and_auto_sync() -> TestResult 
         authorize_url.contains("code_challenge_method=S256"),
         "PKCE S256 missing: {authorize_url}"
     );
-    assert!(cookie.starts_with("mcp_oauth_binding="), "{cookie}");
+    // One cookie per transaction, so two concurrent sign-in tabs cannot overwrite each other.
+    assert!(cookie.starts_with("mcp_oauth_binding_"), "{cookie}");
     let state = started
         .get("state")
         .and_then(Value::as_str)
@@ -537,7 +538,8 @@ async fn zero_config_oauth_discovery_dcr_callback_and_auto_sync() -> TestResult 
         .get(header::LOCATION)
         .and_then(|value| value.to_str().ok())
         .ok_or("missing Location")?;
-    assert_eq!(location, format!("/?view=tools&mcp_connected={id}"));
+    // The SPA serves the Tools view at `/tools`; the callback lands there directly.
+    assert_eq!(location, format!("/tools?mcp_connected={id}"));
 
     let connection = f
         .expect(

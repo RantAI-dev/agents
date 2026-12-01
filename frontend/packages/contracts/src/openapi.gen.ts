@@ -1444,6 +1444,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/mcp/requests/{id}/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["execute_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/mcp/servers": {
         parameters: {
             query?: never;
@@ -1487,6 +1503,38 @@ export interface paths {
         put: operations["put_connection"];
         post?: never;
         delete: operations["delete_connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/servers/{id}/delegations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_mcp_delegations"];
+        put?: never;
+        post: operations["create_mcp_delegation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/mcp/servers/{id}/delegations/{delegation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_mcp_delegation"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3064,6 +3112,13 @@ export interface components {
         CreateApprovalRequest: {
             /** @description Raw JSON arguments; canonicalized and hashed server-side into JCS form. */
             args: unknown;
+            /**
+             * Format: uuid
+             * @description When set, the binding (server, tool, schema hash, argument digest, revision) is taken from
+             *     this durable `mcp_invocations` row instead of from the fields above. That is what makes the
+             *     legacy mint route work without ever sending the caller the raw arguments.
+             */
+            invocationId?: string | null;
             /** Format: int32 */
             resourceVersion: number;
             /** Format: uuid */
@@ -3125,6 +3180,16 @@ export interface components {
             description?: string | null;
             externalKbId?: string | null;
             name: string;
+        };
+        CreateMcpDelegationRequest: {
+            email?: string | null;
+            /** @description RFC 3339 timestamp. Omitted means "no expiry"; a value in the past is rejected. */
+            expiresAt?: string | null;
+            /** Format: uuid */
+            principalId?: string | null;
+            principalKind: string;
+            /** Format: uuid */
+            toolId?: string | null;
         };
         CreateMcpServerRequest: {
             credentialMode: string;
@@ -3768,6 +3833,8 @@ export interface components {
             nextCursor?: string | null;
         };
         McpCatalogItemDto: {
+            /** @description Provider authentication capabilities, e.g. `["oauth_dcr"]` or `["oauth_app","bearer_token"]`. */
+            authCapabilities?: string[];
             authHint: string;
             authMode: string;
             /** Format: uuid */
@@ -3780,6 +3847,7 @@ export interface components {
             glyph: string;
             id: string;
             name: string;
+            supportsOneClickOauth?: boolean;
             /** Format: int64 */
             toolCount: number;
         };
@@ -3793,6 +3861,8 @@ export interface components {
             headerNames: string[];
             oauthClientId?: string | null;
             oauthExpiresAt?: string | null;
+            oauthIssuer?: string | null;
+            oauthResource?: string | null;
             status: string;
             updatedAt?: string | null;
         };
@@ -3802,6 +3872,35 @@ export interface components {
         };
         McpDecisionRequest: {
             decision: string;
+            /** @description Approve and execute in one round trip, so a one-click approval does not need a second
+             *     model turn (or a client-side "Proceed" message) to actually run the tool. */
+            execute?: boolean | null;
+            /** Format: int64 */
+            expectedRevision?: number | null;
+        };
+        McpDelegationDto: {
+            active: boolean;
+            createdAt: string;
+            email?: string | null;
+            expiresAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            /** Format: uuid */
+            ownerUserId: string;
+            /** Format: uuid */
+            principalId: string;
+            principalKind: string;
+            revokedAt?: string | null;
+            /** Format: uuid */
+            serverId: string;
+            /** Format: uuid */
+            toolId?: string | null;
+        };
+        McpDelegationsResponse: {
+            data: components["schemas"]["McpDelegationDto"][];
+        };
+        McpExecuteRequest: {
             /** Format: int64 */
             expectedRevision?: number | null;
         };
@@ -3834,12 +3933,14 @@ export interface components {
             id: string;
             originCallId: string;
             originKind: string;
+            output?: unknown;
             resultSummary?: string | null;
             /** Format: int64 */
             securityRevision: number;
             /** Format: uuid */
             serverId: string;
             serverName: string;
+            toolCallId?: string | null;
             /** Format: uuid */
             toolId: string;
             toolName: string;
@@ -3872,6 +3973,8 @@ export interface components {
             output?: unknown;
             preparedArgs: unknown;
             schemaHash: string;
+            /** @description `valid`, `validation_failed`, `blocked`, `executed`, or `remote_error`. */
+            status: string;
             valid: boolean;
         };
         McpServerDto: {
@@ -3923,10 +4026,15 @@ export interface components {
             toolCount: number;
         };
         McpToolDto: {
+            /** @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
+             *     input: `readOnlyHint` alone cannot widen what the write floor allows. */
+            annotations?: unknown;
             /** @description Per-action approval policy: `automatic`, `ask` (default), or `disabled`. */
             approvalPolicy: string;
             /** @description The hash a human actually approved; drift never moves this without `approveObservedSchema`. */
             approvedSchemaSha256: string;
+            /** @description `read_only`, `write`, `destructive`, or `unknown` (the fail-safe default). */
+            capabilityClassification?: string;
             /** @description `active`, `drift`, or `removed`. */
             catalogState: string;
             description: string;
@@ -3936,6 +4044,8 @@ export interface components {
             isDelegatedEnabled: boolean;
             /** Format: int64 */
             lastSeenGeneration: number;
+            /** @description The schema the upstream last served, kept even while the approved pin stays frozen. */
+            observedInputSchema?: unknown;
             /** @description The hash most recently observed from the upstream server. */
             observedSchemaSha256: string;
             pinnedParams: unknown;
@@ -4140,6 +4250,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             idempotencyKey?: string | null;
+            /** @description `true` when this response was projected for a viewer other than the run's runner, so
+             *     outputs, step errors, invocation handles and the idempotency key were withheld. `null`
+             *     (absent) for the runner and for the responses returned by start/resume/cancel. */
+            outputsRedacted?: boolean | null;
             /** Format: uuid */
             pipelineId: string;
             /** Format: int32 */
@@ -4157,10 +4271,12 @@ export interface components {
             argsHash?: string | null;
             /** Format: int32 */
             index?: number | null;
-            /** @description Reserved for mapping a prior step's output into this step's tool arguments. */
+            /** @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
+             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`. */
             inputMapping?: unknown;
             /** @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
-             *     it can only ever narrow, never widen. */
+             *     it can only ever narrow, never widen. An explicitly empty list restricts the step to zero
+             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics. */
             kbIds?: string[] | null;
             name: string;
             requiresApproval?: boolean | null;
@@ -4178,6 +4294,7 @@ export interface components {
         PipelineStepStateDto: {
             /** Format: int32 */
             attempt?: number | null;
+            /** @description Step error. Runner-scoped for the same reason as `output`. */
             error?: string | null;
             /** Format: int32 */
             index: number;
@@ -4186,6 +4303,8 @@ export interface components {
              * @description `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
              */
             invocationId?: string | null;
+            /** @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
+             *     because a step may have used that runner's personal MCP credentials or private KBs. */
             output?: unknown;
             status: string;
         };
@@ -4586,8 +4705,13 @@ export interface components {
             approvedStepIndices?: number[] | null;
             /** @description Collapses repeated starts into one run for the same (pipeline, actor, key). */
             idempotencyKey?: string | null;
-            input?: string | null;
-            /** @description Per-run KB narrowing, intersected with the caller's authorized KBs. */
+            /** @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
+             *     or array can be addressed from a step's `inputMapping` (`{{input.field}}`) with its types
+             *     preserved. */
+            input?: unknown;
+            /** @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
+             *     to zero KBs; omitting the field leaves the run unrestricted. The distinction is persisted
+             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope. */
             kbScopeIds?: string[] | null;
         };
         RunPrismCodeRequest: {
@@ -4675,6 +4799,9 @@ export interface components {
             message?: string | null;
             /** @description `oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise. */
             mode: string;
+            /** @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
+             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`. */
+            reasonCode?: string | null;
             state?: string | null;
         };
         SubscriptionDto: {
@@ -4794,6 +4921,9 @@ export interface components {
         UpdateMcpToolRequest: {
             approvalPolicy?: string | null;
             approveObservedSchema?: boolean | null;
+            /** @description Admin-owned capability label. The write floor requires approval for every value except an
+             *     explicit `read_only`, so this is the only way to let a tool run without a prompt. */
+            capabilityClassification?: string | null;
             isDelegatedEnabled?: boolean | null;
             pinnedParams?: unknown;
         };
@@ -8767,6 +8897,61 @@ export interface operations {
             };
         };
     };
+    execute_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpExecuteRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpInvocationDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_servers: {
         parameters: {
             query?: {
@@ -8974,6 +9159,132 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_mcp_delegations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDelegationsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_mcp_delegation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMcpDelegationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDelegationDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_mcp_delegation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                delegation_id: string;
             };
             cookie?: never;
         };
@@ -10492,6 +10803,12 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineRunDto"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10528,6 +10845,12 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PipelineRunDto"];
                 };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {

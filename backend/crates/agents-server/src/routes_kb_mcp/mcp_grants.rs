@@ -14,13 +14,13 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+use super::mcp_policy::{McpPolicy, is_tenant_admin, load_mcp_policy, valid_origin};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
@@ -194,18 +194,69 @@ pub(crate) async fn require_mcp_access(
     Ok(access)
 }
 
+/// True when the caller may view this server. Propagates database errors instead of hiding them.
+pub(crate) async fn server_viewable(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    server_id: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(evaluate_mcp_access(tx, user_id, server_id)
+        .await?
+        .is_some_and(|access| access.can_view))
+}
+
 /// Every MCP server the caller can view. Used by `GET /v1/mcp/servers` and tool resolution.
+///
+/// Resolved in ONE set-based query for ownership, tenant/user/org-unit grants, so a workspace with
+/// hundreds of servers no longer costs one round trip per server. Only a member who holds
+/// `role_assignments` pays for a per-server RBAC check, because a role's permission graph is not
+/// expressible over `resource_grants`; even then the check runs only for servers the set query did
+/// not already return.
 pub(crate) async fn visible_mcp_server_ids(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
 ) -> Result<Vec<Uuid>, ApiError> {
-    let candidates: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM mcp_servers ORDER BY id DESC LIMIT 500")
-            .fetch_all(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-    let mut visible = Vec::with_capacity(candidates.len());
-    for id in candidates {
+    let tenant_uuid = tx.tenant_id().as_uuid();
+    let units = OrgUnitStore::user_org_unit_ancestors(tx, user_id)
+        .await
+        .map_err(|_| internal())?;
+    let granted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM mcp_servers s \
+         WHERE s.owner_user_id = $2 \
+            OR EXISTS (SELECT 1 FROM resource_grants g \
+                       WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
+                         AND g.resource_id = s.id \
+                         AND (g.principal_kind = 'tenant' \
+                              OR (g.principal_kind = 'user' AND g.principal_id = $2) \
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))) \
+         ORDER BY s.id DESC LIMIT 500",
+    )
+    .bind(tenant_uuid)
+    .bind(user_id.as_uuid())
+    .bind(&units)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let has_role_assignments: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM role_assignments WHERE tenant_id = $1 AND user_id = $2)",
+    )
+    .bind(tenant_uuid)
+    .bind(user_id.as_uuid())
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    if !has_role_assignments {
+        return Ok(granted);
+    }
+    let remaining: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM mcp_servers WHERE NOT (id = ANY($1)) ORDER BY id DESC LIMIT 500",
+    )
+    .bind(&granted)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let mut visible = granted;
+    for id in remaining {
         if evaluate_mcp_access(tx, user_id, id)
             .await?
             .is_some_and(|access| access.can_view)
@@ -214,125 +265,6 @@ pub(crate) async fn visible_mcp_server_ids(
         }
     }
     Ok(visible)
-}
-
-/// Effective tenant MCP governance policy. A missing row means the safe defaults below.
-#[derive(Debug, Clone)]
-pub(crate) struct McpPolicy {
-    pub allow_personal_servers: bool,
-    pub require_approval_for_writes: bool,
-    pub allow_shared_delegation: bool,
-    pub allowed_origins: Vec<String>,
-    /// Built-in catalog entries an admin switched off for the whole tenant.
-    pub disabled_catalog_ids: Vec<String>,
-    pub updated_at: Option<DateTime<Utc>>,
-    pub updated_by: Option<Uuid>,
-}
-
-impl Default for McpPolicy {
-    fn default() -> Self {
-        Self {
-            allow_personal_servers: true,
-            require_approval_for_writes: true,
-            allow_shared_delegation: false,
-            allowed_origins: Vec::new(),
-            disabled_catalog_ids: Vec::new(),
-            updated_at: None,
-            updated_by: None,
-        }
-    }
-}
-
-pub(crate) async fn load_mcp_policy(tx: &mut TenantTx<'_>) -> Result<McpPolicy, ApiError> {
-    type Row = (
-        bool,
-        bool,
-        bool,
-        Vec<String>,
-        Vec<String>,
-        Option<Uuid>,
-        DateTime<Utc>,
-    );
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT allow_personal_servers, require_approval_for_writes, allow_shared_delegation, \
-                allowed_origins, disabled_catalog_ids, updated_by, updated_at \
-         FROM tenant_mcp_policies WHERE tenant_id = $1",
-    )
-    .bind(tx.tenant_id().as_uuid())
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    Ok(match row {
-        Some((
-            allow_personal_servers,
-            require_approval_for_writes,
-            allow_shared_delegation,
-            allowed_origins,
-            disabled_catalog_ids,
-            updated_by,
-            updated_at,
-        )) => McpPolicy {
-            allow_personal_servers,
-            require_approval_for_writes,
-            allow_shared_delegation,
-            allowed_origins,
-            disabled_catalog_ids,
-            updated_at: Some(updated_at),
-            updated_by,
-        },
-        None => McpPolicy::default(),
-    })
-}
-
-/// Returns the lowercased `scheme://authority` origin of an endpoint, if it has one.
-#[must_use]
-pub(crate) fn endpoint_origin(endpoint: &str) -> Option<String> {
-    let uri = endpoint.trim().parse::<Uri>().ok()?;
-    let scheme = uri.scheme_str()?.to_ascii_lowercase();
-    let authority = uri.authority()?.as_str().to_ascii_lowercase();
-    Some(format!("{scheme}://{authority}"))
-}
-
-/// Empty allowlist = any public origin is allowed; otherwise the endpoint origin must match.
-#[must_use]
-pub(crate) fn endpoint_allowed_by_policy(endpoint: &str, allowed_origins: &[String]) -> bool {
-    if allowed_origins.is_empty() {
-        return true;
-    }
-    let Some(origin) = endpoint_origin(endpoint) else {
-        return false;
-    };
-    allowed_origins.iter().any(|allowed| {
-        let normalized = allowed.trim().trim_end_matches('/').to_ascii_lowercase();
-        !normalized.is_empty() && normalized == origin
-    })
-}
-
-pub(crate) async fn is_tenant_admin(
-    tx: &mut TenantTx<'_>,
-    user_id: UserId,
-) -> Result<bool, ApiError> {
-    let role: Option<String> = sqlx::query_scalar(
-        "SELECT role_slug FROM tenant_memberships \
-         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
-    )
-    .bind(tx.tenant_id().as_uuid())
-    .bind(user_id.as_uuid())
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if matches!(role.as_deref(), Some("owner" | "admin")) {
-        return Ok(true);
-    }
-    let capabilities = RbacStore::compute_capabilities(tx, user_id)
-        .await
-        .map_err(|_| internal())?;
-    Ok(capabilities.permissions.iter().any(|permission| {
-        matches!(
-            permission.as_str(),
-            "tenant.admin" | "mcp.admin" | "mcp.write" | "sso.write" | "users.manage"
-        )
-    }))
 }
 
 // -----------------------------------------------------------------------------
@@ -448,13 +380,6 @@ fn parse_principal_kind(value: &str) -> Option<PrincipalKind> {
         "tenant" => Some(PrincipalKind::Tenant),
         _ => None,
     }
-}
-
-fn valid_origin(value: &str) -> bool {
-    let trimmed = value.trim().trim_end_matches('/');
-    endpoint_origin(trimmed).is_some_and(|origin| {
-        origin.starts_with("https://") && trimmed.eq_ignore_ascii_case(&origin)
-    })
 }
 
 // -----------------------------------------------------------------------------
@@ -965,42 +890,4 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_mcp_grants, upsert_mcp_grant))
         .routes(routes!(delete_mcp_grant))
         .routes(routes!(get_admin_policy, update_admin_policy))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn origin_allowlist_is_strict_when_non_empty() {
-        let allowed = vec!["https://allowed.example".to_owned()];
-        assert!(endpoint_allowed_by_policy(
-            "https://allowed.example/mcp",
-            &allowed
-        ));
-        assert!(endpoint_allowed_by_policy(
-            "https://ALLOWED.example/mcp",
-            &allowed
-        ));
-        assert!(!endpoint_allowed_by_policy(
-            "https://evil.example/mcp",
-            &allowed
-        ));
-        assert!(!endpoint_allowed_by_policy(
-            "https://allowed.example.evil.com/mcp",
-            &allowed
-        ));
-    }
-
-    #[test]
-    fn empty_allowlist_accepts_any_public_origin() {
-        assert!(endpoint_allowed_by_policy("https://any.example/mcp", &[]));
-    }
-
-    #[test]
-    fn policy_origins_require_https() {
-        assert!(valid_origin("https://allowed.example"));
-        assert!(!valid_origin("http://allowed.example"));
-        assert!(!valid_origin("https://allowed.example/path"));
-    }
 }

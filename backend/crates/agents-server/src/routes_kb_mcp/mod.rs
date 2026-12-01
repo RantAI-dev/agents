@@ -7,13 +7,21 @@ pub(crate) mod kb_evidence;
 mod kb_grants;
 pub(crate) mod kb_remote;
 pub(crate) mod mcp_catalog;
+mod mcp_connection_routes;
 pub(crate) mod mcp_connections;
+pub(crate) mod mcp_delegations;
 pub(crate) mod mcp_grants;
 pub(crate) mod mcp_invocations;
+pub(crate) mod mcp_live_cache;
 mod mcp_oauth;
 pub(crate) mod mcp_oauth_discovery;
+mod mcp_oauth_token;
+pub(crate) mod mcp_policy;
+pub(crate) mod mcp_preview;
+mod mcp_server_tools;
 mod mcp_servers;
 pub(crate) mod pipeline_execution;
+pub(crate) mod pipeline_mapping;
 pub(crate) mod pipeline_runs;
 mod pipeline_runs_api;
 mod pipeline_store;
@@ -38,10 +46,13 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(kb_grants::router())
         .merge(kb_remote::router())
         .merge(mcp_servers::router())
+        .merge(mcp_server_tools::router())
         .merge(mcp_catalog::router())
-        .merge(mcp_connections::router())
+        .merge(mcp_connection_routes::router())
         .merge(mcp_grants::router())
+        .merge(mcp_delegations::router())
         .merge(mcp_invocations::router())
+        .merge(mcp_preview::router())
         .merge(mcp_oauth::router())
         .merge(pipeline_runs_api::router())
         .merge(pipelines_sandbox::router())

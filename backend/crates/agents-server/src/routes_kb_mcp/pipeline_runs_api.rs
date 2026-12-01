@@ -1,7 +1,9 @@
 //! HTTP surface for durable pipeline runs: start, list, read, resume, and cancel.
 
+use std::collections::HashMap;
+
 use agents_db::rbac::AccessLevel;
-use agents_kernel::ErrorCode;
+use agents_kernel::{ApiError, ErrorCode};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
@@ -9,7 +11,10 @@ use axum::response::{IntoResponse, Response};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use super::dto::{PipelineRunDto, PipelineRunsPage, ResumePipelineRunRequest, RunPipelineRequest};
+use super::dto::{
+    PipelineRunDto, PipelineRunsPage, PipelineStepStateDto, ResumePipelineRunRequest,
+    RunPipelineRequest,
+};
 use super::not_found;
 use super::pipeline_runs::{StartRun, advance, cancel, start};
 use super::pipeline_store::{self, clamp_limit};
@@ -41,7 +46,7 @@ async fn start_pipeline_run(
             &principal,
             StartRun {
                 pipeline_id: id,
-                input: body.input.as_deref(),
+                input: body.input.as_ref(),
                 approved_step_indices: &approved,
                 idempotency_key: body.idempotency_key.as_deref(),
                 kb_scope_ids: body.kb_scope_ids.as_deref(),
@@ -81,10 +86,31 @@ async fn list_pipeline_runs(
             AccessLevel::View,
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        // One bounded statement pair recovers any run whose worker died, so a list never shows a
+        // permanently wedged `running` step. The partial lease index keeps this cheap.
+        pipeline_store::recover_expired_leases(&mut tx, None).await?;
         let limit = clamp_limit(query.limit);
         let (rows, next_cursor) =
             pipeline_store::page_runs(&mut tx, id, query.cursor, limit).await?;
-        let data = rows.into_iter().map(pipeline_store::run_dto).collect();
+        let run_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+        // ONE query for the whole page: never a per-run lookup.
+        let steps = pipeline_store::load_steps_for_runs(&mut tx, &run_ids).await?;
+        let mut by_run: HashMap<Uuid, Vec<PipelineStepStateDto>> = HashMap::new();
+        for row in &steps {
+            by_run
+                .entry(row.run_id)
+                .or_default()
+                .push(super::pipeline_store::step_state(row));
+        }
+        let viewer = principal.user_id.as_uuid();
+        let data = rows
+            .into_iter()
+            .map(|row| {
+                let redact = row.actor_user_id != viewer;
+                let states = by_run.remove(&row.id).unwrap_or_default();
+                pipeline_store::run_dto_for_viewer(row, states, redact)
+            })
+            .collect();
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(PipelineRunsPage { data, next_cursor }).into_response())
     }
@@ -108,7 +134,7 @@ async fn get_pipeline_run(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let run = pipeline_store::load_run(&mut tx, id)
+        let mut run = pipeline_store::load_run(&mut tx, id)
             .await?
             .ok_or_else(not_found)?;
         let req = resource_request(
@@ -120,8 +146,20 @@ async fn get_pipeline_run(
             AccessLevel::View,
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        // Recovery is scoped to this run, so a wedged step is reported as `outcome_unknown` (or
+        // safely reclaimed) instead of looking alive forever.
+        let recovered = pipeline_store::recover_expired_leases(&mut tx, Some(id)).await?;
+        if !recovered.is_empty()
+            && let Some(reloaded) = pipeline_store::load_run(&mut tx, id).await?
+        {
+            run = reloaded;
+        }
+        let steps = pipeline_store::load_steps(&mut tx, id).await?;
+        let states = pipeline_store::step_states(&steps);
+        let redact = run.actor_user_id != principal.user_id.as_uuid();
+        let body = pipeline_store::run_dto_for_viewer(run, states, redact);
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(pipeline_store::run_dto(run)).into_response())
+        Ok(Json(body).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -134,7 +172,7 @@ async fn get_pipeline_run(
     request_body = ResumePipelineRunRequest,
     responses(
         (status = 200, body = PipelineRunDto),
-        (status = 404), (status = 409)
+        (status = 403), (status = 404), (status = 409)
     )
 )]
 async fn resume_pipeline_run(
@@ -154,6 +192,27 @@ async fn resume_pipeline_run(
         {
             return Err(agents_kernel::ApiError::new(ErrorCode::InvalidRequest));
         }
+        // Only the runner may resume: a resume inherits the runner's approvals and MCP credentials,
+        // so letting a same-tenant colleague continue the run would act as that person.
+        {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let run = pipeline_store::load_run(&mut tx, id)
+                .await?
+                .ok_or_else(not_found)?;
+            let req = resource_request(
+                principal.user_id,
+                "pipelines",
+                "pipeline",
+                run.pipeline_id,
+                "view",
+                AccessLevel::View,
+            );
+            authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+            if run.actor_user_id != principal.user_id.as_uuid() {
+                return Err(ApiError::new(ErrorCode::PermissionDenied));
+            }
+            tx.commit().await.map_err(|_| internal())?;
+        }
         let run = advance(&state, &principal, id, &approved, None).await?;
         Ok(Json(run).into_response())
     }
@@ -165,7 +224,7 @@ async fn resume_pipeline_run(
     post, path = "/v1/pipeline-runs/{id}/cancel", tag = "pipelines",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = PipelineRunDto), (status = 404), (status = 409))
+    responses((status = 200, body = PipelineRunDto), (status = 403), (status = 404), (status = 409))
 )]
 async fn cancel_pipeline_run(
     State(state): State<AppState>,

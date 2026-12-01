@@ -4,12 +4,15 @@
 //! refusing private IPs, redirects, and DNS rebinding. Literal loopback URLs (`127.0.0.1` /
 //! `localhost` / `[::1]`) are permitted ONLY when `allow_loopback_for_tests` is explicitly enabled.
 //!
-//! Protocol surface implemented here (MCP 2025-03-26 Streamable HTTP):
-//! - `initialize` handshake, capturing a server `Mcp-Session-Id` when one is issued;
+//! Protocol surface implemented here (MCP 2025-06-18 Streamable HTTP):
+//! - `initialize` handshake, validating the JSON-RPC result before the session is marked usable;
+//! - negotiated `MCP-Protocol-Version` header (`2025-06-18`, falling back to `2025-03-26`);
 //! - `notifications/initialized`, tolerated against servers that do not implement it (`-32601`);
+//! - a `404` on a read re-initializes the session once (the server expired `Mcp-Session-Id`);
+//! - `close_session()` sends the spec's `DELETE` so a short-lived client does not leak sessions;
 //! - streaming response reads capped at [`MAX_MCP_RESPONSE_BYTES`] *before* allocation;
-//! - incremental SSE parsing that returns as soon as the matching JSON-RPC frame arrives;
-//! - `tools/list` cursor pagination with name de-duplication.
+//! - SSE framing that joins consecutive `data:` lines and validates the JSON-RPC `id`;
+//! - `tools/list` cursor pagination that reports whether the walk was complete.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,14 +29,21 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::sse::{jsonrpc_id_matches, read_capped, read_capped_json, read_sse_until_id};
+use crate::tool::{McpRemoteTool, ToolListPageResult};
+
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Hard cap on one MCP response body. Enforced while streaming so a hostile server cannot make
 /// us allocate an unbounded buffer before the limit is applied.
 pub const MAX_MCP_RESPONSE_BYTES: usize = 64 * 1024;
 /// Bound on `tools/list` cursor pages so a server cannot keep a sync loop alive forever.
 const MAX_TOOL_LIST_PAGES: usize = 20;
-const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+/// Newest protocol revision this client implements; advertised in `initialize`.
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+/// Older revision still accepted from servers that have not upgraded.
+const MCP_PROTOCOL_VERSION_FALLBACK: &str = "2025-03-26";
 const SESSION_HEADER: &str = "mcp-session-id";
+const PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
 
 /// Header names that must never be forwarded to an MCP upstream. They either break framing
 /// (`content-length`, `transfer-encoding`), smuggle ambient cookies/proxy credentials, or let a
@@ -169,7 +179,7 @@ impl From<EgressError> for McpClientError {
     }
 }
 
-fn map_transport(err: reqwest::Error) -> McpClientError {
+pub(crate) fn map_transport(err: reqwest::Error) -> McpClientError {
     if err.is_timeout() {
         McpClientError::Timeout
     } else {
@@ -179,18 +189,12 @@ fn map_transport(err: reqwest::Error) -> McpClientError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct McpRemoteTool {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub input_schema: Option<Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct McpCallOutput {
+    /// `content` exactly as the server returned it.
     pub content: Value,
+    /// MCP `structuredContent`, when the server provides one alongside `content`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
     pub is_error: bool,
 }
 
@@ -200,6 +204,7 @@ pub struct McpHttpClient {
     http: reqwest::Client,
     auth: McpAuthHeaders,
     session_id: Mutex<Option<String>>,
+    protocol_version: Mutex<Option<String>>,
     initialized: AtomicBool,
 }
 
@@ -212,6 +217,15 @@ fn is_loopback_endpoint(endpoint: &str) -> bool {
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
     matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+/// What the transport should do when an upstream answers `404`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reinit {
+    /// A safe read may re-run `initialize` once: the server expired our session.
+    Allowed,
+    /// A mutating call must never be replayed implicitly.
+    Never,
 }
 
 impl McpHttpClient {
@@ -244,6 +258,7 @@ impl McpHttpClient {
             http,
             auth,
             session_id: Mutex::new(None),
+            protocol_version: Mutex::new(None),
             initialized: AtomicBool::new(false),
         })
     }
@@ -258,6 +273,19 @@ impl McpHttpClient {
         }
     }
 
+    fn protocol_version(&self) -> Option<String> {
+        self.protocol_version
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    fn set_protocol_version(&self, value: Option<String>) {
+        if let Ok(mut guard) = self.protocol_version.lock() {
+            *guard = value;
+        }
+    }
+
     fn base_headers(&self) -> Result<HeaderMap, McpClientError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -265,6 +293,11 @@ impl McpHttpClient {
             ACCEPT,
             HeaderValue::from_static("application/json, text/event-stream"),
         );
+        if let Some(version) = self.protocol_version()
+            && let Ok(value) = HeaderValue::from_str(&version)
+        {
+            headers.insert(PROTOCOL_VERSION_HEADER, value);
+        }
         if let Some(token) = self.auth.bearer_token.as_deref().filter(|t| !t.is_empty()) {
             let value = HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| McpClientError::InvalidConfig("invalid bearer token"))?;
@@ -294,8 +327,10 @@ impl McpHttpClient {
 
     /// Performs the MCP Streamable HTTP handshake exactly once and reports session support.
     ///
-    /// Servers that answer `initialize` with `-32601 Method not found` are tolerated: the call
-    /// falls back to legacy behaviour and still forwards `Mcp-Session-Id` if one was issued.
+    /// The `initialize` result is validated before the client is marked initialized: a payload
+    /// without a `result` object (or carrying a JSON-RPC error) is a decode error, not a session.
+    /// Servers that answer `-32601 Method not found` are tolerated: the call falls back to legacy
+    /// behaviour and still forwards `Mcp-Session-Id` if one was issued.
     ///
     /// # Errors
     /// Returns a transport/status/decode error; JSON-RPC `-32601` is intentionally not an error.
@@ -322,26 +357,72 @@ impl McpHttpClient {
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
         let session_supported = session.is_some();
-        self.set_session_id(session);
-        self.initialized.store(true, Ordering::Release);
-
         let Some(payload) = payload else {
             return Err(McpClientError::Decode);
         };
         if let Some(error) = payload.get("error") {
             if error.get("code").and_then(Value::as_i64) == Some(-32601) {
+                self.set_session_id(session);
+                self.set_protocol_version(Some(MCP_PROTOCOL_VERSION.to_owned()));
+                self.initialized.store(true, Ordering::Release);
                 return Ok(session_supported);
             }
             return Err(McpClientError::JsonRpc(jsonrpc_message(error)));
         }
-        if payload.get("result").is_none() {
-            return Err(McpClientError::Decode);
-        }
+        // The result must be an object: a bare `{}` from a minimal server is accepted (and
+        // negotiated down), but a missing or non-object result is a decode failure, and the
+        // session is never marked initialized on it.
+        let result = payload
+            .get("result")
+            .filter(|result| result.is_object())
+            .ok_or(McpClientError::Decode)?;
+        let negotiated = result
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(MCP_PROTOCOL_VERSION_FALLBACK);
+        // The server's revision is echoed on every later request, as the spec requires. An
+        // unknown revision is treated as the older one rather than trusted verbatim.
+        let version = if negotiated == MCP_PROTOCOL_VERSION {
+            MCP_PROTOCOL_VERSION
+        } else {
+            MCP_PROTOCOL_VERSION_FALLBACK
+        };
+        self.set_session_id(session);
+        self.set_protocol_version(Some(version.to_owned()));
+        self.initialized.store(true, Ordering::Release);
         // A failed `initialized` notification must never fail an otherwise valid handshake.
         let _ = self
             .post_notification("notifications/initialized", json!({}))
             .await;
         Ok(session_supported)
+    }
+
+    /// Terminates the upstream session with the spec's `DELETE`, ignoring every failure.
+    ///
+    /// Short-lived clients (one dispatch, one sync) call this so a chatty tenant cannot accumulate
+    /// session state on a vendor. Failure is never surfaced: the work already succeeded.
+    pub async fn close_session(&self) {
+        let Some(session) = self.session_id() else {
+            return;
+        };
+        let Ok(headers) = self.base_headers() else {
+            return;
+        };
+        let Ok(value) = HeaderValue::from_str(&session) else {
+            return;
+        };
+        let _ = self
+            .http
+            .delete(&self.endpoint)
+            .timeout(MCP_REQUEST_TIMEOUT)
+            .headers(headers)
+            .header(SESSION_HEADER, value)
+            .send()
+            .await;
+        self.set_session_id(None);
+        self.initialized.store(false, Ordering::Release);
     }
 
     async fn ensure_initialized(&self) -> Result<(), McpClientError> {
@@ -412,8 +493,7 @@ impl McpHttpClient {
         Ok((headers, payload))
     }
 
-    async fn rpc(&self, method: &str, params: Value) -> Result<Value, McpClientError> {
-        self.ensure_initialized().await?;
+    async fn rpc_once(&self, method: &str, params: Value) -> Result<Value, McpClientError> {
         let id = Uuid::now_v7().to_string();
         let body = json!({
             "jsonrpc": "2.0",
@@ -429,29 +509,65 @@ impl McpHttpClient {
             }
             return Err(McpClientError::JsonRpc(jsonrpc_message(error)));
         }
-        payload.get("result").cloned().ok_or(McpClientError::Decode)
+        let result = payload
+            .get("result")
+            .cloned()
+            .ok_or(McpClientError::Decode)?;
+        // A response whose id does not match the request must never be accepted, whether it
+        // arrived as JSON or as an SSE frame.
+        if !jsonrpc_id_matches(payload.get("id"), &id) {
+            return Err(McpClientError::Decode);
+        }
+        Ok(result)
     }
 
-    /// Calls `tools/list`, following `nextCursor` (max 20 pages) and de-duplicating by name.
+    async fn rpc(
+        &self,
+        method: &str,
+        params: Value,
+        reinit: Reinit,
+    ) -> Result<Value, McpClientError> {
+        self.ensure_initialized().await?;
+        match self.rpc_once(method, params.clone()).await {
+            Err(McpClientError::UpstreamStatus(404))
+                if reinit == Reinit::Allowed && self.session_id().is_some() =>
+            {
+                // The server expired our `Mcp-Session-Id`. A read is safe to replay after one
+                // fresh handshake; a mutating call is never replayed implicitly.
+                self.set_session_id(None);
+                self.initialized.store(false, Ordering::Release);
+                self.initialize().await?;
+                self.rpc_once(method, params).await
+            }
+            other => other,
+        }
+    }
+
+    /// Calls `tools/list`, following `nextCursor` and de-duplicating by name.
+    ///
+    /// `complete` is `false` when the walk was truncated (page ceiling, repeated cursor) or a page
+    /// carried no `tools` array: a caller must then leave catalog state untouched.
     ///
     /// # Errors
     /// Propagates transport, timeout, size, and JSON-RPC errors from the upstream server.
-    pub async fn list_tools(&self) -> Result<Vec<McpRemoteTool>, McpClientError> {
+    pub async fn list_tools(&self) -> Result<ToolListPageResult, McpClientError> {
         let mut tools: Vec<McpRemoteTool> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
+        let mut seen_cursors: Vec<String> = Vec::new();
         let mut cursor: Option<Value> = None;
+        let mut complete = false;
         for _ in 0..MAX_TOOL_LIST_PAGES {
             let params = match &cursor {
                 Some(value) => json!({ "cursor": value }),
                 None => json!({}),
             };
-            let result = self.rpc("tools/list", params).await?;
-            let page = result
-                .get("tools")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new()));
+            let result = self.rpc("tools/list", params, Reinit::Allowed).await?;
+            let Some(page) = result.get("tools") else {
+                // A page without `tools` is not evidence that the server has no tools.
+                return Ok(ToolListPageResult::truncated(tools));
+            };
             let page: Vec<McpRemoteTool> =
-                serde_json::from_value(page).map_err(|_| McpClientError::Decode)?;
+                serde_json::from_value(page.clone()).map_err(|_| McpClientError::Decode)?;
             for tool in page {
                 let name = tool.name.trim().to_owned();
                 if name.is_empty() || seen.contains(&name) {
@@ -460,15 +576,24 @@ impl McpHttpClient {
                 seen.push(name);
                 tools.push(tool);
             }
-            cursor = result
+            let Some(next) = result
                 .get("nextCursor")
                 .filter(|value| !value.is_null())
-                .cloned();
-            if cursor.is_none() {
+                .cloned()
+            else {
+                complete = true;
+                break;
+            };
+            // The cursor is echoed back verbatim (it may be a number or an object); only the
+            // de-duplication key is canonicalised.
+            let key = next.to_string();
+            if seen_cursors.contains(&key) {
                 break;
             }
+            seen_cursors.push(key);
+            cursor = Some(next);
         }
-        Ok(tools)
+        Ok(ToolListPageResult { tools, complete })
     }
 
     /// Calls `tools/call` on the MCP server with server-validated and pinned arguments.
@@ -487,14 +612,20 @@ impl McpHttpClient {
                     "name": tool_name,
                     "arguments": arguments,
                 }),
+                Reinit::Never,
             )
             .await?;
         let is_error = result
             .get("isError")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let structured_content = result.get("structuredContent").cloned();
         let content = result.get("content").cloned().unwrap_or(result);
-        Ok(McpCallOutput { content, is_error })
+        Ok(McpCallOutput {
+            content,
+            structured_content,
+            is_error,
+        })
     }
 }
 
@@ -504,84 +635,6 @@ fn jsonrpc_message(error: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("MCP server error")
         .to_owned()
-}
-
-/// Reads one response body under [`MAX_MCP_RESPONSE_BYTES`], rejecting *before* growing past it.
-async fn read_capped(mut res: reqwest::Response) -> Result<Vec<u8>, McpClientError> {
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(map_transport)? {
-        if buf.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
-            return Err(McpClientError::ResponseTooLarge);
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
-}
-
-async fn read_capped_json(res: reqwest::Response) -> Result<Option<Value>, McpClientError> {
-    let raw = read_capped(res).await?;
-    if raw.iter().all(u8::is_ascii_whitespace) {
-        return Ok(None);
-    }
-    let text = String::from_utf8_lossy(&raw);
-    serde_json::from_str(text.trim())
-        .map(Some)
-        .map_err(|_| McpClientError::Decode)
-}
-
-/// Parses an SSE stream incrementally and returns the frame matching `expected_id` immediately.
-///
-/// The reader walks bytes, not accumulated bodies: it stops the moment the matching `data:` frame
-/// is complete, so a server that keeps the stream open (or pads it past the byte cap afterwards)
-/// can neither hang us nor turn a valid answer into `ResponseTooLarge`. The cap is still enforced
-/// on every byte read *before* the buffer can exceed it.
-async fn read_sse_until_id(
-    mut res: reqwest::Response,
-    expected_id: &str,
-) -> Result<Value, McpClientError> {
-    let mut line: Vec<u8> = Vec::new();
-    let mut total = 0usize;
-    loop {
-        let chunk = match res.chunk().await.map_err(map_transport)? {
-            Some(chunk) => chunk,
-            None => break,
-        };
-        for byte in chunk {
-            total = total.saturating_add(1);
-            if total > MAX_MCP_RESPONSE_BYTES {
-                return Err(McpClientError::ResponseTooLarge);
-            }
-            if byte == b'\n' {
-                let text = String::from_utf8_lossy(&line);
-                let trimmed = text.trim();
-                if let Some(data) = trimmed.strip_prefix("data:") {
-                    let payload = data.trim();
-                    if !payload.is_empty()
-                        && payload != "[DONE]"
-                        && let Ok(value) = serde_json::from_str::<Value>(payload)
-                        && jsonrpc_id_matches(value.get("id"), expected_id)
-                    {
-                        return Ok(value);
-                    }
-                }
-                line.clear();
-            } else {
-                if line.len() >= MAX_MCP_RESPONSE_BYTES {
-                    return Err(McpClientError::ResponseTooLarge);
-                }
-                line.push(byte);
-            }
-        }
-    }
-    Err(McpClientError::Decode)
-}
-
-fn jsonrpc_id_matches(id: Option<&Value>, expected: &str) -> bool {
-    match id {
-        Some(Value::String(value)) => value == expected,
-        Some(Value::Number(value)) => value.to_string() == expected,
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -631,12 +684,5 @@ mod tests {
         let rendered = format!("{auth:?}");
         assert!(!rendered.contains("canary-super-secret"), "{rendered}");
         assert!(rendered.contains("<redacted>"));
-    }
-
-    #[test]
-    fn sse_frame_is_matched_by_string_and_numeric_id() {
-        assert!(jsonrpc_id_matches(Some(&json!("abc")), "abc"));
-        assert!(jsonrpc_id_matches(Some(&json!(42)), "42"));
-        assert!(!jsonrpc_id_matches(Some(&json!("other")), "abc"));
     }
 }

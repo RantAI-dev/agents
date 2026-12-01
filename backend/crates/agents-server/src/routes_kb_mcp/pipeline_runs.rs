@@ -2,8 +2,20 @@
 //!
 //! A run is persisted — header plus one row per step — and committed *before* step 0's remote I/O,
 //! so a crash, a revoked grant, or a consent gate can never lose work that already happened. Every
-//! step is claimed with a conditional `UPDATE`, and a resumable pause is bound to a durable
-//! `mcp_invocations` row keyed by `{run_id}:{step_index}`.
+//! step is claimed with a conditional `UPDATE` that takes a lease and bumps a fencing token, and a
+//! resumable pause is bound to a durable `mcp_invocations` row keyed by `{run_id}:{step_index}`.
+//!
+//! Three rules make the engine safe under concurrency:
+//!
+//! 1. **Claim before I/O, fence after.** The claim transaction commits the *before* a network call;
+//!    the completion is a fenced conditional update, so a cancelled run or a newer attempt is never
+//!    overwritten by a late worker.
+//! 2. **Recover before reading.** A resume first resolves expired leases (see
+//!    [`pipeline_store::recover_expired_leases`]) so a wedged step is either failed as
+//!    `outcome_unknown` or safely reclaimed instead of staying invisible.
+//! 3. **One runner.** A run belongs to the user who started it, whose personal MCP credentials and
+//!    private KBs produced its outputs. Only that runner may resume it; anyone else may cancel it
+//!    only with admin authority, and never resume.
 
 use agents_auth::sessions::Principal;
 use agents_core::authz::AuthzDecision;
@@ -12,11 +24,11 @@ use agents_kernel::{ApiError, ErrorCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::dto::{PipelineStepDto, PipelineStepStateDto};
+use super::dto::PipelineStepStateDto;
 use super::pipeline_execution::{
     RealStepResult, StepRunInput, active_epoch, definitions, is_mcp_step, run_real_step, validate,
 };
-use super::pipeline_store::{self, InvocationDecision, RunRow};
+use super::pipeline_store::{self, InvocationDecision, Lease, RunRow};
 use super::retrieval::AuthorizedKbScope;
 use super::{invalid, not_found};
 use crate::AppState;
@@ -26,9 +38,11 @@ use crate::routes_workspace::common::internal;
 /// Everything needed to start (or idempotently replay) one durable pipeline run.
 pub(super) struct StartRun<'a> {
     pub pipeline_id: Uuid,
-    pub input: Option<&'a str>,
+    pub input: Option<&'a Value>,
     pub approved_step_indices: &'a [usize],
     pub idempotency_key: Option<&'a str>,
+    /// The run's persisted KB narrowing. `None` leaves the run unrestricted; `Some(ids)` — even an
+    /// empty list — pins the run to exactly those KBs for its whole life, including every resume.
     pub kb_scope_ids: Option<&'a [Uuid]>,
     /// The chat's already-narrowed KB scope when this run came from an agent-bound pipeline.
     pub caller_kb_scope: Option<&'a AuthorizedKbScope>,
@@ -66,30 +80,32 @@ pub(super) async fn start(
         tx.commit().await.map_err(|_| internal())?;
         return Ok(pipeline_store::run_dto(existing));
     }
-    let pinned: Option<(i32, sqlx::types::Json<Vec<PipelineStepDto>>)> = sqlx::query_as(
-        "SELECT version, steps_json FROM pipelines WHERE id = $1 AND deleted_at IS NULL",
-    )
-    .bind(request.pipeline_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    let Some((version, steps)) = pinned else {
+    let version: Option<i32> =
+        sqlx::query_scalar("SELECT version FROM pipelines WHERE id = $1 AND deleted_at IS NULL")
+            .bind(request.pipeline_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+    let Some(version) = version else {
         return Err(not_found());
     };
-    let defs = definitions(&steps.0);
+    // Freeze (or reuse) the snapshot first, then read the steps *only* from it: what this run
+    // executes is exactly what a later resume will find, with no mutable table in between.
+    pipeline_store::ensure_version(&mut tx, request.pipeline_id, version).await?;
+    let steps = pipeline_store::pinned_steps(&mut tx, request.pipeline_id, version).await?;
+    let defs = definitions(&steps);
     validate(&defs)?;
     if request
         .approved_step_indices
         .iter()
-        .any(|&index| index >= steps.0.len())
+        .any(|&index| index >= steps.len())
     {
         return Err(invalid());
     }
-    pipeline_store::ensure_version(&mut tx, request.pipeline_id, version).await?;
     tx.commit().await.map_err(|_| internal())?;
 
     let run_id = Uuid::now_v7();
-    let pending: Vec<PipelineStepStateDto> = (0..steps.0.len())
+    let pending: Vec<PipelineStepStateDto> = (0..steps.len())
         .map(|index| PipelineStepStateDto {
             index: u8::try_from(index).unwrap_or(u8::MAX),
             status: pipeline_store::PENDING.to_owned(),
@@ -129,7 +145,7 @@ pub(super) async fn start(
         tx.commit().await.map_err(|_| internal())?;
         return Ok(pipeline_store::run_dto(existing));
     }
-    pipeline_store::insert_steps(&mut tx, run_id, &steps.0).await?;
+    pipeline_store::insert_steps(&mut tx, run_id, &steps).await?;
     tx.commit().await.map_err(|_| internal())?;
 
     advance(
@@ -150,6 +166,13 @@ pub(super) async fn advance(
     pre_approved: &[usize],
     caller_kb_scope: Option<&AuthorizedKbScope>,
 ) -> Result<super::dto::PipelineRunDto, ApiError> {
+    // Resolve expired leases before reading the state: a step whose worker died is either failed
+    // as `outcome_unknown` (side effects) or returned to `pending` (safe to repeat).
+    {
+        let mut tx = tenant_tx(state, principal).await?;
+        pipeline_store::recover_expired_leases(&mut tx, Some(run_id)).await?;
+        tx.commit().await.map_err(|_| internal())?;
+    }
     let (run, steps) = {
         let mut tx = tenant_tx(state, principal).await?;
         let run = pipeline_store::load_run(&mut tx, run_id)
@@ -160,7 +183,8 @@ pub(super) async fn advance(
         (run, steps)
     };
     if run.actor_user_id != principal.user_id.as_uuid() {
-        return Err(not_found());
+        // A non-runner must never inherit the runner's approvals or MCP credentials.
+        return Err(permission_denied());
     }
     if pipeline_store::is_terminal(&run.status) {
         return Ok(pipeline_store::run_dto(run));
@@ -175,22 +199,46 @@ pub(super) async fn advance(
     let defs = definitions(&pinned);
     validate(&defs)?;
 
-    // Succeeded steps are reused verbatim; a resume never repeats step 0.
-    let mut prior_outputs: Vec<Value> = steps
-        .iter()
-        .filter(|row| row.status == pipeline_store::SUCCEEDED)
-        .filter_map(|row| row.output_json.as_ref().map(|json| json.0.clone()))
-        .collect();
+    // Succeeded outputs are reused verbatim; a resume never repeats step 0. Indexed by step index so
+    // a mapping can address `{{steps.<index>}}` precisely.
+    let mut outputs: Vec<Option<Value>> = vec![None; pinned.len()];
+    for row in &steps {
+        if row.status != pipeline_store::SUCCEEDED {
+            continue;
+        }
+        let Ok(index) = usize::try_from(row.step_index) else {
+            continue;
+        };
+        if let Some(slot) = outputs.get_mut(index) {
+            *slot = row.output_json.as_ref().map(|json| json.0.clone());
+        }
+    }
+    let run_scope = run.kb_narrowing();
+    // One identifier per attempt of this run drive; the lease and the fence are what actually
+    // protect the step, the owner is for forensics.
+    let lease_owner = Uuid::now_v7();
 
     for row in &steps {
         if row.status == pipeline_store::SUCCEEDED {
             continue;
+        }
+        if row.status == pipeline_store::OUTCOME_UNKNOWN {
+            return fail_run(
+                state,
+                principal,
+                run_id,
+                None,
+                None,
+                pipeline_store::OUTCOME_UNKNOWN_RUN_SUMMARY,
+            )
+            .await;
         }
         if pipeline_store::is_terminal(&row.status) {
             return fail_run(
                 state,
                 principal,
                 run_id,
+                None,
                 None,
                 "Pipeline step is not runnable",
             )
@@ -202,6 +250,7 @@ pub(super) async fn advance(
                 principal,
                 run_id,
                 None,
+                None,
                 "Pipeline definition changed",
             )
             .await;
@@ -211,6 +260,7 @@ pub(super) async fn advance(
                 state,
                 principal,
                 run_id,
+                None,
                 None,
                 "Pipeline definition changed",
             )
@@ -224,6 +274,7 @@ pub(super) async fn advance(
                 principal,
                 run_id,
                 Some(row.step_index),
+                None,
                 "Authorization revoked",
             )
             .await;
@@ -256,6 +307,7 @@ pub(super) async fn advance(
                         principal,
                         run_id,
                         Some(row.step_index),
+                        None,
                         "Approval expired",
                     )
                     .await;
@@ -266,6 +318,7 @@ pub(super) async fn advance(
                         principal,
                         run_id,
                         Some(row.step_index),
+                        None,
                         "Approval denied",
                     )
                     .await;
@@ -277,13 +330,20 @@ pub(super) async fn advance(
         let approved_here = approved_by_invocation || pre_approved.contains(&index);
         // MCP steps realize their gate through the durable invocation, so they always dispatch.
         if def.requires_approval && !mcp && !approved_here {
-            return pause_step(state, principal, run_id, row.step_index, None, None).await;
+            return pause_step(state, principal, run_id, row.step_index, None, None, None).await;
         }
 
-        if !claim(state, principal, run_id, row.step_index).await? {
+        // The claim (with its lease and fence) is committed before the outbound call.
+        let Some(lease) = claim(state, principal, run_id, row.step_index, lease_owner).await?
+        else {
+            let current = current_run(state, principal, run_id).await?;
+            if pipeline_store::is_terminal(&current.status) {
+                // Cancelled concurrently: report the real state instead of pretending to run.
+                return Ok(pipeline_store::run_dto(current));
+            }
             // Another resume already claimed this step; it owns the upstream call.
             return Err(ApiError::new(ErrorCode::Conflict));
-        }
+        };
 
         let origin_call_id = format!("{run_id}:{}", row.step_index);
         let force_approval = def.requires_approval && mcp;
@@ -293,9 +353,10 @@ pub(super) async fn advance(
             &StepRunInput {
                 step,
                 def,
-                prior_outputs: &prior_outputs,
-                initial_input: run.input(),
-                run_kb_scope: run.kb_scope_ids.as_deref(),
+                step_index: index,
+                step_outputs: &outputs,
+                initial_input: run.input_value(),
+                run_kb_scope: run_scope.as_deref(),
                 caller_kb_scope,
                 origin_call_id: &origin_call_id,
                 force_approval,
@@ -305,23 +366,38 @@ pub(super) async fn advance(
 
         match outcome {
             RealStepResult::Output(Ok(value)) => {
-                let mut tx = tenant_tx(state, principal).await?;
-                pipeline_store::mark_step(
-                    &mut tx,
-                    run_id,
-                    row.step_index,
-                    pipeline_store::SUCCEEDED,
-                    None,
-                    Some(&value),
-                    None,
-                )
-                .await?;
-                pipeline_store::sync_run(&mut tx, run_id, pipeline_store::RUNNING, None).await?;
-                tx.commit().await.map_err(|_| internal())?;
-                prior_outputs.push(value);
+                let completion = Completion {
+                    step_status: pipeline_store::SUCCEEDED,
+                    run_status: pipeline_store::RUNNING,
+                    invocation_id: None,
+                    output: Some(value.clone()),
+                    step_error: None,
+                    run_error: None,
+                };
+                match write_step(state, principal, run_id, row.step_index, lease, completion)
+                    .await?
+                {
+                    StepWrite::FencedOut(row) => return Ok(pipeline_store::run_dto(row)),
+                    StepWrite::Applied(row) => {
+                        if pipeline_store::is_terminal(&row.status) {
+                            return Ok(pipeline_store::run_dto(row));
+                        }
+                        if let Some(slot) = outputs.get_mut(index) {
+                            *slot = Some(value);
+                        }
+                    }
+                }
             }
             RealStepResult::Output(Err(reason)) => {
-                return fail_run(state, principal, run_id, Some(row.step_index), &reason).await;
+                return fail_run(
+                    state,
+                    principal,
+                    run_id,
+                    Some(row.step_index),
+                    Some(lease),
+                    &reason,
+                )
+                .await;
             }
             RealStepResult::AwaitingMcpApproval {
                 invocation_id,
@@ -333,6 +409,7 @@ pub(super) async fn advance(
                     principal,
                     run_id,
                     row.step_index,
+                    Some(lease),
                     invocation_id,
                     Some(&output),
                 )
@@ -345,6 +422,9 @@ pub(super) async fn advance(
 }
 
 /// Cancels a run that has not reached a terminal state.
+///
+/// The runner may always cancel. Another caller may only cancel with admin authority on the
+/// pipeline — a read grant is not enough, because cancelling destroys someone else's in-flight work.
 pub(super) async fn cancel(
     state: &AppState,
     principal: &Principal,
@@ -354,10 +434,7 @@ pub(super) async fn cancel(
     let run = pipeline_store::load_run(&mut tx, run_id)
         .await?
         .ok_or_else(not_found)?;
-    if run.actor_user_id != principal.user_id.as_uuid() {
-        return Err(not_found());
-    }
-    let req = resource_request(
+    let view = resource_request(
         principal.user_id,
         "pipelines",
         "pipeline",
@@ -365,14 +442,27 @@ pub(super) async fn cancel(
         "view",
         AccessLevel::View,
     );
-    authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+    authorize(&mut tx, &view, ErrorCode::NotFound).await?;
+    if run.actor_user_id != principal.user_id.as_uuid() {
+        let admin = resource_request(
+            principal.user_id,
+            "pipelines",
+            "pipeline",
+            run.pipeline_id,
+            "delete",
+            AccessLevel::Admin,
+        );
+        authorize(&mut tx, &admin, ErrorCode::PermissionDenied).await?;
+    }
     if pipeline_store::is_terminal(&run.status) {
         return Err(ApiError::new(ErrorCode::Conflict));
     }
-    // Succeeded and failed steps are preserved; everything still open is cancelled.
+    // Succeeded and failed steps are preserved; everything still open is cancelled. Clearing the
+    // lease makes any in-flight completion fail its fence instead of resurrecting the step.
     sqlx::query(
         "UPDATE pipeline_run_steps \
-         SET status = 'cancelled', finished_at = now(), updated_at = now() \
+         SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL, \
+             finished_at = now(), updated_at = now() \
          WHERE run_id = $1 AND status IN ('pending', 'awaiting_approval', 'running')",
     )
     .bind(run_id)
@@ -392,15 +482,19 @@ pub(crate) async fn run_bound_pipeline(
     input: Option<&str>,
     caller_kb_scope: Option<&AuthorizedKbScope>,
 ) -> Result<(bool, String, Value), ApiError> {
+    // The agent's KB scope is persisted on the run (not just handed to this call) so a step that
+    // runs after a pause cannot silently widen back to every KB the runner can see.
+    let caller_kb_ids = caller_kb_scope.map(AuthorizedKbScope::all_local_ids);
+    let bound_input = input.map(|text| Value::String(text.to_owned()));
     let run = start(
         state,
         principal,
         StartRun {
             pipeline_id,
-            input,
+            input: bound_input.as_ref(),
             approved_step_indices: &[],
             idempotency_key: None,
-            kb_scope_ids: None,
+            kb_scope_ids: caller_kb_ids.as_deref(),
             caller_kb_scope,
         },
     )
@@ -414,6 +508,10 @@ pub(crate) async fn run_bound_pipeline(
         "stepStates": run.step_states,
     });
     Ok((ok, summary, payload))
+}
+
+fn permission_denied() -> ApiError {
+    ApiError::new(ErrorCode::PermissionDenied)
 }
 
 async fn current_run(
@@ -459,22 +557,79 @@ async fn step_allowed(
     Ok(allowed)
 }
 
-/// Claims one step for this caller; `false` means a concurrent caller won the race.
+/// Claims one step for this caller; `None` means a concurrent caller won the race.
 async fn claim(
     state: &AppState,
     principal: &Principal,
     run_id: Uuid,
     step_index: i32,
-) -> Result<bool, ApiError> {
+    lease_owner: Uuid,
+) -> Result<Option<Lease>, ApiError> {
     let mut tx = tenant_tx(state, principal).await?;
-    let claimed = pipeline_store::claim_step(&mut tx, run_id, step_index)
-        .await?
-        .is_some();
-    if claimed {
+    let lease = pipeline_store::claim_step(
+        &mut tx,
+        run_id,
+        step_index,
+        lease_owner,
+        pipeline_store::LEASE_SECONDS,
+    )
+    .await?;
+    if lease.is_some() {
         pipeline_store::sync_run(&mut tx, run_id, pipeline_store::RUNNING, None).await?;
     }
     tx.commit().await.map_err(|_| internal())?;
-    Ok(claimed)
+    Ok(lease)
+}
+
+/// One step transition, expressed as the step status plus the run status it implies.
+struct Completion<'a> {
+    step_status: &'a str,
+    run_status: &'a str,
+    invocation_id: Option<Uuid>,
+    output: Option<Value>,
+    step_error: Option<&'a str>,
+    run_error: Option<&'a str>,
+}
+
+enum StepWrite {
+    Applied(RunRow),
+    /// The fence rejected the write (cancel won, or the lease was reclaimed); this is the truth.
+    FencedOut(RunRow),
+}
+
+/// Applies a fenced completion and syncs the run header in the same transaction.
+async fn write_step(
+    state: &AppState,
+    principal: &Principal,
+    run_id: Uuid,
+    step_index: i32,
+    lease: Lease,
+    completion: Completion<'_>,
+) -> Result<StepWrite, ApiError> {
+    let mut tx = tenant_tx(state, principal).await?;
+    let applied = pipeline_store::complete_step(
+        &mut tx,
+        run_id,
+        step_index,
+        lease,
+        completion.step_status,
+        completion.invocation_id,
+        completion.output.as_ref(),
+        completion.step_error,
+    )
+    .await?;
+    if !applied {
+        let row = pipeline_store::load_run(&mut tx, run_id)
+            .await?
+            .ok_or_else(not_found)?;
+        tx.commit().await.map_err(|_| internal())?;
+        return Ok(StepWrite::FencedOut(row));
+    }
+    let row =
+        pipeline_store::sync_run(&mut tx, run_id, completion.run_status, completion.run_error)
+            .await?;
+    tx.commit().await.map_err(|_| internal())?;
+    Ok(StepWrite::Applied(row))
 }
 
 async fn finish(
@@ -495,9 +650,25 @@ async fn pause_step(
     principal: &Principal,
     run_id: Uuid,
     step_index: i32,
+    lease: Option<Lease>,
     invocation_id: Option<Uuid>,
     output: Option<&Value>,
 ) -> Result<super::dto::PipelineRunDto, ApiError> {
+    // A pause that happens after the claim is fenced like any other completion: a cancel that
+    // landed during the outbound call must not be overwritten by `awaiting_approval`.
+    if let Some(lease) = lease {
+        let completion = Completion {
+            step_status: pipeline_store::AWAITING_APPROVAL,
+            run_status: pipeline_store::AWAITING_APPROVAL,
+            invocation_id,
+            output: output.cloned(),
+            step_error: None,
+            run_error: None,
+        };
+        return match write_step(state, principal, run_id, step_index, lease, completion).await? {
+            StepWrite::Applied(row) | StepWrite::FencedOut(row) => Ok(pipeline_store::run_dto(row)),
+        };
+    }
     let mut tx = tenant_tx(state, principal).await?;
     pipeline_store::mark_step(
         &mut tx,
@@ -515,13 +686,31 @@ async fn pause_step(
     Ok(pipeline_store::run_dto(row))
 }
 
+/// Fails the run, and optionally the step, reporting whatever the database actually holds.
+///
+/// With a `lease` the step write is fenced: if the run was cancelled while the step executed, the
+/// cancellation stands and the cancelled run is returned instead of a fabricated `failed` one.
 async fn fail_run(
     state: &AppState,
     principal: &Principal,
     run_id: Uuid,
     step_index: Option<i32>,
+    lease: Option<Lease>,
     reason: &str,
 ) -> Result<super::dto::PipelineRunDto, ApiError> {
+    if let (Some(index), Some(lease)) = (step_index, lease) {
+        let completion = Completion {
+            step_status: pipeline_store::FAILED,
+            run_status: pipeline_store::FAILED,
+            invocation_id: None,
+            output: None,
+            step_error: Some(reason),
+            run_error: Some(reason),
+        };
+        return match write_step(state, principal, run_id, index, lease, completion).await? {
+            StepWrite::Applied(row) | StepWrite::FencedOut(row) => Ok(pipeline_store::run_dto(row)),
+        };
+    }
     let mut tx = tenant_tx(state, principal).await?;
     if let Some(index) = step_index {
         pipeline_store::mark_step(

@@ -16,6 +16,7 @@ pub mod files;
 mod kb_tool_schemas;
 pub(crate) mod kb_tools;
 pub(crate) mod mcp_dispatch;
+pub(crate) mod mcp_execute;
 mod memory;
 pub(crate) mod memory_engine;
 pub(crate) mod memory_tools;

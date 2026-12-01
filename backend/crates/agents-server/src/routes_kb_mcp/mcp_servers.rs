@@ -9,9 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
@@ -19,10 +17,9 @@ use super::dto::{
     CreateMcpServerRequest, McpApprovalDto, McpApprovalsPage, McpServerDto, McpServersPage,
     McpToolDto, UpdateMcpServerRequest,
 };
-use super::mcp_grants::{
-    endpoint_allowed_by_policy, evaluate_mcp_access, load_mcp_policy, require_mcp_access,
-    visible_mcp_server_ids,
-};
+use super::mcp_grants::{evaluate_mcp_access, require_mcp_access, visible_mcp_server_ids};
+use super::mcp_live_cache;
+use super::mcp_policy::{endpoint_allowed_by_policy, load_mcp_policy};
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
 use crate::AppState;
 use crate::http::request_id;
@@ -92,11 +89,15 @@ async fn server_access(
     })
 }
 
-const TOOL_COLUMNS: &str = "id, tool_name, description, schema_sha256, input_schema, pinned_params, \
+pub(super) const TOOL_COLUMNS: &str = "id, tool_name, description, schema_sha256, input_schema, pinned_params, \
      is_delegated_enabled, approval_policy, approved_schema_sha256, observed_schema_sha256, \
-     catalog_state, last_seen_generation";
+     catalog_state, last_seen_generation, annotations_json AS annotations, observed_input_schema, \
+     capability_classification";
 
-async fn tools_for(tx: &mut TenantTx<'_>, server: Uuid) -> Result<Vec<McpToolDto>, ApiError> {
+pub(super) async fn tools_for(
+    tx: &mut TenantTx<'_>,
+    server: Uuid,
+) -> Result<Vec<McpToolDto>, ApiError> {
     let sql = format!(
         "SELECT {TOOL_COLUMNS} FROM mcp_tools WHERE server_id = $1 ORDER BY tool_name, id",
     );
@@ -105,6 +106,38 @@ async fn tools_for(tx: &mut TenantTx<'_>, server: Uuid) -> Result<Vec<McpToolDto
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())
+}
+
+/// Batch variant of [`tools_for`]: one query for every server on a page, instead of one query per
+/// server.
+async fn tools_for_servers(
+    tx: &mut TenantTx<'_>,
+    servers: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Vec<McpToolDto>>, ApiError> {
+    if servers.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    #[derive(Debug, sqlx::FromRow)]
+    struct ToolRow {
+        server_id: Uuid,
+        #[sqlx(flatten)]
+        tool: McpToolDto,
+    }
+    let sql = format!(
+        "SELECT server_id, {TOOL_COLUMNS} FROM mcp_tools \
+         WHERE server_id = ANY($1) ORDER BY server_id, tool_name, id",
+    );
+    let rows: Vec<ToolRow> = sqlx::query_as(&sql)
+        .bind(servers)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+    let mut grouped: std::collections::HashMap<Uuid, Vec<McpToolDto>> =
+        std::collections::HashMap::with_capacity(servers.len());
+    for row in rows {
+        grouped.entry(row.server_id).or_default().push(row.tool);
+    }
+    Ok(grouped)
 }
 
 async fn fetch_server(tx: &mut TenantTx<'_>, id: Uuid) -> Result<ServerRow, ApiError> {
@@ -131,7 +164,7 @@ pub(super) async fn server_dto_by_id(
 
 /// `None` means "leave the database default (`ask`) in place"; a present value must satisfy the
 /// `mcp_tools.approval_policy` CHECK constraint so we return 400 instead of a raw DB error.
-fn valid_approval_policy(value: Option<&str>) -> bool {
+pub(super) fn valid_approval_policy(value: Option<&str>) -> bool {
     value.is_none_or(|value| matches!(value, "automatic" | "ask" | "disabled"))
 }
 
@@ -169,7 +202,7 @@ fn valid_endpoint(value: &str, allow_loopback_for_tests: bool) -> bool {
 
 /// Maps a hardened client failure onto the HTTP contract: timeout `504`, upstream protocol /
 /// status / size `502`, invalid configuration `400`. Never a raw `500`.
-fn client_error(err: &agents_mcp::McpClientError) -> ApiError {
+pub(super) fn client_error(err: &agents_mcp::McpClientError) -> ApiError {
     match err {
         agents_mcp::McpClientError::Timeout => ApiError::new(ErrorCode::Timeout),
         agents_mcp::McpClientError::InvalidConfig(_)
@@ -208,10 +241,12 @@ async fn list_servers(
             .await
             .map_err(|_| internal())?;
         let next_cursor = next_cursor(&rows, |row| row.id, limit);
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+        let mut tools_by_server = tools_for_servers(&mut tx, &ids).await?;
         let mut data = Vec::with_capacity(rows.len());
         for row in rows {
             let access = server_access(&mut tx, principal.user_id, row.id).await?;
-            let tools = tools_for(&mut tx, row.id).await?;
+            let tools = tools_by_server.remove(&row.id).unwrap_or_default();
             data.push(server_dto(row, tools, access));
         }
         tx.commit().await.map_err(|_| internal())?;
@@ -399,6 +434,7 @@ async fn update_server(
         let access = server_access(&mut tx, principal.user_id, id).await?;
         let tools = tools_for(&mut tx, id).await?;
         tx.commit().await.map_err(|_| internal())?;
+        mcp_live_cache::invalidate_server(principal.tenant_id.as_uuid(), id);
         Ok(Json(server_dto(row, tools, access)).into_response())
     }
     .await;
@@ -438,6 +474,7 @@ async fn delete_server(
         .await
         .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
+        mcp_live_cache::invalidate_server(principal.tenant_id.as_uuid(), id);
         Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
@@ -595,23 +632,30 @@ pub(super) async fn sync_server_tools_by_id(
     )
     .await
     .map_err(|err| client_error(&err))?;
-    let remote_tools = match client.list_tools().await {
-        Ok(tools) => tools,
+    let listing = match client.list_tools().await {
+        Ok(listing) => listing,
         Err(err) => {
             mark_sync_failed(state, principal, id, &err.to_string()).await;
             return Err(client_error(&err));
         }
     };
+    client.close_session().await;
+    let complete = listing.complete;
+    let remote_tools = listing.tools;
 
     let mut tx = tenant_tx(state, principal).await?;
     require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
     let tenant = principal.tenant_id.as_uuid();
+    // An incomplete walk is reported as `partial`: the tools we did see were written, but pruning
+    // was skipped, so an operator can tell "the vendor listed fewer tools" apart from "the vendor
+    // answered with a truncated list".
     let generation: i64 = sqlx::query_scalar(
         "UPDATE mcp_servers SET catalog_generation = catalog_generation + 1, \
-             last_sync_at = now(), last_sync_status = 'ok', last_sync_error = NULL \
+             last_sync_at = now(), last_sync_status = $2, last_sync_error = NULL \
          WHERE id = $1 RETURNING catalog_generation",
     )
     .bind(id)
+    .bind(if complete { "ok" } else { "partial" })
     .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -631,43 +675,49 @@ pub(super) async fn sync_server_tools_by_id(
     .await
     .map_err(|_| internal())?;
     for remote in remote_tools {
-        let schema = remote.input_schema.unwrap_or_else(|| json!({}));
+        let agents_mcp::McpRemoteTool {
+            name,
+            description,
+            input_schema,
+            annotations,
+        } = remote;
+        let schema = input_schema.unwrap_or_else(|| json!({}));
         let new_hash = agents_mcp::compute_schema_hash(&schema);
-        if let Some(found) = existing.iter().find(|row| row.tool_name == remote.name) {
+        let annotations = serde_json::to_value(&annotations).unwrap_or_else(|_| json!({}));
+        if let Some(found) = existing.iter().find(|row| row.tool_name == name) {
             let tool_id = found.id;
             let approved = &found.approved_schema_sha256;
             if *approved == new_hash {
                 sqlx::query(
                     "UPDATE mcp_tools SET description = $2, observed_schema_sha256 = $3, \
-                             input_schema = $4, catalog_state = 'active', \
+                             input_schema = $4, observed_input_schema = $4, \
+                             annotations_json = $6, catalog_state = 'active', \
                              last_seen_generation = $5, updated_at = now() \
                          WHERE id = $1",
                 )
                 .bind(tool_id)
-                .bind(
-                    remote
-                        .description
-                        .unwrap_or_else(|| String::from("MCP tool")),
-                )
+                .bind(description.unwrap_or_else(|| String::from("MCP tool")))
                 .bind(&new_hash)
                 .bind(&schema)
                 .bind(generation)
+                .bind(&annotations)
                 .execute(tx.conn())
                 .await
                 .map_err(|_| internal())?;
             } else {
-                // Drift: preserve the *approved* pin and schema until an editor re-approves.
-                // Only the observed hash and catalog state move, so nothing silently widens.
+                // Drift: the APPROVED pin and schema stay frozen until an editor re-approves, so
+                // nothing silently widens. Only the observation and the state move.
                 sqlx::query(
                     "UPDATE mcp_tools SET observed_schema_sha256 = $2, catalog_state = 'drift', \
                              is_delegated_enabled = false, last_seen_generation = $3, \
-                             input_schema = $4, updated_at = now() \
+                             observed_input_schema = $4, annotations_json = $5, updated_at = now() \
                          WHERE id = $1",
                 )
                 .bind(tool_id)
                 .bind(&new_hash)
                 .bind(generation)
                 .bind(&schema)
+                .bind(&annotations)
                 .execute(tx.conn())
                 .await
                 .map_err(|_| internal())?;
@@ -675,36 +725,42 @@ pub(super) async fn sync_server_tools_by_id(
         } else {
             sqlx::query(
                 "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, description, \
-                                            schema_sha256, input_schema, pinned_params, \
-                                            is_delegated_enabled, approval_policy, \
+                                            schema_sha256, input_schema, observed_input_schema, \
+                                            pinned_params, is_delegated_enabled, approval_policy, \
                                             approved_schema_sha256, observed_schema_sha256, \
-                                            catalog_state, last_seen_generation) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb, false, 'ask', $6, $6, \
-                             'active', $8)",
+                                            annotations_json, catalog_state, last_seen_generation) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, '{}'::jsonb, false, 'ask', $6, $6, \
+                             $9, 'active', $8)",
             )
             .bind(Uuid::now_v7())
             .bind(tenant)
             .bind(id)
-            .bind(remote.name.trim())
-            .bind(remote.description.unwrap_or_default())
+            .bind(name.trim())
+            .bind(description.unwrap_or_default())
             .bind(&new_hash)
             .bind(&schema)
             .bind(generation)
+            .bind(&annotations)
             .execute(tx.conn())
             .await
             .map_err(write_error)?;
         }
     }
-    sqlx::query(
-        "UPDATE mcp_tools SET catalog_state = 'removed', is_delegated_enabled = false, \
-                 updated_at = now() \
-             WHERE server_id = $1 AND last_seen_generation <> $2 AND catalog_state <> 'removed'",
-    )
-    .bind(id)
-    .bind(generation)
-    .execute(tx.conn())
-    .await
-    .map_err(|_| internal())?;
+    // Pruning is only safe on a COMPLETE walk: a truncated `tools/list` (page ceiling, repeated
+    // cursor, or a page without `tools`) is not evidence that anything was removed.
+    if complete {
+        sqlx::query(
+            "UPDATE mcp_tools SET catalog_state = 'removed', is_delegated_enabled = false, \
+                     updated_at = now() \
+                 WHERE server_id = $1 AND last_seen_generation <> $2 AND catalog_state <> 'removed'",
+        )
+        .bind(id)
+        .bind(generation)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+    }
+    mcp_live_cache::invalidate_server(tenant, id);
 
     let row = fetch_server(&mut tx, id).await?;
     let access = server_access(&mut tx, principal.user_id, id).await?;
@@ -713,207 +769,10 @@ pub(super) async fn sync_server_tools_by_id(
     Ok(server_dto(row, tools, access))
 }
 
-// -----------------------------------------------------------------------------
-// Tool review, schema re-approval, and live connection test
-// -----------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct UpdateMcpToolRequest {
-    #[serde(default)]
-    pub approval_policy: Option<String>,
-    #[serde(default)]
-    pub is_delegated_enabled: Option<bool>,
-    #[serde(default)]
-    pub pinned_params: Option<serde_json::Value>,
-    #[serde(default)]
-    pub approve_observed_schema: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct McpTestResponse {
-    pub ok: bool,
-    pub status: String,
-    pub latency_ms: u64,
-    pub tool_count: i64,
-    pub session_supported: bool,
-    #[serde(default)]
-    pub reason_code: Option<String>,
-    #[serde(default)]
-    pub message: Option<String>,
-}
-
-#[utoipa::path(
-    patch, path = "/v1/mcp/servers/{id}/tools/{tool_id}", tag = "mcp",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path), ("tool_id" = Uuid, Path)),
-    request_body = UpdateMcpToolRequest,
-    responses((status = 200, body = McpToolDto), (status = 400), (status = 403), (status = 404))
-)]
-async fn update_tool(
-    State(state): State<AppState>,
-    Path((id, tool_id)): Path<(Uuid, Uuid)>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<UpdateMcpToolRequest>,
-) -> Response {
-    let result: ApiResult = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        if !valid_approval_policy(body.approval_policy.as_deref())
-            || body
-                .pinned_params
-                .as_ref()
-                .is_some_and(|params| !params.is_object())
-        {
-            return Err(invalid());
-        }
-        let mut tx = tenant_tx(&state, &principal).await?;
-        require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        if body.is_delegated_enabled.is_some() || body.approve_observed_schema == Some(true) {
-            require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
-        }
-        let updated = if body.approve_observed_schema == Some(true) {
-            // Re-pinning is the one action that may move the approved hash. It also bumps the
-            // server's security revision so pending consent rows for the old schema go stale.
-            let approved = sqlx::query(
-                "UPDATE mcp_tools SET approved_schema_sha256 = observed_schema_sha256, \
-                     schema_sha256 = observed_schema_sha256, catalog_state = 'active', \
-                     approval_policy = COALESCE($3, approval_policy), \
-                     is_delegated_enabled = COALESCE($4, is_delegated_enabled), \
-                     pinned_params = COALESCE($5, pinned_params), updated_at = now() \
-                 WHERE id = $1 AND server_id = $2 \
-                 RETURNING id",
-            )
-            .bind(tool_id)
-            .bind(id)
-            .bind(body.approval_policy.as_deref())
-            .bind(body.is_delegated_enabled)
-            .bind(body.pinned_params.as_ref())
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            if approved.is_none() {
-                return Err(not_found());
-            }
-            sqlx::query(
-                "UPDATE mcp_servers SET security_revision = security_revision + 1 WHERE id = $1",
-            )
-            .bind(id)
-            .execute(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            true
-        } else {
-            let updated = sqlx::query(
-                "UPDATE mcp_tools SET approval_policy = COALESCE($3, approval_policy), \
-                     is_delegated_enabled = COALESCE($4, is_delegated_enabled), \
-                     pinned_params = COALESCE($5, pinned_params), updated_at = now() \
-                 WHERE id = $1 AND server_id = $2",
-            )
-            .bind(tool_id)
-            .bind(id)
-            .bind(body.approval_policy.as_deref())
-            .bind(body.is_delegated_enabled)
-            .bind(body.pinned_params.as_ref())
-            .execute(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            if updated.rows_affected() == 0 {
-                return Err(not_found());
-            }
-            false
-        };
-        let _ = updated;
-        let sql = format!("SELECT {TOOL_COLUMNS} FROM mcp_tools WHERE id = $1 AND server_id = $2");
-        let tool: McpToolDto = sqlx::query_as(&sql)
-            .bind(tool_id)
-            .bind(id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(tool).into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
-#[utoipa::path(
-    post, path = "/v1/mcp/servers/{id}/test", tag = "mcp",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path)),
-    responses(
-        (status = 200, body = McpTestResponse),
-        (status = 400), (status = 404), (status = 502), (status = 504)
-    )
-)]
-async fn test_server(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let result: ApiResult = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (endpoint_url, origins) = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let url: Option<String> =
-                sqlx::query_scalar("SELECT endpoint_url FROM mcp_servers WHERE id = $1")
-                    .bind(id)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-            let policy = load_mcp_policy(&mut tx).await?;
-            tx.commit().await.map_err(|_| internal())?;
-            (url.ok_or_else(not_found)?, policy.allowed_origins)
-        };
-        if !endpoint_allowed_by_policy(&endpoint_url, &origins) {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
-        }
-        let credential =
-            super::mcp_connections::resolve_mcp_credentials(&state, &principal, id).await?;
-        let started = std::time::Instant::now();
-        let client = agents_mcp::McpHttpClient::connect(
-            &endpoint_url,
-            Some(credential.headers),
-            state.allow_loopback_mcp_for_tests,
-        )
-        .await
-        .map_err(|err| client_error(&err))?;
-        let session_supported = client
-            .initialize()
-            .await
-            .map_err(|err| client_error(&err))?;
-        let tools = client
-            .list_tools()
-            .await
-            .map_err(|err| client_error(&err))?;
-        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        Ok(Json(McpTestResponse {
-            ok: true,
-            status: "ok".to_owned(),
-            latency_ms,
-            tool_count: i64::try_from(tools.len()).unwrap_or(i64::MAX),
-            session_supported,
-            reason_code: None,
-            message: None,
-        })
-        .into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_servers, create_server))
         .routes(routes!(update_server, delete_server))
         .routes(routes!(sync_server_tools))
         .routes(routes!(list_approvals))
-        .routes(routes!(update_tool))
-        .routes(routes!(test_server))
 }

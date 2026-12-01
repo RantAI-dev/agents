@@ -1,28 +1,29 @@
-//! Single-boundary live MCP tool dispatch, schema pinning, single-use approval verification,
-//! and privacy-preserving tool telemetry (`agent_tool_events`).
+//! Single-boundary live MCP tool dispatch: resolution, the consent gate, and tool telemetry.
 //!
-//! All outbound JSON-RPC calls execute strictly OUTSIDE Postgres `TenantTx` and route through
-//! `agents-mcp::McpHttpClient` (with connection-time `agents-egress` DNS pinning).
+//! All outbound JSON-RPC calls execute strictly OUTSIDE Postgres `TenantTx` (see
+//! [`super::mcp_execute::execute_prepared_call`]) and route through `agents-mcp::McpHttpClient`
+//! (with connection-time `agents-egress` DNS pinning).
+//!
+//! Consent is bound to the exact call it approved: `(origin_kind, origin_call_id, server_id,
+//! tool_id, approved schema hash, canonical argument hash, security revision)`. A consent can be
+//! spent once, by one caller, for one revision. Anything else asks again.
 
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
-use agents_db::rbac::OrgUnitStore;
 use agents_kernel::{ApiError, UserId};
-use agents_mcp::{
-    ApprovalBinding, McpHttpClient, ToolSchemaPin, canonical_json, compute_schema_hash,
-    prepare_tool_arguments, sha256_hex, verify_approval_binding,
-};
-use chrono::{DateTime, Utc};
-use serde_json::{Map, Value, json};
+use agents_mcp::{ApprovalBinding, canonical_json, sha256_hex, verify_approval_binding};
+use chrono::Utc;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::mcp_execute::{PreparedCallOutcome, execute_prepared_call, prepare_arguments};
 use crate::AppState;
-use crate::routes_kb_mcp::mcp_connections::resolve_mcp_credentials;
-use crate::routes_kb_mcp::mcp_grants::{
-    endpoint_allowed_by_policy, evaluate_mcp_access, load_mcp_policy, visible_mcp_server_ids,
-};
 use crate::routes_kb_mcp::mcp_invocations::{
-    PendingInvocation, consume_approved_invocation, ensure_pending_invocation, redact_args_preview,
+    InvocationBinding, PendingInvocation, consume_approved_invocation, ensure_pending_invocation,
+    finish_invocation, redact_args_preview, seal_pending_args,
+};
+use crate::routes_kb_mcp::mcp_policy::{
+    McpPolicyRefusal, evaluate_dispatch_policy, load_live_tool_state,
 };
 use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_prisms_billing::shared::tenant_tx;
@@ -130,6 +131,35 @@ fn sanitize_alias_segment(raw: &str) -> String {
     }
 }
 
+/// Reserves a model-facing alias that is unique within this turn.
+///
+/// The `mcp_{server}_{base}` fallback can itself collide (two servers with a similar short id, or
+/// a tool literally named that), so the suffix loop ends with a tool-id prefix that cannot.
+fn unique_alias(base: &str, server_id: Uuid, tool_id: Uuid, used: &mut Vec<String>) -> String {
+    let taken = |used: &Vec<String>, candidate: &str| used.iter().any(|item| item == candidate);
+    if !taken(used, base) && !super::kb_tools::is_kb_tool(base) && !base.starts_with("pipeline_") {
+        used.push(base.to_owned());
+        return base.to_owned();
+    }
+    let short: String = server_id.simple().to_string().chars().take(6).collect();
+    let prefixed = format!("mcp_{short}_{base}");
+    if !taken(used, &prefixed) {
+        used.push(prefixed.clone());
+        return prefixed;
+    }
+    for suffix in 2..64u32 {
+        let candidate = format!("{prefixed}_{suffix}");
+        if !taken(used, &candidate) {
+            used.push(candidate.clone());
+            return candidate;
+        }
+    }
+    let id_prefix: String = tool_id.simple().to_string().chars().take(8).collect();
+    let candidate = format!("mcp_{id_prefix}_{base}");
+    used.push(candidate.clone());
+    candidate
+}
+
 /// Resolves authorized, enabled MCP tools (with persisted schemas & pins) for a turn.
 pub(crate) async fn load_authorized_mcp_tools(
     tx: &mut TenantTx<'_>,
@@ -139,7 +169,8 @@ pub(crate) async fn load_authorized_mcp_tools(
     if tool_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let visible_servers = visible_mcp_server_ids(tx, user).await?;
+    let visible_servers =
+        crate::routes_kb_mcp::mcp_grants::visible_mcp_server_ids(tx, user).await?;
     if visible_servers.is_empty() {
         return Ok(Vec::new());
     }
@@ -162,16 +193,7 @@ pub(crate) async fn load_authorized_mcp_tools(
     let mut out = Vec::with_capacity(rows.len());
     for (tool_id, server_id, server_name, tool_name, description, input_schema) in rows {
         let base = sanitize_alias_segment(&tool_name);
-        let alias_name = if !used_aliases.contains(&base)
-            && !super::kb_tools::is_kb_tool(&base)
-            && !base.starts_with("pipeline_")
-        {
-            base
-        } else {
-            let short: String = server_id.simple().to_string().chars().take(6).collect();
-            format!("mcp_{short}_{base}")
-        };
-        used_aliases.push(alias_name.clone());
+        let alias_name = unique_alias(&base, server_id, tool_id, &mut used_aliases);
         out.push(AuthorizedMcpTool {
             tool_id,
             server_id,
@@ -222,28 +244,6 @@ pub(crate) async fn load_authorized_bound_pipelines(
         .collect())
 }
 
-fn allowed_properties_from_schema(schema: &Value) -> Vec<&str> {
-    schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .map(|obj| obj.keys().map(String::as_str).collect())
-        .unwrap_or_default()
-}
-
-/// True for tool names that read as state-changing operations. The tenant policy floor
-/// (`require_approval_for_writes`) escalates `automatic` to a one-click approval for these only,
-/// so a read-only health check is not turned into a prompt. This is a naming heuristic by design:
-/// MCP exposes no read/write annotation, so the tenant admin's policy is the actual control.
-fn is_write_tool(tool_name: &str) -> bool {
-    let lower = tool_name.to_ascii_lowercase();
-    [
-        "create", "update", "delete", "remove", "write", "send", "post", "put", "patch", "run",
-        "execute", "invoke", "submit", "publish", "upload", "revoke", "grant", "set_",
-    ]
-    .iter()
-    .any(|verb| lower.contains(verb))
-}
-
 fn dispatch_error(error: &str, summary: String) -> McpDispatchOutcome {
     McpDispatchOutcome::Executed {
         ok: false,
@@ -252,163 +252,27 @@ fn dispatch_error(error: &str, summary: String) -> McpDispatchOutcome {
     }
 }
 
-struct LiveToolState {
-    endpoint_url: String,
-    credential_mode: String,
-    approved_schema_sha256: String,
-    observed_schema_sha256: String,
-    catalog_state: String,
-    pinned_params: Value,
-    is_delegated_enabled: bool,
-    approval_policy: String,
-    security_revision: i64,
-    allow_origins: Vec<String>,
-    allow_shared_delegation: bool,
-    require_approval_for_writes: bool,
-    delegation_active: bool,
-}
-
-/// Marks one tool as drifted and disables delegation until an editor re-approves it.
-async fn mark_catalog_drift(
-    state: &AppState,
-    principal: &Principal,
-    server_id: Uuid,
-    tool_id: Uuid,
-    observed_hash: Option<&str>,
-) {
-    let Ok(mut tx) = tenant_tx(state, principal).await else {
-        return;
-    };
-    let _ = sqlx::query(
-        "UPDATE mcp_tools SET catalog_state = 'drift', \
-             observed_schema_sha256 = COALESCE($2, observed_schema_sha256), \
-             is_delegated_enabled = false, updated_at = now() \
-         WHERE tenant_id = $3 AND id = $1 AND server_id = $4",
-    )
-    .bind(tool_id)
-    .bind(observed_hash)
-    .bind(principal.tenant_id.as_uuid())
-    .bind(server_id)
-    .execute(tx.conn())
-    .await;
-    let _ = tx.commit().await;
-}
-
-async fn load_live_tool_state(
-    state: &AppState,
-    principal: &Principal,
-    tool: &AuthorizedMcpTool,
-) -> Result<LiveToolState, McpDispatchOutcome> {
-    let mut tx = tenant_tx(state, principal).await.map_err(|_| {
-        dispatch_error(
-            "mcp_authz_internal",
-            "Database error verifying MCP authorization".to_owned(),
-        )
-    })?;
-    match evaluate_mcp_access(&mut tx, principal.user_id, tool.server_id).await {
-        Ok(Some(access)) if access.can_view => {}
-        Ok(_) => {
-            return Err(dispatch_error(
-                "mcp_access_revoked",
-                "Access to MCP server was revoked".to_owned(),
-            ));
-        }
-        Err(_) => {
-            return Err(dispatch_error(
-                "mcp_authz_internal",
-                "Database error verifying MCP authorization".to_owned(),
-            ));
-        }
+fn refusal_outcome(refusal: McpPolicyRefusal) -> McpDispatchOutcome {
+    McpDispatchOutcome::Executed {
+        ok: false,
+        summary: refusal.message,
+        payload: json!({ "error": refusal.code }),
     }
-    type LiveRow = (
-        bool,
-        String,
-        String,
-        String,
-        String,
-        String,
-        Value,
-        Value,
-        bool,
-        String,
-        i64,
-        Option<Uuid>,
-    );
-    let row: Option<LiveRow> = sqlx::query_as(
-        "SELECT s.is_enabled, s.endpoint_url, s.credential_mode, t.approved_schema_sha256, \
-                t.observed_schema_sha256, t.catalog_state, t.input_schema, t.pinned_params, \
-                t.is_delegated_enabled, t.approval_policy, s.security_revision, s.owner_user_id \
-         FROM mcp_tools t \
-         JOIN mcp_servers s ON s.tenant_id = t.tenant_id AND s.id = t.server_id \
-         WHERE t.id = $1 AND s.id = $2",
+}
+
+fn internal_error() -> McpDispatchOutcome {
+    dispatch_error(
+        "mcp_authz_internal",
+        "Database error verifying MCP authorization".to_owned(),
     )
-    .bind(tool.tool_id)
-    .bind(tool.server_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| {
-        dispatch_error(
-            "mcp_authz_internal",
-            "Database error loading MCP tool".to_owned(),
-        )
-    })?;
-    let Some(row) = row else {
-        return Err(dispatch_error(
-            "mcp_tool_not_found",
-            "MCP tool no longer exists".to_owned(),
-        ));
-    };
-    let policy = load_mcp_policy(&mut tx).await.unwrap_or_default();
-    let is_owner = row.11 == Some(principal.user_id.as_uuid());
-    let units = OrgUnitStore::user_org_unit_ancestors(&mut tx, principal.user_id)
-        .await
-        .unwrap_or_default();
-    let delegation_active: bool = if !row.8 {
-        false
-    } else {
-        let owner_id = row.11.unwrap_or(principal.user_id.as_uuid());
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM mcp_delegations d \
-              WHERE d.tenant_id = $1 AND d.server_id = $2 \
-                AND (d.tool_id IS NULL OR d.tool_id = $3) \
-                AND d.owner_user_id = $4 AND d.revoked_at IS NULL \
-                AND (d.expires_at IS NULL OR d.expires_at > now()) \
-                AND (d.grantee_principal_kind = 'tenant' \
-                     OR (d.grantee_principal_kind = 'user' AND d.grantee_principal_id = $5) \
-                     OR (d.grantee_principal_kind = 'org_unit' \
-                         AND d.grantee_principal_id = ANY($6))))",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(tool.server_id)
-        .bind(tool.tool_id)
-        .bind(owner_id)
-        .bind(principal.user_id.as_uuid())
-        .bind(&units)
-        .fetch_one(tx.conn())
-        .await
-        .unwrap_or(false)
-    };
-    tx.commit().await.map_err(|_| {
-        dispatch_error(
-            "mcp_authz_internal",
-            "Database error committing MCP state".to_owned(),
-        )
-    })?;
-    Ok(LiveToolState {
-        endpoint_url: row.1,
-        credential_mode: row.2,
-        approved_schema_sha256: row.3,
-        observed_schema_sha256: row.4,
-        catalog_state: row.5,
-        pinned_params: row.7,
-        is_delegated_enabled: row.8,
-        approval_policy: row.9,
-        security_revision: row.10,
-        allow_origins: policy.allowed_origins,
-        allow_shared_delegation: policy.allow_shared_delegation,
-        require_approval_for_writes: policy.require_approval_for_writes,
-        delegation_active: is_owner || delegation_active,
-    })
+}
+
+fn executed(outcome: PreparedCallOutcome) -> McpDispatchOutcome {
+    McpDispatchOutcome::Executed {
+        ok: outcome.ok,
+        summary: outcome.summary,
+        payload: outcome.payload,
+    }
 }
 
 /// Executes a live MCP tool through the unified authorization, schema-pinning, single-use
@@ -469,160 +333,34 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
     force_approval: bool,
 ) -> McpDispatchOutcome {
     // 1. Short TenantTx: re-verify actor authorization & live DB state (fail closed on revocation).
-    let live = match load_live_tool_state(state, principal, tool).await {
-        Ok(live) => live,
-        Err(outcome) => return outcome,
-    };
-
-    if !live.endpoint_url.is_empty()
-        && !endpoint_allowed_by_policy(&live.endpoint_url, &live.allow_origins)
-    {
-        return dispatch_error(
-            "mcp_origin_not_allowed",
-            format!(
-                "MCP server '{}' is not allowed by the tenant origin policy",
-                tool.server_name
-            ),
-        );
-    }
-    if approval_policy_disabled(&live.approval_policy) {
-        return dispatch_error(
-            "mcp_tool_disabled",
-            format!("MCP tool '{}' is disabled", tool.tool_name),
-        );
-    }
-    if live.credential_mode == "shared_individual"
-        && (!live.allow_shared_delegation || !live.is_delegated_enabled || !live.delegation_active)
-    {
-        return dispatch_error(
-            "mcp_delegation_not_authorized",
-            format!(
-                "Shared individual credentials for '{}' are not delegated to you",
-                tool.server_name
-            ),
-        );
-    }
-    // Catalog gate: a drifted or removed tool never executes, in any credential mode.
-    if live.catalog_state != "active" || live.approved_schema_sha256 != live.observed_schema_sha256
-    {
-        return dispatch_error(
-            "mcp_schema_drift_detected",
-            format!(
-                "Schema drift detected on {}; re-sync and re-approve required",
-                tool.tool_name
-            ),
-        );
-    }
-
-    // 2. Resolve sealed credentials for exactly this caller/mode (never another member's token).
-    let credential = match resolve_mcp_credentials(state, principal, tool.server_id).await {
-        Ok(value) => value,
-        Err(_) => {
-            return dispatch_error(
-                "mcp_credentials_unavailable",
-                format!(
-                    "MCP credentials for '{}' could not be resolved",
-                    tool.server_name
-                ),
-            );
-        }
-    };
-    if credential.auth_kind == "oauth2" && credential.status == "needs_reauth" {
-        return dispatch_error(
-            "mcp_reauthentication_required",
-            format!(
-                "MCP OAuth connection for '{}' must be re-authorized",
-                tool.server_name
-            ),
-        );
-    }
-
-    // 3. Execute live calls strictly OUTSIDE TenantTx with egress pinning and sealed auth headers.
-    let client = match McpHttpClient::connect(
-        &live.endpoint_url,
-        Some(credential.headers),
-        state.allow_loopback_mcp_for_tests,
-    )
-    .await
-    {
-        Ok(client) => client,
-        Err(err) => {
-            return dispatch_error(
-                "mcp_connect_failed",
-                format!("MCP connection blocked: {err}"),
-            );
+    let live = {
+        let mut tx = match tenant_tx(state, principal).await {
+            Ok(tx) => tx,
+            Err(_) => return internal_error(),
+        };
+        let loaded =
+            load_live_tool_state(&mut tx, principal.user_id, tool.server_id, tool.tool_id).await;
+        let committed = tx.commit().await;
+        match (loaded, committed) {
+            (Ok(Some(live)), Ok(())) => live,
+            (Ok(None), _) => {
+                return dispatch_error(
+                    "mcp_tool_not_found",
+                    "MCP tool no longer exists".to_owned(),
+                );
+            }
+            _ => return internal_error(),
         }
     };
 
-    // 4. FAIL-CLOSED live discovery: an unreachable server, a vanished tool, or any schema hash
-    //    change refuses execution and flips the catalog to `drift` until a human re-approves.
-    let remote_tools = match client.list_tools().await {
-        Ok(tools) => tools,
-        Err(err) => {
-            mark_catalog_drift(state, principal, tool.server_id, tool.tool_id, None).await;
-            return dispatch_error(
-                "mcp_discovery_failed",
-                format!(
-                    "Could not verify the live schema for '{}': {err}",
-                    tool.tool_name
-                ),
-            );
-        }
-    };
-    let Some(remote_tool) = remote_tools
-        .iter()
-        .find(|remote| remote.name == tool.tool_name)
-    else {
-        mark_catalog_drift(state, principal, tool.server_id, tool.tool_id, None).await;
-        return dispatch_error(
-            "mcp_schema_drift_detected",
-            format!(
-                "Tool '{}' is no longer exposed by the MCP server",
-                tool.tool_name
-            ),
-        );
-    };
-    let live_schema = remote_tool
-        .input_schema
-        .clone()
-        .unwrap_or_else(|| json!({}));
-    let live_hash = compute_schema_hash(&live_schema);
-    if live_hash != live.approved_schema_sha256 {
-        mark_catalog_drift(
-            state,
-            principal,
-            tool.server_id,
-            tool.tool_id,
-            Some(&live_hash),
-        )
-        .await;
-        return dispatch_error(
-            "mcp_schema_drift_detected",
-            format!(
-                "Schema drift detected on {}; re-sync and re-approve required",
-                tool.tool_name
-            ),
-        );
+    // 2. The unified policy ladder: enabled server, disabled catalog entry, origin allowlist,
+    //    per-tool disablement, delegation, drift.
+    if let Some(refusal) = evaluate_dispatch_policy(&live) {
+        return refusal_outcome(refusal);
     }
 
-    // 5. Enforce schema-pin & server-pinned parameters (blocks override attempts & schema drift).
-    let pinned_map: Map<String, Value> =
-        live.pinned_params.as_object().cloned().unwrap_or_default();
-    let additional_forbidden = live_schema
-        .get("additionalProperties")
-        .and_then(Value::as_bool)
-        == Some(false);
-    let pin = ToolSchemaPin {
-        tool_name: tool.tool_name.clone(),
-        schema_sha256: live.approved_schema_sha256.clone(),
-        additional_properties_forbidden: additional_forbidden,
-        pinned_params: pinned_map,
-        // `personal` and `tenant_service` run under caller/service scope; `shared_individual`
-        // strictly requires explicit delegation approval (checked above).
-        is_delegated_enabled: true,
-    };
-    let allowed_props = allowed_properties_from_schema(&live_schema);
-    let prepared_args = match prepare_tool_arguments(&pin, &live_schema, raw_args, &allowed_props) {
+    // 3. Schema pin, pinned parameters, and real JSON Schema validation.
+    let prepared_args = match prepare_arguments(&live, raw_args) {
         Ok(value) => value,
         Err(err) => {
             return McpDispatchOutcome::Executed {
@@ -633,118 +371,185 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         }
     };
 
-    // 6. Approval gate: the pipeline step's own gate, the per-tool policy, and the tenant write
-    //    floor all compose with OR, so none of them can be overruled by another being permissive.
-    let write_floor = live.require_approval_for_writes
-        && live.approval_policy == "automatic"
-        && is_write_tool(&tool.tool_name);
-    let requires_approval = force_approval || live.approval_policy == "ask" || write_floor;
-    if requires_approval {
-        let jcs_hash = sha256_hex(&canonical_json(&prepared_args));
-        let durable = {
-            match tenant_tx(state, principal).await {
-                Ok(mut tx) => {
-                    let approved = consume_approved_invocation(
-                        &mut tx,
-                        principal.user_id,
+    // 4. Consent gate.
+    let jcs_hash = sha256_hex(&canonical_json(&prepared_args));
+    if live.requires_approval(force_approval) {
+        let consumed = match consume_durable_consent(
+            state,
+            principal,
+            InvocationBinding {
+                invocation_id: None,
+                origin_kind,
+                origin_call_id,
+                server_id: tool.server_id,
+                tool_id: tool.tool_id,
+                tool_name: &tool.tool_name,
+                approved_schema_sha256: &live.approved_schema_sha256,
+                jcs_args_hash: &jcs_hash,
+                security_revision: live.security_revision,
+            },
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(_) => return internal_error(),
+        };
+        let consumed = match consumed {
+            Some(id) => Some(id),
+            None => {
+                // Legacy single-use approval: only reachable when NO durable invocation row exists
+                // for this origin event, i.e. a chat turn that started before this release.
+                match legacy_consent_available(state, principal, origin_kind, origin_call_id).await
+                {
+                    Ok(false) => None,
+                    Ok(true) => consume_matching_approval(
+                        state,
+                        principal,
                         tool.server_id,
                         &tool.tool_name,
                         &live.approved_schema_sha256,
                         &jcs_hash,
+                        live.security_revision,
                     )
                     .await
-                    .unwrap_or(false);
-                    let _ = tx.commit().await;
-                    approved
+                    .then_some(Uuid::nil()),
+                    Err(_) => return internal_error(),
                 }
-                Err(_) => false,
             }
         };
-        let consumed = durable
-            || consume_matching_approval(
+        if let Some(invocation_id) = consumed {
+            let outcome = execute_prepared_call(state, principal, &live, prepared_args).await;
+            finish_invocation(
                 state,
                 principal,
-                tool.server_id,
-                &tool.tool_name,
-                &live.approved_schema_sha256,
-                &jcs_hash,
+                invocation_id,
+                outcome.ok,
+                &outcome.summary,
+                &outcome.payload,
             )
             .await;
-        if !consumed {
-            let preview = redact_args_preview(&prepared_args);
-            let pending = match tenant_tx(state, principal).await {
-                Ok(mut tx) => {
-                    let result = ensure_pending_invocation(
-                        &mut tx,
-                        principal.user_id,
-                        PendingInvocation {
-                            server_id: tool.server_id,
-                            tool_id: tool.tool_id,
-                            tool_name: &tool.tool_name,
-                            origin_kind,
-                            origin_call_id,
-                            security_revision: live.security_revision,
-                            approved_schema_sha256: &live.approved_schema_sha256,
-                            jcs_args_hash: &jcs_hash,
-                            args_preview: preview.clone(),
-                        },
-                    )
-                    .await;
-                    let _ = tx.commit().await;
-                    result.ok()
-                }
-                Err(_) => None,
-            };
-            let (invocation_id, security_revision) =
-                pending.unwrap_or((Uuid::nil(), live.security_revision));
-            let approval_request = json!({
-                "serverId": tool.server_id,
-                "serverName": tool.server_name,
-                "toolName": tool.tool_name,
-                "toolSchemaSha256": live.approved_schema_sha256,
-                "resourceVersion": 1,
-                "securityRevision": security_revision,
-                "invocationId": invocation_id,
-                "args": prepared_args,
-            });
-            return McpDispatchOutcome::ApprovalRequired {
-                summary: format!("Approval required for {}", tool.tool_name),
-                approval_request: approval_request.clone(),
-                payload: json!({
-                    "status": "approval_required",
-                    "approvalRequest": approval_request,
-                    "instruction": "Pause and tell the user that this tool action requires their one-click approval before running."
-                }),
-            };
+            return executed(outcome);
         }
+        let pending = match request_pending_consent(
+            state,
+            principal,
+            tool,
+            &live,
+            origin_kind,
+            origin_call_id,
+            &jcs_hash,
+            &prepared_args,
+        )
+        .await
+        {
+            Ok(pending) => pending,
+            Err(_) => return internal_error(),
+        };
+        let (invocation_id, security_revision) = pending;
+        // The client only ever receives a redacted preview: the exact effective arguments stay
+        // sealed server-side until an approved execution unseals them.
+        let approval_request = json!({
+            "serverId": tool.server_id,
+            "serverName": tool.server_name,
+            "toolName": tool.tool_name,
+            "toolSchemaSha256": live.approved_schema_sha256,
+            "resourceVersion": 1,
+            "securityRevision": security_revision,
+            "invocationId": invocation_id,
+            "argsPreview": redact_args_preview(&prepared_args),
+            "capabilityClassification": live.capability_classification,
+        });
+        return McpDispatchOutcome::ApprovalRequired {
+            summary: format!("Approval required for {}", tool.tool_name),
+            approval_request: approval_request.clone(),
+            payload: json!({
+                "status": "approval_required",
+                "approvalRequest": approval_request,
+                "instruction": "Pause and tell the user that this tool action requires their one-click approval before running."
+            }),
+        };
     }
 
-    match client.call_tool(&tool.tool_name, prepared_args).await {
-        Ok(out) => {
-            let ok = !out.is_error;
-            let summary = if ok {
-                format!("{} completed", tool.tool_name)
-            } else {
-                format!("{} returned error", tool.tool_name)
-            };
-            McpDispatchOutcome::Executed {
-                ok,
-                summary,
-                payload: json!({
-                    "ok": ok,
-                    "tool": tool.tool_name,
-                    "content": out.content,
-                }),
-            }
-        }
-        Err(err) => dispatch_error("mcp_call_failed", format!("MCP call failed: {err}")),
+    executed(execute_prepared_call(state, principal, &live, prepared_args).await)
+}
+
+async fn consume_durable_consent(
+    state: &AppState,
+    principal: &Principal,
+    binding: InvocationBinding<'_>,
+) -> Result<Option<Uuid>, ApiError> {
+    let mut tx = tenant_tx(state, principal).await?;
+    let consumed = consume_approved_invocation(&mut tx, principal.user_id, &binding).await?;
+    tx.commit().await.map_err(|_| internal())?;
+    Ok(consumed)
+}
+
+/// True when a durable invocation row exists for this origin event.
+async fn legacy_consent_available(
+    state: &AppState,
+    principal: &Principal,
+    origin_kind: &str,
+    origin_call_id: &str,
+) -> Result<bool, ApiError> {
+    let mut tx = tenant_tx(state, principal).await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mcp_invocations \
+         WHERE tenant_id = $1 AND actor_user_id = $2 AND origin_kind = $3 AND origin_call_id = $4)",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(principal.user_id.as_uuid())
+    .bind(origin_kind)
+    .bind(origin_call_id)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    tx.commit().await.map_err(|_| internal())?;
+    Ok(!exists)
+}
+
+#[allow(clippy::too_many_arguments, reason = "one consent request context")]
+async fn request_pending_consent(
+    state: &AppState,
+    principal: &Principal,
+    tool: &AuthorizedMcpTool,
+    live: &crate::routes_kb_mcp::mcp_policy::McpToolLiveState,
+    origin_kind: &str,
+    origin_call_id: &str,
+    jcs_hash: &str,
+    prepared_args: &Value,
+) -> Result<(Uuid, i64), ApiError> {
+    let invocation_id = Uuid::now_v7();
+    let sealed = seal_pending_args(state, principal.tenant_id, invocation_id, prepared_args)?;
+    let mut tx = tenant_tx(state, principal).await?;
+    let result = ensure_pending_invocation(
+        &mut tx,
+        principal.user_id,
+        PendingInvocation {
+            invocation_id,
+            server_id: tool.server_id,
+            tool_id: tool.tool_id,
+            tool_name: &tool.tool_name,
+            origin_kind,
+            origin_call_id,
+            security_revision: live.security_revision,
+            approved_schema_sha256: &live.approved_schema_sha256,
+            jcs_args_hash: jcs_hash,
+            args_preview: redact_args_preview(prepared_args),
+            args_sealed_envelope: Some(sealed),
+        },
+    )
+    .await;
+    let committed = tx.commit().await;
+    match (result, committed) {
+        (Ok(pending), Ok(())) => Ok((pending.id, pending.security_revision)),
+        _ => Err(internal()),
     }
 }
 
-fn approval_policy_disabled(policy: &str) -> bool {
-    policy == "disabled"
-}
-
+/// Legacy single-use `mcp_approvals` consumption, kept only for a chat turn that started before
+/// durable invocations existed. It verifies the LIVE security revision instead of trusting the
+/// stored one, so a consent approved against an older revision can never be spent now.
+#[allow(clippy::too_many_arguments, reason = "one approval binding")]
 async fn consume_matching_approval(
     state: &AppState,
     principal: &Principal,
@@ -752,11 +557,12 @@ async fn consume_matching_approval(
     tool_name: &str,
     schema_sha256: &str,
     jcs_args_hash: &str,
+    live_security_revision: i64,
 ) -> bool {
     let Ok(mut tx) = tenant_tx(state, principal).await else {
         return false;
     };
-    type ApprovalRow = (Uuid, i32, String, String, DateTime<Utc>);
+    type ApprovalRow = (Uuid, i32, String, String, chrono::DateTime<Utc>);
     let candidate: Option<ApprovalRow> = sqlx::query_as(
         "SELECT id, resource_version, tool_schema_sha256, jcs_args_hash, expires_at \
          FROM mcp_approvals \
@@ -783,6 +589,11 @@ async fn consume_matching_approval(
         let _ = tx.commit().await;
         return false;
     };
+    if i64::from(resource_version) != live_security_revision {
+        // The server moved on since this approval was minted: require a fresh decision.
+        let _ = tx.commit().await;
+        return false;
+    }
     let expected = ApprovalBinding {
         approval_id,
         tenant_id: principal.tenant_id,
@@ -862,4 +673,44 @@ pub(crate) async fn record_tool_event(
     .execute(tx.conn())
     .await;
     let _ = tx.commit().await;
+}
+
+/// Hashes one prepared argument object the same way the consent store does.
+#[must_use]
+pub(crate) fn argument_hash(prepared_args: &Value) -> String {
+    sha256_hex(&canonical_json(prepared_args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_fallback_is_unique_even_when_it_collides() {
+        let server = Uuid::now_v7();
+        let tool = Uuid::now_v7();
+        let mut used = vec!["lookup".to_owned()];
+        let first = unique_alias("lookup", server, tool, &mut used);
+        assert!(first.starts_with("mcp_"), "{first}");
+        let second = unique_alias("lookup", server, tool, &mut used);
+        assert_ne!(first, second);
+        assert!(second.ends_with("_2"), "{second}");
+        let third = unique_alias("lookup", server, tool, &mut used);
+        assert!(third.ends_with("_3"), "{third}");
+        assert_eq!(used.len(), 4);
+    }
+
+    #[test]
+    fn alias_base_is_sanitized_and_bounded() {
+        assert_eq!(sanitize_alias_segment("List Issues!"), "list_issues");
+        assert_eq!(sanitize_alias_segment(""), "tool");
+        assert!(sanitize_alias_segment(&"a".repeat(200)).len() <= 48);
+    }
+
+    #[test]
+    fn kb_and_pipeline_names_never_take_the_bare_alias() {
+        let mut used = Vec::new();
+        let alias = unique_alias("kb_search", Uuid::now_v7(), Uuid::now_v7(), &mut used);
+        assert!(alias.starts_with("mcp_"), "{alias}");
+    }
 }

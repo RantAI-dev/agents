@@ -642,20 +642,55 @@ async fn create_approval(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let tool_name = body.tool_name.trim();
-    if tool_name.is_empty() || body.tool_schema_sha256.trim().is_empty() {
-        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
-    }
+    let mut server_id = body.server_id;
+    let mut tool_name = body.tool_name.trim().to_owned();
+    let mut schema_sha256 = body.tool_schema_sha256.trim().to_owned();
+    let mut resource_version = body.resource_version;
+    let mut jcs_hash = agents_mcp::sha256_hex(&agents_mcp::canonical_json(&body.args));
     let ttl = body.ttl_seconds.unwrap_or(120).clamp(10, 300);
     let expires_at = Utc::now() + chrono::TimeDelta::seconds(ttl);
     let approval_id = Uuid::now_v7();
-    let jcs_hash = agents_mcp::sha256_hex(&agents_mcp::canonical_json(&body.args));
-    let Ok(version_i32) = i32::try_from(body.resource_version) else {
-        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
-    };
     let mut tx = match tenant_tx(&state, &principal).await {
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
+    };
+    if let Some(invocation_id) = body.invocation_id {
+        // Derive the exact binding from the durable consent: the client never has to echo raw
+        // arguments (they are sealed server-side), and the digest cannot be guessed wrong.
+        let row: Option<(Uuid, String, String, String, i64)> = match sqlx::query_as(
+            "SELECT server_id, tool_name, approved_schema_sha256, jcs_args_hash, \
+                    security_revision \
+             FROM mcp_invocations WHERE id = $1 AND actor_user_id = $2",
+        )
+        .bind(invocation_id)
+        .bind(principal.user_id.as_uuid())
+        .fetch_optional(tx.conn())
+        .await
+        {
+            Ok(row) => row,
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+        };
+        let Some((row_server, row_tool, row_schema, row_args_hash, row_revision)) = row else {
+            let _ = tx.rollback().await;
+            return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+        };
+        let Ok(revision) = u32::try_from(row_revision.max(0)) else {
+            let _ = tx.rollback().await;
+            return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+        };
+        server_id = row_server;
+        tool_name = row_tool;
+        schema_sha256 = row_schema;
+        jcs_hash = row_args_hash;
+        resource_version = revision;
+    }
+    if tool_name.is_empty() || schema_sha256.is_empty() {
+        let _ = tx.rollback().await;
+        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+    }
+    let Ok(version_i32) = i32::try_from(resource_version) else {
+        let _ = tx.rollback().await;
+        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     };
     // Tightened authorization: a real server must be visible to the caller before they can mint an
     // approval for it, so one member cannot pre-approve calls on a server they cannot see. A
@@ -664,7 +699,7 @@ async fn create_approval(
     // dispatch re-authorizes the server on every call.
     let server_exists: bool =
         match sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE id = $1)")
-            .bind(body.server_id)
+            .bind(server_id)
             .fetch_one(tx.conn())
             .await
         {
@@ -672,7 +707,7 @@ async fn create_approval(
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
     if server_exists
-        && evaluate_mcp_access(&mut tx, principal.user_id, body.server_id)
+        && evaluate_mcp_access(&mut tx, principal.user_id, server_id)
             .await
             .ok()
             .flatten()
@@ -690,10 +725,10 @@ async fn create_approval(
     .bind(approval_id)
     .bind(principal.tenant_id.as_uuid())
     .bind(principal.user_id.as_uuid())
-    .bind(body.server_id)
-    .bind(tool_name)
+    .bind(server_id)
+    .bind(&tool_name)
     .bind(version_i32)
-    .bind(body.tool_schema_sha256.trim())
+    .bind(&schema_sha256)
     .bind(&jcs_hash)
     .bind(expires_at)
     .execute(tx.conn())
@@ -705,9 +740,9 @@ async fn create_approval(
         StatusCode::CREATED,
         Json(ApprovalDto {
             approval_id,
-            server_id: body.server_id,
-            tool_name: tool_name.to_owned(),
-            resource_version: body.resource_version,
+            server_id,
+            tool_name,
+            resource_version,
             expires_at_unix: expires_at.timestamp(),
         }),
     )

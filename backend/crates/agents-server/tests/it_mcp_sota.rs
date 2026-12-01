@@ -459,7 +459,7 @@ async fn streamable_http_pagination_sse_cap_pruning_and_fail_closed_drift() -> T
         Method::PATCH,
         &format!("/v1/mcp/servers/{server_id}/tools/{ping_id}"),
         &f.owner,
-        Some(json!({ "approvalPolicy": "automatic" })),
+        Some(json!({ "approvalPolicy": "automatic", "capabilityClassification": "read_only" })),
         StatusCode::OK,
     )
     .await?;
@@ -533,7 +533,11 @@ async fn streamable_http_pagination_sse_cap_pruning_and_fail_closed_drift() -> T
             Method::PATCH,
             &format!("/v1/mcp/servers/{server_id}/tools/{lookup_id}"),
             &f.owner,
-            Some(json!({ "approveObservedSchema": true, "approvalPolicy": "automatic" })),
+            Some(json!({
+                "approveObservedSchema": true,
+                "approvalPolicy": "automatic",
+                "capabilityClassification": "read_only"
+            })),
             StatusCode::OK,
         )
         .await?;
@@ -706,7 +710,7 @@ async fn sealed_credentials_are_write_only_and_never_cross_members() -> TestResu
         Method::PATCH,
         &format!("/v1/mcp/servers/{server_id}/tools/{ping_id}"),
         &f.owner,
-        Some(json!({ "approvalPolicy": "automatic" })),
+        Some(json!({ "approvalPolicy": "automatic", "capabilityClassification": "read_only" })),
         StatusCode::OK,
     )
     .await?;
@@ -1025,21 +1029,36 @@ async fn durable_invocations_consent_conflicts_and_actor_isolation() -> TestResu
     )
     .await?;
 
-    // The approved consent authorizes exactly the matching call.
+    // The approved consent authorizes exactly that call, executed directly from the request id
+    // with the sealed arguments — no second model turn and no re-sent arguments.
     let executed = f
         .expect(
             Method::POST,
-            &preview_path,
+            &format!("/v1/mcp/requests/{invocation_id}/execute"),
             &f.owner,
-            Some(json!({ "args": { "ticket_id": "T-1" }, "execute": true })),
+            Some(json!({})),
             StatusCode::OK,
         )
         .await?;
+    assert_eq!(
+        executed.get("executionState").and_then(Value::as_str),
+        Some("completed"),
+        "{executed}"
+    );
     assert_eq!(
         executed.pointer("/output/ok").and_then(Value::as_bool),
         Some(true),
         "{executed}"
     );
+    // A spent consent can never be executed twice.
+    f.expect(
+        Method::POST,
+        &format!("/v1/mcp/requests/{invocation_id}/execute"),
+        &f.owner,
+        Some(json!({})),
+        StatusCode::CONFLICT,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1068,7 +1087,7 @@ async fn rbac_sharing_tool_playground_and_admin_mcp_policy() -> TestResult {
         Method::PATCH,
         &format!("/v1/mcp/servers/{server_id}/tools/{ping_id}"),
         &f.owner,
-        Some(json!({ "approvalPolicy": "automatic" })),
+        Some(json!({ "approvalPolicy": "automatic", "capabilityClassification": "read_only" })),
         StatusCode::OK,
     )
     .await?;

@@ -18,9 +18,9 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::dto::McpServerDto;
-use super::mcp_grants::{
-    endpoint_allowed_by_policy, evaluate_mcp_access, is_tenant_admin, load_mcp_policy,
-};
+use super::mcp_grants::evaluate_mcp_access;
+use super::mcp_oauth_discovery::catalog_client_id;
+use super::mcp_policy::{endpoint_allowed_by_policy, is_tenant_admin, load_mcp_policy};
 use super::mcp_servers::{server_dto_by_id, sync_server_tools_by_id};
 use super::{grant_creator, invalid, not_found};
 use crate::AppState;
@@ -38,6 +38,11 @@ pub(super) struct CatalogEntry {
     pub auth_hint: &'static str,
     pub glyph: &'static str,
     pub default_credential_mode: &'static str,
+    /// How this provider can authenticate. `oauth_dcr` = RFC 7591 dynamic registration, so
+    /// one-click sign-in works with no operator configuration. `oauth_app` = a pre-registered
+    /// OAuth app (`MCP_OAUTH_<ID>_CLIENT_ID`/`_CLIENT_SECRET`) is required. `bearer_token` = a PAT
+    /// is always available as the manual fallback. `none` = public server.
+    pub auth_capabilities: &'static [&'static str],
 }
 
 const CATALOG: &[CatalogEntry] = &[
@@ -50,6 +55,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "Sign in with GitHub or paste a fine-grained Personal Access Token.",
         glyph: "workflow",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_app", "bearer_token"],
     },
     CatalogEntry {
         id: "linear",
@@ -60,6 +66,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "One-click OAuth sign-in with Linear.",
         glyph: "auto",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_dcr"],
     },
     CatalogEntry {
         id: "notion",
@@ -70,6 +77,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "One-click OAuth sign-in with Notion.",
         glyph: "browser",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_dcr"],
     },
     CatalogEntry {
         id: "sentry",
@@ -80,6 +88,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "Sign in with Sentry or paste an auth token.",
         glyph: "shield",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_dcr"],
     },
     CatalogEntry {
         id: "stripe",
@@ -90,6 +99,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "Sign in with Stripe or paste a restricted API key.",
         glyph: "slides",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_dcr"],
     },
     CatalogEntry {
         id: "figma",
@@ -100,6 +110,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "One-click OAuth sign-in with Figma.",
         glyph: "design",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_app", "bearer_token"],
     },
     CatalogEntry {
         id: "atlassian",
@@ -110,6 +121,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "One-click OAuth sign-in with Atlassian.",
         glyph: "compass",
         default_credential_mode: "personal",
+        auth_capabilities: &["oauth_dcr"],
     },
     CatalogEntry {
         id: "cloudflare",
@@ -120,6 +132,7 @@ const CATALOG: &[CatalogEntry] = &[
         auth_hint: "Public open MCP server — no login required.",
         glyph: "globe",
         default_credential_mode: "tenant_service",
+        auth_capabilities: &["none"],
     },
 ];
 
@@ -129,8 +142,40 @@ pub(super) fn catalog_entry(id: &str) -> Option<&'static CatalogEntry> {
 
 /// Catalog matching compares endpoints with trailing slashes removed, because vendors publish
 /// `.../mcp` and `.../mcp/` interchangeably.
+///
+/// ONLY scheme and host are case-folded: a path is case-sensitive per RFC 3986, so lowercasing it
+/// would make `https://host/MCP` match `https://host/mcp` and attach the wrong server.
 fn normalized_endpoint(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_ascii_lowercase()
+    let trimmed = url.trim();
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return trimmed.trim_end_matches('/').to_owned();
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    format!(
+        "{}://{host}{port}{}",
+        parsed.scheme().to_ascii_lowercase(),
+        parsed.path().trim_end_matches('/')
+    )
+}
+
+/// Lowercased `scheme://authority`, used as a cheap SQL pre-filter for endpoint matching.
+fn endpoint_authority(url: &str) -> Option<String> {
+    let uri = url.trim().parse::<axum::http::Uri>().ok()?;
+    Some(format!(
+        "{}://{}",
+        uri.scheme_str()?.to_ascii_lowercase(),
+        uri.authority()?.as_str().to_ascii_lowercase()
+    ))
+}
+
+/// One-click OAuth needs either RFC 7591 registration or a pre-registered client id in the
+/// environment; everything else is a manual token, and the UI must say so instead of failing.
+fn supports_one_click_oauth(entry: &CatalogEntry) -> bool {
+    entry.auth_capabilities.contains(&"oauth_dcr") || catalog_client_id(Some(entry.id)).is_some()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -149,6 +194,11 @@ pub(crate) struct McpCatalogItemDto {
     /// `not_connected`, `connected`, `needs_auth`, `needs_reauth`, or `disabled`.
     pub connection_status: String,
     pub tool_count: i64,
+    /// Provider authentication capabilities, e.g. `["oauth_dcr"]` or `["oauth_app","bearer_token"]`.
+    #[serde(default)]
+    pub auth_capabilities: Vec<String>,
+    #[serde(default)]
+    pub supports_one_click_oauth: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -276,6 +326,12 @@ async fn list_mcp_catalog(
                                 .map(|(_, count)| *count)
                         })
                         .unwrap_or(0),
+                    auth_capabilities: entry
+                        .auth_capabilities
+                        .iter()
+                        .map(|capability| (*capability).to_owned())
+                        .collect(),
+                    supports_one_click_oauth: supports_one_click_oauth(entry),
                 }
             })
             .collect::<Vec<_>>();
@@ -292,17 +348,24 @@ async fn existing_catalog_server(
     user: UserId,
     entry: &CatalogEntry,
 ) -> Result<Option<(Uuid, bool, bool)>, ApiError> {
+    let target = normalized_endpoint(entry.endpoint_url);
+    let authority = endpoint_authority(entry.endpoint_url);
     let rows: Vec<CatalogServerRow> = sqlx::query_as(
         "SELECT id, catalog_id, endpoint_url, is_enabled FROM mcp_servers \
-         WHERE catalog_id = $1 OR lower(rtrim(endpoint_url, '/')) = $2 \
+         WHERE catalog_id = $1 OR ($2::text IS NOT NULL AND lower(split_part(endpoint_url, '/', 3)) = $2) \
          ORDER BY (catalog_id = $1) DESC, id ASC",
     )
     .bind(entry.id)
-    .bind(normalized_endpoint(entry.endpoint_url))
+    .bind(authority.as_deref().and_then(|value| value.split_once("://").map(|(_, rest)| rest)))
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
     for row in rows {
+        if row.catalog_id.as_deref() != Some(entry.id)
+            && normalized_endpoint(&row.endpoint_url) != target
+        {
+            continue;
+        }
         if let Some(access) = evaluate_mcp_access(tx, user, row.id).await?
             && access.can_view
         {

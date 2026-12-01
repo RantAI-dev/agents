@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::dto::PipelineStepDto;
 use super::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use super::pipeline_mapping::{MappingContext, evaluate};
 use super::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use super::visible_resource_ids;
 use crate::AppState;
@@ -66,39 +67,50 @@ pub(super) async fn active_epoch(
     .map_err(|_| internal())
 }
 
-fn step_input_text(prior_outputs: &[Value], initial_input: Option<&str>, fallback: &str) -> String {
-    if let Some(last) = prior_outputs.last() {
-        if let Some(s) = last.as_str()
-            && !s.trim().is_empty()
-        {
-            return s.trim().to_owned();
-        }
-        if let Some(summary) = last.get("summary").and_then(Value::as_str)
-            && !summary.trim().is_empty()
-        {
-            return summary.trim().to_owned();
-        }
-        if let Ok(raw) = serde_json::to_string(last) {
-            return raw.chars().take(1000).collect();
-        }
+/// The previous step's output, which is the run's initial input for step 0.
+fn previous_output<'a>(
+    step_outputs: &'a [Option<Value>],
+    step_index: usize,
+    initial_input: Option<&'a Value>,
+) -> Option<&'a Value> {
+    match step_index {
+        0 => initial_input,
+        _ => step_outputs
+            .get(step_index.saturating_sub(1))
+            .and_then(Option::as_ref),
     }
-    if let Some(text) = initial_input.map(str::trim).filter(|s| !s.is_empty()) {
-        return text.chars().take(1000).collect();
+}
+
+/// The plain-text form of one step's input, for the built-ins that take a query/echo string.
+fn default_input_text(prev: Option<&Value>, fallback: &str) -> String {
+    if let Some(value) = prev {
+        if let Some(text) = value.as_str() {
+            if !text.trim().is_empty() {
+                return text.trim().to_owned();
+            }
+        } else {
+            if let Some(summary) = value.get("summary").and_then(Value::as_str)
+                && !summary.trim().is_empty()
+            {
+                return summary.trim().to_owned();
+            }
+            if let Ok(raw) = serde_json::to_string(value) {
+                return raw.chars().take(1000).collect();
+            }
+        }
     }
     fallback.to_owned()
 }
 
 /// Intersects the KB narrowings that apply to one step. Each source can only ever remove KBs.
+///
+/// A source that is present but empty (`Some(&[])`) is a deliberate "no KBs" restriction, not an
+/// absent one: intersecting with it yields the empty set. That is what stops a restricted run from
+/// widening back to every visible KB after a pause.
 fn narrowed_kb_ids(step: &PipelineStepDto, sources: &[Option<&[Uuid]>]) -> Option<Vec<Uuid>> {
     let mut narrowed: Option<Vec<Uuid>> = None;
-    let mut candidates: Vec<&[Uuid]> = Vec::new();
-    if let Some(ids) = step.kb_ids.as_deref().filter(|ids| !ids.is_empty()) {
-        candidates.push(ids);
-    }
-    for source in sources.iter().flatten().filter(|ids| !ids.is_empty()) {
-        candidates.push(source);
-    }
-    for ids in candidates {
+    let candidates = std::iter::once(step.kb_ids.as_deref()).chain(sources.iter().copied());
+    for ids in candidates.flatten() {
         narrowed = Some(match narrowed {
             None => ids.to_vec(),
             Some(current) => current
@@ -188,9 +200,13 @@ pub(super) enum RealStepResult {
 pub(super) struct StepRunInput<'a> {
     pub step: &'a PipelineStepDto,
     pub def: &'a PipelineStepDef,
-    pub prior_outputs: &'a [Value],
-    pub initial_input: Option<&'a str>,
-    /// `pipeline_runs.kb_scope_ids` — the narrowing requested by the run itself.
+    /// The step's own index, so a mapping can address its predecessors precisely.
+    pub step_index: usize,
+    /// Output of every step that has succeeded, indexed by step index.
+    pub step_outputs: &'a [Option<Value>],
+    /// The run's initial input, exactly as the caller supplied it (any JSON value).
+    pub initial_input: Option<&'a Value>,
+    /// The run's persisted KB narrowing: `None` unrestricted, `Some(ids)` restricted (even empty).
     pub run_kb_scope: Option<&'a [Uuid]>,
     /// The chat's already-narrowed scope, when the run came from an agent-bound pipeline.
     pub caller_kb_scope: Option<&'a AuthorizedKbScope>,
@@ -209,7 +225,8 @@ pub(super) async fn run_real_step(
     let StepRunInput {
         step,
         def,
-        prior_outputs,
+        step_index,
+        step_outputs,
         initial_input,
         run_kb_scope,
         caller_kb_scope,
@@ -217,21 +234,49 @@ pub(super) async fn run_real_step(
         force_approval,
     } = input;
     let step = *step;
+    let prev = previous_output(step_outputs, *step_index, *initial_input);
+    let default_text = default_input_text(prev, &def.name);
+    // A mapping is evaluated once per attempt, before any dispatch, so the MCP schema validator and
+    // the consent binding only ever see concrete values.
+    let mapped = step.input_mapping.as_ref().map(|mapping| {
+        evaluate(
+            mapping,
+            &MappingContext {
+                input: *initial_input,
+                prev,
+                steps: step_outputs,
+            },
+        )
+    });
     match def.tool_name.as_str() {
         "echo" if !is_mcp_step(step) => {
-            let out = prior_outputs
-                .last()
-                .cloned()
-                .or_else(|| {
-                    initial_input
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| json!(s))
-                })
+            let out = mapped
+                .or_else(|| prev.cloned())
                 .unwrap_or_else(|| json!(def.name));
             RealStepResult::Output(Ok(out))
         }
         "kb_search" if !is_mcp_step(step) => {
-            let query = step_input_text(prior_outputs, *initial_input, &def.name);
+            let query = match mapped {
+                Some(Value::String(text)) => text.trim().to_owned(),
+                Some(Value::Object(fields)) => fields
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_text.as_str())
+                    .trim()
+                    .to_owned(),
+                Some(_) => {
+                    return RealStepResult::Output(Err(
+                        "kb_search inputMapping must produce a string or an object with a query"
+                            .to_owned(),
+                    ));
+                }
+                None => default_text.clone(),
+            };
+            if query.is_empty() {
+                return RealStepResult::Output(Err(
+                    "kb_search inputMapping produced an empty query".to_owned(),
+                ));
+            }
             let caller_ids = caller_kb_scope.map(|scope| scope.all_local_ids());
             let narrowed = narrowed_kb_ids(step, &[*run_kb_scope, caller_ids.as_deref()]);
             let requested = match narrowed.as_deref() {
@@ -295,8 +340,16 @@ pub(super) async fn run_real_step(
                         );
                     }
                 };
-            let input_text = step_input_text(prior_outputs, *initial_input, &def.name);
-            let args = json!({ "input": input_text });
+            let input_text = default_text.clone();
+            let args = match mapped {
+                Some(value) if value.is_object() => value,
+                Some(_) => {
+                    return RealStepResult::Output(Err(
+                        "MCP step inputMapping must produce a JSON object".to_owned(),
+                    ));
+                }
+                None => json!({ "input": input_text }),
+            };
             match dispatch_mcp_tool_pipeline_step(
                 state,
                 principal,

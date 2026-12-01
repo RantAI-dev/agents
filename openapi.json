@@ -4974,6 +4974,70 @@
         ]
       }
     },
+    "/v1/mcp/requests/{id}/execute": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "execute_request",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpExecuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpInvocationDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/mcp/servers": {
       "get": {
         "tags": [
@@ -5263,6 +5327,163 @@
         "parameters": [
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/delegations": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "list_mcp_delegations",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpDelegationsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "create_mcp_delegation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMcpDelegationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpDelegationDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/servers/{id}/delegations/{delegation_id}": {
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "revoke_mcp_delegation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "delegation_id",
             "in": "path",
             "required": true,
             "schema": {
@@ -7052,6 +7273,9 @@
               }
             }
           },
+          "403": {
+            "description": ""
+          },
           "404": {
             "description": ""
           },
@@ -7106,6 +7330,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": ""
           },
           "404": {
             "description": ""
@@ -11484,6 +11711,14 @@
           "args": {
             "description": "Raw JSON arguments; canonicalized and hashed server-side into JCS form."
           },
+          "invocationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "When set, the binding (server, tool, schema hash, argument digest, revision) is taken from\nthis durable `mcp_invocations` row instead of from the fields above. That is what makes the\nlegacy mint route work without ever sending the caller the raw arguments."
+          },
           "resourceVersion": {
             "type": "integer",
             "format": "int32",
@@ -11737,6 +11972,45 @@
           },
           "name": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateMcpDelegationRequest": {
+        "type": "object",
+        "required": [
+          "principalKind"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 timestamp. Omitted means \"no expiry\"; a value in the past is rejected."
+          },
+          "principalId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          },
+          "toolId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -14265,6 +14539,13 @@
           "toolCount"
         ],
         "properties": {
+          "authCapabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Provider authentication capabilities, e.g. `[\"oauth_dcr\"]` or `[\"oauth_app\",\"bearer_token\"]`."
+          },
           "authHint": {
             "type": "string"
           },
@@ -14299,6 +14580,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "supportsOneClickOauth": {
+            "type": "boolean"
           },
           "toolCount": {
             "type": "integer",
@@ -14356,6 +14640,18 @@
               "null"
             ]
           },
+          "oauthIssuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauthResource": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "status": {
             "type": "string"
           },
@@ -14393,6 +14689,110 @@
           "decision": {
             "type": "string"
           },
+          "execute": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Approve and execute in one round trip, so a one-click approval does not need a second\nmodel turn (or a client-side \"Proceed\" message) to actually run the tool."
+          },
+          "expectedRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpDelegationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "serverId",
+          "ownerUserId",
+          "principalKind",
+          "principalId",
+          "label",
+          "active",
+          "createdAt"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "ownerUserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "principalKind": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serverId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "toolId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpDelegationsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpDelegationDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpExecuteRequest": {
+        "type": "object",
+        "properties": {
           "expectedRevision": {
             "type": [
               "integer",
@@ -14522,6 +14922,7 @@
           "originKind": {
             "type": "string"
           },
+          "output": {},
           "resultSummary": {
             "type": [
               "string",
@@ -14538,6 +14939,12 @@
           },
           "serverName": {
             "type": "string"
+          },
+          "toolCallId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "toolId": {
             "type": "string",
@@ -14638,6 +15045,7 @@
         "type": "object",
         "required": [
           "valid",
+          "status",
           "preparedArgs",
           "schemaHash",
           "approvalRequired",
@@ -14664,6 +15072,10 @@
           "preparedArgs": {},
           "schemaHash": {
             "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`valid`, `validation_failed`, `blocked`, `executed`, or `remote_error`."
           },
           "valid": {
             "type": "boolean"
@@ -14876,6 +15288,9 @@
           "lastSeenGeneration"
         ],
         "properties": {
+          "annotations": {
+            "description": "Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization\ninput: `readOnlyHint` alone cannot widen what the write floor allows."
+          },
           "approvalPolicy": {
             "type": "string",
             "description": "Per-action approval policy: `automatic`, `ask` (default), or `disabled`."
@@ -14883,6 +15298,10 @@
           "approvedSchemaSha256": {
             "type": "string",
             "description": "The hash a human actually approved; drift never moves this without `approveObservedSchema`."
+          },
+          "capabilityClassification": {
+            "type": "string",
+            "description": "`read_only`, `write`, `destructive`, or `unknown` (the fail-safe default)."
           },
           "catalogState": {
             "type": "string",
@@ -14902,6 +15321,9 @@
           "lastSeenGeneration": {
             "type": "integer",
             "format": "int64"
+          },
+          "observedInputSchema": {
+            "description": "The schema the upstream last served, kept even while the approved pin stays frozen."
           },
           "observedSchemaSha256": {
             "type": "string",
@@ -15667,6 +16089,13 @@
               "null"
             ]
           },
+          "outputsRedacted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when this response was projected for a viewer other than the run's runner, so\noutputs, step errors, invocation handles and the idempotency key were withheld. `null`\n(absent) for the runner and for the responses returned by start/resume/cancel."
+          },
           "pipelineId": {
             "type": "string",
             "format": "uuid"
@@ -15737,7 +16166,7 @@
             "minimum": 0
           },
           "inputMapping": {
-            "description": "Reserved for mapping a prior step's output into this step's tool arguments."
+            "description": "Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and\n`{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`."
           },
           "kbIds": {
             "type": [
@@ -15748,7 +16177,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;\nit can only ever narrow, never widen."
+            "description": "Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;\nit can only ever narrow, never widen. An explicitly empty list restricts the step to zero\nKBs (it never means \"unrestricted\"), matching the run-level `kbScopeIds` semantics."
           },
           "name": {
             "type": "string"
@@ -15804,7 +16233,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Step error. Runner-scoped for the same reason as `output`."
           },
           "index": {
             "type": "integer",
@@ -15819,7 +16249,9 @@
             "format": "uuid",
             "description": "`mcp_invocations` row the step paused on, so a resume can inspect the human decision."
           },
-          "output": {},
+          "output": {
+            "description": "Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,\nbecause a step may have used that runner's personal MCP credentials or private KBs."
+          },
           "status": {
             "type": "string"
           }
@@ -17339,10 +17771,7 @@
             "description": "Collapses repeated starts into one run for the same (pipeline, actor, key)."
           },
           "input": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "description": "The run's initial input. Any JSON value: a string is passed through verbatim, and an object\nor array can be addressed from a step's `inputMapping` (`{{input.field}}`) with its types\npreserved."
           },
           "kbScopeIds": {
             "type": [
@@ -17353,7 +17782,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Per-run KB narrowing, intersected with the caller's authorized KBs."
+            "description": "Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run\nto zero KBs; omitting the field leaves the run unrestricted. The distinction is persisted\n(`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope."
           }
         },
         "additionalProperties": false
@@ -17690,6 +18119,13 @@
           "mode": {
             "type": "string",
             "description": "`oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise."
+          },
+          "reasonCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,\n`provider_requires_app`, or `open_public`. Absent for `oauth_redirect`."
           },
           "state": {
             "type": [
@@ -18240,6 +18676,13 @@
               "boolean",
               "null"
             ]
+          },
+          "capabilityClassification": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Admin-owned capability label. The write floor requires approval for every value except an\nexplicit `read_only`, so this is the only way to let a tool run without a prompt."
           },
           "isDelegatedEnabled": {
             "type": [

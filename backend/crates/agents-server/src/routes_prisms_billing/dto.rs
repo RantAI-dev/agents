@@ -500,6 +500,11 @@ pub struct CreateApprovalRequest {
     pub tool_schema_sha256: String,
     /// Raw JSON arguments; canonicalized and hashed server-side into JCS form.
     pub args: Value,
+    /// When set, the binding (server, tool, schema hash, argument digest, revision) is taken from
+    /// this durable `mcp_invocations` row instead of from the fields above. That is what makes the
+    /// legacy mint route work without ever sending the caller the raw arguments.
+    #[serde(default)]
+    pub invocation_id: Option<Uuid>,
     /// TTL in seconds (clamped to 10..=300 seconds server-side).
     pub ttl_seconds: Option<i64>,
 }

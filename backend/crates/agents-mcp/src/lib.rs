@@ -7,17 +7,19 @@ pub mod approval;
 pub mod client;
 pub mod jcs;
 pub mod pinning;
+pub mod sse;
+pub mod tool;
 
 pub use approval::{ApprovalBinding, compute_approval_digest, verify_approval_binding};
 pub use client::{
     MAX_MCP_RESPONSE_BYTES, McpAuthHeaders, McpCallOutput, McpClientError, McpHttpClient,
-    McpRemoteTool,
 };
 pub use jcs::{canonical_json, sha256_hex};
 pub use pinning::{
     ListChangedOutcome, ToolSchemaPin, compute_schema_hash, handle_tools_list_changed,
-    prepare_tool_arguments,
+    prepare_tool_arguments, validate_against_schema,
 };
+pub use tool::{McpRemoteTool, McpToolAnnotations, ToolListPageResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +42,8 @@ pub enum McpGuardError {
     UnknownProperty,
     #[error("attempted to override server-pinned parameter: {0}")]
     PinnedParamOverrideAttempt(String),
+    #[error("tool arguments do not satisfy the live schema: {0}")]
+    SchemaViolation(String),
     #[error("approval binding does not match tenant, actor, version, schema, or arguments")]
     ApprovalBindingMismatch,
 }

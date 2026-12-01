@@ -18,7 +18,8 @@ use super::dto::{
     PipelinesPage, RunPipelineRequest, UpdatePipelineRequest, ValidateDeckRequest,
     ValidateDeckResponse,
 };
-use super::pipeline_execution::definitions;
+use super::pipeline_execution::{definitions, is_mcp_step};
+use super::pipeline_mapping;
 use super::pipeline_runs::{StartRun, start};
 use super::{grant_creator, invalid, not_found, valid_name, visible_resource_ids, write_error};
 use crate::AppState;
@@ -52,6 +53,21 @@ fn pipeline_dto(row: PipelineRow, viewer_id: Uuid) -> PipelineDto {
         updated_at: format_iso_utc(row.updated_at),
         owned_by_me: row.owner_user_id == viewer_id,
     }
+}
+
+/// Rejects a step whose `inputMapping` could never produce usable arguments.
+///
+/// Validating at authoring time is what keeps a broken template from turning into `null` tool
+/// arguments at run time: an unknown root, an unclosed placeholder, or a forward reference to a
+/// step that has not run is a `400`, not a silent no-op. An MCP step additionally needs an object
+/// mapping, because its arguments are a JSON object validated against the tool's input schema.
+fn mappings_valid(steps: &[PipelineStepDto]) -> bool {
+    steps.iter().enumerate().all(|(index, step)| {
+        let Some(mapping) = step.input_mapping.as_ref() else {
+            return true;
+        };
+        pipeline_mapping::validate(mapping, index) && (!is_mcp_step(step) || mapping.is_object())
+    })
 }
 
 #[utoipa::path(
@@ -120,6 +136,7 @@ async fn create_pipeline(
                 .steps
                 .iter()
                 .any(|step| !valid_name(&step.name) || !valid_name(&step.tool_name))
+            || !mappings_valid(&body.steps)
         {
             return Err(invalid());
         }
@@ -253,6 +270,7 @@ async fn update_pipeline(
                     || steps
                         .iter()
                         .any(|step| !valid_name(&step.name) || !valid_name(&step.tool_name))
+                    || !mappings_valid(&steps)
                 {
                     return Err(invalid());
                 }
@@ -330,7 +348,7 @@ async fn run_pipeline(
             &principal,
             StartRun {
                 pipeline_id: id,
-                input: body.input.as_deref(),
+                input: body.input.as_ref(),
                 approved_step_indices: &approved,
                 idempotency_key: body.idempotency_key.as_deref(),
                 kb_scope_ids: body.kb_scope_ids.as_deref(),

@@ -370,6 +370,20 @@ pub(super) struct McpToolDto {
     /// `active`, `drift`, or `removed`.
     pub catalog_state: String,
     pub last_seen_generation: i64,
+    /// Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
+    /// input: `readOnlyHint` alone cannot widen what the write floor allows.
+    #[serde(default)]
+    pub annotations: Value,
+    /// The schema the upstream last served, kept even while the approved pin stays frozen.
+    #[serde(default)]
+    pub observed_input_schema: Option<Value>,
+    /// `read_only`, `write`, `destructive`, or `unknown` (the fail-safe default).
+    #[serde(default = "default_capability_classification")]
+    pub capability_classification: String,
+}
+
+fn default_capability_classification() -> String {
+    "unknown".to_owned()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -496,10 +510,12 @@ pub(super) struct PipelineStepDto {
     #[serde(default)]
     pub tool_id: Option<Uuid>,
     /// Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
-    /// it can only ever narrow, never widen.
+    /// it can only ever narrow, never widen. An explicitly empty list restricts the step to zero
+    /// KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics.
     #[serde(default)]
     pub kb_ids: Option<Vec<Uuid>>,
-    /// Reserved for mapping a prior step's output into this step's tool arguments.
+    /// Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
+    /// `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`.
     #[serde(default)]
     pub input_mapping: Option<Value>,
 }
@@ -520,12 +536,17 @@ pub(super) struct UpdatePipelineRequest {
 pub(super) struct RunPipelineRequest {
     #[serde(default)]
     pub approved_step_indices: Option<Vec<usize>>,
+    /// The run's initial input. Any JSON value: a string is passed through verbatim, and an object
+    /// or array can be addressed from a step's `inputMapping` (`{{input.field}}`) with its types
+    /// preserved.
     #[serde(default)]
-    pub input: Option<String>,
+    pub input: Option<Value>,
     /// Collapses repeated starts into one run for the same (pipeline, actor, key).
     #[serde(default)]
     pub idempotency_key: Option<String>,
-    /// Per-run KB narrowing, intersected with the caller's authorized KBs.
+    /// Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
+    /// to zero KBs; omitting the field leaves the run unrestricted. The distinction is persisted
+    /// (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope.
     #[serde(default)]
     pub kb_scope_ids: Option<Vec<Uuid>>,
 }
@@ -543,12 +564,15 @@ pub(super) struct ResumePipelineRunRequest {
 pub(super) struct PipelineStepStateDto {
     pub index: u8,
     pub status: String,
+    /// Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
+    /// because a step may have used that runner's personal MCP credentials or private KBs.
     pub output: Option<Value>,
     /// `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
     #[serde(default)]
     pub invocation_id: Option<Uuid>,
     #[serde(default)]
     pub attempt: Option<i32>,
+    /// Step error. Runner-scoped for the same reason as `output`.
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -568,6 +592,11 @@ pub(super) struct PipelineRunDto {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub error_summary: Option<String>,
+    /// `true` when this response was projected for a viewer other than the run's runner, so
+    /// outputs, step errors, invocation handles and the idempotency key were withheld. `null`
+    /// (absent) for the runner and for the responses returned by start/resume/cancel.
+    #[serde(default)]
+    pub outputs_redacted: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

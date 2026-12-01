@@ -381,6 +381,9 @@ async fn agents_phase_b_c_live_mcp_evals_analytics_and_pipelines() -> TestResult
         .ok_or("missing ping_tool id")?;
 
     // Pin `env = "staging"` on lookup_ticket (stays `ask`) and set `ping_status` to `automatic`.
+    // `ping_status` is a pure read, so it is also classified as `read_only`: without that, the
+    // fail-safe tenant write floor (`require_approval_for_writes`) still demands approval for an
+    // `unknown` capability, and a pipeline step would pause instead of running.
     {
         let mut tx = pool.begin_tenant(tenant_id, Some(owner_id)).await?;
         let r1 = sqlx::query(
@@ -391,10 +394,13 @@ async fn agents_phase_b_c_live_mcp_evals_analytics_and_pipelines() -> TestResult
         .execute(tx.conn())
         .await?;
         assert_eq!(r1.rows_affected(), 1);
-        let r2 = sqlx::query("UPDATE mcp_tools SET approval_policy = 'automatic' WHERE id = $1")
-            .bind(Uuid::parse_str(ping_tool_id)?)
-            .execute(tx.conn())
-            .await?;
+        let r2 = sqlx::query(
+            "UPDATE mcp_tools SET approval_policy = 'automatic', \
+                 capability_classification = 'read_only' WHERE id = $1",
+        )
+        .bind(Uuid::parse_str(ping_tool_id)?)
+        .execute(tx.conn())
+        .await?;
         assert_eq!(r2.rows_affected(), 1);
         tx.commit().await?;
     }
@@ -538,12 +544,15 @@ async fn agents_phase_b_c_live_mcp_evals_analytics_and_pipelines() -> TestResult
         Method::POST,
         "/v1/mcp/approvals",
         &owner_tok,
+        // The durable invocation is the binding: the raw arguments stay sealed server-side and are
+        // never echoed to the client, so the mint only needs the request id.
         Some(json!({
             "serverId": approval_req.get("serverId").cloned().unwrap_or(Value::Null),
             "toolName": approval_req.get("toolName").cloned().unwrap_or(Value::Null),
             "resourceVersion": approval_req.get("resourceVersion").cloned().unwrap_or(Value::Null),
             "toolSchemaSha256": approval_req.get("toolSchemaSha256").cloned().unwrap_or(Value::Null),
-            "args": approval_req.get("args").cloned().unwrap_or(Value::Null)
+            "args": {},
+            "invocationId": approval_req.get("invocationId").cloned().unwrap_or(Value::Null)
         })),
         StatusCode::CREATED,
     )
