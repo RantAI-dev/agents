@@ -75,6 +75,17 @@ The full list is [docs/conventions.md](docs/conventions.md); read it before addi
 8. **No new dependency** without the owner's approval. Say why you need it in the handoff.
 9. **Keep the gate fast.** Use shared `CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS=4` on worker machines; never duplicate multi-GB target directories per worktree.
 
+## Engineering & UI craft standards (no quick wins)
+
+1. **Best architecture over fastest shortcut.** Never pick a quick win, band-aid, temporary shim, or shallow workaround when a clean, scalable, industry-standard solution exists. Before designing or writing code, research the canonical specification, RFC, framework primitive, or production pattern and build the durable solution from the start.
+2. **Design for scale, tenancy, and failure from day one.** Every write path must handle concurrency, idempotency, retries, partial failure, and multi-tenant isolation properly. Never ship hardcoded fixtures, dead controls, local-only state pretending to persist, or silent error swallowing.
+3. **Design for real users, not internal schemas.** Primary product flows must be effortless and self-configuring. Never dump internal mechanics (raw hashes, manual OAuth URLs, raw JSON editors, debug toggles) onto the default surface — use clean progressive disclosure so advanced controls stay accessible without cluttering the main flow.
+4. **Surface real trade-offs instead of cutting corners.** If the right solution requires an extra migration, protocol discovery, or refactor, build the right solution. If a genuine product or dependency decision blocks it, state the trade-off and ask the owner — never quietly downgrade to a hack.
+5. **Anti-slop UI is mandatory.** Before creating or modifying any UI page, modal, or component:
+   - Load the `impeccable` skill (`~/.agents/skills/impeccable/SKILL.md`, plus `reference/craft-floor.md` immediately before editing), alongside `frontend-design` and `web-design-guidelines` for new surfaces.
+   - Run the deterministic anti-slop detector (`~/.agents/skills/impeccable/scripts/impeccable detect <target>`) on touched frontend files and fix real findings before calling UI work done.
+   - Reject AI-slop defaults: nested cards inside cards, repetitive icon-tile + heading + blurb card grids, redundant eyebrows/kickers above headings, badge soup, unstyled form walls, cramped spacing, and generic copy. Every surface must show deliberate visual hierarchy, breathing room, restrained elevation, and complete empty/loading/error/success states.
+
 ## Traps
 
 - **RLS bypass traps:** Never connect as `rantai_migrator` or `postgres` in app/test queries — always run tenant queries on `rantai_app` (`NOSUPERUSER NOBYPASSRLS`) inside `TenantTx`, and verify **both** `USING` and `WITH CHECK` policies on a single pooled connection switching tenants.
