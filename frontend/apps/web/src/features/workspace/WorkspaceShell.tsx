@@ -1,7 +1,7 @@
 import type { AgentDto, ChatAttachmentDto, KbDto, ProjectDto } from "@rantai/api-client";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
-import { settle, useResource } from "../../lib/resource";
+import { useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { agentGlyph } from "../agents/aiDraft";
@@ -43,6 +43,13 @@ import {
 } from "./incognito";
 import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
 import { useChatArtifacts } from "./useChatArtifacts";
+import {
+  AdminManagedNotice,
+  EMPTY_EXTRAS,
+  hiddenNavIdsFor,
+  isWorkspaceViewBlocked,
+  loadWorkspaceExtras,
+} from "./workspaceFeatures";
 import { pathForChat, pathForProject, pathForView } from "./workspaceUrl";
 
 /** Phones start with the sidebar folded so the composer is visible. */
@@ -50,24 +57,6 @@ function startsCollapsed(): boolean {
   return (
     typeof window !== "undefined" && (window.matchMedia?.("(max-width: 760px)").matches ?? false)
   );
-}
-
-interface Extras {
-  agents: AgentDto[];
-  credits: number | null;
-}
-
-const EMPTY_EXTRAS: Extras = { agents: [], credits: null };
-
-async function loadExtras(api: RantaiApi): Promise<Extras> {
-  const [agents, credits] = await Promise.all([
-    settle(() => api.listAgents()),
-    settle(() => api.getBillingCredits()),
-  ]);
-  return {
-    agents: agents.kind === "ready" ? agents.data.data : [],
-    credits: credits.kind === "ready" ? credits.data.totalRemaining : null,
-  };
 }
 
 export interface WorkspaceShellProps {
@@ -99,7 +88,7 @@ export function WorkspaceShell({
   const [thread, threadDispatch] = useReducer(threadReducer, emptyThread());
   const artifacts = useChatArtifacts(api, thread);
   const [sidebar] = useResource(() => loadSidebar(api), api);
-  const [extras, reloadExtras] = useResource(() => loadExtras(api), api);
+  const [extras, reloadExtras] = useResource(() => loadWorkspaceExtras(api), api);
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
   const streamRef = useRef<AbortController | null>(null);
@@ -429,6 +418,14 @@ export function WorkspaceShell({
   );
 
   const renderMain = () => {
+    if (isWorkspaceViewBlocked(activeView, liveExtras.features)) {
+      return (
+        <AdminManagedNotice
+          sectionName={activeItem?.label ?? "This section"}
+          onBackToChat={() => go({ type: "new-chat" })}
+        />
+      );
+    }
     switch (activeView) {
       case "search":
         return (
@@ -547,6 +544,7 @@ export function WorkspaceShell({
         collapsed={collapsed}
         onToggleCollapsed={() => setCollapsed((v) => !v)}
         activeNav={activeItem?.id ?? null}
+        hiddenNavIds={hiddenNavIdsFor(liveExtras.features)}
         onNavigate={(id) => go({ type: "navigate", view: id })}
         onNewChat={() => go({ type: "new-chat" })}
         onOpenSettings={() => openSettingsAt("account")}

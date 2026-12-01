@@ -12,6 +12,7 @@ export interface SidebarProps {
   collapsed: boolean;
   onToggleCollapsed: () => void;
   activeNav: NavItem["id"] | null;
+  hiddenNavIds?: ReadonlySet<NavItem["id"]>;
   onNavigate: (id: NavItem["id"]) => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
@@ -31,6 +32,7 @@ export function Sidebar({
   collapsed,
   onToggleCollapsed,
   activeNav,
+  hiddenNavIds,
   onNavigate,
   onNewChat,
   onOpenSettings,
@@ -82,7 +84,7 @@ export function Sidebar({
 
       <div className="side__grow">
         <ul className="side__nav">
-          {PRIMARY_NAV.map((item) => (
+          {PRIMARY_NAV.filter((item) => !hiddenNavIds?.has(item.id)).map((item) => (
             <li key={item.id}>
               <button
                 type="button"

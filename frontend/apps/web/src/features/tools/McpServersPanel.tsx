@@ -156,6 +156,24 @@ export function McpServersPanel({
   };
 
   const selectedServer = selected ? (list.find((s) => s.id === selected.id) ?? null) : null;
+  const allowCustom = policyRes.kind !== "ready" || policyRes.data.allowPersonalServers;
+
+  const toggleUserEnabled = (server: McpServerDto, enabled: boolean) =>
+    void runServerOp(server.id, async () => {
+      const updated = await api.updateMyMcpPreferences(server.id, { isEnabled: enabled });
+      return list.map((s) => (s.id === server.id ? updated : s));
+    });
+
+  const toggleUserTool = (server: McpServerDto, toolId: string, enabled: boolean) =>
+    void runServerOp(server.id, async () => {
+      const cur = new Set(server.userDisabledToolIds ?? []);
+      if (enabled) cur.delete(toolId);
+      else cur.add(toolId);
+      const updated = await api.updateMyMcpPreferences(server.id, {
+        disabledToolIds: [...cur],
+      });
+      return list.map((s) => (s.id === server.id ? updated : s));
+    });
 
   if (selectedServer && selected) {
     const busy = busyIds.has(selectedServer.id);
@@ -177,6 +195,7 @@ export function McpServersPanel({
         ) : null}
         <McpServerDetail
           api={api}
+          mode="user"
           server={selectedServer}
           initialTab={selected.tab}
           authHint={selected.hint ?? null}
@@ -199,6 +218,7 @@ export function McpServersPanel({
               setToolDelegated(api, list, selectedServer.id, tool, on),
             )
           }
+          onToggleUserTool={(tool, on) => toggleUserTool(selectedServer, tool.id, on)}
           onPolicy={(tool, policy) =>
             void runServerOp(selectedServer.id, () =>
               setToolPolicy(api, list, selectedServer.id, tool, policy),
@@ -220,6 +240,9 @@ export function McpServersPanel({
                   : srv,
               ),
             )
+          }
+          onServerUpdated={(updated) =>
+            setServers((prev) => (prev ?? []).map((srv) => (srv.id === updated.id ? updated : srv)))
           }
           onDelete={() => {
             void runServerOp(selectedServer.id, () =>
@@ -250,14 +273,16 @@ export function McpServersPanel({
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<Icon name="plus" size={14} />}
-          onClick={() => setConnecting(true)}
-        >
-          Custom server
-        </Button>
+        {allowCustom ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Icon name="plus" size={14} />}
+            onClick={() => setConnecting(true)}
+          >
+            Custom server
+          </Button>
+        ) : null}
       </div>
 
       {oauthNotice ? (
@@ -384,11 +409,17 @@ export function McpServersPanel({
                     <Badge tone="neutral">Needs setup</Badge>
                   )}
                   <Switch
-                    checked={s.isEnabled}
-                    disabled={rowBusy}
-                    label={`${s.isEnabled ? "Disable" : "Enable"} ${s.name}`}
+                    checked={s.isGlobal ? s.userEnabled !== false : s.isEnabled}
+                    disabled={rowBusy || (Boolean(s.isGlobal) && !s.isEnabled)}
+                    label={
+                      s.isGlobal
+                        ? `${s.userEnabled !== false ? "Deactivate" : "Activate"} ${s.name} for my chats`
+                        : `${s.isEnabled ? "Disable" : "Enable"} ${s.name}`
+                    }
                     onCheckedChange={(on) =>
-                      void runServerOp(s.id, () => setServerEnabled(api, list, s.id, on))
+                      s.isGlobal
+                        ? toggleUserEnabled(s, on)
+                        : void runServerOp(s.id, () => setServerEnabled(api, list, s.id, on))
                     }
                   />
                   {needsAuth && catalogItem ? (

@@ -1,8 +1,9 @@
 import type { McpServerDto, McpToolDto } from "@rantai/api-client";
 import { Badge, Button, EmptyState, Icon, Segmented, Switch, cx } from "@rantai/ui";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ResourceSharePanel } from "../../components/ResourceSharePanel";
 import type { RantaiApi } from "../../lib/api";
+import { failureOf } from "../../lib/resource";
 import { McpAuthPanel } from "./McpConnectionModal";
 import { McpDelegationsSection } from "./McpDelegationsSection";
 import { McpToolPlaygroundModal } from "./McpToolPlaygroundModal";
@@ -28,6 +29,8 @@ const DETAIL_TABS: readonly { id: ServerDetailTab; label: string }[] = [
 export interface McpServerDetailProps {
   api: RantaiApi;
   server: McpServerDto;
+  /** `user` hides global admin governance on workspace-global servers; `admin` exposes full control. */
+  mode?: "user" | "admin";
   initialTab?: ServerDetailTab;
   authHint?: string | null;
   busy: boolean;
@@ -36,17 +39,20 @@ export interface McpServerDetailProps {
   onSync: () => void;
   onToggleServer: (enabled: boolean) => void;
   onToggleTool: (tool: McpToolDto, enabled: boolean) => void;
+  onToggleUserTool?: (tool: McpToolDto, enabled: boolean) => void;
   onPolicy: (tool: McpToolDto, policy: ApprovalPolicy) => void;
   onBulkPolicy: (toolIds: string[], policy: ApprovalPolicy) => Promise<void>;
   onToolUpdated: (tool: McpToolDto) => void;
+  onServerUpdated?: (server: McpServerDto) => void;
   onDelete: () => void;
   onChanged: () => void;
 }
 
-/** Focused Master-Detail server workspace (Tools, Auth, Access, Settings) replacing modal sprawl. */
+/** Focused Master-Detail server workspace (member personal view vs admin global governance). */
 export function McpServerDetail({
   api,
   server,
+  mode = "user",
   initialTab = "tools",
   authHint = null,
   busy,
@@ -55,19 +61,44 @@ export function McpServerDetail({
   onSync,
   onToggleServer,
   onToggleTool,
+  onToggleUserTool,
   onPolicy,
   onBulkPolicy,
   onToolUpdated,
+  onServerUpdated,
   onDelete,
   onChanged,
 }: McpServerDetailProps) {
-  const [tab, setTab] = useState<ServerDetailTab>(initialTab);
+  const isGlobal = Boolean(server.isGlobal);
+  const canGovern = mode === "admin" || !isGlobal;
+  const visibleTabs = DETAIL_TABS.filter((t) => {
+    if (t.id === "access") return canGovern && Boolean(server.canManageAccess);
+    if (t.id === "settings") return canGovern;
+    return true;
+  });
+  const safeInitial: ServerDetailTab = visibleTabs.some((t) => t.id === initialTab)
+    ? initialTab
+    : "tools";
+
+  const [tab, setTab] = useState<ServerDetailTab>(safeInitial);
   const [toolQuery, setToolQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [inspectTool, setInspectTool] = useState<McpToolDto | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [skillDraft, setSkillDraft] = useState(server.skillMd ?? "");
+  const [savingSkill, setSavingSkill] = useState(false);
+  const [skillNotice, setSkillNotice] = useState<string | null>(null);
+  const [skillError, setSkillError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSkillDraft(server.skillMd ?? "");
+  }, [server.skillMd]);
 
   const driftCount = server.tools.filter(isToolDrifted).length;
+  const userDisabledSet = useMemo(
+    () => new Set(server.userDisabledToolIds ?? []),
+    [server.userDisabledToolIds],
+  );
   const filteredTools = useMemo(() => {
     const q = toolQuery.trim().toLowerCase();
     if (!q) return server.tools;
@@ -92,6 +123,22 @@ export function McpServerDetail({
     setSelectedIds(new Set());
   };
 
+  const saveSkillMd = async () => {
+    setSavingSkill(true);
+    setSkillError(null);
+    setSkillNotice(null);
+    try {
+      const updated = await api.updateMcpServer(server.id, { skillMd: skillDraft });
+      onServerUpdated?.(updated);
+      onChanged();
+      setSkillNotice("Master skill.md saved. New agent profiles will inherit this guidance.");
+    } catch (err) {
+      setSkillError(failureOf(err).message);
+    } finally {
+      setSavingSkill(false);
+    }
+  };
+
   return (
     <div className="tl-detail">
       <div className="tl-detail__top">
@@ -113,7 +160,9 @@ export function McpServerDetail({
           </div>
         </div>
         <div className="tl-card__actions">
-          <Badge tone="neutral">{credentialLabel(server.credentialMode)}</Badge>
+          <Badge tone="neutral">
+            {isGlobal ? "Workspace integration" : credentialLabel(server.credentialMode)}
+          </Badge>
           {driftCount > 0 ? (
             <Badge tone="warning" dot>
               {driftCount} schema drift
@@ -143,7 +192,7 @@ export function McpServerDetail({
       ) : null}
 
       <div className="tl-detail__tabs" role="tablist" aria-label={`${server.name} sections`}>
-        {DETAIL_TABS.filter((t) => t.id !== "access" || server.canManageAccess).map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -160,6 +209,14 @@ export function McpServerDetail({
 
       {tab === "tools" ? (
         <div className="tl-detail__pane" role="tabpanel">
+          {!canGovern && server.skillMd ? (
+            <details className="tl-disclosure">
+              <summary>Built-in skill.md guidance (managed by workspace admin)</summary>
+              <div className="tl-disclosure__body">
+                <pre className="tl-pre rai-mono">{server.skillMd}</pre>
+              </div>
+            </details>
+          ) : null}
           {server.tools.length === 0 ? (
             <EmptyState
               icon="wrench"
@@ -189,7 +246,7 @@ export function McpServerDetail({
                     onChange={(e) => setToolQuery(e.target.value)}
                   />
                 </label>
-                {filteredTools.length > 1 ? (
+                {canGovern && filteredTools.length > 1 ? (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -206,7 +263,7 @@ export function McpServerDetail({
                 ) : null}
               </div>
 
-              {selectedIds.size > 0 ? (
+              {canGovern && selectedIds.size > 0 ? (
                 <section className="tl-bulk-bar" aria-label="Bulk tool policy actions">
                   <span>{selectedIds.size} selected</span>
                   <span className="tl-card__actions">
@@ -242,24 +299,33 @@ export function McpServerDetail({
                 {filteredTools.map((t) => {
                   const drifted = isToolDrifted(t);
                   const removed = t.catalogState === "removed";
-                  const classification = (t as McpToolDto & { capabilityClassification?: string })
-                    .capabilityClassification;
+                  const classification = t.capabilityClassification ?? "unknown";
+                  const userToolActive = !userDisabledSet.has(t.id);
+                  const adminBlocked = t.approvalPolicy === "disabled" || removed;
                   return (
                     <li key={t.id} className="tl-pin">
-                      <input
-                        type="checkbox"
-                        className="tl-tool-check"
-                        checked={selectedIds.has(t.id)}
-                        aria-label={`Select ${t.toolName}`}
-                        onChange={() => toggleSelect(t.id)}
-                      />
+                      {canGovern ? (
+                        <input
+                          type="checkbox"
+                          className="tl-tool-check"
+                          checked={selectedIds.has(t.id)}
+                          aria-label={`Select ${t.toolName}`}
+                          onChange={() => toggleSelect(t.id)}
+                        />
+                      ) : null}
                       <span className="tl-pin__name rai-mono">{t.toolName}</span>
                       {t.description ? <span className="tl-pin__desc">{t.description}</span> : null}
-                      {classification ? (
-                        <Badge tone={classification === "read_only" ? "neutral" : "warning"}>
-                          {humanizeEnum(classification)}
-                        </Badge>
-                      ) : null}
+                      <Badge
+                        tone={
+                          classification === "read_only"
+                            ? "success"
+                            : classification === "destructive"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        {humanizeEnum(classification)}
+                      </Badge>
                       {removed ? (
                         <Badge tone="danger" dot>
                           Removed
@@ -269,37 +335,60 @@ export function McpServerDetail({
                           Drift
                         </Badge>
                       ) : null}
-                      <span className="tl-pin__sha rai-mono" title={t.schemaSha256}>
-                        <Icon name="lock" size={11} />
-                        {shortPin(t.schemaSha256)}
-                      </span>
-                      <Button
-                        size="sm"
-                        variant={drifted ? "primary" : "ghost"}
-                        disabled={busy}
-                        aria-label={`Configure and test ${t.toolName}`}
-                        onClick={() => setInspectTool(t)}
-                      >
-                        {drifted ? "Review drift" : "Inspect & Test"}
-                      </Button>
-                      <Segmented
-                        className="tl-policy"
-                        label={`Approval policy for ${t.toolName}`}
-                        options={APPROVAL_POLICIES}
-                        value={asApprovalPolicy(t.approvalPolicy)}
-                        onChange={(policy) => {
-                          if (!busy) onPolicy(t, policy);
-                        }}
-                      />
-                      <span className="tl-pin__switch">
-                        <span className="tl-pin__label">Delegated</span>
-                        <Switch
-                          checked={t.isDelegatedEnabled}
-                          disabled={busy || !server.isEnabled}
-                          label={`Delegated approval for ${t.toolName}`}
-                          onCheckedChange={(on) => onToggleTool(t, on)}
-                        />
-                      </span>
+                      {canGovern ? (
+                        <>
+                          <span className="tl-pin__sha rai-mono" title={t.schemaSha256}>
+                            <Icon name="lock" size={11} />
+                            {shortPin(t.schemaSha256)}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant={drifted ? "primary" : "ghost"}
+                            disabled={busy}
+                            aria-label={`Configure and test ${t.toolName}`}
+                            onClick={() => setInspectTool(t)}
+                          >
+                            {drifted ? "Review drift" : "Inspect & Test"}
+                          </Button>
+                          <Segmented
+                            className="tl-policy"
+                            label={`Approval policy for ${t.toolName}`}
+                            options={APPROVAL_POLICIES}
+                            value={asApprovalPolicy(t.approvalPolicy)}
+                            onChange={(policy) => {
+                              if (!busy) onPolicy(t, policy);
+                            }}
+                          />
+                          <span className="tl-pin__switch">
+                            <span className="tl-pin__label">Delegated</span>
+                            <Switch
+                              checked={t.isDelegatedEnabled}
+                              disabled={busy || !server.isEnabled}
+                              label={`Delegated approval for ${t.toolName}`}
+                              onCheckedChange={(on) => onToggleTool(t, on)}
+                            />
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Badge tone="neutral">
+                            {t.approvalPolicy === "automatic"
+                              ? "Auto"
+                              : t.approvalPolicy === "disabled"
+                                ? "Disabled by admin"
+                                : "Ask before run"}
+                          </Badge>
+                          <span className="tl-pin__switch">
+                            <span className="tl-pin__label">Active</span>
+                            <Switch
+                              checked={userToolActive && !adminBlocked}
+                              disabled={busy || adminBlocked || !onToggleUserTool}
+                              label={`Enable ${t.toolName} for my chats`}
+                              onCheckedChange={(on) => onToggleUserTool?.(t, on)}
+                            />
+                          </span>
+                        </>
+                      )}
                     </li>
                   );
                 })}
@@ -315,7 +404,7 @@ export function McpServerDetail({
         </div>
       ) : null}
 
-      {tab === "access" && server.canManageAccess ? (
+      {tab === "access" && canGovern && server.canManageAccess ? (
         <div className="tl-detail__pane" role="tabpanel">
           <ResourceSharePanel
             description="Can view lets members run tools (using their own credentials when personal). Can edit allows syncing and tool policies. Admin approves schema changes and manages access."
@@ -332,8 +421,46 @@ export function McpServerDetail({
         </div>
       ) : null}
 
-      {tab === "settings" ? (
+      {tab === "settings" && canGovern ? (
         <div className="tl-detail__pane" role="tabpanel">
+          <div className="tl-card">
+            <div className="tl-card__head">
+              <div className="tl-card__meta">
+                <span className="tl-card__name">Master skill.md guidance</span>
+                <span className="tl-note">
+                  Default instructions injected whenever this MCP is active in Chat, and copied into
+                  each Agent&apos;s MCP Profile as its starting template.
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={savingSkill || skillDraft === (server.skillMd ?? "")}
+                onClick={() => void saveSkillMd()}
+              >
+                {savingSkill ? "Saving…" : "Save skill.md"}
+              </Button>
+            </div>
+            <textarea
+              className="cmodal__input rai-mono tl-json-area"
+              rows={7}
+              aria-label={`Master skill.md for ${server.name}`}
+              placeholder="Write instructions on how models should use this MCP server…"
+              value={skillDraft}
+              onChange={(e) => setSkillDraft(e.target.value)}
+            />
+            {skillNotice ? (
+              <output className="tl-ok" aria-live="polite">
+                {skillNotice}
+              </output>
+            ) : null}
+            {skillError ? (
+              <p className="tl-error" role="alert">
+                {skillError}
+              </p>
+            ) : null}
+          </div>
+
           <div className="tl-card">
             <div className="tl-card__head">
               <div className="tl-card__meta">

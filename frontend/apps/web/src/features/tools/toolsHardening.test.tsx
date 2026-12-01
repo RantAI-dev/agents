@@ -4,6 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ResourceSharePanel } from "../../components/ResourceSharePanel";
 import { json, mockApi } from "../../lib/testing";
 import { ToolsSection } from "../admin/sections/ToolsSection";
+import { WorkspaceFeaturesCard } from "../admin/sections/WorkspaceFeaturesCard";
+import { AgentMcpProfilesPane } from "../agents/AgentMcpProfilesPane";
+import { hiddenNavIdsFor, isWorkspaceViewBlocked } from "../workspace/workspaceFeatures";
 import { McpCatalogGrid } from "./McpCatalogGrid";
 import { McpDelegationsSection } from "./McpDelegationsSection";
 import { McpServerDetail } from "./McpServerDetail";
@@ -287,5 +290,121 @@ describe("Tools hardening & anti-slop regressions", () => {
     );
     expect(catHtml).toContain("One-click OAuth");
     expect(catHtml).toContain("Token / OAuth");
+  });
+
+  test("global MCP server separates member view from admin governance and exposes skill.md", () => {
+    const { api } = mockApi(() => json({ data: [] }));
+    const globalServer: McpServerDto = {
+      ...SERVER,
+      isGlobal: true,
+      skillMd: "Always search Notion before creating a page.",
+      userEnabled: true,
+      userDisabledToolIds: [],
+    };
+    const userHtml = renderToStaticMarkup(
+      <McpServerDetail
+        api={api}
+        mode="user"
+        server={globalServer}
+        busy={false}
+        syncing={false}
+        onBack={noop}
+        onSync={noop}
+        onToggleServer={noop}
+        onToggleTool={noop}
+        onToggleUserTool={noop}
+        onPolicy={noop}
+        onBulkPolicy={noopAsync}
+        onToolUpdated={noop}
+        onDelete={noop}
+        onChanged={noop}
+      />,
+    );
+    expect(userHtml).toContain("Built-in skill.md guidance");
+    expect(userHtml).toContain("Enable create_issue for my chats");
+    expect(userHtml).not.toContain(">Access<");
+    expect(userHtml).not.toContain(">Settings<");
+
+    const adminHtml = renderToStaticMarkup(
+      <McpServerDetail
+        api={api}
+        mode="admin"
+        initialTab="settings"
+        server={globalServer}
+        busy={false}
+        syncing={false}
+        onBack={noop}
+        onSync={noop}
+        onToggleServer={noop}
+        onToggleTool={noop}
+        onPolicy={noop}
+        onBulkPolicy={noopAsync}
+        onToolUpdated={noop}
+        onDelete={noop}
+        onChanged={noop}
+      />,
+    );
+    expect(adminHtml).toContain(">Access<");
+    expect(adminHtml).toContain(">Settings<");
+    expect(adminHtml).toContain("Master skill.md guidance");
+    expect(adminHtml).toContain("Always search Notion before creating a page.");
+  });
+
+  test("AgentMcpProfilesPane and WorkspaceFeaturesCard enforce profiles and Chat & Creations mode", () => {
+    const { api } = mockApi(() => json({ data: [] }));
+    const profileHtml = renderToStaticMarkup(
+      <AgentMcpProfilesPane
+        api={api}
+        agentId="ag-1"
+        servers={[SERVER]}
+        initialProfiles={[
+          {
+            id: "prof-1",
+            agentId: "ag-1",
+            serverId: SERVER.id,
+            serverName: "Linear",
+            endpointUrl: SERVER.endpointUrl,
+            isEnabled: true,
+            skillMd: "Use Linear only for P0 triage.",
+            defaultSkillMd: "Default Linear skill.",
+            hitlPolicy: "ask",
+            toolOverrides: {},
+            tools: SERVER.tools,
+            updatedAt: "2026-12-01T00:00:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(profileHtml).toContain("Agent skill.md for Linear");
+    expect(profileHtml).toContain("Use Linear only for P0 triage.");
+    expect(profileHtml).toContain("Reset to default");
+    expect(profileHtml).not.toContain("<select");
+
+    const lockedFeatures = {
+      allowMemberAgentsPage: false,
+      allowMemberToolsPage: false,
+      allowMemberKnowledgePage: false,
+      allowMemberPrismsPage: true,
+      isAdmin: false,
+      canAccessAgentsPage: false,
+      canAccessToolsPage: false,
+      canAccessKnowledgePage: false,
+      canAccessPrismsPage: true,
+    };
+    const hidden = hiddenNavIdsFor(lockedFeatures);
+    expect(hidden.has("agents")).toBe(true);
+    expect(hidden.has("tools")).toBe(true);
+    expect(hidden.has("knowledge")).toBe(true);
+    expect(hidden.has("prisms")).toBe(false);
+    expect(isWorkspaceViewBlocked("agents", lockedFeatures)).toBe(true);
+    expect(isWorkspaceViewBlocked("tools", lockedFeatures)).toBe(true);
+    expect(isWorkspaceViewBlocked("prisms", lockedFeatures)).toBe(false);
+    expect(isWorkspaceViewBlocked("agents", { ...lockedFeatures, isAdmin: true })).toBe(false);
+
+    const cardHtml = renderToStaticMarkup(
+      <WorkspaceFeaturesCard api={api} initialFeatures={{ ...lockedFeatures, isAdmin: true }} />,
+    );
+    expect(cardHtml).toContain("Member workspace access");
+    expect(cardHtml).toContain("Chat &amp; Creations only");
   });
 });

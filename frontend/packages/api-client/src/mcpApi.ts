@@ -136,5 +136,39 @@ export function createMcpMethods(
     getAdminMcpPolicy: () => unwrap(client.GET("/v1/admin/mcp-policy")),
     updateAdminMcpPolicy: (body: McpTypes.UpdateMcpPolicyRequest) =>
       unwrap(client.PATCH("/v1/admin/mcp-policy", { body })),
+    updateMyMcpPreferences: (serverId: string, body: McpTypes.UpdateMyMcpPreferencesRequest) =>
+      unwrap(
+        client.PUT("/v1/mcp/servers/{id}/my-preferences", {
+          params: { path: { id: serverId } },
+          body,
+        }),
+      ),
+    getWorkspaceFeatures: () => unwrap(client.GET("/v1/workspace/features")),
+    getAdminWorkspaceFeatures: () => unwrap(client.GET("/v1/admin/workspace-features")),
+    updateAdminWorkspaceFeatures: (body: McpTypes.UpdateWorkspaceFeaturesRequest) =>
+      unwrap(client.PATCH("/v1/admin/workspace-features", { body })),
+    listAgentMcpProfiles: (agentId: string) =>
+      unwrap(
+        client.GET("/v1/agents/{id}/mcp-profiles", {
+          params: { path: { id: agentId } },
+        }),
+      ),
+    upsertAgentMcpProfile: (
+      agentId: string,
+      serverId: string,
+      body: McpTypes.UpsertAgentMcpProfileRequest,
+    ) =>
+      unwrap(
+        client.PUT("/v1/agents/{id}/mcp-profiles/{server_id}", {
+          params: { path: { id: agentId, server_id: serverId } },
+          body,
+        }),
+      ),
+    deleteAgentMcpProfile: (agentId: string, serverId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/agents/{id}/mcp-profiles/{server_id}", {
+          params: { path: { id: agentId, server_id: serverId } },
+        }),
+      ),
   };
 }

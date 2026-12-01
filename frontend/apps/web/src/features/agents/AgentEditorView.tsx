@@ -9,6 +9,7 @@ import type {
 import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import { AccessPane } from "./AccessPane";
+import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
 import { AnalyticsPane } from "./AnalyticsPane";
 import {
   AdvancedPane,
@@ -267,7 +268,10 @@ export function AgentEditorView({
               <KnowledgePane draft={draft} onChange={setDraft} kbs={sources.kbs} />
             ) : null}
             {tab === "tools" ? (
-              <ToolsPane draft={draft} onChange={setDraft} servers={sources.servers} />
+              <div className="ag-pane">
+                <AgentMcpProfilesPane api={api} agentId={agent.id} servers={sources.servers} />
+                <ToolsPane draft={draft} onChange={setDraft} servers={sources.servers} />
+              </div>
             ) : null}
             {tab === "pipeline" ? (
               <PipelinePane
