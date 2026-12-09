@@ -10,6 +10,7 @@ import type {
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf, settle } from "../../lib/resource";
+import { type Retraction, applyRedaction } from "./answerGuard";
 import type { RecentChat } from "./data";
 import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "./toolCalls";
 
@@ -25,6 +26,8 @@ export interface ThreadMessage {
   attachments?: readonly ChatAttachmentDto[];
   /** Tool steps the agent took for this answer, live while it streams. */
   toolCalls?: readonly ToolCallTrace[];
+  /** Set when a guardrail withdrew this answer; its text, sources and steps are already dropped. */
+  retracted?: Retraction;
 }
 
 export interface ChatThread {
@@ -125,6 +128,28 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
           ...m,
           toolCalls: applyToolEvent(m.toolCalls ?? [], event),
         })),
+      };
+    case "retract":
+      // Only the main answer exists today; tie answers (slot 1) arrive with the router.
+      if (event.slot !== 0) return { ...state, lastEventId };
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => {
+          const { citations: _c, toolCalls: _t, ...rest } = m;
+          return { ...rest, content: "", retracted: { reasonCode: event.reasonCode } };
+        }),
+      };
+    case "redact":
+      if (event.slot !== 0) return { ...state, lastEventId };
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) =>
+          m.retracted
+            ? m
+            : { ...m, content: applyRedaction(m.content, event.start, event.end, event.label) },
+        ),
       };
     case "failed":
       return {

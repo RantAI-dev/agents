@@ -79,6 +79,9 @@ export class ChatRunSession {
   private runId: string | null = null;
   private lastSeq = -1;
   private text = "";
+  /** Length of the run's first delta, the server's echo of the user turn; redact offsets skip it. */
+  private echoLength: number | null = null;
+  private withdrawn = false;
   private disposed = false;
   private failure: unknown = null;
 
@@ -211,7 +214,23 @@ export class ChatRunSession {
       if (cursor.runId !== this.runId || cursor.seq <= this.lastSeq) return;
       this.lastSeq = cursor.seq;
     }
-    if (event.type === "delta") this.text += event.text;
+    if (event.type === "delta" && !this.withdrawn) {
+      if (this.echoLength === null) this.echoLength = event.text.length;
+      this.text += event.text;
+    }
+    // Guardrails: slot 0 is the answer; tie answers (slot 1) are not shown on mobile yet.
+    if (event.type === "retract" && event.slot === 0) {
+      this.withdrawn = true;
+      this.text = this.text.slice(0, this.echoLength ?? 0);
+    }
+    if (event.type === "redact" && event.slot === 0 && !this.withdrawn) {
+      const base = this.echoLength ?? 0;
+      const from = base + event.start;
+      const to = base + event.end;
+      if (to <= this.text.length) {
+        this.text = `${this.text.slice(0, from)}[${event.label || "REDACTED"}]${this.text.slice(to)}`;
+      }
+    }
     this.config.onEvent(event);
     this.controller.dispatch({ type: "event", id: event.id, event: event.type });
   }

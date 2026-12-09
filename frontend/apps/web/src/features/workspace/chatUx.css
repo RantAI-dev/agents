@@ -59,6 +59,41 @@
   font-size: 13.5px;
   color: var(--rai-text-muted);
 }
+/* A guardrail withdrew this answer: a calm, bordered notice, never the withdrawn text. */
+.msg__retracted {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+  max-width: 62ch;
+}
+.msg__retracted .rai-icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--rai-text-muted);
+}
+.msg__retracted-retry {
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 4px 12px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-pill);
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 160ms var(--rai-ease);
+}
+.msg__retracted-retry:hover {
+  background: var(--rai-hover);
+}
 .msg__pulse {
   display: inline-flex;
   gap: 3px;

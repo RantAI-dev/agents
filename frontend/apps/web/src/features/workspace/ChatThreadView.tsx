@@ -10,6 +10,7 @@ import { MessageActions } from "./MessageActions";
 import type { FileUrl } from "./MessageAttachments";
 import { ToolTrace } from "./ToolTrace";
 import { UserMessage } from "./UserMessage";
+import { retractionNotice } from "./answerGuard";
 import { type MessagePart, type ParsedArtifact, proseOf, splitArtifacts } from "./artifacts";
 import type { ChatThread, ThreadMessage } from "./chatThread";
 import { Glyph } from "./glyphs";
@@ -274,7 +275,12 @@ export function ChatThreadView({
                               ) : null,
                             )
                         : null}
-                      {m.status === "streaming" && !m.content ? (
+                      {m.retracted ? (
+                        <output className="msg__retracted">
+                          <Icon name="shield" size={15} />
+                          <span>{retractionNotice(m.retracted.reasonCode)}</span>
+                        </output>
+                      ) : m.status === "streaming" && !m.content ? (
                         <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
                       ) : (
                         <AssistantBody
@@ -288,10 +294,19 @@ export function ChatThreadView({
                           }}
                         />
                       )}
-                      {m.status === "streaming" && m.content ? (
+                      {m.status === "streaming" && m.content && !m.retracted ? (
                         <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
                       ) : null}
-                      {settled && (m.content || canRetry) ? (
+                      {settled && m.retracted && canRetry && !thread.streaming ? (
+                        <button
+                          type="button"
+                          className="msg__retracted-retry"
+                          onClick={() => onRetry?.(prompt ?? "", asked?.attachments)}
+                        >
+                          Try again
+                        </button>
+                      ) : null}
+                      {settled && !m.retracted && (m.content || canRetry) ? (
                         <MessageActions
                           markdown={m.content}
                           prismSource={proseOf(parts)}
