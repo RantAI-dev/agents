@@ -16,6 +16,7 @@ agents-core = { path = "../agents-core" }
 agents-crypto = { path = "../agents-crypto" }
 agents-db = { path = "../agents-db" }
 agents-egress.workspace = true
+agents-guard = { path = "../agents-guard" }
 agents-kb = { path = "../agents-kb" }
 agents-kernel.workspace = true
 agents-llm = { path = "../agents-llm" }

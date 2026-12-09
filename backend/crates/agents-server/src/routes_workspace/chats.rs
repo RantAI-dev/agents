@@ -501,6 +501,11 @@ async fn post_chat_message(
         // Outbound LLM calls must not hold a tenant database connection.
         let model =
             resolve_model_for_turn(&state, chat.model.as_deref(), !chat.vision_parts.is_empty());
+        // Compiling is pure CPU work, deliberately after `read_tx.commit()` so a turn never holds
+        // a Postgres connection while the rule set is built.
+        let policy =
+            super::chat_guard::compiled_policy(&state, principal.tenant_id, &chat.ai_policy)
+                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
         let run_id = RunId::new();
         let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(64);
         tokio::spawn(chat_stream::run(chat_stream::RunRequest {
@@ -510,6 +515,7 @@ async fn post_chat_message(
             content: body.content,
             chat,
             model,
+            policy,
             run_id,
             tx,
         }));

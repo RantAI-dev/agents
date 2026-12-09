@@ -1,6 +1,7 @@
 //! What one agentic turn produced, including the guard verdict persist must honour.
 
 use super::answer_outcome::RunAnswer;
+use super::chat_guard::PiiTally;
 use super::common::ChatCitationDto;
 
 #[derive(Debug)]
@@ -11,6 +12,8 @@ pub(crate) struct AgenticTurnResult {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub failed: bool,
-    /// Guard verdict on this run's answer. `Delivered` until the L2 guard (P1) says otherwise.
+    /// Guard verdict on this run's answer. `Delivered` until a finding says otherwise.
     pub answer: RunAnswer,
+    /// L0 output findings by entity and action, for the turn's tracing event.
+    pub pii_output: PiiTally,
 }

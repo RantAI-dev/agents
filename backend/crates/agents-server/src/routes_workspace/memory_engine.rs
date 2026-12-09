@@ -69,7 +69,7 @@ struct LlmJsonCall {
 async fn run_llm_json(state: &AppState, system: &str, user_prompt: &str) -> Option<LlmJsonCall> {
     let model = resolve_model_for_turn(state, Some("nano"), false);
     let (client, request, provider_family) =
-        build_llm_request(state, user_prompt, &model, system, &[], &[], &[])?;
+        build_llm_request(state, user_prompt, &model, system, &[], &[], &[], None)?;
     let request = request.with_response_format(JsonResponseFormat::JsonObject);
     // Memory output is long-form, so this side call keeps the streaming budget instead of the
     // decision call's 1.2 s one; only the deadlines differ from a router verdict.

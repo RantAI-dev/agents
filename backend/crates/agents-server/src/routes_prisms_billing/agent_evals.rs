@@ -652,6 +652,7 @@ async fn run_agent_evals(
                 &[],
                 &tools,
                 &[],
+                None,
             ) {
                 Some((client, llm_request, _)) => {
                     let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(1);
@@ -667,6 +668,7 @@ async fn run_agent_evals(
                         agent_id: Some(id),
                         agent_version_id: None,
                         run_id: eval_run_id.as_uuid(),
+                        policy: None,
                     };
                     let turn = run_agentic_llm_loop(
                         &state,

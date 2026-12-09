@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::answer_outcome::RunAnswer;
+use super::chat_guard::OutputGuard;
 use super::common::{ChatCitationDto, envelope_for, frame};
 use super::kb_turn_result::AgenticTurnResult;
 use super::mcp_dispatch::{
@@ -93,6 +93,8 @@ pub(crate) struct AgenticLoopContext<'a> {
     pub agent_id: Option<Uuid>,
     pub agent_version_id: Option<Uuid>,
     pub run_id: Uuid,
+    /// Present on the workspace chat path: every assistant delta is masked through it.
+    pub policy: Option<&'a agents_guard::CompiledPolicy>,
 }
 
 struct ToolExecOutput {
@@ -678,8 +680,8 @@ pub(crate) async fn run_agentic_llm_loop(
     emitter: &mut SseEmitter,
 ) -> AgenticTurnResult {
     let mut reply = String::new();
-    // The L2 guard (design §4.3) decides here; until it ships, every run is delivered as written.
-    let answer = RunAnswer::from_retraction(None);
+    // Every assistant delta is masked before it is emitted or accumulated (design §4.3).
+    let mut guard = OutputGuard::new(ctx.policy);
     let mut citations = if ctx.cite_sources {
         initial_citations
     } else {
@@ -704,14 +706,13 @@ pub(crate) async fn run_agentic_llm_loop(
             match delta {
                 Ok(LlmDelta::Text(part)) => {
                     let safe = sanitize_markdown_images(&part, &state.image_proxy_prefix);
-                    if safe.is_empty() {
+                    let text = guard.push(&safe);
+                    if text.is_empty() {
                         continue;
                     }
-                    step_text.push_str(&safe);
-                    reply.push_str(&safe);
-                    emitter
-                        .emit(StreamEventKind::MessageDelta { text: safe })
-                        .await;
+                    step_text.push_str(&text);
+                    reply.push_str(&text);
+                    emitter.emit(StreamEventKind::MessageDelta { text }).await;
                 }
                 Ok(LlmDelta::ToolCallDelta(call)) => {
                     let entry = pending
@@ -978,6 +979,9 @@ pub(crate) async fn run_agentic_llm_loop(
         }
     }
 
+    guard.flush(&mut reply, emitter).await;
+    let (answer, pii_output) = guard.verdict(&reply);
+
     AgenticTurnResult {
         reply,
         citations,
@@ -986,6 +990,7 @@ pub(crate) async fn run_agentic_llm_loop(
         output_tokens: total_output_tokens,
         failed,
         answer,
+        pii_output,
     }
 }
 

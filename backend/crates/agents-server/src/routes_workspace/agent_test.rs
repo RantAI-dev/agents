@@ -346,6 +346,7 @@ async fn test_agent(
                 &history,
                 &tools,
                 &vision_parts,
+                None,
             ) {
                 Some((client, llm_request, _)) => {
                     let loop_ctx = AgenticLoopContext {
@@ -359,6 +360,7 @@ async fn test_agent(
                         agent_id: Some(id),
                         agent_version_id: None,
                         run_id: run_id.as_uuid(),
+                        policy: None,
                     };
                     let turn = run_agentic_llm_loop(
                         &state_clone,

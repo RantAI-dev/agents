@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use agents_db::TenantTx;
+use agents_db::ai_policy::{AiPolicyStore, TenantAiPolicy};
 use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, UserId};
@@ -112,6 +113,8 @@ pub(super) struct ChatContext {
     /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most. Retracted and
     /// superseded rows are absent: their text never becomes model input.
     pub history: Vec<(String, String)>,
+    /// The tenant's L0 rules for this turn, read inside the same transaction that loads history.
+    pub ai_policy: TenantAiPolicy,
 }
 
 impl ChatContext {
@@ -146,6 +149,7 @@ impl ChatContext {
         .await
         .map_err(|_| internal())?;
         let history = rows.into_iter().rev().collect();
+        let ai_policy = AiPolicyStore::get(tx).await.map_err(|_| internal())?;
         let (project_name, instructions, project_authorized) = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
                 Ok((name, instr)) => (name, instr, true),
@@ -346,6 +350,7 @@ impl ChatContext {
             vision_parts: Vec::new(),
             tools,
             history,
+            ai_policy,
         })
     }
 }
