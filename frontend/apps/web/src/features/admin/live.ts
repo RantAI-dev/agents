@@ -28,11 +28,13 @@ export function accessFrom(caps: Resource<CapabilitiesResponse>): AdminAccess {
 }
 
 export function canRead(access: AdminAccess, permission: AdminPermission): boolean {
-  return access.permissions === null || access.permissions.has(permission);
+  return (
+    access.permissions === null || access.permissions.has("*") || access.permissions.has(permission)
+  );
 }
 
 export function canWrite(access: AdminAccess, permission: AdminPermission): boolean {
-  return access.permissions?.has(permission) ?? false;
+  return Boolean(access.permissions?.has("*") || access.permissions?.has(permission));
 }
 
 function categoryOf(row: AuditEventRow): AuditCategory {

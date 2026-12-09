@@ -45,6 +45,20 @@ describe("admin capability gating", () => {
     expect(canRead(viewer, ADMIN_PERMISSIONS.usersRead)).toBe(true);
     expect(canWrite(viewer, ADMIN_PERMISSIONS.usersWrite)).toBe(false);
     expect(canRead(viewer, ADMIN_PERMISSIONS.rolesRead)).toBe(false);
+
+    const wildcard = accessFrom({
+      kind: "ready",
+      data: {
+        tenantId: "t",
+        userId: "u",
+        authzEpoch: 1,
+        features: {},
+        permissions: ["*"],
+      },
+    });
+    expect(canRead(wildcard, ADMIN_PERMISSIONS.auditRead)).toBe(true);
+    expect(canWrite(wildcard, ADMIN_PERMISSIONS.usersWrite)).toBe(true);
+    expect(canWrite(wildcard, ADMIN_PERMISSIONS.rolesWrite)).toBe(true);
   });
 });
 

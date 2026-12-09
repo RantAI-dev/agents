@@ -31,6 +31,7 @@ describe("admin gate", () => {
     expect(adminGate({ kind: "loading" }, null)).toBe("loading");
     expect(adminGate({ kind: "ready", data: caps(["chat.use"]) }, ME)).toBe("denied");
     expect(adminGate({ kind: "ready", data: caps(["users.read"]) }, ME)).toBe("ok");
+    expect(adminGate({ kind: "ready", data: caps(["*"]) }, ME)).toBe("ok");
     expect(adminGate({ kind: "ready", data: caps([]) }, { ...ME, isAdmin: true })).toBe("ok");
     expect(adminGate({ kind: "error", reason: "forbidden", message: "" }, null)).toBe("denied");
     expect(adminGate({ kind: "error", reason: "offline", message: "" }, null)).toBe("error");

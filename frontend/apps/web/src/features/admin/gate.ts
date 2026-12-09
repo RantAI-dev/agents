@@ -21,7 +21,7 @@ export function adminGate(
     return caps.reason === "forbidden" || caps.reason === "signed-out" ? "denied" : "error";
   }
   if (me?.isAdmin) return "ok";
-  return caps.data.permissions.some((p) => ADMIN_PERMS.has(p)) ? "ok" : "denied";
+  return caps.data.permissions.some((p) => p === "*" || ADMIN_PERMS.has(p)) ? "ok" : "denied";
 }
 
 export function orgInitials(name: string): string {
