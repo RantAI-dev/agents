@@ -48,6 +48,7 @@ struct Fx {
     admin_a_token: String,
     member_a_token: String,
     wildcard_a_token: String,
+    mcp_writer_a_token: String,
     tenant_b: TenantId,
     admin_b: UserId,
     admin_b_token: String,
@@ -306,11 +307,22 @@ async fn fixture() -> TestResult<Option<Fx>> {
     let member_a = new_user(&pool, "member-a").await?;
     let wildcard_a = new_user(&pool, "wildcard-a").await?;
     let admin_b = new_user(&pool, "admin-b").await?;
+    let mcp_writer_a = new_user(&pool, "mcp-writer-a").await?;
     add_membership(&pool, tenant_a, admin_a, "admin").await?;
     add_membership(&pool, tenant_a, member_a, "member").await?;
     add_membership(&pool, tenant_a, wildcard_a, "member").await?;
     add_membership(&pool, tenant_b, admin_b, "admin").await?;
     add_role(&pool, tenant_a, admin_a, wildcard_a, "everything", &["*"]).await?;
+    add_membership(&pool, tenant_a, mcp_writer_a, "member").await?;
+    add_role(
+        &pool,
+        tenant_a,
+        admin_a,
+        mcp_writer_a,
+        "mcp-writer",
+        &["mcp.write"],
+    )
+    .await?;
 
     let admin_a_token = SessionService::issue_bearer_session(
         &pool,
@@ -339,6 +351,15 @@ async fn fixture() -> TestResult<Option<Fx>> {
     )
     .await?
     .access_token;
+    let mcp_writer_a_token = SessionService::issue_bearer_session(
+        &pool,
+        tenant_a,
+        mcp_writer_a,
+        ClientKind::Web,
+        "ai-policy-mcp-writer-a",
+    )
+    .await?
+    .access_token;
     let admin_b_token = SessionService::issue_bearer_session(
         &pool,
         tenant_b,
@@ -360,6 +381,7 @@ async fn fixture() -> TestResult<Option<Fx>> {
         admin_a_token,
         member_a_token,
         wildcard_a_token,
+        mcp_writer_a_token,
         tenant_b,
         admin_b,
         admin_b_token,
@@ -637,6 +659,17 @@ async fn member_is_denied_and_another_tenant_admin_cannot_reach_the_policy() -> 
     // `RbacStore::authorize` resource check.
     let (status, body) = get_policy(&f, &f.wildcard_a_token).await?;
     assert_eq!(status, StatusCode::OK, "wildcard admin: {body}");
+
+    // A narrower admin permission may read the policy but not change it: switching guardrails off
+    // needs full tenant administration.
+    let (status, body) = get_policy(&f, &f.mcp_writer_a_token).await?;
+    assert_eq!(status, StatusCode::OK, "mcp.write may read: {body}");
+    let (status, body) = patch_policy(&f, &f.mcp_writer_a_token, &defaults, 1).await?;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "mcp.write must not change it: {body}"
+    );
 
     // Tenant B's admin gets its own defaults (positive control for the route on tenant B) and its
     // write cannot touch tenant A's row.

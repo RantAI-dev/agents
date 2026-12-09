@@ -11,6 +11,7 @@ use agents_core::ai_policy::AiPolicy;
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, AiPolicyStoreError, TenantAiPolicy};
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
+use agents_db::rbac::RbacStore;
 use agents_kernel::{ApiError, ErrorCode, FieldError, UserId, format_iso_utc_opt};
 use axum::Json;
 use axum::extract::State;
@@ -153,6 +154,31 @@ async fn get_admin_ai_policy(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+/// Changing the AI policy can switch guardrails off, so it needs full tenant administration
+/// (`owner`/`admin` membership, `tenant.admin`, or `*`), not the narrower admin permissions
+/// (`mcp.write`, `sso.write`, `users.manage`) that may read it.
+async fn can_change_ai_policy(tx: &mut TenantTx<'_>, user_id: UserId) -> Result<bool, ApiError> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role_slug FROM tenant_memberships \
+         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(user_id.as_uuid())
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    if matches!(role.as_deref(), Some("owner" | "admin")) {
+        return Ok(true);
+    }
+    let capabilities = RbacStore::compute_capabilities(tx, user_id)
+        .await
+        .map_err(|_| internal())?;
+    Ok(capabilities
+        .permissions
+        .iter()
+        .any(|p| matches!(p.as_str(), "*" | "tenant.admin")))
+}
+
 #[utoipa::path(
     patch, path = "/v1/admin/ai-policy", tag = "admin",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
@@ -175,7 +201,7 @@ async fn update_admin_ai_policy(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        if !is_tenant_admin(&mut tx, principal.user_id).await? {
+        if !can_change_ai_policy(&mut tx, principal.user_id).await? {
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
         let mut errors = body_errors(&body.policy);
