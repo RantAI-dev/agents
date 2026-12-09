@@ -1,7 +1,7 @@
 //! Agent CRUD and authenticated H8-hardened MCP approval verification.
 
 use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
-use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, FieldError, format_iso_utc};
 use agents_mcp::verify_approval_binding;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -27,9 +27,44 @@ use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 
 pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
-    risk_tier, system_prompt, model_id, opening_questions, cite_sources, only_from_sources, \
-    memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, pipeline_ids, \
-    version, published_version_id, draft_revision, has_unpublished_changes, created_at";
+    risk_tier, system_prompt, model_id, opening_questions, route_examples, routable, cite_sources, \
+    only_from_sources, memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, \
+    pipeline_ids, version, published_version_id, draft_revision, has_unpublished_changes, \
+    created_at";
+
+/// The router's card budget (`docs/design/decision-engine.md` §3.2: 3–8 example prompts).
+pub(super) const MAX_ROUTE_EXAMPLES: usize = 8;
+/// One example is a prompt line, not an instruction document.
+pub(super) const MAX_ROUTE_EXAMPLE_CHARS: usize = 200;
+
+/// Field errors for `routeExamples`: at most [`MAX_ROUTE_EXAMPLES`], each 1–200 characters.
+pub(super) fn route_example_errors(field: &str, examples: &[String]) -> Vec<FieldError> {
+    let mut errors = Vec::new();
+    if examples.len() > MAX_ROUTE_EXAMPLES {
+        errors.push(FieldError::new(
+            field,
+            "too_many",
+            format!("At most {MAX_ROUTE_EXAMPLES} examples."),
+        ));
+    }
+    for (index, example) in examples.iter().enumerate() {
+        let trimmed = example.trim();
+        if trimmed.is_empty() {
+            errors.push(FieldError::new(
+                format!("{field}/{index}"),
+                "required",
+                "Must not be empty.",
+            ));
+        } else if trimmed.chars().count() > MAX_ROUTE_EXAMPLE_CHARS {
+            errors.push(FieldError::new(
+                format!("{field}/{index}"),
+                "too_long",
+                format!("At most {MAX_ROUTE_EXAMPLE_CHARS} characters."),
+            ));
+        }
+    }
+    errors
+}
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentRow {
@@ -42,6 +77,8 @@ pub(super) struct AgentRow {
     pub(super) system_prompt: String,
     pub(super) model_id: String,
     pub(super) opening_questions: Jsonb<Vec<String>>,
+    pub(super) route_examples: Vec<String>,
+    pub(super) routable: bool,
     pub(super) cite_sources: bool,
     pub(super) only_from_sources: bool,
     pub(super) memory_enabled: bool,
@@ -70,6 +107,8 @@ pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> Agen
         system_prompt: row.system_prompt,
         model_id: row.model_id,
         opening_questions: row.opening_questions.0,
+        route_examples: row.route_examples,
+        routable: row.routable,
         cite_sources: row.cite_sources,
         only_from_sources: row.only_from_sources,
         memory_enabled: row.memory_enabled,
@@ -210,11 +249,24 @@ async fn create_agent(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    if body.name.trim().is_empty()
-        || body.name.chars().count() > 200
-        || !valid_agent_config(body.answer_length.as_deref(), body.status.as_deref())
-    {
-        return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
+    let route_examples = body.route_examples.unwrap_or_default();
+    let mut field_errors = route_example_errors("/routeExamples", &route_examples);
+    if body.name.trim().is_empty() || body.name.chars().count() > 200 {
+        field_errors.push(FieldError::new(
+            "/name",
+            "invalid_length",
+            "Must be 1-200 characters.",
+        ));
+    }
+    if !valid_agent_config(body.answer_length.as_deref(), body.status.as_deref()) {
+        field_errors.push(FieldError::new(
+            "/answerLength",
+            "invalid_value",
+            "Use short, balanced or thorough.",
+        ));
+    }
+    if !field_errors.is_empty() {
+        return ApiError::invalid(field_errors).into_response(&req_id);
     }
     let name = body.name.trim().to_owned();
     let description = body.description.unwrap_or_default();
@@ -235,14 +287,15 @@ async fn create_agent(
     let mut row: AgentRow = match sqlx::query_as(&format!(
         "INSERT INTO agents
            (id, tenant_id, owner_user_id, name, description, intended_purpose, risk_tier,
-            system_prompt, model_id, opening_questions, cite_sources, only_from_sources,
-            memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, pipeline_ids,
-            has_unpublished_changes)
+            system_prompt, model_id, opening_questions, route_examples, routable, cite_sources,
+            only_from_sources, memory_enabled, answer_length, refused_topics, status, kb_ids,
+            tool_ids, pipeline_ids, has_unpublished_changes)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, 'auto'),
-                 COALESCE($10, '[]'::jsonb), COALESCE($11, true), COALESCE($12, false),
-                 COALESCE($13, true), COALESCE($14, 'balanced'), COALESCE($15, ''),
-                 COALESCE($16, 'published'), COALESCE($17, '{{}}'), COALESCE($18, '{{}}'),
-                 COALESCE($19, '{{}}'), $20)
+                 COALESCE($10, '[]'::jsonb), COALESCE($11, '{{}}'), COALESCE($12, true),
+                 COALESCE($13, true), COALESCE($14, false),
+                 COALESCE($15, true), COALESCE($16, 'balanced'), COALESCE($17, ''),
+                 COALESCE($18, 'published'), COALESCE($19, '{{}}'), COALESCE($20, '{{}}'),
+                 COALESCE($21, '{{}}'), $22)
          RETURNING {AGENT_COLUMNS}"
     ))
     .bind(agent_uuid)
@@ -255,6 +308,8 @@ async fn create_agent(
     .bind(&system_prompt)
     .bind(body.model_id)
     .bind(body.opening_questions.map(Jsonb))
+    .bind(&route_examples)
+    .bind(body.routable)
     .bind(body.cite_sources)
     .bind(body.only_from_sources)
     .bind(body.memory_enabled)
@@ -407,10 +462,27 @@ async fn update_agent(
     let result: Result<_, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let name = body.name.as_deref().map(str::trim);
-        if name.is_some_and(|name| name.is_empty() || name.chars().count() > 200)
-            || !valid_agent_config(body.answer_length.as_deref(), body.status.as_deref())
-        {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        let mut field_errors: Vec<FieldError> = body
+            .route_examples
+            .as_deref()
+            .map(|examples| route_example_errors("/routeExamples", examples))
+            .unwrap_or_default();
+        if name.is_some_and(|name| name.is_empty() || name.chars().count() > 200) {
+            field_errors.push(FieldError::new(
+                "/name",
+                "invalid_length",
+                "Must be 1-200 characters.",
+            ));
+        }
+        if !valid_agent_config(body.answer_length.as_deref(), body.status.as_deref()) {
+            field_errors.push(FieldError::new(
+                "/answerLength",
+                "invalid_value",
+                "Use short, balanced or thorough.",
+            ));
+        }
+        if !field_errors.is_empty() {
+            return Err(ApiError::invalid(field_errors));
         }
         let mut tx = tenant_tx(&state, &principal).await?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
@@ -484,7 +556,13 @@ async fn update_agent(
                         || body
                             .refused_topics
                             .as_deref()
-                            .is_some_and(|v| v != current.refused_topics);
+                            .is_some_and(|v| v != current.refused_topics)
+                        // The router matches on these, so changing them changes which turns the
+                        // agent answers: a behavioural change, gated like the prompt.
+                        || body
+                            .route_examples
+                            .as_ref()
+                            .is_some_and(|v| v != &current.route_examples);
                     if behavioral_changed {
                         return Err(ApiError::new(ErrorCode::Conflict));
                     }
@@ -528,6 +606,8 @@ async fn update_agent(
               status = $15,
               kb_ids = COALESCE($16, kb_ids), tool_ids = COALESCE($17, tool_ids),
               pipeline_ids = COALESCE($18, pipeline_ids),
+              route_examples = COALESCE($19, route_examples),
+              routable = COALESCE($20, routable),
               version = version + CASE WHEN $14 THEN 1 ELSE 0 END,
               draft_revision = draft_revision + 1,
               has_unpublished_changes = CASE WHEN $14 THEN false ELSE true END,
@@ -552,6 +632,8 @@ async fn update_agent(
         .bind(body.kb_ids)
         .bind(body.tool_ids)
         .bind(body.pipeline_ids)
+        .bind(body.route_examples)
+        .bind(body.routable)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
