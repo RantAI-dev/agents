@@ -13,8 +13,8 @@ workspace = true
 agents-kernel.workspace = true
 chrono.workspace = true
 serde.workspace = true
+# The decision engine validates the model's answer as JSON, so the library needs it, not only tests.
+serde_json.workspace = true
 utoipa.workspace = true
 subtle = "2"
 
-[dev-dependencies]
-serde_json.workspace = true

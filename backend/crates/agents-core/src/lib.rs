@@ -3,6 +3,7 @@
 
 pub mod ai_policy;
 pub mod authz;
+pub mod decision;
 pub mod enterprise_auth;
 pub mod prompt;
 pub mod step_budget;
