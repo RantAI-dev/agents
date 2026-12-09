@@ -26,6 +26,8 @@ export interface ThreadMessage {
   attachments?: readonly ChatAttachmentDto[];
   /** Tool steps the agent took for this answer, live while it streams. */
   toolCalls?: readonly ToolCallTrace[];
+  /** The agent Auto routed this answer to, from the run's `route` frame. */
+  answeredBy?: { agentId: string; agentName: string; step: string };
   /** Set when a guardrail withdrew this answer; its text, sources and steps are already dropped. */
   retracted?: Retraction;
 }
@@ -127,6 +129,15 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
         messages: patch(state.messages, turn.assistantId, (m) => ({
           ...m,
           toolCalls: applyToolEvent(m.toolCalls ?? [], event),
+        })),
+      };
+    case "route":
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => ({
+          ...m,
+          answeredBy: { agentId: event.agentId, agentName: event.agentName, step: event.step },
         })),
       };
     case "retract":

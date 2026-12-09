@@ -59,6 +59,8 @@ export interface ChatThreadViewProps {
         req: McpApprovalRequest,
       ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>)
     | undefined;
+  /** "switch" next to "Answered by": the person picks another agent for this answer. */
+  onSwitchAgent?: ((messageId: string) => void) | undefined;
   /** Persists denial of a durable MCP approval request. */
   onDenyTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
@@ -182,6 +184,7 @@ export function ChatThreadView({
   canvas,
   onApproveTool,
   onDenyTool,
+  onSwitchAgent,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
   const canvasOpen = Boolean(canvas);
@@ -254,8 +257,23 @@ export function ChatThreadView({
                       <span className="msg__by">
                         <PixelAgentTile glyph={glyph} size="sm" />
                         <span>
-                          Answered by <b>{agentName || BRAND_NAME}</b>
+                          Answered by <b>{m.answeredBy?.agentName || agentName || BRAND_NAME}</b>
                         </span>
+                        {m.answeredBy &&
+                        m.answeredBy.step !== "named" &&
+                        onSwitchAgent &&
+                        settled ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              className="msg__switch"
+                              onClick={() => onSwitchAgent(m.id)}
+                            >
+                              switch
+                            </button>
+                          </>
+                        ) : null}
                       </span>
                       {m.toolCalls && m.toolCalls.length > 0 ? (
                         <ToolTrace calls={m.toolCalls} />

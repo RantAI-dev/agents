@@ -33,6 +33,15 @@ export type ChatStreamEvent =
       approvalRequest?: McpApprovalRequest;
     }
   | { type: "heartbeat"; id: string | null }
+  /** Which agent answers this turn and why (`decided`, `sticky`, `fallback`, `tie`, `named`). */
+  | {
+      type: "route";
+      id: string | null;
+      agentId: string;
+      agentName: string;
+      step: string;
+      alternateAgentId: string | null;
+    }
   /** A guardrail withdrew the whole answer (`slot` 0 is the answer; ties add slot 1). */
   | { type: "retract"; id: string | null; reasonCode: string; slot: number }
   /** A guardrail masked `[start, end)` (UTF-16 offsets into the answer text) as `[label]`. */
@@ -142,6 +151,17 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
     }
     case "heartbeat":
       return { type: "heartbeat", id };
+    case "route":
+      if (typeof data.agent_id !== "string" || data.agent_id === "") return null;
+      return {
+        type: "route",
+        id,
+        agentId: data.agent_id,
+        agentName: str(data.agent_name),
+        step: str(data.step),
+        alternateAgentId:
+          typeof data.alternate_agent_id === "string" ? data.alternate_agent_id : null,
+      };
     case "retract":
       return { type: "retract", id, reasonCode: str(data.reason_code), slot: slotOf(data.slot) };
     case "redact": {
