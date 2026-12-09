@@ -17,6 +17,7 @@ agents-auth = { path = "crates/agents-auth" }
 agents-sandbox = { path = "crates/agents-sandbox" }
 agents-prism = { path = "crates/agents-prism" }
 agents-runtime = { path = "crates/agents-runtime" }
+agents-core = { path = "crates/agents-core" }
 
 # Composition-only observability crate
 agents-telemetry = { path = "crates/agents-telemetry" }
@@ -45,6 +46,9 @@ aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"
 zeroize = { version = "1", features = ["derive"] }
+# The guard engine's recognizers. The regex crate is linear-time by construction, which is what
+# makes a tenant-supplied pattern safe to run on every chat turn.
+regex = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
