@@ -237,24 +237,49 @@ describe("admin tools governance", () => {
       />,
     );
     expect(html).toContain("Production GitHub");
-    expect(html).toContain("https://mcp.linear.app");
-    expect(html).toContain("Governance &amp; MCP");
-    expect(html).toContain("Approvals");
-    expect(html).toContain("Pipelines");
-    expect(html).toContain("Custom server");
+    expect(html).toContain('role="tablist"');
+    for (const tab of [">Servers<", ">Policy<", ">Approvals<", ">Pipelines<"]) {
+      expect(html).toContain(tab);
+    }
+    expect(html).toContain("Add custom server");
     expect(html).toContain("Connect");
     expect(html).not.toContain("Finance ERP");
     expect(html).not.toContain("DocuSign");
 
+    const policyHtml = renderToStaticMarkup(
+      <ToolsSection
+        api={api}
+        initialTab="policy"
+        initialPolicy={{
+          allowPersonalServers: false,
+          requireApprovalForWrites: true,
+          allowSharedDelegation: true,
+          allowedOrigins: ["https://mcp.linear.app"],
+          disabledCatalogIds: [],
+          canManagePolicy: true,
+        }}
+        initialServers={[]}
+        initialCatalog={[]}
+      />,
+    );
+    expect(policyHtml).toContain("https://mcp.linear.app");
+    expect(policyHtml).toContain("Ask before acting");
+
     const agentsHtml = renderToStaticMarkup(
       <AgentsSection api={api} onOpenChat={() => undefined} />,
     );
-    expect(agentsHtml).toContain("Agents");
-    expect(agentsHtml).toContain("MCP profiles");
+    expect(agentsHtml).toContain(">Agents<");
+    expect(agentsHtml).toContain("New agent");
+    // Embedded: the console's PageHead is the only page title, no inner duplicate.
+    expect(agentsHtml.match(/<h1/g)).toHaveLength(1);
+    expect(agentsHtml).not.toContain("ag-title");
 
     const kbHtml = renderToStaticMarkup(
       <KnowledgeSection api={api} onOpenChat={() => undefined} />,
     );
-    expect(kbHtml).toContain("Knowledge Bases");
+    expect(kbHtml).toContain(">Knowledge<");
+    expect(kbHtml).toContain("New knowledge base");
+    expect(kbHtml.match(/<h1/g)).toHaveLength(1);
+    expect(kbHtml).not.toContain("kb-page__title");
   });
 });

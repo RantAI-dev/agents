@@ -12,6 +12,19 @@ export function NoAccess({ icon, what }: { icon: IconName; what: string }) {
   );
 }
 
+const SKELETON_ROWS = ["first", "second", "third", "fourth", "fifth"] as const;
+
+/** Calm placeholder rows while live data loads; the pulse stops under reduced motion. */
+export function Skeleton({ what, rows = 3 }: { what: string; rows?: number }) {
+  return (
+    <div className="adm-skel" aria-busy="true" aria-label={`Loading ${what}`}>
+      {SKELETON_ROWS.slice(0, rows).map((row) => (
+        <span key={row} />
+      ))}
+    </div>
+  );
+}
+
 export function LiveState<T>({
   resource,
   icon,
@@ -21,9 +34,7 @@ export function LiveState<T>({
   icon: IconName;
   what: string;
 }) {
-  if (resource.kind === "loading") {
-    return <p className="adm-live">Loading {what}…</p>;
-  }
+  if (resource.kind === "loading") return <Skeleton what={what} />;
   if (resource.kind === "error") {
     if (resource.reason === "forbidden") return <NoAccess icon={icon} what={what} />;
     return (

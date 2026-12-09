@@ -98,6 +98,7 @@ const PATHS = {
   server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"],
   mail: ["M3 6h18v12H3z", "m3 7 9 6 9-6"],
   lock: ["M5 11h14v10H5z", "M8 11V7a4 4 0 0 1 8 0v4"],
+  download: ["M12 4v11", "m7 10 5 5 5-5", "M5 20h14"],
   copy: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
   alert: ["M12 3 2 20h20z", "M12 10v4", "M12 17h.01"],
   sun: [

@@ -31,6 +31,8 @@ export interface McpServerDetailProps {
   server: McpServerDto;
   /** `user` hides global admin governance on workspace-global servers; `admin` exposes full control. */
   mode?: "user" | "admin";
+  /** `embedded` hides the inner Back button and title when the host console renders a breadcrumb. */
+  chrome?: "standalone" | "embedded";
   initialTab?: ServerDetailTab;
   authHint?: string | null;
   busy: boolean;
@@ -53,6 +55,7 @@ export function McpServerDetail({
   api,
   server,
   mode = "user",
+  chrome = "standalone",
   initialTab = "tools",
   authHint = null,
   busy,
@@ -143,19 +146,21 @@ export function McpServerDetail({
     <div className="tl-detail">
       <div className="tl-detail__top">
         <div className="tl-card__id">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<Icon name="chevron-left" size={14} />}
-            onClick={onBack}
-          >
-            Back
-          </Button>
+          {chrome === "standalone" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Icon name="chevron-left" size={14} />}
+              onClick={onBack}
+            >
+              Back
+            </Button>
+          ) : null}
           <span className="tl-tile" aria-hidden="true">
             <Icon name="server" size={15} />
           </span>
           <div className="tl-card__meta">
-            <h2 className="tl-heading">{server.name}</h2>
+            {chrome === "standalone" ? <h2 className="tl-heading">{server.name}</h2> : null}
             <span className="tl-card__url rai-mono">{server.endpointUrl}</span>
           </div>
         </div>

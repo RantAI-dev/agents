@@ -17,6 +17,9 @@ export interface KbCollectionsProps {
   defaultCreating?: boolean;
   hasMore?: boolean;
   onLoadMore?: () => void;
+  /** Controlled create form, for hosts that put "New knowledge base" in their own header. */
+  creating?: boolean;
+  onCreatingChange?: (creating: boolean) => void;
 }
 
 function NewKbForm({
@@ -89,8 +92,16 @@ export function KbCollections({
   defaultCreating = false,
   hasMore = false,
   onLoadMore,
+  creating: creatingProp,
+  onCreatingChange,
 }: KbCollectionsProps) {
-  const [creating, setCreating] = useState(defaultCreating);
+  const [creatingState, setCreatingState] = useState(defaultCreating);
+  const controlled = creatingProp !== undefined;
+  const creating = controlled ? creatingProp : creatingState;
+  const setCreating = (next: boolean) => {
+    if (!controlled) setCreatingState(next);
+    onCreatingChange?.(next);
+  };
   const [query, setQuery] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -104,7 +115,7 @@ export function KbCollections({
     <nav className="kb-cols" aria-label="Knowledge bases">
       <div className="kb-cols__head">
         <span className="kb-eyebrow">Collections</span>
-        {creating ? null : (
+        {creating || controlled ? null : (
           <Button
             size="sm"
             variant="ghost"

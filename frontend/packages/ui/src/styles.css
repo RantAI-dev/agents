@@ -1,6 +1,4 @@
-@import "./modal.css";
-@import "./scrollbars.css";
-@import "./select-menu.css";
+@import "./primitives.css";
 
 @font-face {
   font-family: "Geist";

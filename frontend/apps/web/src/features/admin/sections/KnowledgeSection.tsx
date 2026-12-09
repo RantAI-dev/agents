@@ -3,37 +3,31 @@ import type { RantaiApi } from "../../../lib/api";
 import { KnowledgeView } from "../../knowledge/KnowledgeView";
 import { PageHead } from "./PageHead";
 
-/** Admin Console Knowledge section — shares the exact same live workspace KB, document & RBAC CRUD. */
-export function KnowledgeSection({
-  api,
-  onOpenChat,
-  onOpenUserKnowledge,
-}: {
-  api: RantaiApi;
-  onOpenChat: () => void;
-  onOpenUserKnowledge?: () => void;
-}) {
+/** Admin Knowledge: the same live KB, document and sharing CRUD as the workspace. */
+export function KnowledgeSection({ api, onOpenChat }: { api: RantaiApi; onOpenChat: () => void }) {
   return (
-    <>
-      <PageHead
-        title="Knowledge Bases"
-        description="Manage workspace knowledge bases, document ingestion, corpus connectors, and access grants. Changes sync in real time with user space."
-        actions={
-          onOpenUserKnowledge ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Icon name="external" size={14} />}
-              onClick={onOpenUserKnowledge}
-            >
-              Open in workspace
-            </Button>
-          ) : null
-        }
+    <div className="adm-embed">
+      <KnowledgeView
+        api={api}
+        chrome="embedded"
+        onAskKnowledge={() => onOpenChat()}
+        renderHead={(create) => (
+          <PageHead
+            title="Knowledge"
+            description="Knowledge bases, their documents, and who can use them."
+            actions={
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Icon name="plus" size={15} />}
+                onClick={create}
+              >
+                New knowledge base
+              </Button>
+            }
+          />
+        )}
       />
-      <div className="adm-embed">
-        <KnowledgeView api={api} onAskKnowledge={() => onOpenChat()} />
-      </div>
-    </>
+    </div>
   );
 }

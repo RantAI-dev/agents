@@ -2,10 +2,13 @@ import { Button, Card, Icon } from "@rantai/ui";
 import type { Edition, RantaiApi } from "../../../lib/api";
 import { useResource } from "../../../lib/resource";
 import { formatCount, modelShares, usageKpis } from "../../settings/usage";
+import { SectionLink } from "../SectionLink";
 import { downloadCsv, usageCsv } from "../gate";
 import { ADMIN_PERMISSIONS, type AdminAccess, canRead } from "../live";
+import { MEMBER_ACCESS_MODE_LABEL, memberAccessMode, memberFlags } from "../memberAccess";
 import { LiveState } from "./LiveState";
 import { PageHead } from "./PageHead";
+import { type Stat, StatRow } from "./StatRow";
 
 interface OrgCounts {
   people: number | null;
@@ -33,6 +36,22 @@ async function loadCounts(api: RantaiApi, access: AdminAccess): Promise<OrgCount
 
 const show = (n: number | null) => (n === null ? "—" : formatCount(n));
 
+/** "Members: Hybrid · Change": the one workspace setting that shapes what everyone sees. */
+function MemberPosture({ api }: { api: RantaiApi }) {
+  const [features] = useResource(() => api.getAdminWorkspaceFeatures(), api);
+  if (features.kind !== "ready") return null;
+  const mode = memberAccessMode(memberFlags(features.data));
+  return (
+    <p className="adm-posture">
+      <span>
+        Members: <b>{MEMBER_ACCESS_MODE_LABEL[mode]}</b>
+      </span>
+      <span aria-hidden="true">·</span>
+      <SectionLink section="general">Change</SectionLink>
+    </p>
+  );
+}
+
 export function OverviewSection({
   edition,
   api,
@@ -56,14 +75,28 @@ export function OverviewSection({
     downloadCsv(`rantai-usage-${day}.csv`, usageCsv(usage));
   };
 
-  const people = [
+  const sub = (n: number | null, text: string) => (n === null ? "Not available" : text);
+  const orgStats: Stat[] = [
     {
       label: "People",
       value: show(org?.people ?? null),
-      sub: `${show(org?.active ?? null)} active`,
+      sub: sub(org?.people ?? null, "In this organization"),
     },
-    { label: "Roles", value: show(org?.roles ?? null), sub: "Defined in this organization" },
-    { label: "Teams", value: show(org?.teams ?? null), sub: "Org units" },
+    {
+      label: "Active",
+      value: show(org?.active ?? null),
+      sub: sub(org?.active ?? null, "Not invited or disabled"),
+    },
+    {
+      label: "Roles",
+      value: show(org?.roles ?? null),
+      sub: sub(org?.roles ?? null, "Defined here"),
+    },
+    {
+      label: "Teams",
+      value: show(org?.teams ?? null),
+      sub: sub(org?.teams ?? null, "Org units"),
+    },
   ];
 
   return (
@@ -74,7 +107,7 @@ export function OverviewSection({
         actions={
           <Button
             size="sm"
-            icon={<Icon name="doc" size={14} />}
+            icon={<Icon name="download" size={14} />}
             disabled={!usage}
             onClick={exportCsv}
           >
@@ -82,33 +115,34 @@ export function OverviewSection({
           </Button>
         }
       />
-      <div className="kpi-grid">
-        {people.map((k) => (
-          <div key={k.label} className="kpi">
-            <span className="kpi__label">{k.label}</span>
-            <span className="kpi__value">{k.value}</span>
-            <span className="kpi__sub">{k.sub}</span>
-          </div>
-        ))}
-      </div>
-      {usage ? (
-        <div className="kpi-grid">
-          {usageKpis(usage).map((k) => (
-            <div key={k.label} className="kpi">
-              <span className="kpi__label">{k.label}</span>
-              <span className="kpi__value">{k.value}</span>
-              <span className="kpi__sub">
-                {k.label === "Estimated cost" && edition === "onprem"
-                  ? "At your providers' list prices"
-                  : `Last ${usage.windowDays} days`}
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <LiveState resource={summary} icon="gauge" what="usage" />
-      )}
-      <Card title="Usage by model" description="Share of tokens in this window.">
+      <MemberPosture api={api} />
+      <Card headingLevel="h2" title="Organization">
+        {counts.kind === "ready" ? (
+          <StatRow label="Organization" stats={orgStats} />
+        ) : (
+          <LiveState resource={counts} icon="users" what="organization counts" />
+        )}
+      </Card>
+      <Card
+        headingLevel="h2"
+        title="Usage"
+        description={usage ? `Last ${usage.windowDays} days` : undefined}
+      >
+        {usage ? (
+          <StatRow
+            label="Usage"
+            stats={usageKpis(usage).map((k) => ({
+              ...k,
+              ...(k.label === "Estimated cost" && edition === "onprem"
+                ? { sub: "At your providers' list prices" }
+                : {}),
+            }))}
+          />
+        ) : (
+          <LiveState resource={summary} icon="gauge" what="usage" />
+        )}
+      </Card>
+      <Card headingLevel="h2" title="Usage by model" description="Share of tokens in this window.">
         {usage && shares.length === 0 ? <p className="adm-live">No usage yet.</p> : null}
         {shares.length > 0 ? (
           <table className="adm-tbl">

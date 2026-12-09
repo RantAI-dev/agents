@@ -1,5 +1,4 @@
-/* Admin access gate, invite / SSO forms and the live access check.
-   Kept beside the feature because styles/admin.css is near the file-size limit. */
+/* Admin access gate, modal forms and the live access check. */
 
 .adm--gated .adm-top {
   justify-content: flex-start;
@@ -39,14 +38,35 @@ p.adm-gate {
   justify-content: flex-end;
   gap: 8px;
 }
-.adm-invite {
-  flex-wrap: wrap;
+.adm-form__full {
+  grid-column: 1 / -1;
 }
-.adm-invite .field__input,
-.adm-invite .rai-select {
-  flex: 1;
-  min-width: 160px;
-  width: auto;
+.adm-form__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.adm-form__foot .adm-live {
+  padding: 0;
+}
+.adm-modal-lede {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--rai-text-secondary);
+}
+.adm-static {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--rai-text-primary);
+}
+.adm-origins {
+  min-height: 104px;
+  font-size: 12.5px;
 }
 
 .check-form--live {

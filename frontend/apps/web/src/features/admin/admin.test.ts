@@ -3,14 +3,11 @@ import { SAMPLE_AUDIT, auditTime, filterAudit } from "./audit";
 import { adminSections } from "./sections";
 
 describe("admin sections", () => {
-  test("has nine sections including Agents, Knowledge, and Tools & MCP and names the last one by edition", () => {
+  test("ten sections; the billing entry is named by edition", () => {
     const cloud = adminSections("cloud");
-    expect(cloud).toHaveLength(9);
-    expect(cloud.map((s) => s.id)).toContain("agents");
-    expect(cloud.map((s) => s.id)).toContain("knowledge");
-    expect(cloud.map((s) => s.id)).toContain("tools");
-    expect(cloud.at(-1)?.label).toBe("Billing");
-    expect(adminSections("onprem").at(-1)?.label).toBe("Models & Infra");
+    expect(cloud).toHaveLength(10);
+    expect(cloud.find((s) => s.id === "billing")?.label).toBe("Billing");
+    expect(adminSections("onprem").find((s) => s.id === "billing")?.label).toBe("Models & Infra");
   });
 });
 

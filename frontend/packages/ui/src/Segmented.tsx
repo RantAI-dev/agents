@@ -4,6 +4,8 @@ import { cx } from "./cx";
 export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
+  /** Shown but not pickable, e.g. a state derived from other settings. */
+  disabled?: boolean;
 }
 
 export interface SegmentedProps<T extends string> {
@@ -34,6 +36,7 @@ export function Segmented<T extends string>({
             name={name}
             value={o.value}
             checked={o.value === value}
+            disabled={o.disabled}
             onChange={() => onChange(o.value)}
           />
           {o.label}

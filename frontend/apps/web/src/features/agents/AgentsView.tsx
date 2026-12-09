@@ -1,5 +1,5 @@
 import type { AgentDto, RantaiApi } from "@rantai/api-client";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useResource } from "../../lib/resource";
 import { AgentEditorView } from "./AgentEditorView";
 import { AgentsList } from "./AgentsList";
@@ -19,6 +19,10 @@ export interface AgentsViewProps {
   onAgentsChanged?: () => void;
   /** Starting sub-view (tests, deep links); the list by default. */
   initialScreen?: AgentsScreen;
+  /** `embedded` drops the list's own title so a host page (Admin) can own the header. */
+  chrome?: "standalone" | "embedded";
+  /** Host header for the list screen when embedded; receives the "new agent" action. */
+  renderHead?: (create: () => void) => ReactNode;
 }
 
 export function AgentsView({
@@ -26,6 +30,8 @@ export function AgentsView({
   onStartChatWithAgent,
   onAgentsChanged,
   initialScreen = { kind: "list" },
+  chrome = "standalone",
+  renderHead,
 }: AgentsViewProps) {
   const [screen, setScreen] = useState<AgentsScreen>(initialScreen);
   const [agents, reload] = useResource(loadAgents, api);
@@ -74,6 +80,8 @@ export function AgentsView({
   }
   return (
     <AgentsList
+      chrome={chrome}
+      head={renderHead?.(() => openCreate(null))}
       agents={agents}
       onRetry={reload}
       onCreate={openCreate}

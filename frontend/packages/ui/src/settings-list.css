@@ -1,0 +1,98 @@
+/* SettingsList: one card, rows split by hairlines; no nested boxes. */
+.rai-setlist {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rai-setrow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 0;
+  border-top: 1px solid var(--rai-hair);
+}
+.rai-setrow:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.rai-setrow:last-child {
+  padding-bottom: 0;
+}
+.rai-setrow__lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: flex-start;
+  margin-top: 1px;
+}
+.rai-setrow__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.rai-setrow__title {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--rai-text-primary);
+}
+.rai-setrow__desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--rai-text-muted);
+  text-wrap: pretty;
+}
+.rai-setrow__note {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--rai-text-secondary);
+}
+.rai-setrow__note.is-warning {
+  color: var(--rai-warning);
+}
+.rai-setrow__note a {
+  color: inherit;
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.rai-setrow__note a:hover {
+  text-decoration-color: currentColor;
+}
+.rai-setrow__note a:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.rai-setrow__control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .rai-setrow {
+    flex-wrap: wrap;
+  }
+  .rai-setrow__control {
+    margin-left: auto;
+  }
+}
+
+/* Segmented option that only reflects a derived state and cannot be picked directly. */
+.seg__btn:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+.seg__btn:has(input:disabled):hover {
+  color: var(--rai-text-muted);
+}

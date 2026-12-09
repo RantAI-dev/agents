@@ -22,7 +22,14 @@ export {
 } from "./SelectMenu";
 export { placeMenu, moveActive, typeahead } from "./selectMenuLogic";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
+export {
+  SettingRow,
+  type SettingRowProps,
+  SettingsList,
+  type SettingsListProps,
+} from "./SettingsList";
 export { Switch, type SwitchProps } from "./Switch";
+export { type TabItem, Tabs, type TabsProps, nextTabIndex } from "./Tabs";
 export {
   DEFAULT_THEME,
   THEME_MODES,

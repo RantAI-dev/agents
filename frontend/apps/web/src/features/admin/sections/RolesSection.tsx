@@ -1,129 +1,43 @@
 import type { RoleRow } from "@rantai/api-client";
-import { Badge, Button, Card } from "@rantai/ui";
+import { Button, Card, Icon } from "@rantai/ui";
 import { useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
-import { failureOf, useResource } from "../../../lib/resource";
-import { ADMIN_PERMISSIONS, type AdminAccess, canRead, canWrite, roleRequestFrom } from "../live";
-import { AccessCheckCard } from "./AccessCheckCard";
+import { useResource } from "../../../lib/resource";
+import { ADMIN_PERMISSIONS, type AdminAccess, canRead, canWrite } from "../live";
+import { permissionUniverse } from "../roles";
+import { AccessCheckModal } from "./AccessCheckCard";
 import { LiveState, NoAccess } from "./LiveState";
+import { NewRoleModal } from "./NewRoleModal";
 import { PageHead } from "./PageHead";
 
 const EMPTY = { data: [] as RoleRow[] };
+const PREVIEW = 3;
 
-function NewRoleForm({ api, onCreated }: { api: RantaiApi; onCreated: () => void }) {
-  const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
-  const [perms, setPerms] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async () => {
-    const parsed = roleRequestFrom(name, slug, perms);
-    if (!parsed.ok) {
-      setError(parsed.message);
-      return;
-    }
-    try {
-      await api.createAdminRole(parsed.body);
-      setName("");
-      setSlug("");
-      setPerms("");
-      setError(null);
-      onCreated();
-    } catch (err) {
-      setError(failureOf(err).message);
-    }
-  };
-
+/** Count, the first few keys, and the rest behind a toggle: no wall of badges. */
+export function PermissionSummary({ permissions }: { permissions: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  if (permissions.length === 0) return <span className="rai-muted">No permissions</span>;
+  const shown = open ? permissions : permissions.slice(0, PREVIEW);
+  const rest = permissions.length - PREVIEW;
   return (
-    <form
-      className="adm-inline"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-    >
-      <input
-        className="field__input"
-        aria-label="Role name"
-        placeholder="Role name"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-      />
-      <input
-        className="field__input"
-        aria-label="Role id"
-        placeholder="role-id"
-        value={slug}
-        onChange={(e) => setSlug(e.target.value)}
-      />
-      <input
-        className="field__input"
-        aria-label="Permissions"
-        placeholder="chat.use, agents.create"
-        value={perms}
-        onChange={(e) => setPerms(e.target.value)}
-      />
-      <Button type="submit" size="sm" variant="primary">
-        Create role
-      </Button>
-      {error ? (
-        <p className="adm-live adm-live--danger" role="alert">
-          {error}
-        </p>
+    <span className="adm-perms">
+      <span className="adm-perms__count">{permissions.length}</span>
+      {shown.map((p) => (
+        <code key={p} className="adm-chip">
+          {p}
+        </code>
+      ))}
+      {rest > 0 ? (
+        <button
+          type="button"
+          className="adm-perms__more"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
+          {open ? "Show less" : `+${rest} more`}
+        </button>
       ) : null}
-    </form>
-  );
-}
-
-function RolesCard({ api, access }: { api: RantaiApi; access: AdminAccess }) {
-  const allowed = canRead(access, ADMIN_PERMISSIONS.rolesRead);
-  const writable = canWrite(access, ADMIN_PERMISSIONS.rolesWrite);
-  const [roles, reload] = useResource(
-    (ok: boolean) => (ok ? api.listAdminRoles() : Promise.resolve(EMPTY)),
-    allowed,
-  );
-  return (
-    <Card title="Roles">
-      {!allowed ? (
-        <NoAccess icon="shield" what="roles" />
-      ) : roles.kind !== "ready" ? (
-        <LiveState resource={roles} icon="shield" what="roles" />
-      ) : (
-        <table className="adm-tbl">
-          <thead>
-            <tr>
-              <th>Role</th>
-              <th>Id</th>
-              <th>Permissions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {roles.data.data.map((r) => (
-              <tr key={r.id}>
-                <td>
-                  <b>{r.name}</b>
-                </td>
-                <td className="rai-mono">{r.slug}</td>
-                <td>
-                  {r.permissions.length === 0 ? (
-                    <span className="rai-muted">None</span>
-                  ) : (
-                    <span className="adm-perms">
-                      {r.permissions.map((p) => (
-                        <Badge key={p}>{p}</Badge>
-                      ))}
-                    </span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {allowed && writable && roles.kind === "ready" ? (
-        <NewRoleForm api={api} onCreated={reload} />
-      ) : null}
-    </Card>
+    </span>
   );
 }
 
@@ -138,14 +52,92 @@ export function RolesSection({
   features: readonly string[];
   tenantId: string;
 }) {
+  const allowed = canRead(access, ADMIN_PERMISSIONS.rolesRead);
+  const writable = canWrite(access, ADMIN_PERMISSIONS.rolesWrite);
+  const [roles, reload] = useResource(
+    (ok: boolean) => (ok ? api.listAdminRoles() : Promise.resolve(EMPTY)),
+    allowed,
+  );
+  const [creating, setCreating] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const rows = roles.kind === "ready" ? roles.data.data : [];
+
   return (
     <>
       <PageHead
-        title="Roles & Feature Access"
+        title="Roles & permissions"
         description="Decide what each role can do. Teams and individual grants can narrow it further."
+        actions={
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setChecking(true)}>
+              Test access
+            </Button>
+            {allowed && writable ? (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Icon name="plus" size={15} />}
+                disabled={roles.kind !== "ready"}
+                onClick={() => setCreating(true)}
+              >
+                New role
+              </Button>
+            ) : null}
+          </>
+        }
       />
-      <RolesCard api={api} access={access} />
-      <AccessCheckCard api={api} features={features} tenantId={tenantId} />
+      <Card headingLevel="h2" title="Roles">
+        {!allowed ? (
+          <NoAccess icon="shield" what="roles" />
+        ) : roles.kind !== "ready" ? (
+          <LiveState resource={roles} icon="shield" what="roles" />
+        ) : (
+          <div className="adm-tbl-wrap">
+            <table className="adm-tbl">
+              <thead>
+                <tr>
+                  <th scope="col">Role</th>
+                  <th scope="col">Permissions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id}>
+                    <td className="adm-tbl__lead">
+                      <span className="adm-person">
+                        <b>{r.name}</b>
+                        <span className="adm-person__email rai-mono">{r.slug}</span>
+                      </span>
+                    </td>
+                    <td>
+                      <PermissionSummary permissions={r.permissions} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      {allowed && writable ? (
+        <NewRoleModal
+          api={api}
+          open={creating}
+          known={permissionUniverse(rows, access.permissions)}
+          onClose={() => setCreating(false)}
+          onCreated={() => {
+            setCreating(false);
+            reload();
+          }}
+        />
+      ) : null}
+      <AccessCheckModal
+        api={api}
+        open={checking}
+        onClose={() => setChecking(false)}
+        features={features}
+        tenantId={tenantId}
+      />
     </>
   );
 }

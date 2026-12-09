@@ -1,0 +1,86 @@
+/* Tabs: editorial underline for switching views (Segmented stays the filter control). */
+.rai-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.rai-tabs__list {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--rai-hair);
+  scrollbar-width: none;
+}
+.rai-tabs__tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color 140ms var(--rai-ease);
+}
+.rai-tabs__tab::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  bottom: -1px;
+  left: 10px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: transparent;
+  transition: background-color 140ms var(--rai-ease);
+}
+.rai-tabs__tab:hover {
+  color: var(--rai-text-primary);
+}
+.rai-tabs__tab[aria-selected="true"] {
+  color: var(--rai-text-primary);
+}
+.rai-tabs__tab[aria-selected="true"]::after {
+  background: var(--rai-text-primary);
+}
+.rai-tabs__tab:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: -4px;
+  border-radius: var(--rai-radius-sm);
+}
+.rai-tabs__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-surface);
+  color: var(--rai-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.rai-tabs__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.rai-tabs__panel:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 4px;
+  border-radius: var(--rai-radius-sm);
+}
+@media (prefers-reduced-motion: reduce) {
+  .rai-tabs__tab,
+  .rai-tabs__tab::after {
+    transition: none;
+  }
+}

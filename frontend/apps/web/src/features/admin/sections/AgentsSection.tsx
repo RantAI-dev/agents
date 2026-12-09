@@ -3,37 +3,31 @@ import type { RantaiApi } from "../../../lib/api";
 import { AgentsView } from "../../agents/AgentsView";
 import { PageHead } from "./PageHead";
 
-/** Admin Console Agents section — shares the exact same live workspace Agents CRUD & MCP Profiles. */
-export function AgentsSection({
-  api,
-  onOpenChat,
-  onOpenUserAgents,
-}: {
-  api: RantaiApi;
-  onOpenChat: () => void;
-  onOpenUserAgents?: () => void;
-}) {
+/** Admin Agents: the same live agents CRUD as the workspace, under the console's own header. */
+export function AgentsSection({ api, onOpenChat }: { api: RantaiApi; onOpenChat: () => void }) {
   return (
-    <>
-      <PageHead
-        title="Agents"
-        description="Create, configure MCP profiles, evaluate, and publish workspace agents. Changes sync in real time with user space."
-        actions={
-          onOpenUserAgents ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Icon name="external" size={14} />}
-              onClick={onOpenUserAgents}
-            >
-              Open in workspace
-            </Button>
-          ) : null
-        }
+    <div className="adm-embed">
+      <AgentsView
+        api={api}
+        chrome="embedded"
+        onStartChatWithAgent={() => onOpenChat()}
+        renderHead={(create) => (
+          <PageHead
+            title="Agents"
+            description="Build, evaluate and publish the agents your workspace chats with."
+            actions={
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Icon name="plus" size={15} />}
+                onClick={create}
+              >
+                New agent
+              </Button>
+            }
+          />
+        )}
       />
-      <div className="adm-embed">
-        <AgentsView api={api} onStartChatWithAgent={() => onOpenChat()} />
-      </div>
-    </>
+    </div>
   );
 }

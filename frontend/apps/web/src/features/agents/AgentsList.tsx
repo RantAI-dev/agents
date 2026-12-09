@@ -1,6 +1,6 @@
 import type { AgentDto } from "@rantai/api-client";
 import { Badge, Button, EmptyState, Eyebrow, Icon, Modal, PixelAgentTile } from "@rantai/ui";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   type OwnershipScope,
   OwnershipTabs,
@@ -33,6 +33,9 @@ export interface AgentsListProps {
   initialFilter?: AgentFilter;
   initialQuery?: string;
   initialScope?: OwnershipScope;
+  /** `embedded` replaces the title row with `head`, so the host page owns the heading. */
+  chrome?: "standalone" | "embedded";
+  head?: ReactNode;
 }
 
 export function AgentsList({
@@ -45,6 +48,8 @@ export function AgentsList({
   initialFilter = "all",
   initialQuery = "",
   initialScope = "all",
+  chrome = "standalone",
+  head,
 }: AgentsListProps) {
   const [scope, setScope] = useState<OwnershipScope>(initialScope);
   const [filter, setFilter] = useState<AgentFilter>(initialFilter);
@@ -66,19 +71,23 @@ export function AgentsList({
 
   return (
     <section className="ag-page" aria-label="Agents">
-      <header className="ag-head">
-        <div className="ag-head__title">
-          <h1 className="ag-title">Agents</h1>
-          {agents.kind === "ready" ? <span className="ag-count">{scoped.length}</span> : null}
-        </div>
-        <Button
-          variant="primary"
-          icon={<Icon name="plus" size={15} />}
-          onClick={() => onCreate(null)}
-        >
-          Create agent
-        </Button>
-      </header>
+      {chrome === "embedded" ? (
+        head
+      ) : (
+        <header className="ag-head">
+          <div className="ag-head__title">
+            <h1 className="ag-title">Agents</h1>
+            {agents.kind === "ready" ? <span className="ag-count">{scoped.length}</span> : null}
+          </div>
+          <Button
+            variant="primary"
+            icon={<Icon name="plus" size={15} />}
+            onClick={() => onCreate(null)}
+          >
+            Create agent
+          </Button>
+        </header>
+      )}
 
       <div className="own-bar">
         <OwnershipTabs value={scope} onChange={setScope} ariaLabel="Filter agents by ownership" />

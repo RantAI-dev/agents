@@ -202,7 +202,7 @@ describe("Tools hardening & anti-slop regressions", () => {
       />,
     );
     expect(html).toContain("<h2");
-    expect(html).toContain("Open Tools");
+    expect(html).toContain("Open in workspace");
     expect(html).not.toContain('href="/tools"');
     expect(html).not.toContain("adm-btn");
     expect(html).not.toContain("adm-table");
@@ -404,7 +404,7 @@ describe("Tools hardening & anti-slop regressions", () => {
     const cardHtml = renderToStaticMarkup(
       <WorkspaceFeaturesCard api={api} initialFeatures={{ ...lockedFeatures, isAdmin: true }} />,
     );
-    expect(cardHtml).toContain("Member workspace access");
+    expect(cardHtml).toContain("Member access");
     expect(cardHtml).toContain("Chat &amp; Creations only");
   });
 });

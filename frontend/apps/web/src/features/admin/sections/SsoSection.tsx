@@ -1,48 +1,13 @@
-import type { CreateIdentityProviderRequest, IdentityProviderDto } from "@rantai/api-client";
-import { Badge, Button, Card, Icon, SelectMenu } from "@rantai/ui";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import type { IdentityProviderDto } from "@rantai/api-client";
+import { Badge, Button, Card, Icon, Switch } from "@rantai/ui";
+import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { type Resource, failureOf, settle } from "../../../lib/resource";
+export { EMPTY_SSO_DRAFT, SSO_KINDS, type SsoDraft, ssoRequest } from "../sso";
+import { SSO_KINDS } from "../sso";
 import { LiveState } from "./LiveState";
 import { PageHead } from "./PageHead";
-
-export const SSO_KINDS = [{ value: "oidc", label: "OpenID Connect" }] as const;
-
-const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/;
-
-export interface SsoDraft {
-  kind: string;
-  displayName: string;
-  issuerUrl: string;
-  clientId: string;
-  domain: string;
-}
-
-export function ssoRequest(
-  d: SsoDraft,
-): { ok: true; body: CreateIdentityProviderRequest } | { ok: false; message: string } {
-  const displayName = d.displayName.trim();
-  const issuerUrl = d.issuerUrl.trim();
-  const clientId = d.clientId.trim();
-  const domain = d.domain.trim().toLowerCase();
-  if (!displayName) return { ok: false, message: "Name the provider." };
-  if (!/^https:\/\//.test(issuerUrl)) return { ok: false, message: "Issuer URL must use https." };
-  if (!clientId) return { ok: false, message: "Enter the client ID." };
-  if (domain && !DOMAIN_RE.test(domain))
-    return { ok: false, message: "Enter a domain like acme.co." };
-  return {
-    ok: true,
-    body: {
-      kind: d.kind,
-      displayName,
-      issuerUrl,
-      clientId,
-      ...(domain ? { pendingDomain: domain } : {}),
-    },
-  };
-}
-
-const EMPTY: SsoDraft = { kind: "oidc", displayName: "", issuerUrl: "", clientId: "", domain: "" };
+import { AddProviderModal } from "./SsoProviderModal";
 
 export function SsoSection({
   api,
@@ -93,35 +58,32 @@ export function SsoSection({
   return (
     <>
       <PageHead
-        title="SSO & Security"
-        description="Let people sign in with your company account and keep sign-in rules in one place."
+        title="Single sign-on"
+        description="Let people sign in with your company account."
         actions={
-          adding ? undefined : (
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Icon name="plus" size={15} />}
-              onClick={() => setAdding(true)}
-            >
-              Add provider
-            </Button>
-          )
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Icon name="plus" size={15} />}
+            onClick={() => setAdding(true)}
+          >
+            Add provider
+          </Button>
         }
       />
-      {adding ? (
-        <AddProviderForm
-          api={api}
-          onClose={() => setAdding(false)}
-          onCreated={(p) => {
-            setProviders({ kind: "ready", data: [p, ...list.filter((x) => x.id !== p.id)] });
-            setAdding(false);
-          }}
-        />
-      ) : null}
+      <AddProviderModal
+        api={api}
+        open={adding}
+        onClose={() => setAdding(false)}
+        onCreated={(p) => {
+          setProviders({ kind: "ready", data: [p, ...list.filter((x) => x.id !== p.id)] });
+          setAdding(false);
+        }}
+      />
       {pending.map((p) => (
         <DomainCard key={p.id} api={api} provider={p} onVerified={replaceProvider} />
       ))}
-      <Card title="Sign-in providers">
+      <Card headingLevel="h2" title="Sign-in providers">
         {actionError ? (
           <p className="adm-live adm-live--danger" role="alert">
             {actionError}
@@ -132,50 +94,59 @@ export function SsoSection({
         ) : list.length === 0 ? (
           <p className="adm-live">No providers yet. People sign in with email and password.</p>
         ) : (
-          <table className="adm-tbl">
-            <thead>
-              <tr>
-                <th>Provider</th>
-                <th>Protocol</th>
-                <th>Domains</th>
-                <th>Status</th>
-                <th>
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((p) => (
-                <tr key={p.id}>
-                  <td>
-                    <b>{p.displayName}</b> <span className="rai-muted rai-mono">{p.clientId}</span>
-                  </td>
-                  <td>{SSO_KINDS.find((k) => k.value === p.kind)?.label ?? p.kind}</td>
-                  <td className="rai-mono">
-                    {[
-                      ...p.verifiedDomains,
-                      ...(p.pendingDomain ? [`${p.pendingDomain} (pending)`] : []),
-                    ].join(", ") || "—"}
-                  </td>
-                  <td>
-                    <Badge tone={p.isEnabled ? "success" : "neutral"} dot>
-                      {p.isEnabled ? "Active" : "Off"}
-                    </Badge>
-                  </td>
-                  <td>
-                    <Button
-                      size="sm"
-                      variant={p.isEnabled ? "ghost" : "secondary"}
-                      disabled={busyId === p.id || (!p.isEnabled && p.verifiedDomains.length === 0)}
-                      onClick={() => toggleEnabled(p)}
-                    >
-                      {busyId === p.id ? "Updating…" : p.isEnabled ? "Turn off" : "Enable"}
-                    </Button>
-                  </td>
+          <div className="adm-tbl-wrap">
+            <table className="adm-tbl">
+              <thead>
+                <tr>
+                  <th scope="col">Provider</th>
+                  <th scope="col">Protocol</th>
+                  <th scope="col">Domains</th>
+                  <th scope="col">Sign-in</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {list.map((p) => {
+                  const needsDomain = !p.isEnabled && p.verifiedDomains.length === 0;
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <span className="adm-person">
+                          <b>{p.displayName}</b>
+                          <span className="adm-person__email rai-mono">{p.clientId}</span>
+                        </span>
+                      </td>
+                      <td>{SSO_KINDS.find((k) => k.value === p.kind)?.label ?? p.kind}</td>
+                      <td className="rai-mono">
+                        {[
+                          ...p.verifiedDomains,
+                          ...(p.pendingDomain ? [`${p.pendingDomain} (pending)`] : []),
+                        ].join(", ") || "—"}
+                      </td>
+                      <td>
+                        <span className="adm-sso-toggle">
+                          <Switch
+                            checked={p.isEnabled}
+                            disabled={busyId === p.id || needsDomain}
+                            label={`Sign in with ${p.displayName}`}
+                            onCheckedChange={() => toggleEnabled(p)}
+                          />
+                          <span className="adm-sso-toggle__state">
+                            {busyId === p.id
+                              ? "Updating…"
+                              : needsDomain
+                                ? "Verify a domain first"
+                                : p.isEnabled
+                                  ? "On"
+                                  : "Off"}
+                          </span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
     </>
@@ -268,103 +239,6 @@ function DomainCard({
           </dd>
         </div>
       </dl>
-    </Card>
-  );
-}
-
-function AddProviderForm({
-  api,
-  onCreated,
-  onClose,
-}: {
-  api: RantaiApi;
-  onCreated: (p: IdentityProviderDto) => void;
-  onClose: () => void;
-}) {
-  const [draft, setDraft] = useState<SsoDraft>(EMPTY);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const set = (patch: Partial<SsoDraft>) => setDraft((d) => ({ ...d, ...patch }));
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const parsed = ssoRequest(draft);
-    if (!parsed.ok) {
-      setError(parsed.message);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    api
-      .createAdminSso(parsed.body)
-      .then(onCreated)
-      .catch((err) => setError(failureOf(err).message))
-      .finally(() => setBusy(false));
-  };
-
-  return (
-    <Card title="Add provider" description="Connect your identity provider. Domain is optional.">
-      <form className="adm-form" aria-label="Add provider" onSubmit={submit}>
-        <div className="adm-form__grid">
-          <div className="field">
-            <span className="field__label">Protocol</span>
-            <SelectMenu
-              ariaLabel="Protocol"
-              value={draft.kind}
-              options={SSO_KINDS.map((k) => ({ value: k.value, label: k.label }))}
-              onChange={(v) => set({ kind: v })}
-            />
-          </div>
-          <label className="field">
-            <span className="field__label">Name</span>
-            <input
-              className="field__input"
-              placeholder="Microsoft Entra ID"
-              value={draft.displayName}
-              onChange={(e) => set({ displayName: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span className="field__label">Issuer URL</span>
-            <input
-              className="field__input rai-mono"
-              placeholder="https://login.microsoftonline.com/…/v2.0"
-              value={draft.issuerUrl}
-              onChange={(e) => set({ issuerUrl: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span className="field__label">Client ID</span>
-            <input
-              className="field__input rai-mono"
-              value={draft.clientId}
-              onChange={(e) => set({ clientId: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span className="field__label">Company domain</span>
-            <input
-              className="field__input rai-mono"
-              placeholder="acme.co"
-              value={draft.domain}
-              onChange={(e) => set({ domain: e.target.value })}
-            />
-          </label>
-        </div>
-        {error ? (
-          <p className="adm-live adm-live--danger" role="alert">
-            {error}
-          </p>
-        ) : null}
-        <div className="adm-form__actions">
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" size="sm" variant="primary" disabled={busy}>
-            {busy ? "Adding…" : "Add provider"}
-          </Button>
-        </div>
-      </form>
     </Card>
   );
 }

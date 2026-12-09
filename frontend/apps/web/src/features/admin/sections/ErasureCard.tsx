@@ -34,6 +34,7 @@ export function ErasureCard({ api, orgName }: { api: RantaiApi; orgName: string 
 
   return (
     <Card
+      className="adm-danger-card"
       title="Erase organization data"
       description="Permanently delete every chat, file, agent and Prism in this organization. This can't be undone."
       actions={
@@ -41,20 +42,18 @@ export function ErasureCard({ api, orgName }: { api: RantaiApi; orgName: string 
           <Badge tone="warning" dot>
             Erasure {requested.state}
           </Badge>
-        ) : null
+        ) : (
+          <Button size="sm" variant="danger" onClick={() => setOpen(true)}>
+            Request tenant erasure
+          </Button>
+        )
       }
     >
       {requested ? (
         <output className="adm-live">
           Requested {new Date(requested.at).toLocaleString()}. Status: {requested.state}.
         </output>
-      ) : (
-        <div>
-          <Button size="sm" variant="danger" onClick={() => setOpen(true)}>
-            Request tenant erasure
-          </Button>
-        </div>
-      )}
+      ) : null}
       <Modal open={open} onClose={() => setOpen(false)} title="Erase all organization data?">
         <form
           className="adm-form"
@@ -63,30 +62,34 @@ export function ErasureCard({ api, orgName }: { api: RantaiApi; orgName: string 
             submit();
           }}
         >
-          <p className="adm-live">
-            Type <b>{confirmName}</b> to confirm. Everyone loses access once erasure runs.
+          <p className="adm-modal-lede">
+            Everyone loses access once erasure runs. Type <b>{confirmName}</b> to confirm.
           </p>
-          <input
-            className="field__input"
-            aria-label="Type the organization name to confirm"
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-          />
-          <textarea
-            className="field__input"
-            rows={2}
-            aria-label="Reason (optional)"
-            placeholder="Reason (optional)"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-          />
+          <label className="field">
+            <span className="field__label">Organization name</span>
+            <input
+              className="field__input"
+              autoComplete="off"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">Reason (optional)</span>
+            <textarea
+              className="field__area"
+              rows={2}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
           {error ? (
             <p className="adm-live adm-live--danger" role="alert">
               {error}
             </p>
           ) : null}
           <div className="adm-form__actions">
-            <Button size="sm" onClick={() => setOpen(false)}>
+            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button

@@ -15,6 +15,7 @@ import {
   setToolPolicy,
   syncServer,
 } from "../../tools/tools";
+import { Skeleton } from "./LiveState";
 
 export interface AdminMcpServersCardProps {
   api: RantaiApi;
@@ -68,6 +69,7 @@ export function AdminMcpServersCard({
       <McpServerDetail
         api={api}
         mode="admin"
+        chrome="embedded"
         server={managedServer}
         initialTab={managed.tab}
         authHint={managed.hint ?? null}
@@ -123,39 +125,29 @@ export function AdminMcpServersCard({
     <>
       <Card
         headingLevel="h2"
-        title="Connected MCP servers"
-        description="Configure global tool policies, master skill.md guidance, RBAC sharing, and delegations."
+        title="Connected servers"
+        description="Set tool policies, skill.md guidance, sharing and delegation per server."
         actions={
-          <span className="tl-card__actions">
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<Icon name="plus" size={14} />}
-              onClick={() => setCreating(true)}
-            >
-              Custom server
-            </Button>
-            <Button size="sm" variant="ghost" onClick={onRefresh}>
-              Refresh
-            </Button>
-          </span>
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Icon name="plus" size={14} />}
+            onClick={() => setCreating(true)}
+          >
+            Add custom server
+          </Button>
         }
       >
         {loading && servers.length === 0 ? (
-          <div className="tl-skel" aria-busy="true" aria-label="Loading connected servers" />
+          <Skeleton what="connected servers" rows={2} />
         ) : servers.length === 0 ? (
           <EmptyState
             icon="server"
-            title="No MCP servers connected"
-            description="Connect a built-in integration above or add a custom Streamable HTTP MCP server."
-            action={
-              <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
-                Connect custom server
-              </Button>
-            }
+            title="No servers connected"
+            description="Connect a built-in integration, or add a custom Streamable HTTP server."
           />
         ) : (
-          <div className="adm-tbl-wrap" aria-label="Connected MCP servers table">
+          <div className="adm-tbl-wrap">
             <table className="adm-tbl">
               <thead>
                 <tr>
@@ -164,7 +156,9 @@ export function AdminMcpServersCard({
                   <th scope="col">Credentials</th>
                   <th scope="col">Tools</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Actions</th>
+                  <th scope="col">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -200,10 +194,10 @@ export function AdminMcpServersCard({
                                 : "Connected"}
                         </Badge>
                       </td>
-                      <td>
+                      <td className="adm-tbl__end">
                         <Button
                           size="sm"
-                          variant="secondary"
+                          variant="ghost"
                           onClick={() => onSelectManaged({ id: s.id, tab: "tools" })}
                         >
                           Configure
@@ -218,7 +212,7 @@ export function AdminMcpServersCard({
         )}
       </Card>
 
-      <Modal open={creating} onClose={() => setCreating(false)} title="Connect MCP server">
+      <Modal open={creating} onClose={() => setCreating(false)} title="Add custom server">
         <ConnectServerForm
           busy={busy}
           policy={policy}

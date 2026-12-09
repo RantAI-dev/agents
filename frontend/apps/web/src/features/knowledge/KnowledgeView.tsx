@@ -1,6 +1,6 @@
 import type { ChatCitationDto, KbCapabilitiesDto, KbDocumentDto, KbDto } from "@rantai/api-client";
 import { Button, EmptyState, Icon, cx } from "@rantai/ui";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../lib/resource";
 import "../../styles/knowledge.css";
@@ -392,9 +392,15 @@ function DocumentsPanel({
 export function KnowledgeView({
   api,
   onAskKnowledge,
+  chrome = "standalone",
+  renderHead,
 }: {
   api: RantaiApi;
   onAskKnowledge?: (kb: KbDto) => void;
+  /** `embedded` drops the page title so a host page (Admin) can own the header. */
+  chrome?: "standalone" | "embedded";
+  /** Host header when embedded; receives the "new knowledge base" action. */
+  renderHead?: (create: () => void) => ReactNode;
 }) {
   const [resource] = useResource(() => api.listKbs(), api);
   const [capsResource] = useResource(() => api.getKbCapabilities(), api);
@@ -405,6 +411,9 @@ export function KnowledgeView({
   const [sharingKb, setSharingKb] = useState<KbDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Only the embedded host drives the create form; standalone keeps the strip's own button.
+  const [creating, setCreating] = useState<boolean | null>(null);
+  const embedded = chrome === "embedded";
 
   useEffect(() => {
     if (resource.kind !== "ready") return;
@@ -430,12 +439,16 @@ export function KnowledgeView({
 
   return (
     <div className="kb-page">
-      <header className="kb-page__head">
-        <h1 className="kb-page__title">Knowledge</h1>
-        <span className="kb-page__meta">
-          {list.length} {list.length === 1 ? "collection" : "collections"}
-        </span>
-      </header>
+      {embedded ? (
+        renderHead?.(() => setCreating(true))
+      ) : (
+        <header className="kb-page__head">
+          <h1 className="kb-page__title">Knowledge</h1>
+          <span className="kb-page__meta">
+            {list.length} {list.length === 1 ? "collection" : "collections"}
+          </span>
+        </header>
+      )}
       {resource.kind === "loading" ? <p className="kb-note">Loading knowledge bases…</p> : null}
       {resource.kind === "error" ? <p className="kb-note">{failureCopy(resource.reason)}</p> : null}
       {error ? (
@@ -450,6 +463,9 @@ export function KnowledgeView({
             selectedId={selectedId}
             busy={busy}
             defaultCreating={list.length === 0}
+            {...(embedded
+              ? { creating: creating ?? list.length === 0, onCreatingChange: setCreating }
+              : {})}
             onSelect={(kb) => setSelectedId(kb.id)}
             onAsk={onAskKnowledge}
             onCreate={async (draft) => {

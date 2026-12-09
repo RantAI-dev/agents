@@ -1,8 +1,9 @@
-import type { InviteUserRequest, InvitedUserDto } from "@rantai/api-client";
-import { Badge, Button, Card, SelectMenu } from "@rantai/ui";
-import { type FormEvent, useState } from "react";
+import type { InviteUserRequest, InvitedUserDto, RoleRow } from "@rantai/api-client";
+import { Button, Modal, SelectMenu } from "@rantai/ui";
+import { type FormEvent, useId, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
-import { failureOf, useResource } from "../../../lib/resource";
+import { failureOf } from "../../../lib/resource";
+import { roleName } from "../people";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -21,22 +22,33 @@ export function inviteRequest(
   };
 }
 
-export function InviteForm({
+/** Invite one person; stays open after success so the admin can invite the next. */
+export function InviteModal({
   api,
+  open,
+  roles,
   onInvited,
   onClose,
 }: {
   api: RantaiApi;
+  open: boolean;
+  roles: readonly RoleRow[];
   onInvited: (user: InvitedUserDto) => void;
   onClose: () => void;
 }) {
-  const [roles] = useResource(() => api.listAdminRoles(), api);
+  const roleId = useId();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invited, setInvited] = useState<InvitedUserDto | null>(null);
+
+  const close = () => {
+    setInvited(null);
+    setError(null);
+    onClose();
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -60,52 +72,66 @@ export function InviteForm({
   };
 
   return (
-    <Card title="Invite people" description="They get access as soon as they sign in.">
-      <form className="adm-inline adm-invite" aria-label="Invite people" onSubmit={submit}>
-        <input
-          className="field__input"
-          type="email"
-          aria-label="Email"
-          placeholder="name@company.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-        <input
-          className="field__input"
-          aria-label="Name"
-          placeholder="Full name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <SelectMenu
-          ariaLabel="Role"
-          value={role}
-          options={[
-            { value: "", label: "Default role" },
-            ...(roles.kind === "ready"
-              ? roles.data.data.map((r) => ({ value: r.slug, label: r.name }))
-              : []),
-          ]}
-          onChange={setRole}
-        />
-        <Button type="submit" size="sm" variant="primary" disabled={busy || !email.trim()}>
-          {busy ? "Inviting…" : "Send invite"}
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          Done
-        </Button>
+    <Modal open={open} onClose={close} title="Invite people">
+      <form className="adm-form" aria-label="Invite people" onSubmit={submit}>
+        <p className="adm-modal-lede">They get access as soon as they sign in.</p>
+        <label className="field">
+          <span className="field__label">Email</span>
+          <input
+            className="field__input"
+            type="email"
+            autoComplete="off"
+            placeholder="name@company.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </label>
+        <div className="adm-form__grid">
+          <label className="field">
+            <span className="field__label">Name</span>
+            <input
+              className="field__input"
+              autoComplete="off"
+              placeholder="Optional"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <div className="field">
+            <label className="field__label" htmlFor={roleId}>
+              Role
+            </label>
+            <SelectMenu
+              id={roleId}
+              ariaLabel="Role"
+              value={role}
+              options={[
+                { value: "", label: "Default role" },
+                ...roles.map((r) => ({ value: r.slug, label: r.name })),
+              ]}
+              onChange={setRole}
+            />
+          </div>
+        </div>
+        {invited ? (
+          <output className="adm-live adm-live--ok">
+            Invited {invited.displayName} ({invited.email}) as {roleName(invited.roleSlug, roles)}.
+          </output>
+        ) : null}
+        {error ? (
+          <p className="adm-live adm-live--danger" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <div className="adm-form__actions">
+          <Button size="sm" variant="ghost" onClick={close}>
+            {invited ? "Done" : "Cancel"}
+          </Button>
+          <Button type="submit" size="sm" variant="primary" disabled={busy || !email.trim()}>
+            {busy ? "Inviting…" : "Send invite"}
+          </Button>
+        </div>
       </form>
-      {invited ? (
-        <output className="adm-live">
-          Invited <b>{invited.displayName}</b> ({invited.email}) as {invited.roleSlug}{" "}
-          <Badge tone={invited.status === "active" ? "success" : "neutral"}>{invited.status}</Badge>
-        </output>
-      ) : null}
-      {error ? (
-        <p className="adm-live adm-live--danger" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </Card>
+    </Modal>
   );
 }

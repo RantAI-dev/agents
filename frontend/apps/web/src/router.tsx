@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { adminSearch } from "./features/admin/sections";
 import { AdminRoute } from "./routes/admin";
 import { IndexRoute } from "./routes/index";
 import { LandingRoute } from "./routes/landing";
@@ -41,7 +42,12 @@ const routeTree = rootRoute.addChildren([
   ]),
   createRoute({ getParentRoute: () => rootRoute, path: "/landing", component: LandingRoute }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginRoute }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/admin", component: AdminRoute }),
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/admin",
+    validateSearch: adminSearch,
+    component: AdminRoute,
+  }),
 ]);
 
 export const router = createRouter({ routeTree });

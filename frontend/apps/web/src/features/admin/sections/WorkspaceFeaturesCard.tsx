@@ -1,39 +1,36 @@
-import type { WorkspaceFeaturesDto } from "@rantai/api-client";
-import { Button, Card, Switch } from "@rantai/ui";
+import type { UpdateWorkspaceFeaturesRequest, WorkspaceFeaturesDto } from "@rantai/api-client";
+import { Button, Card, Segmented, SettingRow, SettingsList, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
-import { failureCopy, failureOf, useResource } from "../../../lib/resource";
+import { failureCopy, useResource } from "../../../lib/resource";
+import {
+  MEMBER_ACCESS_MODE_LABEL,
+  MEMBER_PAGE_ROWS,
+  type MemberAccessMode,
+  memberAccessMode,
+  memberFlags,
+  presetPatch,
+} from "../memberAccess";
+import { useSaveStatus } from "../saveStatus";
+import { Skeleton } from "./LiveState";
+import { SaveError, SaveIndicator } from "./SaveFeedback";
 
-const FEATURE_ROWS = [
-  {
-    key: "allowMemberAgentsPage" as const,
-    label: "Agents page & builder",
-    hint: "When off, only workspace admins can create or edit agents. Members can still chat with published agents.",
-  },
-  {
-    key: "allowMemberToolsPage" as const,
-    label: "Tools & MCP page",
-    hint: "When off, only workspace admins manage MCP servers and pipelines. Members still use admin-configured tools in Chat.",
-  },
-  {
-    key: "allowMemberKnowledgePage" as const,
-    label: "Knowledge bases page",
-    hint: "When off, only workspace admins manage documents and KBs. Members still benefit from agent RAG in Chat.",
-  },
-  {
-    key: "allowMemberPrismsPage" as const,
-    label: "Creations (Prisms) page",
-    hint: "Allow members to view and create Prisms alongside Chat.",
-  },
-];
+const MODE_HINT: Record<MemberAccessMode, string> = {
+  "chat-only": "Members chat with published agents and use Creations.",
+  hybrid: "A custom mix of pages. Pick a preset to reset all four.",
+  "self-serve": "Members build agents, tools and knowledge on their own.",
+};
 
-/** Admin-only workspace page access gates (supports Chat & Creations only mode). */
+/** Member page access: one preset control plus a switch per page; admins always see everything. */
 export function WorkspaceFeaturesCard({
   api,
   initialFeatures,
+  onChange,
 }: {
   api: RantaiApi;
   initialFeatures?: WorkspaceFeaturesDto;
+  /** Called with the server's copy after every successful save. */
+  onChange?: (features: WorkspaceFeaturesDto) => void;
 }) {
   const [res, reload] = useResource(
     (skip: boolean) =>
@@ -41,139 +38,81 @@ export function WorkspaceFeaturesCard({
     Boolean(initialFeatures),
   );
   const [features, setFeatures] = useState<WorkspaceFeaturesDto | null>(initialFeatures ?? null);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const save = useSaveStatus();
 
   useEffect(() => {
     if (res.kind === "ready" && res.data) setFeatures(res.data);
   }, [res]);
 
-  const patch = async (
-    body: {
-      allowMemberAgentsPage?: boolean;
-      allowMemberToolsPage?: boolean;
-      allowMemberKnowledgePage?: boolean;
-      allowMemberPrismsPage?: boolean;
-    },
-    msg: string,
-  ) => {
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const next = await api.updateAdminWorkspaceFeatures(body);
+  const patch = async (body: UpdateWorkspaceFeaturesRequest) => {
+    const next = await save.run(() => api.updateAdminWorkspaceFeatures(body));
+    if (next) {
       setFeatures(next);
-      setNotice(msg);
-    } catch (err) {
-      setError(failureOf(err).message);
-    } finally {
-      setSaving(false);
+      onChange?.(next);
     }
   };
 
-  const isChatAndCreationsOnly =
-    features !== null &&
-    !features.allowMemberAgentsPage &&
-    !features.allowMemberToolsPage &&
-    !features.allowMemberKnowledgePage &&
-    features.allowMemberPrismsPage;
+  const mode = features ? memberAccessMode(memberFlags(features)) : null;
 
   return (
     <Card
       headingLevel="h2"
-      title="Member workspace access"
-      description="Control which pages non-admin members can access. Workspace admins always retain full access."
-      actions={
-        features ? (
-          <span className="tl-card__actions">
-            <Button
-              size="sm"
-              variant={isChatAndCreationsOnly ? "primary" : "secondary"}
-              disabled={saving || isChatAndCreationsOnly}
-              onClick={() =>
-                void patch(
-                  {
-                    allowMemberAgentsPage: false,
-                    allowMemberToolsPage: false,
-                    allowMemberKnowledgePage: false,
-                    allowMemberPrismsPage: true,
-                  },
-                  "Applied Chat & Creations only mode for members.",
-                )
-              }
-            >
-              Chat &amp; Creations only
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={
-                saving ||
-                (features.allowMemberAgentsPage &&
-                  features.allowMemberToolsPage &&
-                  features.allowMemberKnowledgePage &&
-                  features.allowMemberPrismsPage)
-              }
-              onClick={() =>
-                void patch(
-                  {
-                    allowMemberAgentsPage: true,
-                    allowMemberToolsPage: true,
-                    allowMemberKnowledgePage: true,
-                    allowMemberPrismsPage: true,
-                  },
-                  "Restored full member workspace access.",
-                )
-              }
-            >
-              Enable all pages
-            </Button>
-          </span>
-        ) : null
-      }
+      title="Member access"
+      description="Admins always see every page."
+      actions={<SaveIndicator state={save.state} />}
     >
+      <SaveError message={save.error} onDismiss={save.dismissError} />
       {res.kind === "loading" && !features ? (
-        <div className="tl-skel" aria-busy="true" aria-label="Loading member workspace access" />
+        <Skeleton what="member access" />
       ) : res.kind === "error" && !features ? (
-        <div className="tl-banner tl-banner--err" role="alert">
+        <div className="adm-alert" role="alert">
           <span>{failureCopy(res.reason)}</span>
           <Button size="sm" variant="ghost" onClick={reload}>
             Retry
           </Button>
         </div>
-      ) : features ? (
-        <div className="rule-grid">
-          {FEATURE_ROWS.map((row) => (
-            <div key={row.key} className="rule">
-              <div>
-                <b>{row.label}</b>
-                <span>{row.hint}</span>
-              </div>
-              <Switch
-                checked={features[row.key]}
-                disabled={saving}
-                label={row.label}
-                onCheckedChange={(on) =>
-                  void patch(
-                    { [row.key]: on },
-                    `${row.label} ${on ? "enabled" : "disabled"} for members.`,
-                  )
-                }
+      ) : features && mode ? (
+        <SettingsList label="Member page access">
+          <SettingRow
+            className="adm-mode-row"
+            title="Mode"
+            description={MODE_HINT[mode]}
+            control={
+              <Segmented<MemberAccessMode>
+                label="Member access mode"
+                value={mode}
+                options={[
+                  { value: "chat-only", label: MEMBER_ACCESS_MODE_LABEL["chat-only"] },
+                  {
+                    value: "hybrid",
+                    label: MEMBER_ACCESS_MODE_LABEL.hybrid,
+                    disabled: mode !== "hybrid",
+                  },
+                  { value: "self-serve", label: MEMBER_ACCESS_MODE_LABEL["self-serve"] },
+                ]}
+                onChange={(next) => {
+                  const body = save.saving ? null : presetPatch(next, memberFlags(features));
+                  if (body) void patch(body);
+                }}
               />
-            </div>
+            }
+          />
+          {MEMBER_PAGE_ROWS.map((row) => (
+            <SettingRow
+              key={row.key}
+              title={row.label}
+              description={row.off}
+              control={
+                <Switch
+                  checked={features[row.key]}
+                  disabled={save.saving}
+                  label={`Members can open ${row.label}`}
+                  onCheckedChange={(on) => void patch({ [row.key]: on })}
+                />
+              }
+            />
           ))}
-        </div>
-      ) : null}
-      {notice ? (
-        <output className="adm-live adm-live--ok" aria-live="polite">
-          {notice}
-        </output>
-      ) : null}
-      {error ? (
-        <p className="adm-live adm-live--danger" role="alert">
-          {error}
-        </p>
+        </SettingsList>
       ) : null}
     </Card>
   );
