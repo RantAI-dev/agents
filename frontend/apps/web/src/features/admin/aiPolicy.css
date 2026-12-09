@@ -1,0 +1,180 @@
+/* Admin → AI policy. Builds on the admin card, table and form styles; only what they lack. */
+.aip {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.aip .field__hint {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rai-text-muted);
+}
+
+/* Identifier cells: name above a short, quieter explanation. */
+.aip-ident {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.aip-ident b {
+  font-weight: 550;
+  color: var(--rai-text-primary);
+}
+.aip-ident > span {
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.aip-entity {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--rai-text-secondary);
+}
+.aip-tbl td {
+  vertical-align: middle;
+}
+.aip-tbl th:not(:first-child),
+.aip-tbl td:not(:first-child) {
+  width: 132px;
+}
+
+/* A titled sub-list inside a card, separated by space and a hairline, never a nested card. */
+.aip-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rai-hair);
+}
+.aip-sub__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.aip-sub__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.aip-sub__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aip-empty {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--rai-text-muted);
+  max-width: 60ch;
+}
+.aip-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.aip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+.aip-row + .aip-row {
+  border-top: 1px solid var(--rai-hair);
+}
+.aip-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.aip-allow {
+  min-height: 72px;
+  resize: vertical;
+}
+
+/* Fine-tuning numbers, tucked away behind a disclosure. */
+.aip-advanced {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rai-hair);
+}
+.aip-advanced > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+  border-radius: var(--rai-radius-sm);
+}
+.aip-advanced > summary:hover {
+  color: var(--rai-text-primary);
+}
+.aip-numbers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.aip-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-surface);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--rai-text-secondary);
+}
+.aip-note .rai-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--rai-text-muted);
+}
+
+/* Recognizer editor. */
+.aip-patterns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.aip-pattern {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px auto;
+  gap: 8px;
+  align-items: center;
+}
+.aip-patterns > .rai-btn {
+  align-self: flex-start;
+}
+.aip-json {
+  min-height: 180px;
+  font-size: 12.5px;
+}
+.aip-file {
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+
+@media (max-width: 760px) {
+  .aip-numbers {
+    grid-template-columns: 1fr;
+  }
+  .aip-tbl th:not(:first-child),
+  .aip-tbl td:not(:first-child) {
+    width: auto;
+  }
+}

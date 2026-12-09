@@ -18,6 +18,7 @@ import { type AdminGate, adminGate, orgInitials, seatsLabel } from "./gate";
 import { type AdminAccess, accessFrom } from "./live";
 import { type AdminSectionId, adminSections, groupSections, isWideSection } from "./sections";
 import { AgentsSection } from "./sections/AgentsSection";
+import { AiPolicySection } from "./sections/AiPolicySection";
 import { AuditSection } from "./sections/AuditSection";
 import { BillingSection } from "./sections/BillingSection";
 import { KnowledgeSection } from "./sections/KnowledgeSection";
@@ -52,6 +53,8 @@ function SectionBody({
       return <OverviewSection edition={edition} api={api} access={access} />;
     case "general":
       return <WorkspaceSection api={api} orgName={orgName} />;
+    case "ai-policy":
+      return <AiPolicySection api={api} />;
     case "people":
       return <PeopleSection api={api} access={access} />;
     case "roles":

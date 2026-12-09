@@ -40,7 +40,7 @@ describe("admin sidebar", () => {
       items.map((s) => s.label),
     ]);
     expect(grouped).toEqual([
-      ["Organization", ["Overview", "General", "Billing", "Audit log"]],
+      ["Organization", ["Overview", "General", "AI policy", "Billing", "Audit log"]],
       ["Access", ["People & teams", "Roles & permissions", "Single sign-on"]],
       ["Resources", ["Agents", "Knowledge", "Tools & MCP"]],
     ]);

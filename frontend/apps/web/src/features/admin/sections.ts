@@ -4,6 +4,7 @@ import type { Edition } from "../../lib/api";
 export const ADMIN_SECTION_IDS = [
   "overview",
   "general",
+  "ai-policy",
   "billing",
   "audit",
   "people",
@@ -45,6 +46,7 @@ export function adminSections(edition: Edition | null): AdminSection[] {
   return [
     { id: "overview", label: "Overview", icon: "gauge", group: "Organization" },
     { id: "general", label: "General", icon: "settings", group: "Organization" },
+    { id: "ai-policy", label: "AI policy", icon: "brain", group: "Organization" },
     {
       id: "billing",
       label: edition === "onprem" ? "Models & Infra" : "Billing",

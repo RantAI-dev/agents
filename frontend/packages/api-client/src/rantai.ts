@@ -499,6 +499,9 @@ export function createRantaiApi(config: ApiClientConfig) {
     offboardAdminUser: (userId: string) =>
       unwrap(client.POST("/v1/admin/users/{id}/offboard", { params: { path: { id: userId } } })),
     listAdminRoles: () => unwrap(client.GET("/v1/admin/roles")),
+    getAdminAiPolicy: () => unwrap(client.GET("/v1/admin/ai-policy")),
+    updateAdminAiPolicy: (body: AdminTypes.UpdateAiPolicyRequest) =>
+      unwrap(client.PATCH("/v1/admin/ai-policy", { body })),
     createAdminRole: (body: AdminTypes.CreateRoleRequest) =>
       unwrap(client.POST("/v1/admin/roles", { body })),
     listAdminOrgUnits: () => unwrap(client.GET("/v1/admin/org-units")),
