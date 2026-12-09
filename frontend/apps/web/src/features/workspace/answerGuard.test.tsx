@@ -3,7 +3,13 @@ import { decodeChatFrame } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatThreadView } from "./ChatThreadView";
 import { applyRedaction, retractionNotice } from "./answerGuard";
-import { type ChatThread, type ThreadAction, emptyThread, threadReducer } from "./chatThread";
+import {
+  type ChatThread,
+  type ThreadAction,
+  emptyThread,
+  threadFromDetail,
+  threadReducer,
+} from "./chatThread";
 
 const TURN = { userId: "u1", assistantId: "a1" };
 
@@ -124,5 +130,25 @@ describe("guardrail frames", () => {
     expect(html).toContain("Try again");
     // The user's prompt keeps its Copy; the withdrawn answer offers nothing to copy.
     expect(html.slice(html.indexOf("msg--assistant"))).not.toContain("Copy");
+  });
+
+  test("a withdrawn answer reloaded from history is still shown as withdrawn", () => {
+    const at = "2026-12-09T10:00:00.000Z";
+    const t = threadFromDetail({
+      session: {
+        id: "c1",
+        title: "t",
+        isIncognito: false,
+        createdAt: at,
+        updatedAt: at,
+        projectId: null,
+      },
+      messages: [
+        { id: "m1", role: "user", content: "q", seq: 1, createdAt: at, status: "active" },
+        { id: "m2", role: "assistant", content: "", seq: 2, createdAt: at, status: "retracted" },
+      ],
+    } as unknown as Parameters<typeof threadFromDetail>[0]);
+    expect(t.messages.find((m) => m.id === "m2")?.retracted).toEqual({ reasonCode: "policy" });
+    expect(t.messages.find((m) => m.id === "m1")?.retracted).toBeUndefined();
   });
 });

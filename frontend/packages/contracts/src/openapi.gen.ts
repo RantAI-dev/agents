@@ -3162,6 +3162,7 @@ export interface components {
         ChatMessageDto: {
             attachments?: components["schemas"]["ChatAttachmentDto"][];
             citations?: components["schemas"]["ChatCitationDto"][];
+            /** @description Empty for a retracted message: its text is never returned or replayed. */
             content: string;
             createdAt: string;
             excludeFromMemory: boolean;
@@ -3170,6 +3171,8 @@ export interface components {
             role: string;
             /** Format: int64 */
             seq: number;
+            /** @description `active`, `retracted` or `superseded`. A retracted answer is a tombstone. */
+            status: string;
         };
         ChatPage: {
             data: components["schemas"]["ChatSessionDto"][];

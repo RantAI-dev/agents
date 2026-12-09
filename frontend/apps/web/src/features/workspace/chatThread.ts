@@ -392,6 +392,8 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         role: m.role === "user" ? "user" : "assistant",
         content: m.content,
         status: "done",
+        // The server stores a withdrawn answer as an empty tombstone; show it as withdrawn.
+        ...(m.status === "retracted" ? { retracted: { reasonCode: "policy" } } : {}),
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       })),
