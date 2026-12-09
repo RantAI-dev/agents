@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::answer_outcome::RunAnswer;
 use super::common::{ChatCitationDto, envelope_for, frame};
+use super::kb_turn_result::AgenticTurnResult;
 use super::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool,
     record_tool_event,
@@ -78,16 +80,6 @@ struct PendingToolCall {
     id: String,
     name: String,
     arguments: String,
-}
-
-#[derive(Debug)]
-pub(crate) struct AgenticTurnResult {
-    pub reply: String,
-    pub citations: Vec<ChatCitationDto>,
-    pub tools_called: Vec<String>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub failed: bool,
 }
 
 pub(crate) struct AgenticLoopContext<'a> {
@@ -686,6 +678,8 @@ pub(crate) async fn run_agentic_llm_loop(
     emitter: &mut SseEmitter,
 ) -> AgenticTurnResult {
     let mut reply = String::new();
+    // The L2 guard (design §4.3) decides here; until it ships, every run is delivered as written.
+    let answer = RunAnswer::from_retraction(None);
     let mut citations = if ctx.cite_sources {
         initial_citations
     } else {
@@ -991,6 +985,7 @@ pub(crate) async fn run_agentic_llm_loop(
         input_tokens: total_input_tokens,
         output_tokens: total_output_tokens,
         failed,
+        answer,
     }
 }
 

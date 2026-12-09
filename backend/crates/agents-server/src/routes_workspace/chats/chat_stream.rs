@@ -13,15 +13,17 @@ use tokio::sync::mpsc;
 use tracing::warn;
 use uuid::Uuid;
 
+use super::super::answer_outcome::{AnswerOutcome, RunAnswer};
 use super::super::chat_context::ChatContext;
 use super::super::chat_replies::build_llm_request;
-use super::super::common::append_stream;
+use super::super::common::{ChatAttachmentDto, ChatCitationDto, append_stream};
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use super::super::memory_engine::{
     enqueue_memory_extraction, process_memory_extraction_job, should_spawn_memory_synthesis,
     update_session_summary_index,
 };
 use super::super::stream_store::{ReplayFrame, publish_frames};
+use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -61,6 +63,8 @@ pub(super) async fn run(request: RunRequest) {
     let mut output_tokens = 0_u64;
     let mut provider_family = "local";
     let mut failed = false;
+    // Nothing retracts a local echo; the model path takes the loop's verdict instead.
+    let mut answer = RunAnswer::from_retraction(None);
 
     let reply = match build_llm_request(
         &state,
@@ -99,6 +103,7 @@ pub(super) async fn run(request: RunRequest) {
             input_tokens = turn.input_tokens;
             output_tokens = turn.output_tokens;
             failed = turn.failed;
+            answer = turn.answer;
             turn.reply
         }
         None => {
@@ -119,12 +124,22 @@ pub(super) async fn run(request: RunRequest) {
         }
     };
 
+    // Design §4.3 order: the withdrawal / mask frames are announced before the tombstone is
+    // written, and the emitter keeps them in the frame log so Redis replay reproduces the run.
+    for redaction in &answer.redactions {
+        emitter.emit_redact(redaction).await;
+    }
+    if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
+        emitter.emit_retract(reason_code).await;
+    }
+
     let extraction_job = match persist(
         &state,
         principal,
         session_id,
         &safe_user_text,
         &reply,
+        &answer,
         &chat,
         &model,
         provider_family,
@@ -187,6 +202,7 @@ async fn persist(
     session_id: Uuid,
     safe_user_text: &str,
     reply: &str,
+    answer: &RunAnswer,
     chat: &ChatContext,
     model: &str,
     provider_family: &str,
@@ -234,57 +250,54 @@ async fn persist(
     .await
     .map_err(|_| ())?;
 
-    let citation_values: Vec<serde_json::Value> = if chat.is_incognito {
-        Vec::new()
+    let citations: &[ChatCitationDto] = if chat.is_incognito {
+        &[]
     } else {
-        chat.citations
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| ())?
+        chat.citations.as_slice()
     };
-    let attachment_values: Vec<serde_json::Value> = chat
-        .attachments
-        .iter()
-        .map(serde_json::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| ())?;
+    let attachments: &[ChatAttachmentDto] = chat.attachments.as_slice();
     let user_msg_id = Uuid::now_v7();
     let assistant_msg_id = Uuid::now_v7();
     let exclude_from_memory = chat.is_incognito || !chat.memory_policy.enqueue_extraction;
-    for (msg_id, seq, role, content, citations, attachments) in [
+    let assistant_content = answer.persisted_content(reply);
+    let rows = [
         (
             user_msg_id,
             next_seq,
             "user",
             safe_user_text,
             &[][..],
-            attachment_values.as_slice(),
+            attachments,
+            "active",
+            Option::<&str>::None,
         ),
         (
             assistant_msg_id,
             next_seq.saturating_add(1),
             "assistant",
-            reply,
-            citation_values.as_slice(),
+            assistant_content.as_str(),
+            citations,
             &[][..],
+            answer.message_status(),
+            answer.retraction_reason(),
         ),
-    ] {
-        sqlx::query(
-            "INSERT INTO chat_messages \
-             (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, attachments) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    ];
+    for (msg_id, seq, role, content, citations, attachments, status, retraction_reason) in rows {
+        insert_chat_message(
+            &mut tx,
+            session_id,
+            ChatMessageInsert {
+                id: msg_id,
+                seq,
+                role,
+                content: content.to_owned(),
+                exclude_from_memory,
+                citations,
+                attachments,
+                status,
+                retraction_reason,
+            },
         )
-        .bind(msg_id)
-        .bind(principal.tenant_id.as_uuid())
-        .bind(session_id)
-        .bind(seq)
-        .bind(role)
-        .bind(sqlx::types::Json(content))
-        .bind(exclude_from_memory)
-        .bind(sqlx::types::Json(citations))
-        .bind(sqlx::types::Json(attachments))
-        .execute(tx.conn())
         .await
         .map_err(|_| ())?;
     }

@@ -606,7 +606,8 @@ pub(crate) async fn process_memory_extraction_job(
 
         let user_msgs: Vec<String> = sqlx::query_scalar(
             "SELECT content #>> '{}'::text[] FROM chat_messages \
-             WHERE session_id = $1 AND role = 'user' AND NOT exclude_from_memory \
+             WHERE session_id = $1 AND role = 'user' AND status = 'active' \
+               AND NOT exclude_from_memory \
              ORDER BY seq DESC LIMIT 6",
         )
         .bind(session_id)
