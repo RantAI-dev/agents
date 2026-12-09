@@ -178,8 +178,14 @@ export function Composer({
   const defaultJust = agents.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
   const defaultKnowledge =
     agents.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
+  // In Auto the server picks the agent per turn, so no agent's KBs or tools are implied here.
   const effectiveAgent =
-    explicitAgent ?? (effectiveMode === "knowledge-chat" ? defaultKnowledge : defaultJust);
+    explicitAgent ??
+    (effectiveMode === "auto"
+      ? null
+      : effectiveMode === "knowledge-chat"
+        ? defaultKnowledge
+        : defaultJust);
   const isKnowledgeMode = effectiveAgent
     ? effectiveAgent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE
     : effectiveMode === "knowledge-chat";

@@ -228,6 +228,10 @@ export function createRantaiApi(config: ApiClientConfig) {
     getChat: (id: string) => unwrap(client.GET("/v1/chats/{id}", { params: { path: { id } } })),
     updateChat: (id: string, body: UpdateChatRequest) =>
       unwrap(client.PATCH("/v1/chats/{id}", { params: { path: { id } }, body })),
+    pinChatAgent: (id: string, agentId: string) =>
+      unwrap(
+        client.POST("/v1/chats/{id}/pin-agent", { params: { path: { id } }, body: { agentId } }),
+      ),
     deleteChat: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/chats/{id}", { params: { path: { id } } })),
     uploadFile: (body: UploadFileRequest) => unwrap(client.POST("/v1/files", { body })),

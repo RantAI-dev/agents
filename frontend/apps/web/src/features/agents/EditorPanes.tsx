@@ -3,9 +3,11 @@ import { Badge, EmptyState, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
+import { PhraseListField } from "./PhraseListField";
 import {
   ANSWER_LENGTHS,
   type AgentDraft,
+  MAX_ROUTE_EXAMPLES,
   PROMPT_VARIABLES,
   insertVariable,
   toggleId,
@@ -104,6 +106,23 @@ export function GeneralPane({
         questions={draft.openingQuestions}
         onChange={(qs) => set("openingQuestions", qs)}
       />
+      <SwitchRow
+        label="Auto can pick this agent"
+        hint="Off: it answers only when someone chooses it."
+        checked={draft.routable}
+        onChange={(v) => set("routable", v)}
+      />
+      {draft.routable ? (
+        <PhraseListField
+          label="Example prompts"
+          hint="Messages this agent should answer. Auto matches new messages against them, so include both Bahasa Indonesia and English."
+          placeholder="Berapa sisa cuti saya tahun ini?"
+          addLabel="New example prompt"
+          phrases={draft.routeExamples}
+          onChange={(examples) => set("routeExamples", examples)}
+          max={MAX_ROUTE_EXAMPLES}
+        />
+      ) : null}
     </div>
   );
 }

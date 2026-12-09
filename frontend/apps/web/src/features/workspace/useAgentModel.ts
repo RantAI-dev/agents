@@ -9,10 +9,18 @@ import { DEFAULT_MODEL_ID, normalizeModelId } from "./data";
 export function useAgentModel(agents: readonly AgentDto[]) {
   const [model, setModel] = useState(DEFAULT_MODEL_ID);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  /** The person picked a model themselves (an agent's own model doesn't count). */
+  const [modelChosen, setModelChosen] = useState(false);
+
+  const chooseModel = (id: string) => {
+    setModel(id);
+    setModelChosen(true);
+  };
 
   const chooseAgent = (agent: AgentDto) => {
     setSelectedAgentId(agent.id);
     setModel(normalizeModelId(agent.modelId));
+    setModelChosen(false);
   };
 
   const selectAgent = (id: string | null) => {
@@ -21,5 +29,14 @@ export function useAgentModel(agents: readonly AgentDto[]) {
     else setSelectedAgentId(id);
   };
 
-  return { model, setModel, selectedAgentId, setSelectedAgentId, selectAgent, chooseAgent };
+  return {
+    model,
+    setModel,
+    modelChosen,
+    chooseModel,
+    selectedAgentId,
+    setSelectedAgentId,
+    selectAgent,
+    chooseAgent,
+  };
 }

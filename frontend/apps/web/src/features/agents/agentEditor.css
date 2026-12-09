@@ -42,6 +42,14 @@
   font-weight: 500;
   color: var(--rai-text-secondary);
 }
+/* A one-line explanation under a field label, quieter than the label itself. */
+.ag-hint {
+  margin-top: -2px;
+  font-weight: 400;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rai-text-muted);
+}
 .ag-field > :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
 .ag-inline > input {
   width: 100%;

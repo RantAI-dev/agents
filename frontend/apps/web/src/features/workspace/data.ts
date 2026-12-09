@@ -57,7 +57,10 @@ export function userFromMe(me: MeProfileDto): CurrentUser {
   return { name, email: me.email, plan: titleCase(me.planTier.trim()), isAdmin: me.isAdmin };
 }
 
-export type ChatMode = "just-chat" | "knowledge-chat";
+export type ChatMode = "auto" | "just-chat" | "knowledge-chat";
+
+/** Auto in the agent picker: the server picks the agent for each turn. */
+export const AUTO_MODE = { label: "Auto", hint: "Picks the best agent for each message" } as const;
 
 export interface ModelOption {
   id: string;

@@ -7,7 +7,7 @@ import {
   isBuiltInDefaultAgent,
 } from "../agents/agentDraft";
 import { agentGlyph } from "../agents/aiDraft";
-import { type ChatMode, DEFAULT_CHAT_MODELS } from "./data";
+import { AUTO_MODE, type ChatMode, DEFAULT_CHAT_MODELS } from "./data";
 
 /** Closes a popover on an outside press or Escape. */
 export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
@@ -42,7 +42,7 @@ export interface ModePickerProps {
   onPickAgent: (agentId: string) => void;
 }
 
-/** The composer's leading pill: Just Chat and Knowledge Chat always first, then the user's agents. */
+/** The composer's leading pill: Auto first, then Just Chat and Knowledge Chat, then the user's agents. */
 export function ModePicker({
   agents,
   selectedAgentId,
@@ -63,24 +63,30 @@ export function ModePicker({
   const defaultKnowledge =
     builtInDefaults.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
   const explicitAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
-  const effectiveAgent =
-    explicitAgent ?? (chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat);
+  const isAuto = !explicitAgent && chatMode === "auto";
+  const effectiveAgent = isAuto
+    ? null
+    : (explicitAgent ?? (chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat));
   const isKnowledgeMode = effectiveAgent
     ? effectiveAgent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE
     : chatMode === "knowledge-chat";
   const isCustomAgent = effectiveAgent !== null && !isBuiltInDefaultAgent(effectiveAgent);
-  const label = effectiveAgent
-    ? effectiveAgent.name
-    : isKnowledgeMode
-      ? "Knowledge Chat"
-      : "Just Chat";
+  const label = isAuto
+    ? AUTO_MODE.label
+    : effectiveAgent
+      ? effectiveAgent.name
+      : isKnowledgeMode
+        ? "Knowledge Chat"
+        : "Just Chat";
   const glyph = incognito
     ? "spy"
-    : effectiveAgent
-      ? agentGlyph(effectiveAgent)
-      : isKnowledgeMode
-        ? "globe"
-        : "mascot";
+    : isAuto
+      ? "auto"
+      : effectiveAgent
+        ? agentGlyph(effectiveAgent)
+        : isKnowledgeMode
+          ? "globe"
+          : "mascot";
   const modeChecked = (id: ChatMode) => !explicitAgent && chatMode === id;
 
   if (locked) {
@@ -113,6 +119,19 @@ export function ModePicker({
       </button>
       {open ? (
         <div className="ctx-pick__menu" role="menu" aria-label="Select chat mode or agent">
+          <button
+            type="button"
+            role="menuitemradio"
+            className="ctx-pick__opt"
+            aria-checked={isAuto}
+            onClick={() => onPickMode("auto")}
+          >
+            <PixelAgentTile glyph="auto" size="sm" variant="neutral" />
+            <span className="ctx-pick__opt-text">
+              <span>{AUTO_MODE.label}</span>
+              <small>{AUTO_MODE.hint}</small>
+            </span>
+          </button>
           {builtInDefaults.length > 0
             ? builtInDefaults.map((a) => (
                 <button

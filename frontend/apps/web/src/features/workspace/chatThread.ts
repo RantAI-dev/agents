@@ -299,6 +299,8 @@ export interface TurnInput {
   projectId?: string | null;
   /** Optional agent binding for new chats & turns. */
   agentId?: string | null;
+  /** `auto`: the server picks the agent for each turn (only for a new chat with no agent). */
+  routing?: "auto" | null;
   /** Optional explicit KB IDs to ground this turn (ignored in Incognito). */
   kbIds?: readonly string[];
   /** Uploaded files for this turn; their ids go out as `attachmentIds`. */
@@ -370,6 +372,7 @@ export async function runChatTurn(
         model: input.model === "auto" ? null : input.model,
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.routing ? { routing: input.routing } : {}),
         ...contextFields(input),
       },
       (event) => {
