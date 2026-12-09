@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/ai-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_admin_ai_policy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_admin_ai_policy"];
+        trace?: never;
+    };
     "/v1/admin/audit-events": {
         parameters: {
             query?: never;
@@ -2889,6 +2905,11 @@ export interface components {
         AgentGrantsResponse: {
             data: components["schemas"]["AgentGrantDto"][];
         };
+        /**
+         * Format: uuid
+         * @description Unique agent identifier (UUID v7).
+         */
+        AgentId: string;
         AgentMcpProfileDto: {
             /** Format: uuid */
             agentId: string;
@@ -2954,6 +2975,28 @@ export interface components {
             data: components["schemas"]["AgentDto"][];
             /** Format: uuid */
             nextCursor?: string | null;
+        };
+        AiPolicy: {
+            pii: components["schemas"]["PiiPolicy"];
+            retractedRetention: components["schemas"]["RetractedRetention"];
+            routing: components["schemas"]["RoutingPolicy"];
+            safety: components["schemas"]["SafetyPolicy"];
+            topics: components["schemas"]["TopicPolicy"];
+        };
+        /** @description What this deployment can actually enforce, independent of the tenant's document. */
+        AiPolicyCapabilities: {
+            /** @description `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
+             *     something on this deployment. Never carries the URL itself. */
+            safetyModel: boolean;
+        };
+        AiPolicyDto: {
+            capabilities: components["schemas"]["AiPolicyCapabilities"];
+            policy: components["schemas"]["AiPolicy"];
+            updatedAt?: string | null;
+            /** Format: uuid */
+            updatedBy?: string | null;
+            /** Format: int32 */
+            version: number;
         };
         ApiErrorBody: {
             code: string;
@@ -3043,6 +3086,14 @@ export interface components {
         BillingPlansResponse: {
             data: components["schemas"]["BillingPlanDto"][];
             topupPricePerCredit: components["schemas"]["Money"];
+        };
+        /** @enum {string} */
+        BuiltinEntity: "nik" | "npwp" | "bpjs" | "phone" | "bank_account" | "payment_card" | "email" | "iban" | "ip_address" | "secret";
+        BuiltinRule: {
+            enabled: boolean;
+            entity: components["schemas"]["BuiltinEntity"];
+            input: components["schemas"]["PiiAction"];
+            output: components["schemas"]["PiiAction"];
         };
         /** @description Effective feature/permission snapshot for `GET /v1/me/capabilities`. */
         CapabilitiesResponse: {
@@ -3404,6 +3455,23 @@ export interface components {
         };
         /** @enum {string} */
         Currency: "IDR" | "USD";
+        /** @description An admin-defined recognizer, field-compatible with Presidio's ad-hoc pattern recognizers. */
+        CustomRecognizer: {
+            /** @description Words near a match that raise its score. */
+            context: string[];
+            /** @description Exact terms that always match (codenames, client names). */
+            denyList: string[];
+            enabled: boolean;
+            /** @description Upper-case label shown in masks, e.g. `EMPLOYEE_ID` → `[EMPLOYEE_ID]`. */
+            entity: string;
+            input: components["schemas"]["PiiAction"];
+            /** Format: double */
+            minScore: number;
+            name: string;
+            output: components["schemas"]["PiiAction"];
+            patterns: components["schemas"]["PatternSpec"][];
+            validator: components["schemas"]["Validator"];
+        };
         DataExportDto: {
             createdAt: string;
             expiresAt: string;
@@ -3443,6 +3511,12 @@ export interface components {
             /** Format: int32 */
             slideNumber: number;
             speakerNotes?: string | null;
+        };
+        DenyTopic: {
+            description: string;
+            examples: string[];
+            /** @description Stable short id, reported as `deny_topic:<id>`. */
+            id: string;
         };
         DesignSystemDto: {
             createdAt: string;
@@ -3540,6 +3614,11 @@ export interface components {
             monthlyBudgetUsd?: number | null;
             updatedAt?: string | null;
         };
+        /**
+         * @description Enforcement mode. `Monitor` logs what would have happened without acting.
+         * @enum {string}
+         */
+        GuardMode: "off" | "monitor" | "enforce";
         HealthResponse: {
             checkedAt: string;
             edition: components["schemas"]["Edition"];
@@ -4341,6 +4420,14 @@ export interface components {
             stylePreferences?: string | null;
             workType?: string | null;
         };
+        PatternSpec: {
+            regex: string;
+            /**
+             * Format: double
+             * @description Base score of a match before context words, 0–1.
+             */
+            score: number;
+        };
         PersonalizationDto: {
             displayRole: string;
             memoryEnabled: boolean;
@@ -4352,6 +4439,18 @@ export interface components {
             stylePreferences: string;
             updatedAt?: string | null;
             workType: string;
+        };
+        /**
+         * @description What a rule does when it matches, per direction (user prompt in, agent answer out).
+         *     On output, `block` retracts the answer.
+         * @enum {string}
+         */
+        PiiAction: "allow" | "mask" | "block";
+        PiiPolicy: {
+            /** @description Exact strings never treated as PII (internal formats that look like an identifier). */
+            allowList: string[];
+            builtins: components["schemas"]["BuiltinRule"][];
+            custom: components["schemas"]["CustomRecognizer"][];
         };
         PipelineDto: {
             createdAt: string;
@@ -4804,6 +4903,11 @@ export interface components {
             /** @description Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied. */
             approvedStepIndices?: number[] | null;
         };
+        /**
+         * @description How much of a retracted answer is kept for audit. The text never re-enters model history.
+         * @enum {string}
+         */
+        RetractedRetention: "none" | "hash" | "encrypted";
         RevokeOtherSessionsResponse: {
             /** Format: int64 */
             revokedCount: number;
@@ -4821,6 +4925,21 @@ export interface components {
             name: string;
             permissions: string[];
             slug: string;
+        };
+        RoutingPolicy: {
+            autoEnabled: boolean;
+            defaultAgentId?: null | components["schemas"]["AgentId"];
+            onTie: components["schemas"]["TieAction"];
+            /**
+             * Format: double
+             * @description Confidence another agent needs to take over from the session's current agent.
+             */
+            switchThreshold: number;
+            /**
+             * Format: double
+             * @description Top-two confidence gap at or below which the turn counts as a tie.
+             */
+            tieMargin: number;
         };
         RunPipelineRequest: {
             approvedStepIndices?: number[] | null;
@@ -4861,6 +4980,17 @@ export interface components {
             stderr: string;
             stdout: string;
             timedOut: boolean;
+        };
+        /** @enum {string} */
+        SafetyCategory: "violence" | "self_harm" | "sexual" | "hate" | "illegal_activity" | "weapons" | "jailbreak" | "pii" | "politically_sensitive";
+        SafetyPolicy: {
+            categories: components["schemas"]["SafetyRule"][];
+            onUnavailable: components["schemas"]["UnavailableAction"];
+        };
+        SafetyRule: {
+            category: components["schemas"]["SafetyCategory"];
+            mode: components["schemas"]["GuardMode"];
+            strictness: components["schemas"]["Strictness"];
         };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
@@ -4925,6 +5055,8 @@ export interface components {
             reasonCode?: string | null;
             state?: string | null;
         };
+        /** @enum {string} */
+        Strictness: "strict" | "loose";
         SubscriptionDto: {
             /** @description False when no `billing_subscriptions` row exists for this tenant. */
             hasSubscription: boolean;
@@ -4956,6 +5088,8 @@ export interface components {
             content: string;
             role: string;
         };
+        /** @enum {string} */
+        TieAction: "both" | "default_agent" | "higher_confidence";
         /** @description The short-lived access token plus the rotating refresh token returned to a client. */
         TokenPair: {
             accessToken: string;
@@ -4964,10 +5098,20 @@ export interface components {
             refreshToken: string;
             sessionId: components["schemas"]["SessionId"];
         };
+        TopicPolicy: {
+            denyTopics: components["schemas"]["DenyTopic"][];
+            injectionCheck: boolean;
+            mode: components["schemas"]["GuardMode"];
+        };
         TriggerKbSyncRequest: {
             idempotencyKey?: string | null;
             items?: components["schemas"]["SyncItemInput"][] | null;
         };
+        /**
+         * @description What happens when a guard that is enabled cannot be reached.
+         * @enum {string}
+         */
+        UnavailableAction: "block" | "allow";
         UpdateAgentRequest: {
             answerLength?: string | null;
             changeSummary?: string | null;
@@ -4990,6 +5134,14 @@ export interface components {
             status?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
+        };
+        UpdateAiPolicyRequest: {
+            /**
+             * Format: int32
+             * @description The version the caller loaded; 0 means "no row yet".
+             */
+            expectedVersion: number;
+            policy: components["schemas"]["AiPolicy"];
         };
         UpdateChatRequest: {
             title: string;
@@ -5222,6 +5374,11 @@ export interface components {
             layoutViolations: components["schemas"]["LayoutViolation"][];
             valid: boolean;
         };
+        /**
+         * @description Checksum or structure check a custom pattern match must also pass.
+         * @enum {string}
+         */
+        Validator: "none" | "luhn" | "nik" | "npwp" | "iban" | "mod11";
         VerifyApprovalRequest: {
             /** Format: uuid */
             approvalId: string;
@@ -5300,6 +5457,86 @@ export interface operations {
                 content?: never;
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_admin_ai_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiPolicyDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_admin_ai_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAiPolicyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiPolicyDto"];
+                };
+            };
+            /** @description Policy validation failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description expectedVersion is stale */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

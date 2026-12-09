@@ -8,6 +8,7 @@
     reason = "agents-db is the sole crate allowed to own sqlx::PgPool"
 )]
 
+pub mod ai_policy;
 pub mod audit;
 pub mod federation;
 pub mod rbac;

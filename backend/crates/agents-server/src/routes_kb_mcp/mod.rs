@@ -1,5 +1,6 @@
 //! Tenant-scoped knowledge, MCP configuration, pipeline runs, and deck validation.
 
+pub(crate) mod ai_policy;
 pub(crate) mod dto;
 mod kb;
 mod kb_connectors;
@@ -61,6 +62,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(pipeline_runs_api::router())
         .merge(pipelines_sandbox::router())
         .merge(workspace_features::router())
+        .merge(ai_policy::router())
 }
 
 async fn grant_creator(

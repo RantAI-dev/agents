@@ -73,6 +73,9 @@ pub struct AppState {
     pub llm_deadlines: agents_llm::deadlines::StreamDeadlines,
     /// Optional Redis URL (`REDIS_URL`, e.g. `redis://127.0.0.1:56379`) for cross-pod SSE stream replay.
     pub redis_url: Option<Arc<str>>,
+    /// Whether a safety model is configured (`RANTAI_GUARD_URL` set and non-empty). Only the
+    /// boolean leaves the composition root — the guard's address is never served or logged.
+    pub safety_model_configured: bool,
     /// Explicit plain-HTTP LAN dev opt-in (`RANTAI_DEV_INSECURE_COOKIE=true`). Always `false` in production.
     pub dev_insecure_cookie: bool,
     /// S3-compatible object store (RustFS / MinIO / R2 / AWS S3) or local fallback for chat attachments.
@@ -107,6 +110,7 @@ impl Default for AppState {
             llm_default_model: Arc::from("local-echo"),
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
+            safety_model_configured: false,
             dev_insecure_cookie: false,
             storage: storage::ObjectStore::default(),
             rantai_kb: None,
