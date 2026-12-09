@@ -332,6 +332,19 @@ async fn spawn_scripted_llm(
         post(move |axum::Json(payload): axum::Json<Value>| {
             let slot = Arc::clone(&slot);
             async move {
+                // The per-turn decision call is answered here too, but it is not one of the
+                // scripted chat steps: answering it from the script would shift every tool step by
+                // one. It is not recorded either, so `requests` stays the chat transcript.
+                if payload.get("response_format").is_some() {
+                    let verdict = json!({
+                        "standaloneQuery": "",
+                        "route": {"candidates": [], "switch": false},
+                        "policy": {"verdict": "allow", "categories": [], "confidence": 0.9}
+                    });
+                    let chunk = json!({"choices": [{"delta": {"content": verdict.to_string()}}]});
+                    let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                    return ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response();
+                }
                 let sse = slot
                     .lock()
                     .ok()
@@ -784,11 +797,16 @@ async fn rantai_kb_full_pipeline_agentic_tool_loop_budget_and_scope_isolation() 
         assert!(st.table_query_calls >= 2);
     }
     // Verify 5 LLM steps ran (4 tool steps + 1 final synthesis) and 5 KB tools were advertised.
+    // The turn's decision call also lands here; it carries no tools and is not a step.
     {
         let lst = llm_state.lock().map_err(|_| "lock")?;
-        assert_eq!(lst.requests.len(), 5);
-        let tools = lst
+        let steps: Vec<&Value> = lst
             .requests
+            .iter()
+            .filter(|request| request.get("response_format").is_none())
+            .collect();
+        assert_eq!(steps.len(), 5);
+        let tools = steps
             .first()
             .and_then(|r| r.get("tools"))
             .and_then(Value::as_array)
@@ -842,9 +860,14 @@ async fn rantai_kb_full_pipeline_agentic_tool_loop_budget_and_scope_isolation() 
     assert!(budget_text.contains("Budget synthesis complete."));
     {
         let lst = budget_llm_state.lock().map_err(|_| "lock")?;
-        assert_eq!(lst.requests.len(), 2);
+        let steps: Vec<&Value> = lst
+            .requests
+            .iter()
+            .filter(|request| request.get("response_format").is_none())
+            .collect();
+        assert_eq!(steps.len(), 2);
         // Synthesis step MUST NOT advertise tools once budget is exhausted.
-        assert!(lst.requests.get(1).and_then(|r| r.get("tools")).is_none());
+        assert!(steps.get(1).and_then(|r| r.get("tools")).is_none());
     }
 
     // 3. Local PG fallback when state.rantai_kb is None.

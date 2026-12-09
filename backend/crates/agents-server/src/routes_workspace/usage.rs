@@ -17,6 +17,8 @@ use uuid::Uuid;
 pub(crate) enum UsagePurpose {
     Memory,
     Draft,
+    /// The per-turn routing + L1 policy call (`docs/design/decision-engine.md` §5).
+    Decision,
 }
 
 impl UsagePurpose {
@@ -24,6 +26,7 @@ impl UsagePurpose {
         match self {
             Self::Memory => "memory",
             Self::Draft => "draft",
+            Self::Decision => "decision",
         }
     }
 }
@@ -200,9 +203,14 @@ mod tests {
         // Positive control: the same call outside incognito does write a row.
         fixture.record(false, UsagePurpose::Memory).await?;
         fixture.record(false, UsagePurpose::Draft).await?;
+        fixture.record(false, UsagePurpose::Decision).await?;
         assert_eq!(
             fixture.purposes().await?,
-            vec!["memory".to_owned(), "draft".to_owned()]
+            vec![
+                "memory".to_owned(),
+                "draft".to_owned(),
+                "decision".to_owned()
+            ]
         );
         Ok(())
     }

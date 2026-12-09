@@ -2736,6 +2736,66 @@
         ]
       }
     },
+    "/v1/chats/{id}/pin-agent": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Pins a chat to one agent: the \"switch\" beside a routed answer (§3.4).",
+        "operationId": "pin_agent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Chat pinned to the chosen agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The agent is not available to this caller"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Chat or agent not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/chats/{id}/prisms": {
       "get": {
         "tags": [
@@ -10763,6 +10823,17 @@
           "riskTier": {
             "type": "string"
           },
+          "routable": {
+            "type": "boolean",
+            "description": "Whether Auto routing may pick this agent. Its owner may switch it off (§10 decision 7)."
+          },
+          "routeExamples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Example prompts the router matches this agent on (`docs/design/decision-engine.md` §3.2)."
+          },
           "status": {
             "type": "string"
           },
@@ -11164,6 +11235,12 @@
           },
           "refusedTopics": {
             "type": "string"
+          },
+          "routeExamples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "systemPrompt": {
             "type": "string"
@@ -11920,6 +11997,21 @@
           "role": {
             "type": "string"
           },
+          "routeStep": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`."
+          },
+          "routedAgentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The agent that produced this answer. On an Auto session it is what the router chose, not\nwhat the chat is bound to (§3.4). `null` for user rows and for answers with no agent."
+          },
           "seq": {
             "type": "integer",
             "format": "int64"
@@ -12045,6 +12137,7 @@
         "required": [
           "id",
           "title",
+          "routingMode",
           "isIncognito",
           "createdAt",
           "updatedAt"
@@ -12079,6 +12172,10 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "routingMode": {
+            "type": "string",
+            "description": "`auto` when the router picks an agent per turn, `fixed` when one agent answers the whole\nchat (`docs/design/decision-engine.md` §3.4)."
           },
           "title": {
             "type": "string"
@@ -12300,6 +12397,21 @@
                 "$ref": "#/components/schemas/RiskTier"
               }
             ]
+          },
+          "routable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "routeExamples": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "status": {
             "type": [
@@ -16847,6 +16959,20 @@
         },
         "additionalProperties": false
       },
+      "PinAgentRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/chats/{id}/pin-agent`: the \"switch\" beside an answer.",
+        "required": [
+          "agentId"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "PipelineDto": {
         "type": "object",
         "required": [
@@ -17188,6 +17314,13 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "routing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.\nOnly the first message of an empty session can set it (§3.4)."
           },
           "toolIds": {
             "type": [
@@ -19401,6 +19534,21 @@
                 "$ref": "#/components/schemas/RiskTier"
               }
             ]
+          },
+          "routable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "routeExamples": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "skipEvalGate": {
             "type": [

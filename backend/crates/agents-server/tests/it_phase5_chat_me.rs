@@ -111,13 +111,27 @@ async fn mock_completion(
         .requests
         .lock()
         .map_err(|poisoned| poisoned.to_string())?
-        .push(body);
+        .push(body.clone());
     stream
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
         )
         .await
         .map_err(|err| err.to_string())?;
+    // The per-turn decision call also lands here. It is answered at once and never waits on the
+    // gate: the gate exists to prove the *chat* stream is not buffered, and a decision call that
+    // took a gate permit would starve the chat connection behind it.
+    if body.get("response_format").is_some() {
+        let verdict = json!({
+            "standaloneQuery": "",
+            "route": {"candidates": [], "switch": false},
+            "policy": {"verdict": "allow", "categories": [], "confidence": 0.9}
+        });
+        let payload = json!({"choices": [{"index": 0, "delta": {"content": verdict.to_string()}}]});
+        write_sse(stream, &format!("data: {payload}")).await?;
+        write_sse(stream, "data: [DONE]").await?;
+        return Ok(());
+    }
     write_sse(
         stream,
         r#"data: {"choices":[{"index":0,"delta":{"content":"Hello "}}]}"#,
@@ -368,12 +382,17 @@ async fn multi_turn_chat_receives_history_and_streams_live_deltas() -> Result<()
     send_turn(&f, chat.id, &f.token_a, "first question").await?;
     send_turn(&f, chat.id, &f.token_a, "second question").await?;
 
-    let requests = f
+    // Every turn also asks the per-turn decision question; the history assertions are about the
+    // chat requests, which are the ones without a `response_format`.
+    let requests: Vec<Value> = f
         .mock
         .requests
         .lock()
         .map_err(|poisoned| poisoned.to_string())?
-        .clone();
+        .iter()
+        .filter(|request| request.get("response_format").is_none())
+        .cloned()
+        .collect();
     assert_eq!(requests.len(), 2);
     let messages = requests
         .get(1)
@@ -574,9 +593,26 @@ async fn me_profile_sessions_and_usage_summary_read_real_rows() -> Result<(), Bo
     send_turn(&f, billable.id, &f.token_a, "billable question").await?;
     let after: UsageSummary =
         json_call(&f, Method::GET, "/v1/usage/summary", &f.token_a, None).await?;
-    assert_eq!(after.total_requests, before.total_requests + 1);
-    assert_eq!(after.total_input_tokens, before.total_input_tokens + 12);
-    assert_eq!(after.total_output_tokens, before.total_output_tokens + 5);
+    // The turn writes two usage rows now: the chat answer and the decision call that routed it.
+    let mut tx = f.pool.begin_tenant(f.tenant, None).await?;
+    let decision: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*)::bigint, COALESCE(sum(input_tokens), 0)::bigint, \
+                COALESCE(sum(output_tokens), 0)::bigint \
+         FROM usage_events WHERE purpose = 'decision'",
+    )
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(decision.0, 1, "one decision usage row per routed turn");
+    assert_eq!(after.total_requests, before.total_requests + 1 + decision.0);
+    assert_eq!(
+        after.total_input_tokens,
+        before.total_input_tokens + 12 + decision.1
+    );
+    assert_eq!(
+        after.total_output_tokens,
+        before.total_output_tokens + 5 + decision.2
+    );
     assert!(
         after
             .by_model

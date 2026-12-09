@@ -11,6 +11,19 @@ use tokio::time::{Duration, timeout};
 
 use super::fixture::{Fixture, TestResult, at, id};
 
+/// The provider also receives the turn's decision question (`response_format` is set on it); these
+/// assertions are about the chat request, which is the one without a schema.
+async fn next_chat_request(captured: &mut mpsc::UnboundedReceiver<Value>) -> TestResult<Value> {
+    loop {
+        let request = timeout(Duration::from_secs(2), captured.recv())
+            .await?
+            .ok_or("provider disconnected")?;
+        if request.get("response_format").is_none() {
+            return Ok(request);
+        }
+    }
+}
+
 #[tokio::test]
 async fn model_receives_agent_project_and_grounding_prompt() -> TestResult {
     let Some(mut f) = Fixture::new().await? else {
@@ -91,9 +104,7 @@ async fn model_receives_agent_project_and_grounding_prompt() -> TestResult {
             )
             .await?;
         assert!(sse.contains("Grounded reply [1]") && sse.contains("event: citations"));
-        let request = timeout(Duration::from_secs(2), captured.recv())
-            .await?
-            .ok_or("provider disconnected")?;
+        let request = next_chat_request(&mut captured).await?;
         assert_eq!(at(&request, "/model")?, resolved);
         assert_eq!(at(&request, "/messages/0/role")?, "system");
         let prompt = at(&request, "/messages/0/content")?

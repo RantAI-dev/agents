@@ -788,6 +788,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chats/{id}/pin-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pins a chat to one agent: the "switch" beside a routed answer (§3.4). */
+        post: operations["pin_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/prisms": {
         parameters: {
             query?: never;
@@ -2852,6 +2869,10 @@ export interface components {
             publishedVersionId?: string | null;
             refusedTopics: string;
             riskTier: string;
+            /** @description Whether Auto routing may pick this agent. Its owner may switch it off (§10 decision 7). */
+            routable?: boolean;
+            /** @description Example prompts the router matches this agent on (`docs/design/decision-engine.md` §3.2). */
+            routeExamples?: string[];
             status: string;
             systemPrompt: string;
             toolIds: string[];
@@ -2961,6 +2982,7 @@ export interface components {
             publishedBy: string;
             publishedByName: string;
             refusedTopics: string;
+            routeExamples?: string[];
             systemPrompt: string;
             toolIds: string[];
             /** Format: int32 */
@@ -3169,6 +3191,14 @@ export interface components {
             /** Format: uuid */
             id: string;
             role: string;
+            /** @description Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`. */
+            routeStep?: string | null;
+            /**
+             * Format: uuid
+             * @description The agent that produced this answer. On an Auto session it is what the router chose, not
+             *     what the chat is bound to (§3.4). `null` for user rows and for answers with no agent.
+             */
+            routedAgentId?: string | null;
             /** Format: int64 */
             seq: number;
             /** @description `active`, `retracted` or `superseded`. A retracted answer is a tombstone. */
@@ -3213,6 +3243,9 @@ export interface components {
             isIncognito: boolean;
             /** Format: uuid */
             projectId?: string | null;
+            /** @description `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
+             *     chat (`docs/design/decision-engine.md` §3.4). */
+            routingMode: string;
             title: string;
             updatedAt: string;
         };
@@ -3262,6 +3295,8 @@ export interface components {
             pipelineIds?: string[] | null;
             refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
+            routable?: boolean | null;
+            routeExamples?: string[] | null;
             status?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
@@ -4455,6 +4490,11 @@ export interface components {
             builtins: components["schemas"]["BuiltinRule"][];
             custom: components["schemas"]["CustomRecognizer"][];
         };
+        /** @description Body of `POST /v1/chats/{id}/pin-agent`: the "switch" beside an answer. */
+        PinAgentRequest: {
+            /** Format: uuid */
+            agentId: string;
+        };
         PipelineDto: {
             createdAt: string;
             description: string;
@@ -4553,6 +4593,9 @@ export interface components {
             mode?: string | null;
             model?: string | null;
             prismIds?: string[] | null;
+            /** @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
+             *     Only the first message of an empty session can set it (§3.4). */
+            routing?: string | null;
             toolIds?: string[] | null;
             useMemory?: boolean | null;
         };
@@ -5133,6 +5176,8 @@ export interface components {
             publish?: boolean | null;
             refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
+            routable?: boolean | null;
+            routeExamples?: string[] | null;
             skipEvalGate?: boolean | null;
             status?: string | null;
             systemPrompt?: string | null;
@@ -7724,6 +7769,54 @@ export interface operations {
                 content?: never;
             };
             /** @description Chat not found for this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pin_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PinAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description Chat pinned to the chosen agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSessionDto"];
+                };
+            };
+            /** @description The agent is not available to this caller */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat or agent not found for this caller */
             404: {
                 headers: {
                     [name: string]: unknown;

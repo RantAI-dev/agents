@@ -315,6 +315,7 @@ describe("stop generating", () => {
       id: "c1",
       title: "x",
       isIncognito: false,
+      routingMode: "fixed",
       createdAt: T,
       updatedAt: T,
       projectId: null,
