@@ -5,6 +5,7 @@
 pub mod circuit_breaker;
 pub mod client;
 pub mod deadlines;
+pub mod json_call;
 pub mod json_repair;
 pub mod sse;
 

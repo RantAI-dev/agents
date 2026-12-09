@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use agents_egress::EgressPolicy;
 use agents_kernel::{ApiError, ErrorCode};
+use agents_llm::TokenUsage;
 use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
 use axum::Json;
 use axum::extract::State;
@@ -20,6 +21,7 @@ use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::ApiResult;
+use crate::routes_workspace::usage::{SideUsage, UsagePurpose, record_side_usage};
 
 const SYSTEM_PROMPT: &str = "You configure AI agents. Respond with ONLY one JSON object and no \
  markdown or commentary. Required fields: name (string), description (string), systemPrompt \
@@ -171,14 +173,26 @@ fn detect_provider_family(base_url: &str) -> &'static str {
     }
 }
 
+/// The draft result (when the reply parsed) and the tokens spent getting it, which is reported
+/// even when parsing failed: the provider produced output either way.
+struct DraftOutcome {
+    draft: Option<(AgentDraftPayload, String)>,
+    usage: Option<TokenUsage>,
+}
+
 async fn llm_draft(
     state: &AppState,
     prompt: &str,
     current: Option<&AgentDraftPayload>,
     fallback: &AgentDraftPayload,
     workspace_context: &str,
-) -> Option<(AgentDraftPayload, String)> {
-    let base_url = state.llm_base_url.as_deref()?;
+) -> DraftOutcome {
+    let Some(base_url) = state.llm_base_url.as_deref() else {
+        return DraftOutcome {
+            draft: None,
+            usage: None,
+        };
+    };
     let provider_family = detect_provider_family(base_url);
     let mut builder = LlmClient::builder().deadlines(state.llm_deadlines);
     builder = if is_loopback(base_url) {
@@ -210,15 +224,20 @@ async fn llm_draft(
     }));
     let mut stream = client.stream(request, Cancel::never());
     let mut text = String::new();
+    let mut usage = None;
     while let Some(delta) = stream.next_delta().await {
         match delta {
             Ok(LlmDelta::Done) => break,
             Ok(LlmDelta::Text(part)) => text.push_str(&part),
-            Ok(LlmDelta::Usage(_) | LlmDelta::ToolCallDelta(_)) => {}
-            Err(_) => return None,
+            Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
+            Ok(LlmDelta::ToolCallDelta(_)) => {}
+            Err(_) => break,
         }
     }
-    parse_draft(&text, fallback)
+    DraftOutcome {
+        draft: parse_draft(&text, fallback),
+        usage,
+    }
 }
 
 #[utoipa::path(
@@ -308,15 +327,37 @@ async fn draft_agent(
             body.current_draft.as_ref(),
             &state.llm_default_model,
         );
-        let (draft, summary, used_llm) = match llm_draft(
+        let outcome = llm_draft(
             &state,
             &body.prompt,
             body.current_draft.as_ref(),
             &fallback,
             &workspace_context,
         )
-        .await
-        {
+        .await;
+        if let Some(usage) = outcome.usage {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            record_side_usage(
+                &mut tx,
+                SideUsage {
+                    agent_id: None,
+                    // Drafting has no chat session, so it can never be an incognito turn.
+                    is_incognito: false,
+                    provider_family: detect_provider_family(
+                        state.llm_base_url.as_deref().unwrap_or_default(),
+                    ),
+                    catalog_model: &state.llm_default_model,
+                    purpose: UsagePurpose::Draft,
+                },
+                usage,
+            )
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            tx.commit()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        }
+        let (draft, summary, used_llm) = match outcome.draft {
             Some((draft, summary)) => (draft, summary, true),
             None => (
                 fallback,

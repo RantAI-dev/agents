@@ -13,13 +13,20 @@ use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::watch;
-use tracing::warn;
+use tracing::{instrument, warn};
 use url::Url;
 
 use crate::circuit_breaker::{CircuitBreaker, ProviderModel};
 use crate::deadlines::StreamDeadlines;
+use crate::json_call::{JSON_CALL_ATTEMPTS, degrade_response_format};
+use crate::json_repair::parse_json_response;
 use crate::sse::{SseEvent, SseParser};
 use crate::{TokenUsage, UsageSource};
+
+pub use crate::json_call::{
+    DEFAULT_JSON_FIRST_TOKEN_TIMEOUT, DEFAULT_JSON_TOTAL_DEADLINE, JsonCallError, JsonCallLimits,
+    JsonCompletion, JsonResponseFormat,
+};
 
 pub const DEFAULT_MAX_RETRIES: u32 = 2;
 pub const DEFAULT_RETRY_BASE: Duration = Duration::from_millis(200);
@@ -85,6 +92,8 @@ pub struct LlmRequest {
     pub messages: Vec<Value>,
     pub tools: Vec<Value>,
     pub extra_headers: BTreeMap<String, String>,
+    /// Omitted from the body when `None`, so existing streaming requests are unchanged.
+    pub response_format: Option<JsonResponseFormat>,
 }
 
 impl LlmRequest {
@@ -103,7 +112,14 @@ impl LlmRequest {
             messages: Vec::new(),
             tools: Vec::new(),
             extra_headers: BTreeMap::new(),
+            response_format: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_response_format(mut self, format: JsonResponseFormat) -> Self {
+        self.response_format = Some(format);
+        self
     }
 
     fn body(&self) -> Value {
@@ -113,10 +129,13 @@ impl LlmRequest {
             "stream": true,
             "stream_options": { "include_usage": true },
         });
-        if let Some(object) = body.as_object_mut()
-            && !self.tools.is_empty()
-        {
-            object.insert("tools".to_owned(), Value::Array(self.tools.clone()));
+        if let Some(object) = body.as_object_mut() {
+            if !self.tools.is_empty() {
+                object.insert("tools".to_owned(), Value::Array(self.tools.clone()));
+            }
+            if let Some(format) = &self.response_format {
+                object.insert("response_format".to_owned(), format.to_body_value());
+            }
         }
         body
     }
@@ -271,6 +290,95 @@ impl LlmClient {
         Arc::clone(&self.breaker)
     }
 
+    /// Runs one bounded, non-interactive completion and returns the parsed JSON plus token usage.
+    ///
+    /// The stream is drained, never surfaced: side calls only need the verdict. When the provider
+    /// rejects the requested `response_format` with a 4xx, the call degrades once to
+    /// `json_object` and once to prompt-only JSON, all inside the same total deadline. Parsing is
+    /// strict first and then the shared extract-and-repair path.
+    ///
+    /// # Errors
+    /// Returns [`JsonCallError::Timeout`] when a deadline expires, [`JsonCallError::Http`] for a
+    /// provider status, [`JsonCallError::Transport`] for a network or policy failure,
+    /// [`JsonCallError::Parse`] when no JSON can be recovered, and [`JsonCallError::Cancelled`]
+    /// when cancellation wins.
+    #[instrument(skip_all, fields(provider = %request.provider, model = %request.model))]
+    pub async fn complete_json(
+        &self,
+        request: &LlmRequest,
+        limits: JsonCallLimits,
+    ) -> Result<JsonCompletion, JsonCallError> {
+        let started = Instant::now();
+        let mut format = request.response_format.clone();
+        let mut attempts: u8 = 0;
+        loop {
+            attempts = attempts.saturating_add(1);
+            let remaining = limits.overall_deadline.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(JsonCallError::Timeout);
+            }
+            let deadline = StreamDeadlines {
+                first_token_timeout: limits.first_token_timeout.min(remaining),
+                inter_chunk_idle_timeout: self.deadlines.inter_chunk_idle_timeout.min(remaining),
+                overall_run_deadline: remaining,
+                ..self.deadlines
+            };
+            let mut attempt_request = request.clone();
+            attempt_request.response_format = format.clone();
+            let mut stream = LlmClient {
+                deadlines: deadline,
+                ..self.clone()
+            }
+            .stream(attempt_request, Cancel::never());
+
+            let mut text = String::new();
+            let mut usage = None;
+            let mut failure = None;
+            while let Some(delta) = stream.next_delta().await {
+                match delta {
+                    Ok(LlmDelta::Text(part)) => text.push_str(&part),
+                    Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
+                    Ok(LlmDelta::Done) => break,
+                    Ok(LlmDelta::ToolCallDelta(_)) => {}
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(error) = failure {
+                let mapped = JsonCallError::from_stream(error);
+                let rejected_format =
+                    mapped.is_format_rejection() && stream.rejection_mentions_response_format();
+                if rejected_format
+                    && attempts < JSON_CALL_ATTEMPTS
+                    && let Some(degraded) = degrade_response_format(&format)
+                {
+                    warn!(
+                        attempts,
+                        "provider rejected the response format; retrying a simpler JSON mode"
+                    );
+                    format = degraded;
+                    continue;
+                }
+                warn!(error = ?mapped, attempts, "side JSON call failed");
+                return Err(mapped);
+            }
+
+            let Some(value) = parse_json_response(&text) else {
+                warn!(
+                    attempts,
+                    bytes = text.len(),
+                    "side JSON call returned no parseable JSON"
+                );
+                return Err(JsonCallError::Parse);
+            };
+            let usage = usage.unwrap_or_else(|| estimated_usage_for(&request.messages, &text, ""));
+            return Ok(JsonCompletion { value, usage });
+        }
+    }
+
     /// Starts a stream. The returned value borrows neither the client nor the request.
     #[must_use]
     pub fn stream(&self, request: LlmRequest, cancel: Cancel) -> LlmStream {
@@ -294,6 +402,7 @@ impl LlmClient {
             text: String::new(),
             tool_args: String::new(),
             provider_usage: None,
+            rejection: None,
             finished: false,
         }
     }
@@ -338,6 +447,8 @@ pub struct LlmStream {
     text: String,
     tool_args: String,
     provider_usage: Option<TokenUsage>,
+    /// Bounded excerpt of the last non-success response, kept only to classify the rejection.
+    rejection: Option<String>,
     finished: bool,
 }
 
@@ -378,6 +489,19 @@ impl LlmStream {
                 }
             }
         }
+    }
+
+    /// Whether the provider blamed the requested `response_format` in its rejection body.
+    ///
+    /// Best-effort on purpose: the excerpt is bounded and the phrase differs per provider, so the
+    /// fallback is only taken when the text says so. A wrong negative costs one failed side call,
+    /// never a wrong result.
+    #[must_use]
+    pub fn rejection_mentions_response_format(&self) -> bool {
+        self.rejection.as_deref().is_some_and(|detail| {
+            let lower = detail.to_ascii_lowercase();
+            lower.contains("response_format") || lower.contains("response format")
+        })
     }
 
     async fn connect(&mut self) -> Result<reqwest::Response, LlmError> {
@@ -431,6 +555,7 @@ impl LlmStream {
                 let code = status.as_u16();
                 let detail = drain_error_body(response, 1024).await;
                 warn!(status = code, detail = %detail, "provider rejected the request");
+                self.rejection = Some(detail);
                 if code != 429 && !(500..600).contains(&code) {
                     self.client.breaker.record_failure(&key);
                     self.failure_recorded = true;
@@ -650,16 +775,7 @@ impl LlmStream {
     }
 
     fn estimated_usage(&self) -> TokenUsage {
-        let messages = serde_json::to_string(&self.request.messages).unwrap_or_default();
-        TokenUsage {
-            input_tokens: estimate_tokens(&messages),
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            output_tokens: estimate_tokens(&self.text)
-                .saturating_add(estimate_tokens(&self.tool_args)),
-            reasoning_tokens: 0,
-            source: UsageSource::Estimated,
-        }
+        estimated_usage_for(&self.request.messages, &self.text, &self.tool_args)
     }
 
     fn finalize(&mut self, completed: bool) {
@@ -692,6 +808,18 @@ impl LlmStream {
         self.pending.push_back(Err(error));
         self.state = StreamPhase::Finished;
         self.finished = true;
+    }
+}
+
+fn estimated_usage_for(messages: &[Value], text: &str, tool_args: &str) -> TokenUsage {
+    let serialized = serde_json::to_string(messages).unwrap_or_default();
+    TokenUsage {
+        input_tokens: estimate_tokens(&serialized),
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        output_tokens: estimate_tokens(text).saturating_add(estimate_tokens(tool_args)),
+        reasoning_tokens: 0,
+        source: UsageSource::Estimated,
     }
 }
 
@@ -754,5 +882,63 @@ async fn drain_error_body(mut response: reqwest::Response, limit: usize) -> Stri
             Ok(None) | Err(_) => break,
         }
     }
-    String::from_utf8_lossy(&body).chars().take(128).collect()
+    String::from_utf8_lossy(&body).chars().take(512).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> LlmRequest {
+        let mut request = LlmRequest::new("p", "m", "http://127.0.0.1:1/v1", "k");
+        request.messages = vec![json!({"role": "user", "content": "hi"})];
+        request
+    }
+
+    #[test]
+    fn body_without_response_format_is_unchanged() {
+        let expected = json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+        });
+        assert_eq!(request().body(), expected);
+    }
+
+    #[test]
+    fn body_carries_json_schema_and_json_object_formats() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"verdict": {"type": "string"}},
+            "required": ["verdict"],
+            "additionalProperties": false,
+        });
+        let strict = request()
+            .with_response_format(JsonResponseFormat::schema("decision", schema.clone()))
+            .body();
+        assert_eq!(
+            strict.get("response_format"),
+            Some(&json!({
+                "type": "json_schema",
+                "json_schema": {"name": "decision", "schema": schema, "strict": true},
+            }))
+        );
+        let object = request()
+            .with_response_format(JsonResponseFormat::JsonObject)
+            .body();
+        assert_eq!(
+            object.get("response_format"),
+            Some(&json!({"type": "json_object"}))
+        );
+    }
+
+    #[test]
+    fn fallback_chain_degrades_once_per_mode() {
+        let schema = Some(JsonResponseFormat::schema("s", json!({})));
+        let object = degrade_response_format(&schema).unwrap_or(None);
+        assert_eq!(object, Some(JsonResponseFormat::JsonObject));
+        assert_eq!(degrade_response_format(&object), Some(None));
+        assert_eq!(degrade_response_format(&None), None);
+    }
 }
