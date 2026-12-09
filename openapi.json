@@ -57,6 +57,88 @@
         ]
       }
     },
+    "/v1/admin/ai-policy": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_admin_ai_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "update_admin_ai_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAiPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiPolicyDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Policy validation failed"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "409": {
+            "description": "expectedVersion is stale"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/audit-events": {
       "get": {
         "tags": [
@@ -10880,6 +10962,11 @@
         },
         "additionalProperties": false
       },
+      "AgentId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Unique agent identifier (UUID v7)."
+      },
       "AgentMcpProfileDto": {
         "type": "object",
         "required": [
@@ -11135,6 +11222,82 @@
               "null"
             ],
             "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicy": {
+        "type": "object",
+        "required": [
+          "routing",
+          "pii",
+          "topics",
+          "safety",
+          "retractedRetention"
+        ],
+        "properties": {
+          "pii": {
+            "$ref": "#/components/schemas/PiiPolicy"
+          },
+          "retractedRetention": {
+            "$ref": "#/components/schemas/RetractedRetention"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/SafetyPolicy"
+          },
+          "topics": {
+            "$ref": "#/components/schemas/TopicPolicy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicyCapabilities": {
+        "type": "object",
+        "description": "What this deployment can actually enforce, independent of the tenant's document.",
+        "required": [
+          "safetyModel"
+        ],
+        "properties": {
+          "safetyModel": {
+            "type": "boolean",
+            "description": "`RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean\nsomething on this deployment. Never carries the URL itself."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicyDto": {
+        "type": "object",
+        "required": [
+          "policy",
+          "version",
+          "capabilities"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/AiPolicyCapabilities"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AiPolicy"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -11479,6 +11642,45 @@
           },
           "topupPricePerCredit": {
             "$ref": "#/components/schemas/Money"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BuiltinEntity": {
+        "type": "string",
+        "enum": [
+          "nik",
+          "npwp",
+          "bpjs",
+          "phone",
+          "bank_account",
+          "payment_card",
+          "email",
+          "iban",
+          "ip_address",
+          "secret"
+        ]
+      },
+      "BuiltinRule": {
+        "type": "object",
+        "required": [
+          "entity",
+          "enabled",
+          "input",
+          "output"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/BuiltinEntity"
+          },
+          "input": {
+            "$ref": "#/components/schemas/PiiAction"
+          },
+          "output": {
+            "$ref": "#/components/schemas/PiiAction"
           }
         },
         "additionalProperties": false
@@ -12878,6 +13080,68 @@
           "USD"
         ]
       },
+      "CustomRecognizer": {
+        "type": "object",
+        "description": "An admin-defined recognizer, field-compatible with Presidio's ad-hoc pattern recognizers.",
+        "required": [
+          "name",
+          "entity",
+          "enabled",
+          "patterns",
+          "context",
+          "validator",
+          "denyList",
+          "input",
+          "output",
+          "minScore"
+        ],
+        "properties": {
+          "context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Words near a match that raise its score."
+          },
+          "denyList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact terms that always match (codenames, client names)."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "entity": {
+            "type": "string",
+            "description": "Upper-case label shown in masks, e.g. `EMPLOYEE_ID` → `[EMPLOYEE_ID]`."
+          },
+          "input": {
+            "$ref": "#/components/schemas/PiiAction"
+          },
+          "minScore": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "output": {
+            "$ref": "#/components/schemas/PiiAction"
+          },
+          "patterns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PatternSpec"
+            }
+          },
+          "validator": {
+            "$ref": "#/components/schemas/Validator"
+          }
+        },
+        "additionalProperties": false
+      },
       "DataExportDto": {
         "type": "object",
         "required": [
@@ -13028,6 +13292,30 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DenyTopic": {
+        "type": "object",
+        "required": [
+          "id",
+          "description",
+          "examples"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable short id, reported as `deny_topic:<id>`."
           }
         },
         "additionalProperties": false
@@ -13379,6 +13667,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "GuardMode": {
+        "type": "string",
+        "description": "Enforcement mode. `Monitor` logs what would have happened without acting.",
+        "enum": [
+          "off",
+          "monitor",
+          "enforce"
+        ]
       },
       "HealthResponse": {
         "type": "object",
@@ -16439,6 +16736,24 @@
         },
         "additionalProperties": false
       },
+      "PatternSpec": {
+        "type": "object",
+        "required": [
+          "regex",
+          "score"
+        ],
+        "properties": {
+          "regex": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "format": "double",
+            "description": "Base score of a match before context words, 0–1."
+          }
+        },
+        "additionalProperties": false
+      },
       "PersonalizationDto": {
         "type": "object",
         "required": [
@@ -16483,6 +16798,45 @@
           },
           "workType": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PiiAction": {
+        "type": "string",
+        "description": "What a rule does when it matches, per direction (user prompt in, agent answer out).\nOn output, `block` retracts the answer.",
+        "enum": [
+          "allow",
+          "mask",
+          "block"
+        ]
+      },
+      "PiiPolicy": {
+        "type": "object",
+        "required": [
+          "builtins",
+          "custom",
+          "allowList"
+        ],
+        "properties": {
+          "allowList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact strings never treated as PII (internal formats that look like an identifier)."
+          },
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinRule"
+            }
+          },
+          "custom": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomRecognizer"
+            }
           }
         },
         "additionalProperties": false
@@ -18156,6 +18510,15 @@
         },
         "additionalProperties": false
       },
+      "RetractedRetention": {
+        "type": "string",
+        "description": "How much of a retracted answer is kept for audit. The text never re-enters model history.",
+        "enum": [
+          "none",
+          "hash",
+          "encrypted"
+        ]
+      },
       "RevokeOtherSessionsResponse": {
         "type": "object",
         "required": [
@@ -18218,6 +18581,45 @@
           },
           "slug": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingPolicy": {
+        "type": "object",
+        "required": [
+          "autoEnabled",
+          "switchThreshold",
+          "onTie",
+          "tieMargin"
+        ],
+        "properties": {
+          "autoEnabled": {
+            "type": "boolean"
+          },
+          "defaultAgentId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentId",
+                "description": "`None` means the seeded Just Chat agent."
+              }
+            ]
+          },
+          "onTie": {
+            "$ref": "#/components/schemas/TieAction"
+          },
+          "switchThreshold": {
+            "type": "number",
+            "format": "double",
+            "description": "Confidence another agent needs to take over from the session's current agent."
+          },
+          "tieMargin": {
+            "type": "number",
+            "format": "double",
+            "description": "Top-two confidence gap at or below which the turn counts as a tie."
           }
         },
         "additionalProperties": false
@@ -18352,6 +18754,59 @@
           },
           "timedOut": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SafetyCategory": {
+        "type": "string",
+        "enum": [
+          "violence",
+          "self_harm",
+          "sexual",
+          "hate",
+          "illegal_activity",
+          "weapons",
+          "jailbreak",
+          "pii",
+          "politically_sensitive"
+        ]
+      },
+      "SafetyPolicy": {
+        "type": "object",
+        "required": [
+          "categories",
+          "onUnavailable"
+        ],
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SafetyRule"
+            }
+          },
+          "onUnavailable": {
+            "$ref": "#/components/schemas/UnavailableAction"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SafetyRule": {
+        "type": "object",
+        "required": [
+          "category",
+          "mode",
+          "strictness"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/SafetyCategory"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GuardMode"
+          },
+          "strictness": {
+            "$ref": "#/components/schemas/Strictness"
           }
         },
         "additionalProperties": false
@@ -18608,6 +19063,13 @@
         },
         "additionalProperties": false
       },
+      "Strictness": {
+        "type": "string",
+        "enum": [
+          "strict",
+          "loose"
+        ]
+      },
       "SubscriptionDto": {
         "type": "object",
         "required": [
@@ -18733,6 +19195,14 @@
         },
         "additionalProperties": false
       },
+      "TieAction": {
+        "type": "string",
+        "enum": [
+          "both",
+          "default_agent",
+          "higher_confidence"
+        ]
+      },
       "TokenPair": {
         "type": "object",
         "description": "The short-lived access token plus the rotating refresh token returned to a client.",
@@ -18759,6 +19229,29 @@
         },
         "additionalProperties": false
       },
+      "TopicPolicy": {
+        "type": "object",
+        "required": [
+          "mode",
+          "denyTopics",
+          "injectionCheck"
+        ],
+        "properties": {
+          "denyTopics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DenyTopic"
+            }
+          },
+          "injectionCheck": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GuardMode"
+          }
+        },
+        "additionalProperties": false
+      },
       "TriggerKbSyncRequest": {
         "type": "object",
         "properties": {
@@ -18779,6 +19272,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "UnavailableAction": {
+        "type": "string",
+        "description": "What happens when a guard that is enabled cannot be reached.",
+        "enum": [
+          "block",
+          "allow"
+        ]
       },
       "UpdateAgentRequest": {
         "type": "object",
@@ -18922,6 +19423,24 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateAiPolicyRequest": {
+        "type": "object",
+        "required": [
+          "policy",
+          "expectedVersion"
+        ],
+        "properties": {
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version the caller loaded; 0 means \"no row yet\"."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AiPolicy"
           }
         },
         "additionalProperties": false
@@ -19908,6 +20427,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "Validator": {
+        "type": "string",
+        "description": "Checksum or structure check a custom pattern match must also pass.",
+        "enum": [
+          "none",
+          "luhn",
+          "nik",
+          "npwp",
+          "iban",
+          "mod11"
+        ]
       },
       "VerifyApprovalRequest": {
         "type": "object",
