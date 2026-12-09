@@ -84,7 +84,9 @@ dependencies = [
  "agents-kernel",
  "chrono",
  "serde",
+ "serde_json",
  "subtle",
+ "utoipa",
 ]
 
 [[package]]

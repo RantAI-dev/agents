@@ -1,6 +1,7 @@
 //! Pure zero-I/O domain logic: validation, 5-layer authorization evaluator, step budgets, and
 //! deterministic prompt prefix ordering.
 
+pub mod ai_policy;
 pub mod authz;
 pub mod enterprise_auth;
 pub mod prompt;
