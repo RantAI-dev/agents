@@ -15,7 +15,10 @@ export function applyRedaction(content: string, start: number, end: number, labe
 
 /** The notice copy per reason; unknown reasons fall back to the policy wording. */
 export function retractionNotice(reasonCode: string): string {
-  if (reasonCode === "pii") {
+  if (reasonCode === "pii_input") {
+    return "This message wasn't sent to the agent because it contains personal data or a secret your organization blocks. Remove it and try again.";
+  }
+  if (reasonCode === "pii" || reasonCode === "pii_output") {
     return "This answer was withdrawn because it contained personal information.";
   }
   return "This answer was withdrawn because it broke your organization's AI policy.";

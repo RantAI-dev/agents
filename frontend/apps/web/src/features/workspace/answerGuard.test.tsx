@@ -151,4 +151,10 @@ describe("guardrail frames", () => {
     expect(t.messages.find((m) => m.id === "m2")?.retracted).toEqual({ reasonCode: "policy" });
     expect(t.messages.find((m) => m.id === "m1")?.retracted).toBeUndefined();
   });
+
+  test("a blocked prompt explains what to change; withdrawn answers say why", () => {
+    expect(retractionNotice("pii_input")).toContain("Remove it and try again");
+    expect(retractionNotice("pii_output")).toBe(retractionNotice("pii"));
+    expect(retractionNotice("something_new")).toContain("AI policy");
+  });
 });
