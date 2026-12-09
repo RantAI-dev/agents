@@ -27,6 +27,7 @@ pub(crate) mod project_grounding;
 mod project_knowledge;
 mod projects;
 mod stream_store;
+pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;
 
