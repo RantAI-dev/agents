@@ -4,17 +4,20 @@
 //! as it is produced instead of after the whole model response has been buffered.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use agents_auth::sessions::Principal;
+use agents_guard::CompiledPolicy;
 use agents_kernel::RunId;
 use agents_memory::sanitize_markdown_images;
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use tokio::sync::mpsc;
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::super::answer_outcome::{AnswerOutcome, RunAnswer};
 use super::super::chat_context::ChatContext;
+use super::super::chat_guard::{OutputGuard, PII_INPUT_REASON, PiiTally, scan_input};
 use super::super::chat_replies::build_llm_request;
 use super::super::common::{ChatAttachmentDto, ChatCitationDto, append_stream};
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
@@ -34,6 +37,8 @@ pub(super) struct RunRequest {
     pub content: String,
     pub chat: ChatContext,
     pub model: String,
+    /// Compiled L0 policy for the tenant, cached per `(tenant, version)` in `AppState`.
+    pub policy: Arc<CompiledPolicy>,
     pub run_id: RunId,
     pub tx: mpsc::Sender<Result<String, Infallible>>,
 }
@@ -46,6 +51,7 @@ pub(super) async fn run(request: RunRequest) {
         content,
         mut chat,
         model,
+        policy,
         run_id,
         tx,
     } = request;
@@ -59,70 +65,103 @@ pub(super) async fn run(request: RunRequest) {
         })
         .await;
 
+    // The user's own bubble shows what they typed; only the model input and the stored history
+    // are masked. A `block` finding refuses the turn before any model call is built.
+    let input = scan_input(&policy, &content);
+    let input_blocked = input.blocked;
+
     let mut input_tokens = 0_u64;
     let mut output_tokens = 0_u64;
     let mut provider_family = "local";
     let mut failed = false;
-    // Nothing retracts a local echo; the model path takes the loop's verdict instead.
-    let mut answer = RunAnswer::from_retraction(None);
+    let mut record_usage = true;
+    let mut output_tally = PiiTally::default();
+    // A refused turn is the only path that starts withdrawn; the model path takes its verdict.
+    let answer: RunAnswer;
 
-    let reply = match build_llm_request(
-        &state,
-        &content,
-        &model,
-        &chat.system_prompt,
-        &chat.history,
-        &chat.tools,
-        &chat.vision_parts,
-    ) {
-        Some((client, llm_request, family)) => {
-            provider_family = family;
-            let loop_ctx = AgenticLoopContext {
-                kb_scope: &chat.kb_scope,
-                mcp_tools: &chat.mcp_tools,
-                bound_pipelines: &chat.bound_pipelines,
-                memory_policy: Some(chat.memory_policy),
-                session_id: Some(session_id),
-                cite_sources: chat.cite_sources,
-                record_telemetry: !chat.is_incognito,
-                agent_id: chat.agent_id,
-                agent_version_id: chat.agent_version_id,
-                run_id: run_id.as_uuid(),
-            };
-            let turn = run_agentic_llm_loop(
-                &state,
-                &principal,
-                &client,
-                llm_request,
-                &loop_ctx,
-                chat.citations.clone(),
-                &mut emitter,
-            )
-            .await;
-            chat.citations = turn.citations;
-            input_tokens = turn.input_tokens;
-            output_tokens = turn.output_tokens;
-            failed = turn.failed;
-            answer = turn.answer;
-            turn.reply
-        }
-        None => {
-            // Deterministic local echo keeps every existing contract test byte-for-byte stable.
-            let marker = if chat.citations.is_empty() {
-                ""
-            } else {
-                " [1]"
-            };
-            let echo = sanitize_markdown_images(
-                &format!("Echo: {content}{marker}"),
-                &state.image_proxy_prefix,
-            );
-            emitter
-                .emit(StreamEventKind::MessageDelta { text: echo.clone() })
+    let reply = if input_blocked {
+        record_usage = false;
+        answer = RunAnswer::from_retraction(Some(PII_INPUT_REASON.to_owned()));
+        String::new()
+    } else {
+        match build_llm_request(
+            &state,
+            &input.masked,
+            &model,
+            &chat.system_prompt,
+            &chat.history,
+            &chat.tools,
+            &chat.vision_parts,
+            Some(&policy),
+        ) {
+            Some((client, llm_request, family)) => {
+                provider_family = family;
+                let loop_ctx = AgenticLoopContext {
+                    kb_scope: &chat.kb_scope,
+                    mcp_tools: &chat.mcp_tools,
+                    bound_pipelines: &chat.bound_pipelines,
+                    memory_policy: Some(chat.memory_policy),
+                    session_id: Some(session_id),
+                    cite_sources: chat.cite_sources,
+                    record_telemetry: !chat.is_incognito,
+                    agent_id: chat.agent_id,
+                    agent_version_id: chat.agent_version_id,
+                    run_id: run_id.as_uuid(),
+                    policy: Some(&policy),
+                };
+                let turn = run_agentic_llm_loop(
+                    &state,
+                    &principal,
+                    &client,
+                    llm_request,
+                    &loop_ctx,
+                    chat.citations.clone(),
+                    &mut emitter,
+                )
                 .await;
-            echo
+                chat.citations = turn.citations;
+                input_tokens = turn.input_tokens;
+                output_tokens = turn.output_tokens;
+                failed = turn.failed;
+                output_tally = turn.pii_output;
+                answer = turn.answer;
+                turn.reply
+            }
+            None => {
+                // Deterministic local echo keeps every existing contract test byte-for-byte stable.
+                let marker = if chat.citations.is_empty() {
+                    ""
+                } else {
+                    " [1]"
+                };
+                let raw_echo = sanitize_markdown_images(
+                    &format!("Echo: {content}{marker}"),
+                    &state.image_proxy_prefix,
+                );
+                let mut guard = OutputGuard::new(Some(&policy));
+                let mut echo = guard.push(&raw_echo);
+                echo.push_str(&guard.finish());
+                if !echo.is_empty() {
+                    emitter
+                        .emit(StreamEventKind::MessageDelta { text: echo.clone() })
+                        .await;
+                }
+                let (echo_answer, echo_tally) = guard.verdict(&echo);
+                output_tally = echo_tally;
+                answer = echo_answer;
+                echo
+            }
         }
     };
+
+    // Counts only: the entity label comes from the policy, never from the matched text.
+    info!(
+        input_pii = %input.tally.summary(),
+        output_pii = %output_tally.summary(),
+        input_blocked,
+        answer_retracted = !matches!(&answer.outcome, AnswerOutcome::Delivered),
+        "chat turn L0 personal-data guard"
+    );
 
     // Design §4.3 order: the withdrawal / mask frames are announced before the tombstone is
     // written, and the emitter keeps them in the frame log so Redis replay reproduces the run.
@@ -147,6 +186,8 @@ pub(super) async fn run(request: RunRequest) {
         output_tokens,
         run_id,
         failed,
+        record_usage,
+        input_blocked,
     )
     .await
     {
@@ -210,6 +251,8 @@ async fn persist(
     output_tokens: u64,
     run_id: RunId,
     run_failed: bool,
+    record_usage: bool,
+    input_blocked: bool,
 ) -> Result<Option<Uuid>, ()> {
     let mut tx = tenant_tx(state, &principal).await.map_err(|_| ())?;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
@@ -258,7 +301,8 @@ async fn persist(
     let attachments: &[ChatAttachmentDto] = chat.attachments.as_slice();
     let user_msg_id = Uuid::now_v7();
     let assistant_msg_id = Uuid::now_v7();
-    let exclude_from_memory = chat.is_incognito || !chat.memory_policy.enqueue_extraction;
+    let exclude_from_memory =
+        chat.is_incognito || !chat.memory_policy.enqueue_extraction || input_blocked;
     let assistant_content = answer.persisted_content(reply);
     let rows = [
         (
@@ -315,8 +359,9 @@ async fn persist(
         .map_err(|_| ())?;
     }
 
-    // Incognito suppresses caller-safe usage telemetry entirely.
-    if !chat.is_incognito {
+    // Incognito suppresses caller-safe usage telemetry entirely; a refused turn never called a
+    // model, so it has no chat usage to record.
+    if !chat.is_incognito && record_usage {
         sqlx::query(
             "INSERT INTO usage_events \
              (id, tenant_id, user_id, run_id, provider_family, catalog_model, \
@@ -350,16 +395,22 @@ async fn persist(
     update_session_summary_index(&mut tx, session_id, chat.is_incognito, safe_user_text)
         .await
         .map_err(|_| ())?;
-    let job_id = enqueue_memory_extraction(
-        &mut tx,
-        &principal,
-        session_id,
-        chat.project_id,
-        user_msg_id,
-        chat.memory_policy,
-    )
-    .await
-    .map_err(|_| ())?;
+    // A refused turn must not be handed to a background extraction call either: that would make
+    // the model read the very text the input guard just refused.
+    let job_id = if input_blocked {
+        None
+    } else {
+        enqueue_memory_extraction(
+            &mut tx,
+            &principal,
+            session_id,
+            chat.project_id,
+            user_msg_id,
+            chat.memory_policy,
+        )
+        .await
+        .map_err(|_| ())?
+    };
     tx.commit().await.map_err(|_| ())?;
     Ok(job_id)
 }

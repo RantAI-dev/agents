@@ -291,6 +291,7 @@ dependencies = [
  "agents-crypto",
  "agents-db",
  "agents-egress",
+ "agents-guard",
  "agents-kb",
  "agents-kernel",
  "agents-llm",
