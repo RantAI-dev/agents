@@ -574,6 +574,40 @@ async fn invalid_documents_and_unusable_default_agents_are_field_errors() -> Tes
         "a rejected document writes nothing"
     );
 
+    // A look-ahead is valid JavaScript but not valid for the linear-time engine chat uses: it is
+    // a field error on save, never a policy that later fails every chat turn.
+    let mut lookahead = defaults.clone();
+    if let Some(custom) = lookahead.pointer_mut("/pii/custom") {
+        *custom = json!([{
+            "name": "Employee number",
+            "entity": "EMPLOYEE_NUMBER",
+            "enabled": true,
+            "patterns": [{ "regex": "EMP-(?=\\d{6})", "score": 0.6 }],
+            "context": [],
+            "validator": "none",
+            "denyList": [],
+            "input": "mask",
+            "output": "mask",
+            "minScore": 0.5
+        }]);
+    }
+    let (status, body) = patch_policy(&f, &f.admin_a_token, &lookahead, 0).await?;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "look-ahead pattern: {body}"
+    );
+    let error: ErrorEnvelope = serde_json::from_str(&body)?;
+    assert!(
+        error
+            .error
+            .errors
+            .iter()
+            .any(|field| field.field == "/policy/pii/custom/0/patterns/0/regex"),
+        "the pattern is pointed at: {:?}",
+        error.error.errors
+    );
+
     // A well-formed policy is rejected when the default agent is unknown …
     let mut unknown_agent = defaults.clone();
     if let Some(value) = unknown_agent.pointer_mut("/routing") {

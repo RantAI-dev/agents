@@ -12,6 +12,7 @@ use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, AiPolicyStoreError, TenantAiPolicy};
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::RbacStore;
+use agents_guard::CompiledPolicy;
 use agents_kernel::{ApiError, ErrorCode, FieldError, UserId, format_iso_utc_opt};
 use axum::Json;
 use axum::extract::State;
@@ -71,11 +72,17 @@ pub(crate) struct UpdateAiPolicyRequest {
 
 /// Validation pointers on this endpoint address the body, so every `AiPolicy` pointer is pushed
 /// under `/policy`.
+/// Structural limits first, then every pattern compiled by the same engine chat uses. A pattern
+/// the browser accepts (JavaScript has look-arounds) but Rust's linear-time engine rejects would
+/// otherwise be saved and then fail every chat turn closed.
 fn body_errors(policy: &AiPolicy) -> Vec<FieldError> {
-    policy
-        .validate()
-        .err()
-        .unwrap_or_default()
+    let errors = match policy.validate() {
+        Ok(()) => CompiledPolicy::compile(&policy.pii)
+            .err()
+            .unwrap_or_default(),
+        Err(errors) => errors,
+    };
+    errors
         .into_iter()
         .map(|error| FieldError::new(format!("/policy{}", error.field), error.code, error.message))
         .collect()
