@@ -1,5 +1,5 @@
 import type { CreateIdentityProviderRequest, IdentityProviderDto } from "@rantai/api-client";
-import { Badge, Button, Card, Icon } from "@rantai/ui";
+import { Badge, Button, Card, Icon, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { type Resource, failureOf, settle } from "../../../lib/resource";
@@ -306,20 +306,15 @@ function AddProviderForm({
     <Card title="Add provider" description="Connect your identity provider. Domain is optional.">
       <form className="adm-form" aria-label="Add provider" onSubmit={submit}>
         <div className="adm-form__grid">
-          <label className="field">
+          <div className="field">
             <span className="field__label">Protocol</span>
-            <select
-              className="field__input"
+            <SelectMenu
+              ariaLabel="Protocol"
               value={draft.kind}
-              onChange={(e) => set({ kind: e.target.value })}
-            >
-              {SSO_KINDS.map((k) => (
-                <option key={k.value} value={k.value}>
-                  {k.label}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={SSO_KINDS.map((k) => ({ value: k.value, label: k.label }))}
+              onChange={(v) => set({ kind: v })}
+            />
+          </div>
           <label className="field">
             <span className="field__label">Name</span>
             <input

@@ -10,14 +10,17 @@ export interface MenuPlacement {
   top: number;
   left: number;
   side: "below" | "above";
+  /** Maximum height that fits inside the viewport on `side` without overlapping the trigger. */
+  maxHeight: number;
 }
 
 const GAP = 6;
 const EDGE = 8;
+const MIN_HEIGHT = 120;
 
 /**
  * Places a menu under its trigger, flipping above when the viewport has no room below,
- * and clamps it horizontally so it never spills off-screen.
+ * and clamps it both horizontally and vertically so it never spills off-screen.
  */
 export function placeMenu(
   trigger: Rect,
@@ -25,14 +28,16 @@ export function placeMenu(
   viewport: { width: number; height: number },
   align: "start" | "end" = "start",
 ): MenuPlacement {
-  const roomBelow = viewport.height - trigger.bottom - GAP - EDGE;
-  const roomAbove = trigger.top - GAP - EDGE;
+  const roomBelow = Math.max(0, viewport.height - trigger.bottom - GAP - EDGE);
+  const roomAbove = Math.max(0, trigger.top - GAP - EDGE);
   const side = menu.height > roomBelow && roomAbove > roomBelow ? "above" : "below";
-  const top = side === "below" ? trigger.bottom + GAP : trigger.top - GAP - menu.height;
+  const maxHeight = Math.max(MIN_HEIGHT, Math.floor(side === "below" ? roomBelow : roomAbove));
+  const renderedHeight = Math.min(menu.height, maxHeight);
+  const top = side === "below" ? trigger.bottom + GAP : trigger.top - GAP - renderedHeight;
   const wanted = align === "end" ? trigger.right - menu.width : trigger.left;
   const maxLeft = Math.max(EDGE, viewport.width - menu.width - EDGE);
   const left = Math.min(Math.max(wanted, EDGE), maxLeft);
-  return { top: Math.max(EDGE, top), left, side };
+  return { top: Math.max(EDGE, top), left, side, maxHeight };
 }
 
 /** Next active index for a keyboard key, or null when the key does not move the cursor. */

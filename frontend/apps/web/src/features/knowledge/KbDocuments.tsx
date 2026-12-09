@@ -1,5 +1,5 @@
 import type { KbDocumentDto } from "@rantai/api-client";
-import { Badge, Button, Icon, Segmented, cx } from "@rantai/ui";
+import { Badge, Button, Icon, Segmented, SelectMenu, cx } from "@rantai/ui";
 import { useState } from "react";
 import "../../styles/kbStatus.css";
 import {
@@ -409,20 +409,15 @@ export function AddDocumentPanel({
                 onChange={(e) => set({ filename: e.target.value })}
               />
             </label>
-            <label className="field">
+            <div className="field">
               <span className="field__label">Source type</span>
-              <select
-                className="field__input"
+              <SelectMenu
+                ariaLabel="Source type"
                 value={draft.sourceType}
-                onChange={(e) => set({ sourceType: e.target.value })}
-              >
-                {SOURCE_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={SOURCE_TYPES.map((t) => ({ value: t, label: t }))}
+                onChange={(v) => set({ sourceType: v })}
+              />
+            </div>
             <label className="field">
               <span className="field__label">Pages</span>
               <input

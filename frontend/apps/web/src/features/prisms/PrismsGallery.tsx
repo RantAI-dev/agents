@@ -1,5 +1,5 @@
 import type { DesignSystemDto, PrismDto, PrismKind, RantaiApi } from "@rantai/api-client";
-import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
+import { Button, EmptyState, Icon, Modal, SelectMenu } from "@rantai/ui";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type OwnershipScope,
@@ -483,21 +483,18 @@ function NewPrismModal({
             ))}
           </div>
           {designSystemChoices.length > 0 ? (
-            <label className="cmodal__field">
+            <div className="cmodal__field">
               <span>Design system (optional)</span>
-              <select
-                className="cmodal__input"
+              <SelectMenu
+                ariaLabel="Design system (optional)"
                 value={designSystemId}
-                onChange={(e) => setDesignSystemId(e.target.value)}
-              >
-                <option value="">Default editorial theme</option>
-                {designSystemChoices.map((ds) => (
-                  <option key={ds.id} value={ds.id}>
-                    {ds.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={[
+                  { value: "", label: "Default editorial theme" },
+                  ...designSystemChoices.map((ds) => ({ value: ds.id, label: ds.name })),
+                ]}
+                onChange={setDesignSystemId}
+              />
+            </div>
           ) : null}
           <div className="pz-prompt-modal__foot">
             <button type="button" className="pz-link-btn" onClick={() => setMode("blank")}>
@@ -524,39 +521,30 @@ function NewPrismModal({
               placeholder="Q3 pricing overview"
             />
           </label>
-          <label className="cmodal__field">
+          <div className="cmodal__field">
             <span>Deliverable type</span>
-            <select
-              className="cmodal__input"
+            <SelectMenu
+              ariaLabel="Deliverable type"
               value={kind}
-              onChange={(e) => {
-                const v = e.target.value;
+              options={BLANK_FORMATS.map((f) => ({ value: f.kind, label: f.label }))}
+              onChange={(v) => {
                 if ((PRISM_KINDS as readonly string[]).includes(v)) setKind(v as PrismKind);
               }}
-            >
-              {BLANK_FORMATS.map((f) => (
-                <option key={f.kind} value={f.kind}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </label>
+            />
+          </div>
           {designSystemChoices.length > 0 ? (
-            <label className="cmodal__field">
+            <div className="cmodal__field">
               <span>Design system (optional)</span>
-              <select
-                className="cmodal__input"
+              <SelectMenu
+                ariaLabel="Design system (optional)"
                 value={designSystemId}
-                onChange={(e) => setDesignSystemId(e.target.value)}
-              >
-                <option value="">Default editorial theme</option>
-                {designSystemChoices.map((ds) => (
-                  <option key={ds.id} value={ds.id}>
-                    {ds.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={[
+                  { value: "", label: "Default editorial theme" },
+                  ...designSystemChoices.map((ds) => ({ value: ds.id, label: ds.name })),
+                ]}
+                onChange={setDesignSystemId}
+              />
+            </div>
           ) : null}
           {error ? (
             <p className="cmodal__error" role="alert">

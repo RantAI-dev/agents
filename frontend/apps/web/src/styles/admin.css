@@ -15,24 +15,35 @@
   overflow-y: auto;
 }
 .adm-back {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  margin-bottom: 12px;
-  padding: 0 10px;
-  border-radius: 9px;
-  border: 1px solid var(--rai-hair-strong);
-  background: var(--rai-bg-elevated);
-  font-size: 12.5px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-secondary);
+  font-size: 13px;
   font-weight: 500;
   text-decoration: none;
+  transition: background-color 140ms var(--rai-ease), color 140ms var(--rai-ease);
 }
 .adm-back .rai-icon {
   color: var(--rai-text-muted);
+  transition: transform 140ms var(--rai-ease), color 140ms var(--rai-ease);
 }
 .adm-back:hover {
-  border-color: color-mix(in srgb, var(--rai-accent) 45%, transparent);
+  background: var(--rai-hover);
+  color: var(--rai-text-primary);
+}
+.adm-back:hover .rai-icon {
+  color: var(--rai-text-primary);
+  transform: translateX(-2px);
+}
+.adm-side .adm-back {
+  width: 100%;
+  margin-bottom: 8px;
 }
 .adm-org {
   display: flex;
@@ -491,9 +502,11 @@
   padding-top: 12px;
   border-top: 1px solid var(--rai-hair);
 }
-.adm-inline .field__input {
+.adm-inline .field__input,
+.adm-inline .rai-select {
   flex: 1 1 160px;
   min-width: 0;
+  width: auto;
 }
 .adm-inline .adm-live {
   flex-basis: 100%;

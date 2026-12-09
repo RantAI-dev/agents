@@ -331,9 +331,13 @@
   padding: 0 12px;
 }
 .pw-share-bar__select {
-  height: 38px;
-  padding: 0 10px;
+  width: auto;
   flex: none;
+}
+.pw-share-bar__select .rai-select__trigger {
+  min-height: 38px;
+  padding: 0 10px;
+  font-size: 13px;
 }
 .pw-share-bar__btn {
   height: 38px;
@@ -391,12 +395,12 @@
   color: var(--rai-text-muted);
 }
 .pw-share-select {
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--rai-hair-strong);
-  border-radius: var(--rai-radius-md);
-  background: var(--rai-bg-surface);
-  color: var(--rai-text-primary);
+  width: auto;
+  flex: none;
+}
+.pw-share-select .rai-select__trigger {
+  min-height: 30px;
+  padding: 4px 10px;
   font-size: 12.5px;
 }
 

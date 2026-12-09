@@ -15,13 +15,21 @@ const rect = (top: number, left: number, width = 120, height = 28) => ({
 describe("placeMenu", () => {
   test("opens below the trigger when there is room", () => {
     const p = placeMenu(rect(100, 50), { width: 200, height: 150 }, viewport);
-    expect(p).toEqual({ side: "below", top: 134, left: 50 });
+    expect(p).toEqual({ side: "below", top: 134, left: 50, maxHeight: 658 });
   });
 
   test("flips above when the menu would run off the bottom", () => {
     const p = placeMenu(rect(700, 50), { width: 200, height: 150 }, viewport);
     expect(p.side).toBe("above");
     expect(p.top).toBe(700 - 6 - 150);
+  });
+
+  test("clamps a tall menu above a trigger so its top never clips off the viewport", () => {
+    const p = placeMenu(rect(340, 500), { width: 280, height: 520 }, { width: 1000, height: 500 });
+    expect(p.side).toBe("above");
+    expect(p.maxHeight).toBe(326);
+    expect(p.top).toBe(8);
+    expect(p.top + Math.min(520, p.maxHeight)).toBe(334);
   });
 
   test("end alignment lines the right edges up and clamps inside the viewport", () => {

@@ -1,5 +1,5 @@
 import type { InviteUserRequest, InvitedUserDto } from "@rantai/api-client";
-import { Badge, Button, Card } from "@rantai/ui";
+import { Badge, Button, Card, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureOf, useResource } from "../../../lib/resource";
@@ -77,21 +77,17 @@ export function InviteForm({
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <select
-          className="field__input"
-          aria-label="Role"
+        <SelectMenu
+          ariaLabel="Role"
           value={role}
-          onChange={(e) => setRole(e.target.value)}
-        >
-          <option value="">Default role</option>
-          {roles.kind === "ready"
-            ? roles.data.data.map((r) => (
-                <option key={r.id} value={r.slug}>
-                  {r.name}
-                </option>
-              ))
-            : null}
-        </select>
+          options={[
+            { value: "", label: "Default role" },
+            ...(roles.kind === "ready"
+              ? roles.data.data.map((r) => ({ value: r.slug, label: r.name }))
+              : []),
+          ]}
+          onChange={setRole}
+        />
         <Button type="submit" size="sm" variant="primary" disabled={busy || !email.trim()}>
           {busy ? "Inviting…" : "Send invite"}
         </Button>

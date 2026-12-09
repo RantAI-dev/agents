@@ -1,5 +1,5 @@
 import type { PrismKind, RantaiApi } from "@rantai/api-client";
-import { Button } from "@rantai/ui";
+import { Button, SelectMenu } from "@rantai/ui";
 import { useState } from "react";
 import { PrismConflictError, patchVersion, ridsIn, saveVersion } from "./prismModel";
 
@@ -88,16 +88,15 @@ export function SourcePane({
       {rids.length > 0 ? (
         <fieldset className="pz-patch">
           <legend>Patch an element</legend>
-          <label className="pz-field">
+          <div className="pz-field">
             <span>Element</span>
-            <select value={rid} onChange={(e) => setRid(e.target.value)}>
-              {rids.map((r) => (
-                <option key={r} value={r}>
-                  data-rid="{r}"
-                </option>
-              ))}
-            </select>
-          </label>
+            <SelectMenu
+              ariaLabel="Element"
+              value={rid}
+              options={rids.map((r) => ({ value: r, label: `data-rid="${r}"` }))}
+              onChange={setRid}
+            />
+          </div>
           <label className="pz-field">
             <span>New content</span>
             <input

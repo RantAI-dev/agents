@@ -93,8 +93,9 @@ export function SelectMenu<T extends string>({
     const menu = menuRef.current;
     if (!trigger || !menu) return;
     const rect = trigger.getBoundingClientRect();
-    const size = { width: Math.max(menu.offsetWidth, rect.width), height: menu.offsetHeight };
     const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const cappedHeight = Math.min(menu.scrollHeight + 2, Math.floor(viewport.height * 0.6), 360);
+    const size = { width: Math.max(menu.offsetWidth, rect.width), height: cappedHeight };
     setPlace({ ...placeMenu(rect, size, viewport, align), minWidth: rect.width });
   }, [align]);
 
@@ -208,6 +209,7 @@ export function SelectMenu<T extends string>({
             top: place?.top ?? 0,
             left: place?.left ?? 0,
             minWidth: place?.minWidth,
+            maxHeight: place ? Math.min(place.maxHeight, 360) : undefined,
             visibility: place ? undefined : "hidden",
           }}
           onKeyDown={onMenuKey}

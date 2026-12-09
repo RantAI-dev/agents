@@ -1,5 +1,5 @@
 import type { AdminUserRow, OrgUnitRow } from "@rantai/api-client";
-import { Badge, Button, Card, Icon } from "@rantai/ui";
+import { Badge, Button, Card, Icon, SelectMenu } from "@rantai/ui";
 import { useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureOf, useResource } from "../../../lib/resource";
@@ -78,19 +78,15 @@ function TeamsCard({ api, access }: { api: RantaiApi; access: AdminAccess }) {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
-              <select
-                className="field__input"
-                aria-label="Part of"
+              <SelectMenu
+                ariaLabel="Part of"
                 value={parentId}
-                onChange={(e) => setParentId(e.target.value)}
-              >
-                <option value="">Organization</option>
-                {rows.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: "Organization" },
+                  ...rows.map((u) => ({ value: u.id, label: u.name })),
+                ]}
+                onChange={setParentId}
+              />
               <Button type="submit" size="sm" disabled={!name.trim()}>
                 Add team
               </Button>

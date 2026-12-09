@@ -4,7 +4,7 @@ import type {
   ProjectShareDirectoryEntryDto,
   RantaiApi,
 } from "@rantai/api-client";
-import { Button, Icon, Modal } from "@rantai/ui";
+import { Button, Icon, Modal, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { type ProjectAccessRole, initialFrom, roleLabel } from "./projectHelpers";
 
@@ -131,18 +131,14 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
               placeholder="Invite a teammate by email or pick a group…"
               aria-label="Invite user or group"
             />
-            <select
+            <SelectMenu
               className="pw-share-select pw-share-bar__select"
-              aria-label="Invite access level"
+              ariaLabel="Invite access level"
+              align="end"
               value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as ProjectAccessRole)}
-            >
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {roleLabel(r)}
-                </option>
-              ))}
-            </select>
+              options={ROLES.map((r) => ({ value: r, label: roleLabel(r) }))}
+              onChange={(v) => setInviteRole(v)}
+            />
             <Button
               variant="primary"
               size="md"
@@ -217,13 +213,19 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
             </div>
           </div>
           {project.canManageAccess ? (
-            <select
+            <SelectMenu
               className="pw-share-select"
-              aria-label="Workspace access"
+              ariaLabel="Workspace access"
+              align="end"
               disabled={busy}
               value={tenantGrant ? tenantGrant.accessLevel : "private"}
-              onChange={(e) => {
-                const v = e.target.value;
+              options={[
+                { value: "private", label: "Private" },
+                { value: "view", label: "Workspace · View" },
+                { value: "edit", label: "Workspace · Edit" },
+                { value: "admin", label: "Workspace · Admin" },
+              ]}
+              onChange={(v) => {
                 if (v === "private") {
                   if (tenantGrant) void revoke(tenantGrant.principalId);
                 } else {
@@ -233,12 +235,7 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
                   });
                 }
               }}
-            >
-              <option value="private">Private</option>
-              <option value="view">Workspace · View</option>
-              <option value="edit">Workspace · Edit</option>
-              <option value="admin">Workspace · Admin</option>
-            </select>
+            />
           ) : (
             <span className="pj-muted">
               {tenantGrant ? roleLabel(tenantGrant.accessLevel) : "Private"}
@@ -274,25 +271,21 @@ export function ProjectShareModal({ api, project, onClose, onChanged }: ProjectS
                 <span className="pj-muted">{g.isOwner ? "Owner" : roleLabel(g.accessLevel)}</span>
               ) : (
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <select
+                  <SelectMenu
                     className="pw-share-select"
-                    aria-label={`Access for ${g.label}`}
+                    ariaLabel={`Access for ${g.label}`}
+                    align="end"
                     disabled={busy}
                     value={g.accessLevel}
-                    onChange={(e) =>
+                    options={ROLES.map((r) => ({ value: r, label: roleLabel(r) }))}
+                    onChange={(v) =>
                       void upsert({
                         principalKind: g.principalKind === "org_unit" ? "org_unit" : "user",
                         principalId: g.principalId,
-                        accessLevel: e.target.value as ProjectAccessRole,
+                        accessLevel: v as ProjectAccessRole,
                       })
                     }
-                  >
-                    {ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {roleLabel(r)}
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <button
                     type="button"
                     className="pw-icon-btn pw-icon-btn--danger"

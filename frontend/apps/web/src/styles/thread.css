@@ -182,7 +182,7 @@
   color: var(--rai-text-primary);
 }
 
-/* Sidebar foot: account pill with the settings gear beside it. */
+/* Sidebar foot: frontier credits + full-width account menu pill. */
 .side__foot {
   display: flex;
   flex-wrap: wrap;
@@ -196,7 +196,6 @@
   flex: 1;
   min-width: 0;
 }
-.side__foot-btn,
 .side__recent-tool {
   display: grid;
   place-items: center;
@@ -206,12 +205,6 @@
   color: var(--rai-text-muted);
   cursor: pointer;
 }
-.side__foot-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-}
-.side__foot-btn:hover,
 .side__recent-tool:hover {
   background: var(--rai-hover);
   color: var(--rai-text-primary);

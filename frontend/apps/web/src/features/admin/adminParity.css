@@ -3,6 +3,16 @@
 
 .adm--gated .adm-top {
   justify-content: flex-start;
+  gap: 10px;
+}
+.adm--gated .adm-back {
+  margin-left: -9px;
+}
+.adm-top__sep {
+  width: 1px;
+  height: 14px;
+  background: var(--rai-hair-strong);
+  flex: none;
 }
 .adm-gate {
   display: grid;
@@ -32,9 +42,11 @@ p.adm-gate {
 .adm-invite {
   flex-wrap: wrap;
 }
-.adm-invite .field__input {
+.adm-invite .field__input,
+.adm-invite .rai-select {
   flex: 1;
   min-width: 160px;
+  width: auto;
 }
 
 .check-form--live {

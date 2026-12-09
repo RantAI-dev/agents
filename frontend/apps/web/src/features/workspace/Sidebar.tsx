@@ -179,17 +179,6 @@ export function Sidebar({
           {...(onOpenBilling ? { onOpenPlans: onOpenBilling } : {})}
           {...(onSignOut ? { onSignOut } : {})}
         />
-        {collapsed ? null : (
-          <button
-            type="button"
-            className="side__foot-btn"
-            aria-label="Settings"
-            title="Settings"
-            onClick={onOpenSettings}
-          >
-            <Icon name="settings" size={17} />
-          </button>
-        )}
       </div>
     </nav>
   );

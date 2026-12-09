@@ -1,5 +1,5 @@
 import type { AccessCheckResponse, AdminUserRow } from "@rantai/api-client";
-import { Badge, Button, Card, Icon, cx } from "@rantai/ui";
+import { Badge, Button, Card, Icon, SelectMenu, cx } from "@rantai/ui";
 import { type FormEvent, useId, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureOf, useResource } from "../../../lib/resource";
@@ -74,18 +74,17 @@ export function AccessCheckCard({ api, features, tenantId }: AccessCheckCardProp
             Person
           </label>
           {people.length > 0 ? (
-            <select
+            <SelectMenu
               id={personId}
-              className="field__input"
+              ariaLabel="Person"
               value={userId}
-              onChange={(e) => set({ userId: e.target.value })}
-            >
-              {people.map((p) => (
-                <option key={p.userId} value={p.userId}>
-                  {p.displayName} · {p.roleSlug}
-                </option>
-              ))}
-            </select>
+              options={people.map((p) => ({
+                value: p.userId,
+                label: p.displayName,
+                hint: p.roleSlug,
+              }))}
+              onChange={(v) => set({ userId: v })}
+            />
           ) : (
             <input
               id={personId}
@@ -101,18 +100,13 @@ export function AccessCheckCard({ api, features, tenantId }: AccessCheckCardProp
             Feature
           </label>
           {features.length > 0 ? (
-            <select
+            <SelectMenu
               id={featureId}
-              className="field__input"
+              ariaLabel="Feature"
               value={featureKey}
-              onChange={(e) => set({ featureKey: e.target.value })}
-            >
-              {features.map((f) => (
-                <option key={f} value={f}>
-                  {f}
-                </option>
-              ))}
-            </select>
+              options={features.map((f) => ({ value: f, label: f }))}
+              onChange={(v) => set({ featureKey: v })}
+            />
           ) : (
             <input
               id={featureId}
@@ -132,39 +126,29 @@ export function AccessCheckCard({ api, features, tenantId }: AccessCheckCardProp
             onChange={(e) => set({ permission: e.target.value })}
           />
         </label>
-        <label className="field">
+        <div className="field">
           <span className="field__label">Level</span>
-          <select
-            className="field__input"
+          <SelectMenu
+            ariaLabel="Level"
             value={draft.requiredLevel}
-            onChange={(e) => set({ requiredLevel: e.target.value as RequiredLevel })}
-          >
-            {REQUIRED_LEVELS.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
+            options={REQUIRED_LEVELS.map((l) => ({ value: l, label: l }))}
+            onChange={(v) => set({ requiredLevel: v as RequiredLevel })}
+          />
+        </div>
+        <div className="field">
           <span className="field__label">Resource</span>
-          <select
-            className="field__input"
+          <SelectMenu
+            ariaLabel="Resource"
             value={draft.resourceKind}
-            onChange={(e) =>
+            options={RESOURCE_KINDS.map((k) => ({ value: k, label: k }))}
+            onChange={(v) =>
               set({
-                resourceKind: e.target.value,
-                resourceId: e.target.value === "tenant" ? tenantId : "",
+                resourceKind: v,
+                resourceId: v === "tenant" ? tenantId : "",
               })
             }
-          >
-            {RESOURCE_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
-            ))}
-          </select>
-        </label>
+          />
+        </div>
         <label className="field">
           <span className="field__label">Resource ID</span>
           <input

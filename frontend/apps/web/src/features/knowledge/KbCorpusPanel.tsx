@@ -1,5 +1,5 @@
 import type { KbConnectorDto, KbDiagnosticsDto, KbDto, KbSyncRunDto } from "@rantai/api-client";
-import { Badge, Button } from "@rantai/ui";
+import { Badge, Button, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
@@ -196,20 +196,15 @@ export function KbCorpusPanel({
                   onChange={(e) => setName(e.target.value)}
                 />
               </label>
-              <label className="field">
+              <div className="field">
                 <span className="field__label">Source type</span>
-                <select
-                  className="field__input"
+                <SelectMenu
+                  ariaLabel="Source type"
                   value={kind}
-                  onChange={(e) => setKind(e.target.value)}
-                >
-                  {CONNECTOR_KINDS.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={CONNECTOR_KINDS.map((c) => ({ value: c.value, label: c.label }))}
+                  onChange={setKind}
+                />
+              </div>
             </div>
             <div className="grid-2">
               <label className="field">

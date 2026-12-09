@@ -1,5 +1,5 @@
 import type { OrgUnitRow, ProjectDto, RantaiApi } from "@rantai/api-client";
-import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
+import { Button, EmptyState, Icon, Modal, SelectMenu } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
 import {
   type OwnershipScope,
@@ -299,21 +299,22 @@ function ProjectDialog({
           />
         </label>
         {!existing && orgUnits.length > 0 ? (
-          <label className="cmodal__field">
+          <div className="cmodal__field">
             <span>Group project (optional)</span>
-            <select
-              className="cmodal__input"
+            <SelectMenu
+              ariaLabel="Group project (optional)"
               value={form.orgUnitId ?? ""}
-              onChange={(e) => set("orgUnitId", e.target.value)}
-            >
-              <option value="">Personal project (private by default)</option>
-              {orgUnits.map((ou) => (
-                <option key={ou.id} value={ou.id}>
-                  Group: {ou.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={[
+                { value: "", label: "Personal project", hint: "Private by default" },
+                ...orgUnits.map((ou) => ({
+                  value: ou.id,
+                  label: ou.name,
+                  hint: "Group project",
+                })),
+              ]}
+              onChange={(v) => set("orgUnitId", v)}
+            />
+          </div>
         ) : null}
         <label className="cmodal__field">
           <span>Instructions</span>

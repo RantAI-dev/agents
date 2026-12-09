@@ -159,6 +159,7 @@ export function AdminConsole({ api = liveApi }: { api?: RantaiApi }) {
               <Icon name="chevron-left" size={14} />
               Back to workspace
             </Link>
+            <span className="adm-top__sep" aria-hidden="true" />
             <span className="adm-top__eyebrow">Admin console</span>
           </header>
           <AdminGateView

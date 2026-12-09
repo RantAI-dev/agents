@@ -6,7 +6,7 @@ import type {
   RemoteTableDto,
   RemoteTableQueryResult,
 } from "@rantai/api-client";
-import { Button, Modal, Segmented, cx } from "@rantai/ui";
+import { Button, Modal, Segmented, SelectMenu, cx } from "@rantai/ui";
 import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import "../../styles/kbInspector.css";
@@ -300,33 +300,29 @@ export function TableCard({
           </label>
         ) : (
           <div className="kbi-builder">
-            <select
-              className="field__input"
-              aria-label="Filter column"
+            <SelectMenu
+              ariaLabel="Filter column"
               value={filterCol}
-              onChange={(e) => setFilterCol(e.target.value)}
-            >
-              <option value="">All rows (no filter)</option>
-              {columns.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "All rows (no filter)" },
+                ...columns.map((c) => ({ value: c.name, label: c.name })),
+              ]}
+              onChange={setFilterCol}
+            />
             {filterCol ? (
               <>
-                <select
-                  className="field__input"
-                  aria-label="Filter operator"
+                <SelectMenu
+                  ariaLabel="Filter operator"
                   value={filterOp}
-                  onChange={(e) => setFilterOp(e.target.value)}
-                >
-                  <option value="=">=</option>
-                  <option value="!=">!=</option>
-                  <option value="contains">contains</option>
-                  <option value=">">&gt;</option>
-                  <option value="<">&lt;</option>
-                </select>
+                  options={[
+                    { value: "=", label: "=" },
+                    { value: "!=", label: "!=" },
+                    { value: "contains", label: "contains" },
+                    { value: ">", label: ">" },
+                    { value: "<", label: "<" },
+                  ]}
+                  onChange={setFilterOp}
+                />
                 <input
                   className="field__input"
                   aria-label="Filter value"
@@ -336,29 +332,25 @@ export function TableCard({
                 />
               </>
             ) : null}
-            <select
-              className="field__input"
-              aria-label="Sort column"
+            <SelectMenu
+              ariaLabel="Sort column"
               value={orderCol}
-              onChange={(e) => setOrderCol(e.target.value)}
-            >
-              <option value="">Default order</option>
-              {columns.map((c) => (
-                <option key={c.name} value={c.name}>
-                  Sort: {c.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: "", label: "Default order" },
+                ...columns.map((c) => ({ value: c.name, label: `Sort: ${c.name}` })),
+              ]}
+              onChange={setOrderCol}
+            />
             {orderCol ? (
-              <select
-                className="field__input"
-                aria-label="Sort direction"
+              <SelectMenu
+                ariaLabel="Sort direction"
                 value={orderDir}
-                onChange={(e) => setOrderDir(e.target.value as "asc" | "desc")}
-              >
-                <option value="asc">Asc</option>
-                <option value="desc">Desc</option>
-              </select>
+                options={[
+                  { value: "asc", label: "Asc" },
+                  { value: "desc", label: "Desc" },
+                ]}
+                onChange={(v) => setOrderDir(v as "asc" | "desc")}
+              />
             ) : null}
           </div>
         )}

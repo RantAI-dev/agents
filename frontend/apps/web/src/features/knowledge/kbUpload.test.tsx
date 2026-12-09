@@ -16,7 +16,7 @@ import {
   uploadRequest,
   versionPill,
 } from "./kbUpload";
-import { EMPTY_DOC_DRAFT, addDocument } from "./knowledge";
+import { EMPTY_DOC_DRAFT, SOURCE_TYPES, addDocument } from "./knowledge";
 
 const KB: KbDto = {
   id: "0193b5c2-0000-7000-8000-00000000a001",
@@ -208,10 +208,10 @@ describe("ingest jobs", () => {
     expect(html).toContain("Versioning (optional)");
     expect(html).not.toContain("Paste text or markdown");
     const paste = renderToStaticMarkup(<AddDocumentPanel busy={false} onAdd={asyncFalse} />);
-    for (const t of ["document", "markdown", "web", "note"]) {
-      expect(paste).toContain(`<option value="${t}"`);
-    }
-    expect(paste).not.toContain('value="csv"');
+    expect(paste).toContain('aria-label="Source type"');
+    expect(paste).toContain("document");
+    expect(paste).not.toContain("<select");
+    expect([...SOURCE_TYPES]).toEqual(["document", "markdown", "web", "note"]);
     const open = renderToStaticMarkup(
       <VersioningFields value={EMPTY_VERSION_DRAFT} onChange={noop} defaultOpen />,
     );

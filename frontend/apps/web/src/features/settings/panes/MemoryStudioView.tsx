@@ -1,5 +1,5 @@
 import type { MemoryCommandPreviewResponse, MemoryDto, MemorySection } from "@rantai/api-client";
-import { Badge, Button, Icon, cx } from "@rantai/ui";
+import { Badge, Button, Icon, SelectMenu, cx } from "@rantai/ui";
 import { useEffect, useMemo, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, failureOf, useResource } from "../../../lib/resource";
@@ -308,22 +308,15 @@ export function MemoryStudioView({ api, enabled, onBack, initialItems }: MemoryS
               />
             </label>
             {!editing.projectId ? (
-              <label className="field">
+              <div className="field">
                 <span className="field__label">Section</span>
-                <select
-                  className="field__input"
+                <SelectMenu
+                  ariaLabel="Section"
                   value={editing.section}
-                  onChange={(e) =>
-                    setEditing({ ...editing, section: e.target.value as MemorySection })
-                  }
-                >
-                  {MEMORY_SECTIONS.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={MEMORY_SECTIONS.map((s) => ({ value: s.key, label: s.label }))}
+                  onChange={(v) => setEditing({ ...editing, section: v as MemorySection })}
+                />
+              </div>
             ) : null}
           </div>
           <label className="field">
