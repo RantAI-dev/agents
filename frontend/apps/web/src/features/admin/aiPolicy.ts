@@ -154,6 +154,7 @@ export function entityFrom(name: string): string {
     .replace(/[^A-Z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 40);
+  if (!label) return "";
   return /^[A-Z]/.test(label) ? label : `X_${label}`.slice(0, 40);
 }
 

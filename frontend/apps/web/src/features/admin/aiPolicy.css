@@ -34,9 +34,15 @@
 .aip-tbl td {
   vertical-align: middle;
 }
+/* The label column takes the slack so the two controls sit together on the right. */
+.aip-tbl th:first-child,
+.aip-tbl td:first-child {
+  width: 100%;
+}
 .aip-tbl th:not(:first-child),
 .aip-tbl td:not(:first-child) {
-  width: 132px;
+  white-space: nowrap;
+  padding-left: 24px;
 }
 
 /* A titled sub-list inside a card, separated by space and a hairline, never a nested card. */
@@ -175,6 +181,6 @@
   }
   .aip-tbl th:not(:first-child),
   .aip-tbl td:not(:first-child) {
-    width: auto;
+    padding-left: 12px;
   }
 }

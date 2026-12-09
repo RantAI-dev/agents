@@ -117,6 +117,7 @@ describe("AI policy edits", () => {
     expect(topicIdFrom("Pricing", ["pricing"])).toBe("pricing_2");
     expect(entityFrom("Employee ID")).toBe("EMPLOYEE_ID");
     expect(entityFrom("2nd key")).toBe("X_2ND_KEY");
+    expect(entityFrom("  ")).toBe("");
     expect(linesOf(" a \n\nb\na ")).toEqual(["a", "b"]);
   });
 });
