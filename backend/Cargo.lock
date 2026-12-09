@@ -142,6 +142,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agents-guard"
+version = "0.1.0"
+dependencies = [
+ "agents-core",
+ "agents-kernel",
+ "regex",
+ "serde",
+]
+
+[[package]]
 name = "agents-kb"
 version = "0.1.0"
 dependencies = [
