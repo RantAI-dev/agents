@@ -13,7 +13,14 @@ import { RecentRow, renamedTitle } from "./RecentRow";
 import { UserMenu } from "./UserMenu";
 import { type ChatThread, type ThreadMessage, emptyThread } from "./chatThread";
 import { isSignedOut } from "./currentUser";
-import { DEFAULT_CHAT_MODELS, MODEL_OPTIONS, userFromMe, withDefaultModes } from "./data";
+import {
+  DEFAULT_CHAT_MODELS,
+  DEFAULT_MODEL_ID,
+  MODEL_OPTIONS,
+  normalizeModelId,
+  userFromMe,
+  withDefaultModes,
+} from "./data";
 
 const MD = [
   "## Payment terms",
@@ -233,11 +240,19 @@ describe("home composer parity", () => {
     expect(filterProjects(list, " ")).toHaveLength(2);
   });
 
+  test("chats and agents saved with the removed Auto option open on the default model", () => {
+    expect(normalizeModelId("auto")).toBe(DEFAULT_MODEL_ID);
+    expect(normalizeModelId("")).toBe(DEFAULT_MODEL_ID);
+    expect(normalizeModelId(null)).toBe(DEFAULT_MODEL_ID);
+    expect(normalizeModelId("prime")).toBe("prime");
+  });
+
   test("Just Chat and Knowledge Chat lead default modes while ModelPicker lists pure LLM models", () => {
     expect(DEFAULT_CHAT_MODELS.map((o) => o.id)).toEqual(["just-chat", "knowledge-chat"]);
     expect(MODEL_OPTIONS.map((o) => o.id)).not.toContain("just-chat");
     expect(MODEL_OPTIONS.map((o) => o.id)).not.toContain("knowledge-chat");
-    expect(MODEL_OPTIONS[0]?.id).toBe("auto");
+    expect(MODEL_OPTIONS.map((o) => o.id)).not.toContain("auto");
+    expect(MODEL_OPTIONS[0]?.id).toBe(DEFAULT_MODEL_ID);
     const custom = withDefaultModes([
       { id: "prime", label: "Prime", hint: "" },
       ...DEFAULT_CHAT_MODELS,

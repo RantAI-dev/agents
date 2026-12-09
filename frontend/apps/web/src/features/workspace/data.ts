@@ -85,7 +85,6 @@ export const DEFAULT_CHAT_MODELS: readonly (ModelOption & { id: ChatMode })[] = 
 
 /** Underlying LLM models selectable per turn in ModelPicker (independent of Chat Mode / Agent). */
 export const MODEL_OPTIONS: readonly ModelOption[] = [
-  { id: "auto", label: "Auto", hint: "Picks the right model for each message" },
   { id: "nano", label: "RantAI Nano", hint: "Everyday fast · Hy4 Flash" },
   { id: "swift", label: "RantAI Swift", hint: "Balanced reasoning · DeepSeek-V4.1 Flash" },
   { id: "prime", label: "RantAI Prime", hint: "Flagship multimodal · Hy4" },
@@ -96,6 +95,14 @@ export const MODEL_OPTIONS: readonly ModelOption[] = [
   { id: "minimax-m3.1-flash", label: "MiniMax-M3.1 Flash", hint: "Fast multimodal · 512K output" },
   { id: "minimax-m3", label: "MiniMax-M3", hint: "Native multimodal · 1M output" },
 ];
+
+/** The model a new chat or agent starts on; the server's default (`RANTAI_LLM_DEFAULT_MODEL`) is the same Hy4 Flash. */
+export const DEFAULT_MODEL_ID = "nano";
+
+/** Chats and agents saved before the Auto option was removed store "auto", which the server always resolved to the default model. */
+export function normalizeModelId(id: string | null | undefined): string {
+  return !id || id === "auto" ? DEFAULT_MODEL_ID : id;
+}
 
 /** MODEL_OPTIONS shaped for `SelectMenu` (agent model fields). */
 export const MODEL_MENU_OPTIONS = MODEL_OPTIONS.map((m) => ({

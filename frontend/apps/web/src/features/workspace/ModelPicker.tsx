@@ -14,13 +14,13 @@ export function ModelPicker({ value, onChange, options = MODEL_OPTIONS }: ModelP
       variant="inline"
       align="end"
       className="picker"
-      ariaLabel={`Model: ${current?.label ?? "Auto"}`}
+      ariaLabel={`Model: ${current?.label ?? value}`}
       value={value}
       options={options.map((o) => ({ value: o.id, label: o.label, hint: o.hint }))}
       display={
         <span className="picker__label">
           <Icon name="sparkle" size={14} />
-          <span>{current?.label ?? "Auto"}</span>
+          <span>{current?.label ?? value}</span>
         </span>
       }
       onChange={onChange}

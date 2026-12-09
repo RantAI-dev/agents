@@ -17,7 +17,7 @@ import {
   useCatalog,
 } from "./chatContext";
 import { dragHasFiles, isUploadShortcut, pastedFiles, useAutoGrow } from "./composerInput";
-import { type ChatMode, isDefaultMode } from "./data";
+import { type ChatMode, DEFAULT_MODEL_ID, isDefaultMode, normalizeModelId } from "./data";
 import { incognitoCopy } from "./incognito";
 import { AgentBand } from "./scene/AgentBand";
 import { useStagedFiles } from "./useStagedFiles";
@@ -185,7 +185,7 @@ export function Composer({
     : effectiveMode === "knowledge-chat";
   const showsAllKbsChip =
     isKnowledgeMode && activeKbs.length === 0 && (effectiveAgent?.kbIds.length ?? 0) === 0;
-  const effectiveModel = isDefaultMode(model) ? "auto" : model;
+  const effectiveModel = isDefaultMode(model) ? DEFAULT_MODEL_ID : normalizeModelId(model);
 
   const pickMode = (modeId: ChatMode) => {
     onSelectAgent?.(null);

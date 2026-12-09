@@ -171,8 +171,9 @@ describe("incognito toggle", () => {
     expect(incognitoCopy(false, "Shiro").note).toBeNull();
   });
 
-  test("composer defaults the model selector to Auto", () => {
-    expect(composer(false)).toContain("Model: Auto");
+  test("a model saved as the removed Auto option shows as the default model", () => {
+    expect(composer(false)).toContain("Model: RantAI Nano");
+    expect(composer(false)).not.toContain("Model: Auto");
   });
 });
 

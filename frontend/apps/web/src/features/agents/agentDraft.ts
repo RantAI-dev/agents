@@ -1,5 +1,6 @@
 // The agent being built or edited, kept local until the user saves; plus the pure rules the
 // builder chat and the editor's Build panel apply to it.
+import { DEFAULT_MODEL_ID, normalizeModelId } from "../workspace/data";
 
 import type {
   AgentDto,
@@ -48,7 +49,7 @@ export function emptyDraft(): AgentDraft {
     name: "",
     description: "",
     intendedPurpose: "",
-    modelId: "auto",
+    modelId: DEFAULT_MODEL_ID,
     systemPrompt: "",
     openingQuestions: [],
     kbIds: [],
@@ -76,7 +77,7 @@ export function draftFromAgent(agent: AgentDto): AgentDraft {
     name: agent.name,
     description: agent.description,
     intendedPurpose: agent.intendedPurpose,
-    modelId: agent.modelId || "auto",
+    modelId: normalizeModelId(agent.modelId),
     systemPrompt: agent.systemPrompt,
     openingQuestions: [...agent.openingQuestions],
     kbIds: [...agent.kbIds],
@@ -193,7 +194,7 @@ export function agentMeta(agent: AgentDto): string[] {
   const kb = agent.kbIds.length;
   const tools = agent.toolIds.length;
   return [
-    agent.modelId || "auto",
+    normalizeModelId(agent.modelId),
     `v${agent.version}`,
     `${kb} ${kb === 1 ? "KB" : "KBs"}`,
     `${tools} ${tools === 1 ? "tool" : "tools"}`,

@@ -42,6 +42,7 @@ import {
   workspaceReducer,
 } from "./incognito";
 import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
+import { useAgentModel } from "./useAgentModel";
 import { useChatArtifacts } from "./useChatArtifacts";
 import {
   AdminManagedNotice,
@@ -93,9 +94,7 @@ export function WorkspaceShell({
   const [created, setCreated] = useState<RecentChat[]>([]);
   const streamRef = useRef<AbortController | null>(null);
   const [chatMode, setChatMode] = useState<ChatMode>("just-chat");
-  const [model, setModel] = useState("auto");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const chatCtx = useChatContext();
   const [openPrismId, setOpenPrismId] = useState<string | null>(null);
@@ -109,6 +108,8 @@ export function WorkspaceShell({
   const activeItem = PRIMARY_NAV.find((n) => n.id === activeView);
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
   const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
+  const { model, setModel, selectedAgentId, setSelectedAgentId, selectAgent, chooseAgent } =
+    useAgentModel(liveExtras.agents);
   const defaultJustChat =
     liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
   const defaultKnowledge =
@@ -150,7 +151,15 @@ export function WorkspaceShell({
     return () => {
       cancelled = true;
     };
-  }, [activeView, api, routeChatId, thread.chatId, thread.incognito, thread.streaming]);
+  }, [
+    activeView,
+    api,
+    routeChatId,
+    thread.chatId,
+    thread.incognito,
+    thread.streaming,
+    setSelectedAgentId,
+  ]);
 
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
   const go = (action: WorkspaceAction) => {
@@ -218,8 +227,7 @@ export function WorkspaceShell({
 
   const startChatWithAgent = (agent: AgentDto) => {
     go({ type: "new-chat" });
-    setSelectedAgentId(agent.id);
-    if (agent.modelId) setModel(agent.modelId);
+    chooseAgent(agent);
   };
 
   const startChatInProject = (project: ProjectDto) => {
@@ -407,7 +415,7 @@ export function WorkspaceShell({
       busy={thread.streaming}
       agents={liveExtras.agents}
       selectedAgentId={selectedAgentId}
-      onSelectAgent={setSelectedAgentId}
+      onSelectAgent={selectAgent}
       projects={projects}
       selectedProjectId={selectedProjectId}
       onSelectProject={setSelectedProjectId}
