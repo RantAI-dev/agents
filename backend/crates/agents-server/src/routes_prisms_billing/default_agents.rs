@@ -94,6 +94,47 @@ pub(crate) fn is_default_agent(tenant_id: Uuid, agent_id: Uuid) -> bool {
 }
 
 /// Ensures both built-in default agents exist for `tenant_id` with workspace-wide edit access.
+/// Gives built-in defaults created before route cards existed their example prompts. Migration
+/// 0033 cannot do this: the migrator role does not bypass RLS, so its UPDATE sees no tenant rows.
+/// Only empty lists are filled, so an admin's own examples are never overwritten. The published
+/// snapshot is filled too because routing reads it; these two agents are system-owned seeds.
+async fn backfill_route_examples(tx: &mut TenantTx<'_>, tenant_id: Uuid) -> Result<(), ApiError> {
+    for spec in DEFAULT_SPECS
+        .iter()
+        .filter(|spec| !spec.route_examples.is_empty())
+    {
+        let id = default_agent_id(tenant_id, spec.slug);
+        let examples: Vec<String> = spec
+            .route_examples
+            .iter()
+            .map(|e| (*e).to_owned())
+            .collect();
+        sqlx::query(
+            "UPDATE agents SET route_examples = $3 \
+             WHERE tenant_id = $1 AND id = $2 AND cardinality(route_examples) = 0",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(&examples)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        sqlx::query(
+            "UPDATE agent_versions v SET route_examples = $3 \
+             FROM agents a \
+             WHERE v.tenant_id = $1 AND v.agent_id = $2 AND a.tenant_id = $1 AND a.id = $2 \
+               AND v.id = a.published_version_id AND cardinality(v.route_examples) = 0",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(&examples)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn ensure_default_agents(
     tx: &mut TenantTx<'_>,
     tenant_id: Uuid,
@@ -112,7 +153,7 @@ pub(crate) async fn ensure_default_agents(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     if existing == 2 {
-        return Ok(());
+        return backfill_route_examples(tx, tenant_id).await;
     }
 
     for spec in &DEFAULT_SPECS {

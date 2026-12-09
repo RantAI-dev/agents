@@ -1247,3 +1247,70 @@ async fn the_agents_api_validates_and_round_trips_the_route_card() -> TestResult
     );
     Ok(())
 }
+
+/// Tenants created before route cards existed got no Knowledge Chat examples: the migration ran as
+/// a role that RLS hides tenant rows from. Listing agents fills them in, once, and leaves an
+/// agent that has none by design (Just Chat) alone.
+#[tokio::test]
+async fn listing_agents_backfills_knowledge_chat_examples_for_older_tenants() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let app = app_for(&fixture, &stub);
+    let list = || async {
+        let res = app
+            .clone()
+            .oneshot(request(Method::GET, "/v1/agents", &owner.token)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        TestResult::Ok(())
+    };
+    list().await?;
+
+    // Simulate a tenant seeded before 0033: empty examples on the agent and its snapshot.
+    let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
+    sqlx::query("UPDATE agents SET route_examples = '{}' WHERE tenant_id = $1")
+        .bind(fixture.tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    sqlx::query("UPDATE agent_versions SET route_examples = '{}' WHERE tenant_id = $1")
+        .bind(fixture.tenant.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+
+    list().await?;
+
+    let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
+    let rows: Vec<(String, i32, i32)> = sqlx::query_as(
+        "SELECT a.intended_purpose, cardinality(a.route_examples), cardinality(v.route_examples) \
+         FROM agents a JOIN agent_versions v \
+           ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
+         WHERE a.tenant_id = $1 AND a.intended_purpose LIKE 'default:%' \
+         ORDER BY a.intended_purpose",
+    )
+    .bind(fixture.tenant.as_uuid())
+    .fetch_all(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(rows.len(), 2, "both built-in defaults exist: {rows:?}");
+    for (purpose, on_agent, on_snapshot) in rows {
+        if purpose == "default:knowledge-chat" {
+            assert!(
+                on_agent > 0 && on_snapshot > 0,
+                "Knowledge Chat examples restored"
+            );
+        } else {
+            assert_eq!(
+                (on_agent, on_snapshot),
+                (0, 0),
+                "{purpose} keeps no examples"
+            );
+        }
+    }
+    Ok(())
+}
