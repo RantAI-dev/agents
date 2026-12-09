@@ -45,6 +45,30 @@ pub enum StreamEventKind {
     Citations {
         citations: Vec<serde_json::Value>,
     },
+    /// Withdraws the whole assistant answer of this run after it already reached the client.
+    ///
+    /// `slot` is the answer slot inside the run (`0` today; a tie later delivers a second answer
+    /// as slot `1`). `reason_code` is a stable policy code, never the phrase that tripped it.
+    ///
+    /// Wire fields stay snake_case (`reason_code`) because `StreamEventKind` sets
+    /// `rename_all = "snake_case"` on the enum only: it renames variants, not fields, matching
+    /// `tool_call`'s `call_id` / `tool_result`'s `elapsed_ms` the clients already decode.
+    Retract {
+        reason_code: String,
+        slot: u8,
+    },
+    /// Masks one span of an already-streamed answer instead of withdrawing the whole message.
+    ///
+    /// `start`/`end` are UTF-16 code-unit offsets into the assistant answer text the client
+    /// accumulated from this run's `delta` frames, excluding the first delta (the user echo).
+    /// The client replaces `[start, end)` with `[LABEL]`; the label is a policy category, never
+    /// the masked text itself.
+    Redact {
+        start: u32,
+        end: u32,
+        label: String,
+        slot: u8,
+    },
     RunCompleted,
     RunFailed {
         reason: String,
@@ -236,6 +260,38 @@ mod tests {
                 .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         };
         (tick, clock)
+    }
+
+    #[test]
+    fn retract_and_redact_serialize_as_tagged_snake_case_frames() {
+        let retract = serde_json::to_value(StreamEventKind::Retract {
+            reason_code: "org_policy".to_owned(),
+            slot: 0,
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            retract,
+            serde_json::json!({"kind": "retract", "reason_code": "org_policy", "slot": 0})
+        );
+
+        let redact = serde_json::to_value(StreamEventKind::Redact {
+            start: 8,
+            end: 24,
+            label: "EMAIL".to_owned(),
+            slot: 0,
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            redact,
+            serde_json::json!({"kind": "redact", "start": 8, "end": 24, "label": "EMAIL", "slot": 0})
+        );
+
+        let decoded: StreamEventKind =
+            serde_json::from_value(retract).unwrap_or(StreamEventKind::Heartbeat);
+        assert!(matches!(
+            decoded,
+            StreamEventKind::Retract { ref reason_code, slot: 0 } if reason_code == "org_policy"
+        ));
     }
 
     #[test]

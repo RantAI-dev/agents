@@ -510,7 +510,8 @@ async fn exec_search_past_chats(
         "SELECT s.id, s.title, \
                 COALESCE(NULLIF(s.summary_text, ''), ( \
                   SELECT left(m.content #>> '{}'::text[], 260) FROM chat_messages m \
-                  WHERE m.session_id = s.id AND m.role = 'user' AND NOT m.exclude_from_memory \
+                  WHERE m.session_id = s.id AND m.role = 'user' AND m.status = 'active' \
+                    AND NOT m.exclude_from_memory \
                     AND (m.content #>> '{}'::text[]) ILIKE $4 \
                   ORDER BY m.seq DESC LIMIT 1 \
                 ), s.title) AS snippet, \
@@ -524,7 +525,7 @@ async fn exec_search_past_chats(
              OR s.title ILIKE $4 \
              OR EXISTS ( \
                SELECT 1 FROM chat_messages m \
-               WHERE m.session_id = s.id AND NOT m.exclude_from_memory \
+               WHERE m.session_id = s.id AND m.status = 'active' AND NOT m.exclude_from_memory \
                  AND (m.content #>> '{}'::text[]) ILIKE $4 \
              ) \
            ) \

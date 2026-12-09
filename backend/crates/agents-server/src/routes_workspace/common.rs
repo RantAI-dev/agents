@@ -159,12 +159,15 @@ pub struct ChatMessageDto {
     pub id: Uuid,
     pub seq: i64,
     pub role: String,
+    /// Empty for a retracted message: its text is never returned or replayed.
     pub content: String,
     #[serde(default)]
     pub citations: Vec<ChatCitationDto>,
     #[serde(default)]
     pub attachments: Vec<ChatAttachmentDto>,
     pub exclude_from_memory: bool,
+    /// `active`, `retracted` or `superseded`. A retracted answer is a tombstone.
+    pub status: String,
     pub created_at: String,
 }
 
@@ -451,6 +454,8 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
         StreamEventKind::ToolCallStarted { .. } => "tool_call",
         StreamEventKind::ToolResult { .. } => "tool_result",
         StreamEventKind::Heartbeat => "heartbeat",
+        StreamEventKind::Retract { .. } => "retract",
+        StreamEventKind::Redact { .. } => "redact",
     }
 }
 

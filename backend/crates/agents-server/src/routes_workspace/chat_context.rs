@@ -109,7 +109,8 @@ pub(super) struct ChatContext {
     pub visual_refs: Vec<(String, String)>,
     pub vision_parts: Vec<Value>,
     pub tools: Vec<Value>,
-    /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most.
+    /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most. Retracted and
+    /// superseded rows are absent: their text never becomes model input.
     pub history: Vec<(String, String)>,
 }
 
@@ -134,9 +135,11 @@ impl ChatContext {
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         // `#>> '{}'` unwraps the JSONB string column into plain text. Incognito sessions still
         // carry their own local history; only KB, memory and usage are disabled for them.
+        // Retracted and superseded rows never reach a model: the L2 guard withdrew that text and
+        // replaying it would launder a policy violation into the next turn.
         let rows = sqlx::query_as::<_, (String, String)>(
             "SELECT role, content #>> '{}'::text[] FROM chat_messages
-             WHERE session_id = $1 ORDER BY seq DESC LIMIT 24",
+             WHERE session_id = $1 AND status = 'active' ORDER BY seq DESC LIMIT 24",
         )
         .bind(id)
         .fetch_all(tx.conn())

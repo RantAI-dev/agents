@@ -11685,6 +11685,7 @@
           "role",
           "content",
           "excludeFromMemory",
+          "status",
           "createdAt"
         ],
         "properties": {
@@ -11701,7 +11702,8 @@
             }
           },
           "content": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty for a retracted message: its text is never returned or replayed."
           },
           "createdAt": {
             "type": "string"
@@ -11719,6 +11721,10 @@
           "seq": {
             "type": "integer",
             "format": "int64"
+          },
+          "status": {
+            "type": "string",
+            "description": "`active`, `retracted` or `superseded`. A retracted answer is a tombstone."
           }
         },
         "additionalProperties": false

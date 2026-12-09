@@ -321,6 +321,68 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn retract_and_redact_frames_replay_after_the_deltas_they_affect() -> Result<(), String> {
+        let Ok(url) = std::env::var("REDIS_URL") else {
+            assert!(std::env::var("CI").is_err(), "REDIS_URL must be set in CI");
+            return Ok(());
+        };
+        let run = RunId::new();
+        let kinds = [
+            StreamEventKind::RunStarted,
+            StreamEventKind::MessageDelta {
+                text: "the full answer".to_owned(),
+            },
+            StreamEventKind::Redact {
+                start: 4,
+                end: 8,
+                label: "EMAIL".to_owned(),
+                slot: 0,
+            },
+            StreamEventKind::Retract {
+                reason_code: "org_policy".to_owned(),
+                slot: 0,
+            },
+            StreamEventKind::RunCompleted,
+        ];
+        let frames: Vec<ReplayFrame> = kinds
+            .iter()
+            .enumerate()
+            .map(|(seq, kind)| ReplayFrame {
+                seq: u64::try_from(seq).unwrap_or(0),
+                event: event_name(kind),
+                data: serde_json::to_string(kind).unwrap_or_default(),
+            })
+            .collect();
+        publish_frames(Some(&url), run, &frames)
+            .await
+            .map_err(|err| format!("publish failed: {err:?}"))?;
+
+        let cursor = format!("{run}:0");
+        let outcome = replay_after(Some(&url), run, Some(&cursor))
+            .await
+            .map_err(|err| format!("replay failed: {err:?}"))?;
+        let replayed: Vec<(&str, u64)> = outcome
+            .events
+            .iter()
+            .map(|event| (event_name(&event.kind), event.seq))
+            .collect();
+        assert_eq!(
+            replayed,
+            vec![("delta", 1), ("redact", 2), ("retract", 3), ("done", 4)],
+            "replay must keep the frames in the order the client first saw them"
+        );
+        assert!(matches!(
+            outcome.events.get(1).map(|event| &event.kind),
+            Some(StreamEventKind::Redact { start: 4, end: 8, label, slot: 0 }) if label.as_str() == "EMAIL"
+        ));
+        assert!(matches!(
+            outcome.events.get(2).map(|event| &event.kind),
+            Some(StreamEventKind::Retract { reason_code, slot: 0 }) if reason_code.as_str() == "org_policy"
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn resp2_publish_and_replay_roundtrip() -> Result<(), String> {
         let Some(url) = std::env::var("REDIS_URL").ok() else {
             return Ok(());

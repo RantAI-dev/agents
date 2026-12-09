@@ -18,6 +18,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 mod chat_stream;
+mod message_store;
 
 use super::chat_context::{
     ChatContext, append_sources_to_prompt, load_agent, project_instructions,
@@ -221,11 +222,14 @@ async fn get_chat(
             DateTime<Utc>,
             Jsonb<Vec<ChatCitationDto>>,
             Jsonb<Vec<ChatAttachmentDto>>,
+            String,
         );
         let rows = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, seq, role, content, exclude_from_memory, created_at,
-                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END,
-                    attachments \
+            "SELECT id, seq, role, \
+                    CASE WHEN status = 'retracted' THEN '\"\"'::jsonb ELSE content END, \
+                    exclude_from_memory, created_at, \
+                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END, \
+                    attachments, status \
              FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
         )
         .bind(id)
@@ -244,6 +248,7 @@ async fn get_chat(
                 created_at: format_iso_utc(row.5),
                 citations: row.6.0,
                 attachments: row.7.0,
+                status: row.8,
             })
             .collect();
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
