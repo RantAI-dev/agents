@@ -25,6 +25,7 @@ function chat(over: Partial<ChatSessionDto> = {}): ChatSessionDto {
     id: "0193b5c2-0000-7000-8000-0000000000d1",
     title: "Summarize the NDA",
     isIncognito: false,
+    routingMode: "fixed",
     createdAt: "2026-11-28T08:30:00.000Z",
     updatedAt: "2026-11-28T08:30:00.000Z",
     projectId: null,

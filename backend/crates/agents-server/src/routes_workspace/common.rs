@@ -119,6 +119,9 @@ pub struct ChatSessionDto {
     pub project_id: Option<Uuid>,
     #[serde(default)]
     pub agent_id: Option<Uuid>,
+    /// `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
+    /// chat (`docs/design/decision-engine.md` §3.4).
+    pub routing_mode: String,
     pub is_incognito: bool,
     pub expires_at: Option<String>,
     pub created_at: String,
@@ -168,6 +171,13 @@ pub struct ChatMessageDto {
     pub exclude_from_memory: bool,
     /// `active`, `retracted` or `superseded`. A retracted answer is a tombstone.
     pub status: String,
+    /// The agent that produced this answer. On an Auto session it is what the router chose, not
+    /// what the chat is bound to (§3.4). `null` for user rows and for answers with no agent.
+    #[serde(default)]
+    pub routed_agent_id: Option<Uuid>,
+    /// Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`.
+    #[serde(default)]
+    pub route_step: Option<String>,
     pub created_at: String,
 }
 
@@ -218,6 +228,17 @@ pub struct PostMessageRequest {
     pub attachment_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub use_memory: Option<bool>,
+    /// `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
+    /// Only the first message of an empty session can set it (§3.4).
+    #[serde(default)]
+    pub routing: Option<String>,
+}
+
+/// Body of `POST /v1/chats/{id}/pin-agent`: the "switch" beside an answer.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PinAgentRequest {
+    pub agent_id: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -377,6 +398,7 @@ pub(crate) type ChatRow = (
     Option<DateTime<Utc>>,
     DateTime<Utc>,
     DateTime<Utc>,
+    String,
 );
 
 pub(crate) fn internal() -> ApiError {
@@ -405,6 +427,7 @@ pub(crate) fn chat_dto(row: ChatRow) -> ChatSessionDto {
         expires_at: row.5.map(format_iso_utc),
         created_at: format_iso_utc(row.6),
         updated_at: format_iso_utc(row.7),
+        routing_mode: row.8,
     }
 }
 
@@ -456,6 +479,7 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
         StreamEventKind::Heartbeat => "heartbeat",
         StreamEventKind::Retract { .. } => "retract",
         StreamEventKind::Redact { .. } => "redact",
+        StreamEventKind::Route { .. } => "route",
     }
 }
 

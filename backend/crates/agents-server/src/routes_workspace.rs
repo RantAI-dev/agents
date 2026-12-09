@@ -13,6 +13,7 @@ mod chat_replay;
 pub(crate) mod chat_replies;
 mod chats;
 pub(crate) mod common;
+mod decision;
 pub(crate) mod file_extract;
 pub mod files;
 mod kb_tool_schemas;

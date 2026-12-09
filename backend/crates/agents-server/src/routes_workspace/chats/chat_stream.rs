@@ -20,6 +20,7 @@ use super::super::chat_context::ChatContext;
 use super::super::chat_guard::{OutputGuard, PII_INPUT_REASON, PiiTally, scan_input};
 use super::super::chat_replies::build_llm_request;
 use super::super::common::{ChatAttachmentDto, ChatCitationDto, append_stream};
+use super::super::decision::RoutedTurn;
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use super::super::memory_engine::{
     enqueue_memory_extraction, process_memory_extraction_job, should_spawn_memory_synthesis,
@@ -39,6 +40,8 @@ pub(super) struct RunRequest {
     pub model: String,
     /// Compiled L0 policy for the tenant, cached per `(tenant, version)` in `AppState`.
     pub policy: Arc<CompiledPolicy>,
+    /// Who answers this turn and why, plus the L1 verdict the run has to act on.
+    pub route: RoutedTurn,
     pub run_id: RunId,
     pub tx: mpsc::Sender<Result<String, Infallible>>,
 }
@@ -52,23 +55,32 @@ pub(super) async fn run(request: RunRequest) {
         mut chat,
         model,
         policy,
+        route,
         run_id,
         tx,
     } = request;
     let mut emitter = SseEmitter::new(run_id, tx);
 
     emitter.emit(StreamEventKind::RunStarted).await;
+
+    // The user's own bubble shows what they typed; only the model input and the stored history
+    // are masked. A `block` finding refuses the turn before any model call is built.
+    let input = scan_input(&policy, &content);
+    let input_blocked = input.blocked;
+    // The answer's agent is named before the echo so the client can label the bubble while it
+    // streams. A refused turn names nobody: there is no answer to attribute.
+    if !input_blocked
+        && route.blocked_reason.is_none()
+        && let Some(frame) = route.frame()
+    {
+        emitter.emit(frame).await;
+    }
     let safe_user_text = sanitize_markdown_images(&content, &state.image_proxy_prefix);
     emitter
         .emit(StreamEventKind::MessageDelta {
             text: safe_user_text.clone(),
         })
         .await;
-
-    // The user's own bubble shows what they typed; only the model input and the stored history
-    // are masked. A `block` finding refuses the turn before any model call is built.
-    let input = scan_input(&policy, &content);
-    let input_blocked = input.blocked;
 
     let mut input_tokens = 0_u64;
     let mut output_tokens = 0_u64;
@@ -79,7 +91,13 @@ pub(super) async fn run(request: RunRequest) {
     // A refused turn is the only path that starts withdrawn; the model path takes its verdict.
     let answer: RunAnswer;
 
-    let reply = if input_blocked {
+    let reply = if let Some(reason) = route.blocked_reason.clone() {
+        // The tenant's topic layer refuses the turn: no model call at all, and the same tombstone
+        // and `retract` frame the L0 path produces, with its own reason code (§4.3).
+        record_usage = false;
+        answer = RunAnswer::from_retraction(Some(reason));
+        String::new()
+    } else if input_blocked {
         record_usage = false;
         answer = RunAnswer::from_retraction(Some(PII_INPUT_REASON.to_owned()));
         String::new()
@@ -180,6 +198,7 @@ pub(super) async fn run(request: RunRequest) {
         &reply,
         &answer,
         &chat,
+        &route,
         &model,
         provider_family,
         input_tokens,
@@ -245,6 +264,7 @@ async fn persist(
     reply: &str,
     answer: &RunAnswer,
     chat: &ChatContext,
+    route: &RoutedTurn,
     model: &str,
     provider_family: &str,
     input_tokens: u64,
@@ -301,9 +321,12 @@ async fn persist(
     let attachments: &[ChatAttachmentDto] = chat.attachments.as_slice();
     let user_msg_id = Uuid::now_v7();
     let assistant_msg_id = Uuid::now_v7();
+    let refused = input_blocked || route.blocked_reason.is_some();
     let exclude_from_memory =
-        chat.is_incognito || !chat.memory_policy.enqueue_extraction || input_blocked;
+        chat.is_incognito || !chat.memory_policy.enqueue_extraction || refused;
     let assistant_content = answer.persisted_content(reply);
+    // The user row names no agent; the assistant row records which agent answered and why, so a
+    // later turn can be sticky and the client can show "Answered by X" from history (§3.4).
     let rows = [
         (
             user_msg_id,
@@ -314,6 +337,8 @@ async fn persist(
             attachments,
             "active",
             Option::<&str>::None,
+            None,
+            None,
         ),
         (
             assistant_msg_id,
@@ -324,9 +349,23 @@ async fn persist(
             &[][..],
             answer.message_status(),
             answer.retraction_reason(),
+            route.agent_id,
+            route.decision_id,
         ),
     ];
-    for (msg_id, seq, role, content, citations, attachments, status, retraction_reason) in rows {
+    for (
+        msg_id,
+        seq,
+        role,
+        content,
+        citations,
+        attachments,
+        status,
+        retraction_reason,
+        routed_agent_id,
+        decision_id,
+    ) in rows
+    {
         insert_chat_message(
             &mut tx,
             session_id,
@@ -340,10 +379,18 @@ async fn persist(
                 attachments,
                 status,
                 retraction_reason,
+                routed_agent_id,
+                route_step: (role == "assistant").then_some(route.step),
+                decision_id,
             },
         )
         .await
         .map_err(|_| ())?;
+    }
+    if route.has_decision
+        && let Some(decision_id) = route.decision_id
+    {
+        insert_decision_event(&mut tx, &principal, session_id, route, decision_id).await?;
     }
     if !chat.attachments.is_empty() {
         let attached_ids: Vec<Uuid> = chat.attachments.iter().map(|a| a.id).collect();
@@ -396,8 +443,9 @@ async fn persist(
         .await
         .map_err(|_| ())?;
     // A refused turn must not be handed to a background extraction call either: that would make
-    // the model read the very text the input guard just refused.
-    let job_id = if input_blocked {
+    // the model read the very text the input guard just refused. A topic block is refused for the
+    // same reason.
+    let job_id = if refused {
         None
     } else {
         enqueue_memory_extraction(
@@ -413,6 +461,42 @@ async fn persist(
     };
     tx.commit().await.map_err(|_| ())?;
     Ok(job_id)
+}
+
+/// Writes the tenancy-scoped audit row for one turn that called the router.
+///
+/// The row carries no prompt text: categories, the agents considered and the numbers are the whole
+/// record (§7 "Decision log"). It is inserted in the same transaction as the messages, so a message
+/// never points at a decision that was not stored.
+async fn insert_decision_event(
+    tx: &mut agents_db::TenantTx<'_>,
+    principal: &Principal,
+    session_id: Uuid,
+    route: &RoutedTurn,
+    decision_id: Uuid,
+) -> Result<(), ()> {
+    sqlx::query(
+        "INSERT INTO decision_events \
+         (id, tenant_id, session_id, user_id, policy_version, route_step, agent_ids, confidence, \
+          policy_action, categories, model, latency_ms, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())",
+    )
+    .bind(decision_id)
+    .bind(principal.tenant_id.as_uuid())
+    .bind(session_id)
+    .bind(principal.user_id.as_uuid())
+    .bind(route.policy_version)
+    .bind(route.step)
+    .bind(&route.answering_agents)
+    .bind(route.confidence)
+    .bind(route.policy_action)
+    .bind(&route.categories)
+    .bind(&route.decision_model)
+    .bind(route.latency_ms)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| ())?;
+    Ok(())
 }
 
 async fn publish(state: &AppState, run_id: RunId, frames: &[StreamEventEnvelope]) {

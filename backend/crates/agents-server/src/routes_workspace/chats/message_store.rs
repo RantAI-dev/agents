@@ -19,6 +19,10 @@ pub(crate) struct ChatMessageInsert<'a> {
     pub attachments: &'a [ChatAttachmentDto],
     pub status: &'a str,
     pub retraction_reason: Option<&'a str>,
+    /// The agent that produced an assistant answer, and the rule that chose it (§3.4).
+    pub routed_agent_id: Option<Uuid>,
+    pub route_step: Option<&'a str>,
+    pub decision_id: Option<Uuid>,
 }
 
 /// # Errors
@@ -31,8 +35,8 @@ pub(crate) async fn insert_chat_message(
     sqlx::query(
         "INSERT INTO chat_messages \
          (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, \
-          attachments, status, retraction_reason) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+          attachments, status, retraction_reason, routed_agent_id, route_step, decision_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(message.id)
     .bind(tx.tenant_id().as_uuid())
@@ -45,6 +49,9 @@ pub(crate) async fn insert_chat_message(
     .bind(Json(message.attachments))
     .bind(message.status)
     .bind(message.retraction_reason)
+    .bind(message.routed_agent_id)
+    .bind(message.route_step)
+    .bind(message.decision_id)
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -150,6 +157,9 @@ mod tests {
                 attachments: &[],
                 status: "active",
                 retraction_reason: None,
+                routed_agent_id: None,
+                route_step: None,
+                decision_id: None,
             })
             .await?;
             Ok(id)
@@ -175,6 +185,9 @@ mod tests {
                 attachments: &[],
                 status: answer.message_status(),
                 retraction_reason: answer.retraction_reason(),
+                routed_agent_id: None,
+                route_step: None,
+                decision_id: None,
             })
             .await?;
 
@@ -212,6 +225,9 @@ mod tests {
                 attachments: &[],
                 status: answer.message_status(),
                 retraction_reason: answer.retraction_reason(),
+                routed_agent_id: None,
+                route_step: None,
+                decision_id: None,
             })
             .await?;
 

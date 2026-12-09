@@ -25,7 +25,15 @@ const B = "https://agents.company.corp";
 const AT = "2026-11-28T08:30:00.000Z";
 
 function chat(id: string): ChatSessionDto {
-  return { id, title: id, isIncognito: false, createdAt: AT, updatedAt: AT, projectId: null };
+  return {
+    id,
+    title: id,
+    isIncognito: false,
+    routingMode: "fixed",
+    createdAt: AT,
+    updatedAt: AT,
+    projectId: null,
+  };
 }
 
 async function world() {

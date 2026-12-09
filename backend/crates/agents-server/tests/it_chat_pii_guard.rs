@@ -52,13 +52,25 @@ impl StubLlm {
         Ok(captured.len())
     }
 
-    fn last_request(&self) -> TestResult<String> {
-        self.captured
-            .lock()
-            .map_err(|_| "stub lock poisoned")?
+    /// Requests that are chat turns, not the per-turn decision call.
+    ///
+    /// Since the router landed, every turn carries a decision request too (the tenant's default
+    /// topic policy is monitor with the injection check on). The guard tests are about what the
+    /// answer model saw, so they count the requests without a `response_format`.
+    fn chat_requests(&self) -> TestResult<Vec<String>> {
+        let captured = self.captured.lock().map_err(|_| "stub lock poisoned")?;
+        Ok(captured
+            .iter()
+            .filter(|body| !body.contains("\"response_format\""))
+            .cloned()
+            .collect())
+    }
+
+    fn last_chat_request(&self) -> TestResult<String> {
+        self.chat_requests()?
             .last()
             .cloned()
-            .ok_or_else(|| "the model was never called".into())
+            .ok_or_else(|| "the chat model was never called".into())
     }
 }
 
@@ -358,7 +370,7 @@ async fn masked_nik_reaches_the_model_while_the_stored_turn_keeps_it() -> TestRe
     let sse = post_message(&app, &f.token, session, &format!("NIK saya {NIK}")).await?;
     assert!(sse.contains("event: done"), "run did not finish: {sse}");
 
-    let request = stub.last_request()?;
+    let request = stub.last_chat_request()?;
     assert!(
         request.contains("[NIK]"),
         "the model must receive the masked value: {request}"
@@ -402,8 +414,12 @@ async fn history_user_personal_data_is_masked_for_the_next_model_call() -> TestR
     let second = post_message(&app, &f.token, session, "apa itu?").await?;
     assert!(second.contains("event: done"), "second run: {second}");
 
-    let request = stub.last_request()?;
-    assert_eq!(stub.request_count()?, 2, "both turns must reach the model");
+    let request = stub.last_chat_request()?;
+    assert_eq!(
+        stub.chat_requests()?.len(),
+        2,
+        "both turns must reach the chat model"
+    );
     assert!(
         request.contains("[NIK]"),
         "history must be masked for the model: {request}"
@@ -472,9 +488,9 @@ async fn blocked_input_never_calls_the_model_and_persists_a_tombstone() -> TestR
     let after = post_message(&app, &f.token, session, "hello there").await?;
     assert!(after.contains("event: done"), "control run: {after}");
     assert_eq!(
-        stub.request_count()?,
+        stub.chat_requests()?.len(),
         1,
-        "the control turn must reach the model"
+        "the control turn must reach the chat model"
     );
     Ok(())
 }

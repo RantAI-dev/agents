@@ -9,6 +9,11 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Serde default for a flag that is on unless an agent's owner turns it off.
+pub(crate) const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListQuery {
@@ -351,6 +356,12 @@ pub struct AgentDto {
     pub system_prompt: String,
     pub model_id: String,
     pub opening_questions: Vec<String>,
+    /// Example prompts the router matches this agent on (`docs/design/decision-engine.md` §3.2).
+    #[serde(default)]
+    pub route_examples: Vec<String>,
+    /// Whether Auto routing may pick this agent. Its owner may switch it off (§10 decision 7).
+    #[serde(default = "default_true")]
+    pub routable: bool,
     pub cite_sources: bool,
     pub only_from_sources: bool,
     pub memory_enabled: bool,
@@ -387,6 +398,8 @@ pub struct AgentVersionDto {
     pub system_prompt: String,
     pub model_id: String,
     pub opening_questions: Vec<String>,
+    #[serde(default)]
+    pub route_examples: Vec<String>,
     pub cite_sources: bool,
     pub only_from_sources: bool,
     pub memory_enabled: bool,
@@ -427,6 +440,10 @@ pub struct CreateAgentRequest {
     #[serde(default)]
     pub opening_questions: Option<Vec<String>>,
     #[serde(default)]
+    pub route_examples: Option<Vec<String>>,
+    #[serde(default)]
+    pub routable: Option<bool>,
+    #[serde(default)]
     pub cite_sources: Option<bool>,
     #[serde(default)]
     pub only_from_sources: Option<bool>,
@@ -463,6 +480,10 @@ pub struct UpdateAgentRequest {
     pub model_id: Option<String>,
     #[serde(default)]
     pub opening_questions: Option<Vec<String>>,
+    #[serde(default)]
+    pub route_examples: Option<Vec<String>>,
+    #[serde(default)]
+    pub routable: Option<bool>,
     #[serde(default)]
     pub cite_sources: Option<bool>,
     #[serde(default)]

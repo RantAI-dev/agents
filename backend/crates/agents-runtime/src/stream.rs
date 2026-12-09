@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use agents_kernel::RunId;
+use agents_kernel::{AgentId, RunId};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -44,6 +44,19 @@ pub enum StreamEventKind {
     Heartbeat,
     Citations {
         citations: Vec<serde_json::Value>,
+    },
+    /// Which agent answers this turn and which rule picked it (`docs/design/decision-engine.md`
+    /// §3.4). Emitted immediately after `start` and before the user echo, so the answer can be
+    /// labelled ("Answered by X · switch") while it streams.
+    ///
+    /// `step` is one of `named`, `sticky`, `decided`, `fallback` or `tie`. `alternate_agent_id` is
+    /// the other half of a tie and `null` for every other step. Field names stay snake_case for the
+    /// same reason as `retract`'s `reason_code`: the enum-level rename only renames variants.
+    Route {
+        agent_id: AgentId,
+        agent_name: String,
+        step: String,
+        alternate_agent_id: Option<AgentId>,
     },
     /// Withdraws the whole assistant answer of this run after it already reached the client.
     ///
@@ -292,6 +305,28 @@ mod tests {
             decoded,
             StreamEventKind::Retract { ref reason_code, slot: 0 } if reason_code == "org_policy"
         ));
+    }
+
+    #[test]
+    fn route_frame_names_the_agent_and_its_rule() {
+        let agent = AgentId::new();
+        let route = serde_json::to_value(StreamEventKind::Route {
+            agent_id: agent,
+            agent_name: "Contract reviewer".to_owned(),
+            step: "decided".to_owned(),
+            alternate_agent_id: None,
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            route,
+            serde_json::json!({
+                "kind": "route",
+                "agent_id": agent.to_string(),
+                "agent_name": "Contract reviewer",
+                "step": "decided",
+                "alternate_agent_id": null,
+            })
+        );
     }
 
     #[test]

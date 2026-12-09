@@ -159,6 +159,7 @@ export class FakeRantaiServer {
         id: `0193a000-0000-7000-8000-${String(this.chats.length).padStart(12, "0")}`,
         title: input.title ?? "New chat",
         isIncognito: input.isIncognito ?? false,
+        routingMode: "fixed",
         createdAt: NOW,
         updatedAt: NOW,
         projectId: null,
