@@ -11,6 +11,7 @@
 pub mod ai_policy;
 pub mod audit;
 pub mod federation;
+pub mod guard_endpoint;
 pub mod rbac;
 
 use agents_kernel::{SessionId, TenantId, UserId};

@@ -20,6 +20,8 @@ export const ERROR_CODES = {
   weekly_limit_reached: { status: 429, message: "Your weekly model usage limit has been reached." },
   sandbox_unavailable: { status: 503, message: "The sandbox environment is temporarily unavailable." },
   approval_required: { status: 409, message: "This action requires explicit approval before it can run." },
+  guard_not_configured: { status: 503, message: "No safety model is installed for this workspace." },
+  guard_unavailable: { status: 502, message: "The safety model could not be reached." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

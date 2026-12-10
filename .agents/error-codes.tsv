@@ -27,3 +27,5 @@ insufficient_credits	403	Your workspace does not have enough credits to run this
 weekly_limit_reached	429	Your weekly model usage limit has been reached.
 sandbox_unavailable	503	The sandbox environment is temporarily unavailable.
 approval_required	409	This action requires explicit approval before it can run.
+guard_not_configured	503	No safety model is installed for this workspace.
+guard_unavailable	502	The safety model could not be reached.

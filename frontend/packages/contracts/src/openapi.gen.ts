@@ -36,6 +36,38 @@ export interface paths {
         patch: operations["update_admin_ai_policy"];
         trace?: never;
     };
+    "/v1/admin/ai-policy/safety-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_safety_model"];
+        put: operations["put_safety_model"];
+        post?: never;
+        delete: operations["delete_safety_model"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/ai-policy/safety-model/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_safety_model"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit-events": {
         parameters: {
             query?: never;
@@ -5029,6 +5061,28 @@ export interface components {
         };
         /** @enum {string} */
         SafetyCategory: "violence" | "self_harm" | "sexual" | "hate" | "illegal_activity" | "weapons" | "jailbreak" | "pii" | "politically_sensitive";
+        SafetyModelDto: {
+            /** @description Whether this deployment has a platform default (`RANTAI_GUARD_URL`). No URL, no key. */
+            platformAvailable: boolean;
+            source: components["schemas"]["SafetyModelSource"];
+            tenant?: null | components["schemas"]["TenantSafetyModelDto"];
+        };
+        /**
+         * @description Which endpoint a turn would use.
+         * @enum {string}
+         */
+        SafetyModelSource: "tenant" | "platform" | "none";
+        SafetyModelTestDto: {
+            /**
+             * Format: int32
+             * @description Wall time of both calls, in milliseconds.
+             */
+            latencyMs: number;
+            /** @description True when the safe sample read `Safe` and the unsafe one read anything else. */
+            ok: boolean;
+            safeVerdict: components["schemas"]["SampleVerdictDto"];
+            unsafeVerdict: components["schemas"]["SampleVerdictDto"];
+        };
         SafetyPolicy: {
             categories: components["schemas"]["SafetyRule"][];
             onUnavailable: components["schemas"]["UnavailableAction"];
@@ -5037,6 +5091,13 @@ export interface components {
             category: components["schemas"]["SafetyCategory"];
             mode: components["schemas"]["GuardMode"];
             strictness: components["schemas"]["Strictness"];
+        };
+        /** @description One sample's verdict, as the Test button shows it. */
+        SampleVerdictDto: {
+            /** @description The model's own category names, e.g. `Violent`. */
+            categories: string[];
+            /** @description `safe`, `unsafe` or `controversial`. */
+            safety: string;
         };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
@@ -5061,6 +5122,14 @@ export interface components {
          * @description Unique session or chat session identifier (UUID v7).
          */
         SessionId: string;
+        SetSafetyModelRequest: {
+            /** @description Omitted keeps the stored key; an empty string clears it. */
+            apiKey?: string | null;
+            baseUrl: string;
+            model: string;
+            /** Format: int32 */
+            timeoutMs: number;
+        };
         ShareDirectoryEntryDto: {
             /** Format: uuid */
             id: string;
@@ -5124,6 +5193,15 @@ export interface components {
          * @description Unique tenant/workspace identifier (UUID v7).
          */
         TenantId: string;
+        /** @description The tenant's endpoint, without the secret. */
+        TenantSafetyModelDto: {
+            baseUrl: string;
+            /** @description Whether a key is stored. The key itself never leaves the server. */
+            hasApiKey: boolean;
+            model: string;
+            /** Format: int32 */
+            timeoutMs: number;
+        };
         TestAgentRequest: {
             attachmentIds?: string[] | null;
             content: string;
@@ -5585,6 +5663,156 @@ export interface operations {
             };
             /** @description expectedVersion is stale */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSafetyModelRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelDto"];
+                };
+            };
+            /** @description The endpoint settings are not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Back to the platform default */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelTestDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The safety model could not be reached (guard_unavailable) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No safety model is installed (guard_not_configured) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

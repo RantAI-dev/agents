@@ -22,6 +22,8 @@ pub enum ErrorCode {
     WeeklyLimitReached,
     SandboxUnavailable,
     ApprovalRequired,
+    GuardNotConfigured,
+    GuardUnavailable,
 }
 
 #[rustfmt::skip]
@@ -45,6 +47,8 @@ impl ErrorCode {
         ErrorCode::WeeklyLimitReached,
         ErrorCode::SandboxUnavailable,
         ErrorCode::ApprovalRequired,
+        ErrorCode::GuardNotConfigured,
+        ErrorCode::GuardUnavailable,
     ];
 
     /// The string sent to clients.
@@ -68,6 +72,8 @@ impl ErrorCode {
             Self::WeeklyLimitReached => "weekly_limit_reached",
             Self::SandboxUnavailable => "sandbox_unavailable",
             Self::ApprovalRequired => "approval_required",
+            Self::GuardNotConfigured => "guard_not_configured",
+            Self::GuardUnavailable => "guard_unavailable",
         }
     }
 
@@ -93,6 +99,8 @@ impl ErrorCode {
             Self::WeeklyLimitReached => 429,
             Self::SandboxUnavailable => 503,
             Self::ApprovalRequired => 409,
+            Self::GuardNotConfigured => 503,
+            Self::GuardUnavailable => 502,
         }
     }
 
@@ -118,6 +126,8 @@ impl ErrorCode {
             Self::WeeklyLimitReached => "Your weekly model usage limit has been reached.",
             Self::SandboxUnavailable => "The sandbox environment is temporarily unavailable.",
             Self::ApprovalRequired => "This action requires explicit approval before it can run.",
+            Self::GuardNotConfigured => "No safety model is installed for this workspace.",
+            Self::GuardUnavailable => "The safety model could not be reached.",
         }
     }
 }

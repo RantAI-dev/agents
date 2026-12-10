@@ -30,6 +30,7 @@ mod pipeline_runs_api;
 mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
+pub(crate) mod safety_model;
 pub(crate) mod workspace_features;
 
 use agents_db::TenantTx;
@@ -63,6 +64,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(pipelines_sandbox::router())
         .merge(workspace_features::router())
         .merge(ai_policy::router())
+        .merge(safety_model::router())
 }
 
 async fn grant_creator(

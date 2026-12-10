@@ -19,6 +19,8 @@ pub(crate) enum UsagePurpose {
     Draft,
     /// The per-turn routing + L1 policy call (`docs/design/decision-engine.md` §5).
     Decision,
+    /// One L2 safety-model call (`docs/design/decision-engine.md` §4.2).
+    Guard,
 }
 
 impl UsagePurpose {
@@ -27,6 +29,7 @@ impl UsagePurpose {
             Self::Memory => "memory",
             Self::Draft => "draft",
             Self::Decision => "decision",
+            Self::Guard => "guard",
         }
     }
 }
