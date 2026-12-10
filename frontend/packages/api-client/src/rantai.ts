@@ -506,6 +506,11 @@ export function createRantaiApi(config: ApiClientConfig) {
     getAdminAiPolicy: () => unwrap(client.GET("/v1/admin/ai-policy")),
     updateAdminAiPolicy: (body: AdminTypes.UpdateAiPolicyRequest) =>
       unwrap(client.PATCH("/v1/admin/ai-policy", { body })),
+    getAdminSafetyModel: () => unwrap(client.GET("/v1/admin/ai-policy/safety-model")),
+    setAdminSafetyModel: (body: AdminTypes.SetSafetyModelRequest) =>
+      unwrap(client.PUT("/v1/admin/ai-policy/safety-model", { body })),
+    clearAdminSafetyModel: () => unwrap(client.DELETE("/v1/admin/ai-policy/safety-model")),
+    testAdminSafetyModel: () => unwrap(client.POST("/v1/admin/ai-policy/safety-model/test")),
     createAdminRole: (body: AdminTypes.CreateRoleRequest) =>
       unwrap(client.POST("/v1/admin/roles", { body })),
     listAdminOrgUnits: () => unwrap(client.GET("/v1/admin/org-units")),
