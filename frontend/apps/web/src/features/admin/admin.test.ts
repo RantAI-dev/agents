@@ -3,9 +3,9 @@ import { SAMPLE_AUDIT, auditTime, filterAudit } from "./audit";
 import { adminSections } from "./sections";
 
 describe("admin sections", () => {
-  test("ten sections; the billing entry is named by edition", () => {
+  test("eleven sections; the billing entry is named by edition", () => {
     const cloud = adminSections("cloud");
-    expect(cloud).toHaveLength(10);
+    expect(cloud).toHaveLength(11);
     expect(cloud.find((s) => s.id === "billing")?.label).toBe("Billing");
     expect(adminSections("onprem").find((s) => s.id === "billing")?.label).toBe("Models & Infra");
   });

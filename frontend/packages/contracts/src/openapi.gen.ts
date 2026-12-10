@@ -20,6 +20,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/ai-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_admin_ai_policy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_admin_ai_policy"];
+        trace?: never;
+    };
+    "/v1/admin/ai-policy/safety-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_safety_model"];
+        put: operations["put_safety_model"];
+        post?: never;
+        delete: operations["delete_safety_model"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/ai-policy/safety-model/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_safety_model"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit-events": {
         parameters: {
             query?: never;
@@ -28,6 +76,28 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_audit_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/audit/retracted/{messageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reads the text a tenant kept for one retracted answer, if it kept any and it has not expired.
+         * @description An expired row, a missing row and another tenant's message are all `404`: the row-level policy
+         *     scopes the read, and the read window is part of the query so the sweeper is never what makes a
+         *     stale copy unreadable.
+         */
+        get: operations["get_retracted_answer"];
         put?: never;
         post?: never;
         delete?: never;
@@ -766,6 +836,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["post_chat_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/pin-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pins a chat to one agent: the "switch" beside a routed answer (§3.4). */
+        post: operations["pin_agent"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2836,6 +2923,10 @@ export interface components {
             publishedVersionId?: string | null;
             refusedTopics: string;
             riskTier: string;
+            /** @description Whether Auto routing may pick this agent. Its owner may switch it off (§10 decision 7). */
+            routable?: boolean;
+            /** @description Example prompts the router matches this agent on (`docs/design/decision-engine.md` §3.2). */
+            routeExamples?: string[];
             status: string;
             systemPrompt: string;
             toolIds: string[];
@@ -2889,6 +2980,11 @@ export interface components {
         AgentGrantsResponse: {
             data: components["schemas"]["AgentGrantDto"][];
         };
+        /**
+         * Format: uuid
+         * @description Unique agent identifier (UUID v7).
+         */
+        AgentId: string;
         AgentMcpProfileDto: {
             /** Format: uuid */
             agentId: string;
@@ -2940,6 +3036,7 @@ export interface components {
             publishedBy: string;
             publishedByName: string;
             refusedTopics: string;
+            routeExamples?: string[];
             systemPrompt: string;
             toolIds: string[];
             /** Format: int32 */
@@ -2954,6 +3051,30 @@ export interface components {
             data: components["schemas"]["AgentDto"][];
             /** Format: uuid */
             nextCursor?: string | null;
+        };
+        AiPolicy: {
+            pii: components["schemas"]["PiiPolicy"];
+            retractedRetention: components["schemas"]["RetractedRetention"];
+            routing: components["schemas"]["RoutingPolicy"];
+            safety: components["schemas"]["SafetyPolicy"];
+            topics: components["schemas"]["TopicPolicy"];
+        };
+        /** @description What this deployment can actually enforce, independent of the tenant's document. */
+        AiPolicyCapabilities: {
+            /**
+             * @description `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
+             *     something on this deployment. Never carries the URL itself.
+             */
+            safetyModel: boolean;
+        };
+        AiPolicyDto: {
+            capabilities: components["schemas"]["AiPolicyCapabilities"];
+            policy: components["schemas"]["AiPolicy"];
+            updatedAt?: string | null;
+            /** Format: uuid */
+            updatedBy?: string | null;
+            /** Format: int32 */
+            version: number;
         };
         ApiErrorBody: {
             code: string;
@@ -3044,6 +3165,14 @@ export interface components {
             data: components["schemas"]["BillingPlanDto"][];
             topupPricePerCredit: components["schemas"]["Money"];
         };
+        /** @enum {string} */
+        BuiltinEntity: "nik" | "npwp" | "bpjs" | "phone" | "bank_account" | "payment_card" | "email" | "iban" | "ip_address" | "secret";
+        BuiltinRule: {
+            enabled: boolean;
+            entity: components["schemas"]["BuiltinEntity"];
+            input: components["schemas"]["PiiAction"];
+            output: components["schemas"]["PiiAction"];
+        };
         /** @description Effective feature/permission snapshot for `GET /v1/me/capabilities`. */
         CapabilitiesResponse: {
             /** Format: int32 */
@@ -3111,14 +3240,25 @@ export interface components {
         ChatMessageDto: {
             attachments?: components["schemas"]["ChatAttachmentDto"][];
             citations?: components["schemas"]["ChatCitationDto"][];
+            /** @description Empty for a retracted message: its text is never returned or replayed. */
             content: string;
             createdAt: string;
             excludeFromMemory: boolean;
             /** Format: uuid */
             id: string;
             role: string;
+            /** @description Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`. */
+            routeStep?: string | null;
+            /**
+             * Format: uuid
+             * @description The agent that produced this answer. On an Auto session it is what the router chose, not
+             *     what the chat is bound to (§3.4). `null` for user rows and for answers with no agent.
+             */
+            routedAgentId?: string | null;
             /** Format: int64 */
             seq: number;
+            /** @description `active`, `retracted` or `superseded`. A retracted answer is a tombstone. */
+            status: string;
         };
         ChatPage: {
             data: components["schemas"]["ChatSessionDto"][];
@@ -3159,6 +3299,11 @@ export interface components {
             isIncognito: boolean;
             /** Format: uuid */
             projectId?: string | null;
+            /**
+             * @description `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
+             *     chat (`docs/design/decision-engine.md` §3.4).
+             */
+            routingMode: string;
             title: string;
             updatedAt: string;
         };
@@ -3208,6 +3353,8 @@ export interface components {
             pipelineIds?: string[] | null;
             refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
+            routable?: boolean | null;
+            routeExamples?: string[] | null;
             status?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
@@ -3404,6 +3551,23 @@ export interface components {
         };
         /** @enum {string} */
         Currency: "IDR" | "USD";
+        /** @description An admin-defined recognizer, field-compatible with Presidio's ad-hoc pattern recognizers. */
+        CustomRecognizer: {
+            /** @description Words near a match that raise its score. */
+            context: string[];
+            /** @description Exact terms that always match (codenames, client names). */
+            denyList: string[];
+            enabled: boolean;
+            /** @description Upper-case label shown in masks, e.g. `EMPLOYEE_ID` → `[EMPLOYEE_ID]`. */
+            entity: string;
+            input: components["schemas"]["PiiAction"];
+            /** Format: double */
+            minScore: number;
+            name: string;
+            output: components["schemas"]["PiiAction"];
+            patterns: components["schemas"]["PatternSpec"][];
+            validator: components["schemas"]["Validator"];
+        };
         DataExportDto: {
             createdAt: string;
             expiresAt: string;
@@ -3443,6 +3607,12 @@ export interface components {
             /** Format: int32 */
             slideNumber: number;
             speakerNotes?: string | null;
+        };
+        DenyTopic: {
+            description: string;
+            examples: string[];
+            /** @description Stable short id, reported as `deny_topic:<id>`. */
+            id: string;
         };
         DesignSystemDto: {
             createdAt: string;
@@ -3490,10 +3660,12 @@ export interface components {
             replyPreview: string;
             toolsCalled: string[];
         };
-        /** @description One citation receipt plus the context needed to verify it without trusting the cache.
+        /**
+         * @description One citation receipt plus the context needed to verify it without trusting the cache.
          *
          *     `pageText` is re-derived from the live document at read time, so a caller who lost the KB grant
-         *     or the document ACL cannot read a quote out of a stored evidence row. */
+         *     or the document ACL cannot read a quote out of a stored evidence row.
+         */
         EvidenceDetailDto: {
             createdAt: string;
             /** Format: uuid */
@@ -3540,6 +3712,11 @@ export interface components {
             monthlyBudgetUsd?: number | null;
             updatedAt?: string | null;
         };
+        /**
+         * @description Enforcement mode. `Monitor` logs what would have happened without acting.
+         * @enum {string}
+         */
+        GuardMode: "off" | "monitor" | "enforce";
         HealthResponse: {
             checkedAt: string;
             edition: components["schemas"]["Edition"];
@@ -3981,8 +4158,10 @@ export interface components {
         };
         McpDecisionRequest: {
             decision: string;
-            /** @description Approve and execute in one round trip, so a one-click approval does not need a second
-             *     model turn (or a client-side "Proceed" message) to actually run the tool. */
+            /**
+             * @description Approve and execute in one round trip, so a one-click approval does not need a second
+             *     model turn (or a client-side "Proceed" message) to actually run the tool.
+             */
             execute?: boolean | null;
             /** Format: int64 */
             expectedRevision?: number | null;
@@ -4087,8 +4266,10 @@ export interface components {
             valid: boolean;
         };
         McpServerDto: {
-            /** @description `true` when this caller may change the server's configuration: a tenant admin, or the
-             *     owner/manager of a non-global (personal or individually shared) server. */
+            /**
+             * @description `true` when this caller may change the server's configuration: a tenant admin, or the
+             *     owner/manager of a non-global (personal or individually shared) server.
+             */
             canAdminServer?: boolean;
             canEdit?: boolean;
             canManageAccess?: boolean;
@@ -4102,8 +4283,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             isEnabled: boolean;
-            /** @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
-             *     configuration is tenant-admin-only; every member may still connect and use it. */
+            /**
+             * @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
+             *     configuration is tenant-admin-only; every member may still connect and use it.
+             */
             isGlobal?: boolean;
             lastSyncAt?: string | null;
             lastSyncError?: string | null;
@@ -4147,8 +4330,10 @@ export interface components {
             toolCount: number;
         };
         McpToolDto: {
-            /** @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
-             *     input: `readOnlyHint` alone cannot widen what the write floor allows. */
+            /**
+             * @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
+             *     input: `readOnlyHint` alone cannot widen what the write floor allows.
+             */
             annotations?: unknown;
             /** @description Per-action approval policy: `automatic`, `ask` (default), or `disabled`. */
             approvalPolicy: string;
@@ -4341,6 +4526,14 @@ export interface components {
             stylePreferences?: string | null;
             workType?: string | null;
         };
+        PatternSpec: {
+            regex: string;
+            /**
+             * Format: double
+             * @description Base score of a match before context words, 0–1.
+             */
+            score: number;
+        };
         PersonalizationDto: {
             displayRole: string;
             memoryEnabled: boolean;
@@ -4352,6 +4545,23 @@ export interface components {
             stylePreferences: string;
             updatedAt?: string | null;
             workType: string;
+        };
+        /**
+         * @description What a rule does when it matches, per direction (user prompt in, agent answer out).
+         *     On output, `block` retracts the answer.
+         * @enum {string}
+         */
+        PiiAction: "allow" | "mask" | "block";
+        PiiPolicy: {
+            /** @description Exact strings never treated as PII (internal formats that look like an identifier). */
+            allowList: string[];
+            builtins: components["schemas"]["BuiltinRule"][];
+            custom: components["schemas"]["CustomRecognizer"][];
+        };
+        /** @description Body of `POST /v1/chats/{id}/pin-agent`: the "switch" beside an answer. */
+        PinAgentRequest: {
+            /** Format: uuid */
+            agentId: string;
         };
         PipelineDto: {
             createdAt: string;
@@ -4371,9 +4581,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             idempotencyKey?: string | null;
-            /** @description `true` when this response was projected for a viewer other than the run's runner, so
+            /**
+             * @description `true` when this response was projected for a viewer other than the run's runner, so
              *     outputs, step errors, invocation handles and the idempotency key were withheld. `null`
-             *     (absent) for the runner and for the responses returned by start/resume/cancel. */
+             *     (absent) for the runner and for the responses returned by start/resume/cancel.
+             */
             outputsRedacted?: boolean | null;
             /** Format: uuid */
             pipelineId: string;
@@ -4392,12 +4604,16 @@ export interface components {
             argsHash?: string | null;
             /** Format: int32 */
             index?: number | null;
-            /** @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
-             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`. */
+            /**
+             * @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
+             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`.
+             */
             inputMapping?: unknown;
-            /** @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
+            /**
+             * @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
              *     it can only ever narrow, never widen. An explicitly empty list restricts the step to zero
-             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics. */
+             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics.
+             */
             kbIds?: string[] | null;
             name: string;
             requiresApproval?: boolean | null;
@@ -4424,8 +4640,10 @@ export interface components {
              * @description `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
              */
             invocationId?: string | null;
-            /** @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
-             *     because a step may have used that runner's personal MCP credentials or private KBs. */
+            /**
+             * @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
+             *     because a step may have used that runner's personal MCP credentials or private KBs.
+             */
             output?: unknown;
             status: string;
         };
@@ -4451,6 +4669,11 @@ export interface components {
             mode?: string | null;
             model?: string | null;
             prismIds?: string[] | null;
+            /**
+             * @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
+             *     Only the first message of an empty session can set it (§3.4).
+             */
+            routing?: string | null;
             toolIds?: string[] | null;
             useMemory?: boolean | null;
         };
@@ -4804,6 +5027,25 @@ export interface components {
             /** @description Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied. */
             approvedStepIndices?: number[] | null;
         };
+        /**
+         * @description One retained answer as an audit reader sees it. `content` is present only for the encrypted
+         *     mode, which is the only mode that kept the text at all.
+         */
+        RetractedAnswerDto: {
+            content?: string | null;
+            createdAt: string;
+            expiresAt: string;
+            /** Format: uuid */
+            messageId: string;
+            reasonCode: string;
+            /** @description `hash` or `encrypted`. `none` writes no row, so no response can carry it. */
+            retention: components["schemas"]["RetractedRetention"];
+        };
+        /**
+         * @description How much of a retracted answer is kept for audit. The text never re-enters model history.
+         * @enum {string}
+         */
+        RetractedRetention: "none" | "hash" | "encrypted";
         RevokeOtherSessionsResponse: {
             /** Format: int64 */
             revokedCount: number;
@@ -4822,25 +5064,46 @@ export interface components {
             permissions: string[];
             slug: string;
         };
+        RoutingPolicy: {
+            autoEnabled: boolean;
+            defaultAgentId?: null | components["schemas"]["AgentId"];
+            onTie: components["schemas"]["TieAction"];
+            /**
+             * Format: double
+             * @description Confidence another agent needs to take over from the session's current agent.
+             */
+            switchThreshold: number;
+            /**
+             * Format: double
+             * @description Top-two confidence gap at or below which the turn counts as a tie.
+             */
+            tieMargin: number;
+        };
         RunPipelineRequest: {
             approvedStepIndices?: number[] | null;
             /** @description Collapses repeated starts into one run for the same (pipeline, actor, key). */
             idempotencyKey?: string | null;
-            /** @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
+            /**
+             * @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
              *     or array can be addressed from a step's `inputMapping` (`{{input.field}}`) with its types
-             *     preserved. */
+             *     preserved.
+             */
             input?: unknown;
-            /** @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
+            /**
+             * @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
              *     to zero KBs; omitting the field leaves the run unrestricted. The distinction is persisted
-             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope. */
+             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope.
+             */
             kbScopeIds?: string[] | null;
         };
         RunPrismCodeRequest: {
             language?: null | components["schemas"]["CodeLanguage"];
             /** @description When true with `session_id`, destroys any existing microVM for that session and starts fresh. */
             resetSession?: boolean;
-            /** @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
-             *     persistent CubeSandbox KVM microVM with auto-pause across turns. */
+            /**
+             * @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
+             *     persistent CubeSandbox KVM microVM with auto-pause across turns.
+             */
             sessionId?: string | null;
             /** @description Optional unsaved code buffer to execute (requires Edit access on the Prism). */
             sourceOverride?: string | null;
@@ -4861,6 +5124,51 @@ export interface components {
             stderr: string;
             stdout: string;
             timedOut: boolean;
+        };
+        /**
+         * @description One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the
+         *     default model (`decision-engine.md` §4.2), so every rule an admin can set is one the model can
+         *     actually fire.
+         * @enum {string}
+         */
+        SafetyCategory: "violence" | "illegal_activity" | "sexual" | "pii" | "self_harm" | "unethical_acts" | "politically_sensitive" | "copyright" | "jailbreak";
+        SafetyModelDto: {
+            /** @description Whether this deployment has a platform default (`RANTAI_GUARD_URL`). No URL, no key. */
+            platformAvailable: boolean;
+            source: components["schemas"]["SafetyModelSource"];
+            tenant?: null | components["schemas"]["TenantSafetyModelDto"];
+        };
+        /**
+         * @description Which endpoint a turn would use.
+         * @enum {string}
+         */
+        SafetyModelSource: "tenant" | "platform" | "none";
+        SafetyModelTestDto: {
+            /**
+             * Format: int32
+             * @description Wall time of both calls, in milliseconds.
+             */
+            latencyMs: number;
+            /** @description True when the safe sample read `Safe` and the unsafe one read anything else. */
+            ok: boolean;
+            safeVerdict: components["schemas"]["SampleVerdictDto"];
+            unsafeVerdict: components["schemas"]["SampleVerdictDto"];
+        };
+        SafetyPolicy: {
+            categories: components["schemas"]["SafetyRule"][];
+            onUnavailable: components["schemas"]["UnavailableAction"];
+        };
+        SafetyRule: {
+            category: components["schemas"]["SafetyCategory"];
+            mode: components["schemas"]["GuardMode"];
+            strictness: components["schemas"]["Strictness"];
+        };
+        /** @description One sample's verdict, as the Test button shows it. */
+        SampleVerdictDto: {
+            /** @description The model's own category names, e.g. `Violent`. */
+            categories: string[];
+            /** @description `safe`, `unsafe` or `controversial`. */
+            safety: string;
         };
         /** @enum {string} */
         SandboxDriver: "cube_sandbox_kvm" | "gvisor_runsc" | "unavailable";
@@ -4885,6 +5193,14 @@ export interface components {
          * @description Unique session or chat session identifier (UUID v7).
          */
         SessionId: string;
+        SetSafetyModelRequest: {
+            /** @description Omitted keeps the stored key; an empty string clears it. */
+            apiKey?: string | null;
+            baseUrl: string;
+            model: string;
+            /** Format: int32 */
+            timeoutMs: number;
+        };
         ShareDirectoryEntryDto: {
             /** Format: uuid */
             id: string;
@@ -4920,11 +5236,15 @@ export interface components {
             message?: string | null;
             /** @description `oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise. */
             mode: string;
-            /** @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
-             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`. */
+            /**
+             * @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
+             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`.
+             */
             reasonCode?: string | null;
             state?: string | null;
         };
+        /** @enum {string} */
+        Strictness: "strict" | "loose";
         SubscriptionDto: {
             /** @description False when no `billing_subscriptions` row exists for this tenant. */
             hasSubscription: boolean;
@@ -4946,6 +5266,15 @@ export interface components {
          * @description Unique tenant/workspace identifier (UUID v7).
          */
         TenantId: string;
+        /** @description The tenant's endpoint, without the secret. */
+        TenantSafetyModelDto: {
+            baseUrl: string;
+            /** @description Whether a key is stored. The key itself never leaves the server. */
+            hasApiKey: boolean;
+            model: string;
+            /** Format: int32 */
+            timeoutMs: number;
+        };
         TestAgentRequest: {
             attachmentIds?: string[] | null;
             content: string;
@@ -4956,6 +5285,8 @@ export interface components {
             content: string;
             role: string;
         };
+        /** @enum {string} */
+        TieAction: "both" | "default_agent" | "higher_confidence";
         /** @description The short-lived access token plus the rotating refresh token returned to a client. */
         TokenPair: {
             accessToken: string;
@@ -4964,10 +5295,20 @@ export interface components {
             refreshToken: string;
             sessionId: components["schemas"]["SessionId"];
         };
+        TopicPolicy: {
+            denyTopics: components["schemas"]["DenyTopic"][];
+            injectionCheck: boolean;
+            mode: components["schemas"]["GuardMode"];
+        };
         TriggerKbSyncRequest: {
             idempotencyKey?: string | null;
             items?: components["schemas"]["SyncItemInput"][] | null;
         };
+        /**
+         * @description What happens when a guard that is enabled cannot be reached.
+         * @enum {string}
+         */
+        UnavailableAction: "block" | "allow";
         UpdateAgentRequest: {
             answerLength?: string | null;
             changeSummary?: string | null;
@@ -4986,10 +5327,20 @@ export interface components {
             publish?: boolean | null;
             refusedTopics?: string | null;
             riskTier?: null | components["schemas"]["RiskTier"];
+            routable?: boolean | null;
+            routeExamples?: string[] | null;
             skipEvalGate?: boolean | null;
             status?: string | null;
             systemPrompt?: string | null;
             toolIds?: string[] | null;
+        };
+        UpdateAiPolicyRequest: {
+            /**
+             * Format: int32
+             * @description The version the caller loaded; 0 means "no row yet".
+             */
+            expectedVersion: number;
+            policy: components["schemas"]["AiPolicy"];
         };
         UpdateChatRequest: {
             title: string;
@@ -5031,8 +5382,10 @@ export interface components {
         UpdateMcpServerRequest: {
             isEnabled?: boolean | null;
             name?: string | null;
-            /** @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
-             *     control rather than an admin footgun. */
+            /**
+             * @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
+             *     control rather than an admin footgun.
+             */
             skillMd?: string | null;
             toolUpdates?: components["schemas"]["UpdateMcpToolInput"][] | null;
         };
@@ -5045,8 +5398,10 @@ export interface components {
         UpdateMcpToolRequest: {
             approvalPolicy?: string | null;
             approveObservedSchema?: boolean | null;
-            /** @description Admin-owned capability label. The write floor requires approval for every value except an
-             *     explicit `read_only`, so this is the only way to let a tool run without a prompt. */
+            /**
+             * @description Admin-owned capability label. The write floor requires approval for every value except an
+             *     explicit `read_only`, so this is the only way to let a tool run without a prompt.
+             */
             capabilityClassification?: string | null;
             isDelegatedEnabled?: boolean | null;
             pinnedParams?: unknown;
@@ -5222,6 +5577,11 @@ export interface components {
             layoutViolations: components["schemas"]["LayoutViolation"][];
             valid: boolean;
         };
+        /**
+         * @description Checksum or structure check a custom pattern match must also pass.
+         * @enum {string}
+         */
+        Validator: "none" | "luhn" | "nik" | "npwp" | "iban" | "mod11";
         VerifyApprovalRequest: {
             /** Format: uuid */
             approvalId: string;
@@ -5307,6 +5667,236 @@ export interface operations {
             };
         };
     };
+    get_admin_ai_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiPolicyDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_admin_ai_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAiPolicyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiPolicyDto"];
+                };
+            };
+            /** @description Policy validation failed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description expectedVersion is stale */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSafetyModelRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelDto"];
+                };
+            };
+            /** @description The endpoint settings are not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Back to the platform default */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_safety_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafetyModelTestDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The safety model could not be reached (guard_unavailable) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No safety model is installed (guard_not_configured) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_audit_events: {
         parameters: {
             query?: never;
@@ -5327,6 +5917,50 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_retracted_answer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Withdrawn assistant message UUID v7 */
+                messageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was kept for the withdrawn answer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetractedAnswerDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller cannot read the audit log */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No unexpired retained answer for this message */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7484,6 +8118,54 @@ export interface operations {
                 content?: never;
             };
             /** @description Chat not found for this user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pin_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PinAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description Chat pinned to the chosen agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSessionDto"];
+                };
+            };
+            /** @description The agent is not available to this caller */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat or agent not found for this caller */
             404: {
                 headers: {
                     [name: string]: unknown;

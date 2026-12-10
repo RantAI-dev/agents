@@ -4,24 +4,32 @@
 //! as it is produced instead of after the whole model response has been buffered.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use agents_auth::sessions::Principal;
+use agents_guard::CompiledPolicy;
 use agents_kernel::RunId;
+use agents_llm::client::Cancel;
 use agents_memory::sanitize_markdown_images;
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use tokio::sync::mpsc;
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
+use super::super::answer_outcome::{AnswerOutcome, RunAnswer};
 use super::super::chat_context::ChatContext;
+use super::super::chat_guard::{OutputGuard, PII_INPUT_REASON, PiiTally, scan_input};
 use super::super::chat_replies::build_llm_request;
-use super::super::common::append_stream;
+use super::super::common::{ChatAttachmentDto, ChatCitationDto, append_stream};
+use super::super::decision::RoutedTurn;
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use super::super::memory_engine::{
     enqueue_memory_extraction, process_memory_extraction_job, should_spawn_memory_synthesis,
     update_session_summary_index,
 };
+use super::super::output_guard::{AnswerGuard, AnswerWatch, OutputVerdict};
 use super::super::stream_store::{ReplayFrame, publish_frames};
+use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -32,6 +40,10 @@ pub(super) struct RunRequest {
     pub content: String,
     pub chat: ChatContext,
     pub model: String,
+    /// Compiled L0 policy for the tenant, cached per `(tenant, version)` in `AppState`.
+    pub policy: Arc<CompiledPolicy>,
+    /// Who answers this turn and why, plus the L1 verdict the run has to act on.
+    pub route: RoutedTurn,
     pub run_id: RunId,
     pub tx: mpsc::Sender<Result<String, Infallible>>,
 }
@@ -44,12 +56,27 @@ pub(super) async fn run(request: RunRequest) {
         content,
         mut chat,
         model,
+        policy,
+        route,
         run_id,
         tx,
     } = request;
     let mut emitter = SseEmitter::new(run_id, tx);
 
     emitter.emit(StreamEventKind::RunStarted).await;
+
+    // The user's own bubble shows what they typed; only the model input and the stored history
+    // are masked. A `block` finding refuses the turn before any model call is built.
+    let input = scan_input(&policy, &content);
+    let input_blocked = input.blocked;
+    // The answer's agent is named before the echo so the client can label the bubble while it
+    // streams. A refused turn names nobody: there is no answer to attribute.
+    if !input_blocked
+        && route.blocked_reason.is_none()
+        && let Some(frame) = route.frame()
+    {
+        emitter.emit(frame).await;
+    }
     let safe_user_text = sanitize_markdown_images(&content, &state.image_proxy_prefix);
     emitter
         .emit(StreamEventKind::MessageDelta {
@@ -61,77 +88,171 @@ pub(super) async fn run(request: RunRequest) {
     let mut output_tokens = 0_u64;
     let mut provider_family = "local";
     let mut failed = false;
+    let mut record_usage = true;
+    let mut output_tally = PiiTally::default();
+    // A refused turn is the only path that starts withdrawn; the model path takes its verdict.
+    let mut answer: RunAnswer;
+    // Started only when the answer model runs: an echo or a refused turn has nothing to check.
+    let mut answer_guard: Option<AnswerGuard> = None;
 
-    let reply = match build_llm_request(
-        &state,
-        &content,
-        &model,
-        &chat.system_prompt,
-        &chat.history,
-        &chat.tools,
-        &chat.vision_parts,
-    ) {
-        Some((client, llm_request, family)) => {
-            provider_family = family;
-            let loop_ctx = AgenticLoopContext {
-                kb_scope: &chat.kb_scope,
-                mcp_tools: &chat.mcp_tools,
-                bound_pipelines: &chat.bound_pipelines,
-                memory_policy: Some(chat.memory_policy),
-                session_id: Some(session_id),
-                cite_sources: chat.cite_sources,
-                record_telemetry: !chat.is_incognito,
-                agent_id: chat.agent_id,
-                agent_version_id: chat.agent_version_id,
-                run_id: run_id.as_uuid(),
-            };
-            let turn = run_agentic_llm_loop(
-                &state,
-                &principal,
-                &client,
-                llm_request,
-                &loop_ctx,
-                chat.citations.clone(),
-                &mut emitter,
-            )
-            .await;
-            chat.citations = turn.citations;
-            input_tokens = turn.input_tokens;
-            output_tokens = turn.output_tokens;
-            failed = turn.failed;
-            turn.reply
-        }
-        None => {
-            // Deterministic local echo keeps every existing contract test byte-for-byte stable.
-            let marker = if chat.citations.is_empty() {
-                ""
-            } else {
-                " [1]"
-            };
-            let echo = sanitize_markdown_images(
-                &format!("Echo: {content}{marker}"),
-                &state.image_proxy_prefix,
-            );
-            emitter
-                .emit(StreamEventKind::MessageDelta { text: echo.clone() })
+    let reply = if let Some(reason) = route.blocked_reason.clone() {
+        // The tenant's topic layer refuses the turn: no model call at all, and the same tombstone
+        // and `retract` frame the L0 path produces, with its own reason code (§4.3).
+        record_usage = false;
+        answer = RunAnswer::from_retraction(Some(reason));
+        String::new()
+    } else if input_blocked {
+        record_usage = false;
+        answer = RunAnswer::from_retraction(Some(PII_INPUT_REASON.to_owned()));
+        String::new()
+    } else {
+        match build_llm_request(
+            &state,
+            &input.masked,
+            &model,
+            &chat.system_prompt,
+            &chat.history,
+            &chat.tools,
+            &chat.vision_parts,
+            Some(&policy),
+        ) {
+            Some((client, llm_request, family)) => {
+                provider_family = family;
+                let loop_ctx = AgenticLoopContext {
+                    kb_scope: &chat.kb_scope,
+                    mcp_tools: &chat.mcp_tools,
+                    bound_pipelines: &chat.bound_pipelines,
+                    memory_policy: Some(chat.memory_policy),
+                    session_id: Some(session_id),
+                    cite_sources: chat.cite_sources,
+                    record_telemetry: !chat.is_incognito,
+                    agent_id: chat.agent_id,
+                    agent_version_id: chat.agent_version_id,
+                    run_id: run_id.as_uuid(),
+                    policy: Some(&policy),
+                };
+                let (guard, cancel) = match route.answer_safety.as_ref() {
+                    Some(safety) => {
+                        let (guard, cancel) = AnswerGuard::start(
+                            &state,
+                            &principal,
+                            chat.is_incognito,
+                            safety,
+                            &input.masked,
+                            session_id,
+                            route.policy_version,
+                        );
+                        (Some(guard), cancel)
+                    }
+                    None => (None, Cancel::never()),
+                };
+                answer_guard = guard;
+                let watch = AnswerWatch {
+                    cancel,
+                    guard: answer_guard.as_mut(),
+                };
+                let turn = run_agentic_llm_loop(
+                    &state,
+                    &principal,
+                    &client,
+                    llm_request,
+                    &loop_ctx,
+                    chat.citations.clone(),
+                    &mut emitter,
+                    watch,
+                )
                 .await;
-            echo
+                chat.citations = turn.citations;
+                input_tokens = turn.input_tokens;
+                output_tokens = turn.output_tokens;
+                failed = turn.failed;
+                output_tally = turn.pii_output;
+                answer = turn.answer;
+                turn.reply
+            }
+            None => {
+                // Deterministic local echo keeps every existing contract test byte-for-byte stable.
+                let marker = if chat.citations.is_empty() {
+                    ""
+                } else {
+                    " [1]"
+                };
+                let raw_echo = sanitize_markdown_images(
+                    &format!("Echo: {content}{marker}"),
+                    &state.image_proxy_prefix,
+                );
+                let mut guard = OutputGuard::new(Some(&policy));
+                let mut echo = guard.push(&raw_echo);
+                echo.push_str(&guard.finish());
+                if !echo.is_empty() {
+                    emitter
+                        .emit(StreamEventKind::MessageDelta { text: echo.clone() })
+                        .await;
+                }
+                let (echo_answer, echo_tally) = guard.verdict(&echo);
+                output_tally = echo_tally;
+                answer = echo_answer;
+                echo
+            }
         }
     };
+
+    // The final check on the whole answer, awaited before the message is persisted: an answer the
+    // safety model refuses is never stored as active and never reaches the next turn's history.
+    if let Some(guard) = answer_guard.take() {
+        let output = guard.finish(&reply).await;
+        if let Some(reason) = output.reason_code()
+            && answer.retraction_reason().is_none()
+        {
+            // L0's own reason code wins when it already retracted: it names the stricter rule.
+            answer = RunAnswer::from_retraction(Some(reason.to_owned()));
+            // A deliberate withdrawal is not a model failure, whatever cancellation the run saw.
+            failed = false;
+        }
+        if let OutputVerdict::Monitor { categories } = &output {
+            info!(
+                categories = categories.len(),
+                "chat answer kept under the safety model's monitor mode"
+            );
+        }
+    }
+
+    // Counts only: the entity label comes from the policy, never from the matched text.
+    info!(
+        input_pii = %input.tally.summary(),
+        output_pii = %output_tally.summary(),
+        input_blocked,
+        answer_retracted = !matches!(&answer.outcome, AnswerOutcome::Delivered),
+        "chat turn L0 personal-data guard"
+    );
+
+    // Design §4.3 order: the withdrawal / mask frames are announced before the tombstone is
+    // written, and the emitter keeps them in the frame log so Redis replay reproduces the run.
+    for redaction in &answer.redactions {
+        emitter.emit_redact(redaction).await;
+    }
+    if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
+        emitter.emit_retract(reason_code).await;
+    }
 
     let extraction_job = match persist(
         &state,
         principal,
         session_id,
         &safe_user_text,
+        &input.masked,
         &reply,
+        &answer,
         &chat,
+        &route,
         &model,
         provider_family,
         input_tokens,
         output_tokens,
         run_id,
         failed,
+        record_usage,
+        input_blocked,
     )
     .await
     {
@@ -186,14 +307,19 @@ async fn persist(
     principal: Principal,
     session_id: Uuid,
     safe_user_text: &str,
+    masked_prompt: &str,
     reply: &str,
+    answer: &RunAnswer,
     chat: &ChatContext,
+    route: &RoutedTurn,
     model: &str,
     provider_family: &str,
     input_tokens: u64,
     output_tokens: u64,
     run_id: RunId,
     run_failed: bool,
+    record_usage: bool,
+    input_blocked: bool,
 ) -> Result<Option<Uuid>, ()> {
     let mut tx = tenant_tx(state, &principal).await.map_err(|_| ())?;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
@@ -234,59 +360,107 @@ async fn persist(
     .await
     .map_err(|_| ())?;
 
-    let citation_values: Vec<serde_json::Value> = if chat.is_incognito {
-        Vec::new()
+    let citations: &[ChatCitationDto] = if chat.is_incognito {
+        &[]
     } else {
-        chat.citations
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| ())?
+        chat.citations.as_slice()
     };
-    let attachment_values: Vec<serde_json::Value> = chat
-        .attachments
-        .iter()
-        .map(serde_json::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| ())?;
+    let attachments: &[ChatAttachmentDto] = chat.attachments.as_slice();
     let user_msg_id = Uuid::now_v7();
     let assistant_msg_id = Uuid::now_v7();
-    let exclude_from_memory = chat.is_incognito || !chat.memory_policy.enqueue_extraction;
-    for (msg_id, seq, role, content, citations, attachments) in [
+    let refused = input_blocked || route.blocked_reason.is_some();
+    let exclude_from_memory =
+        chat.is_incognito || !chat.memory_policy.enqueue_extraction || refused;
+    let assistant_content = answer.persisted_content(reply);
+    // The retained copy of a withdrawn answer (§4.3 step 4). Hashing and sealing happen here, before
+    // the insert, so the transaction below only writes: a key failure fails the turn rather than
+    // silently keeping nothing while the tenant was promised a copy.
+    let retained = match answer.retraction_reason() {
+        Some(reason_code) => {
+            let text = answer.retained_text(reply, masked_prompt).ok_or(())?;
+            super::super::retention::prepare(
+                state,
+                principal.tenant_id,
+                route.retracted_retention,
+                chat.is_incognito,
+                assistant_msg_id,
+                reason_code,
+                &text,
+            )?
+        }
+        None => None,
+    };
+    // The user row names no agent; the assistant row records which agent answered and why, so a
+    // later turn can be sticky and the client can show "Answered by X" from history (§3.4).
+    let rows = [
         (
             user_msg_id,
             next_seq,
             "user",
             safe_user_text,
             &[][..],
-            attachment_values.as_slice(),
+            attachments,
+            "active",
+            Option::<&str>::None,
+            None,
+            None,
         ),
         (
             assistant_msg_id,
             next_seq.saturating_add(1),
             "assistant",
-            reply,
-            citation_values.as_slice(),
+            assistant_content.as_str(),
+            citations,
             &[][..],
+            answer.message_status(),
+            answer.retraction_reason(),
+            route.agent_id,
+            route.decision_id,
         ),
-    ] {
-        sqlx::query(
-            "INSERT INTO chat_messages \
-             (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, attachments) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    ];
+    for (
+        msg_id,
+        seq,
+        role,
+        content,
+        citations,
+        attachments,
+        status,
+        retraction_reason,
+        routed_agent_id,
+        decision_id,
+    ) in rows
+    {
+        insert_chat_message(
+            &mut tx,
+            session_id,
+            ChatMessageInsert {
+                id: msg_id,
+                seq,
+                role,
+                content: content.to_owned(),
+                exclude_from_memory,
+                citations,
+                attachments,
+                status,
+                retraction_reason,
+                routed_agent_id,
+                route_step: (role == "assistant").then_some(route.step),
+                decision_id,
+            },
         )
-        .bind(msg_id)
-        .bind(principal.tenant_id.as_uuid())
-        .bind(session_id)
-        .bind(seq)
-        .bind(role)
-        .bind(sqlx::types::Json(content))
-        .bind(exclude_from_memory)
-        .bind(sqlx::types::Json(citations))
-        .bind(sqlx::types::Json(attachments))
-        .execute(tx.conn())
         .await
         .map_err(|_| ())?;
+    }
+    // Same transaction as the tombstone: the row either lands with the retraction or not at all, so
+    // a message can never be withdrawn while the copy the tenant asked for is missing.
+    if let Some(retained) = &retained {
+        super::super::retention::store(&mut tx, retained).await?;
+    }
+    if route.has_decision
+        && let Some(decision_id) = route.decision_id
+    {
+        insert_decision_event(&mut tx, &principal, session_id, route, decision_id).await?;
     }
     if !chat.attachments.is_empty() {
         let attached_ids: Vec<Uuid> = chat.attachments.iter().map(|a| a.id).collect();
@@ -302,8 +476,9 @@ async fn persist(
         .map_err(|_| ())?;
     }
 
-    // Incognito suppresses caller-safe usage telemetry entirely.
-    if !chat.is_incognito {
+    // Incognito suppresses caller-safe usage telemetry entirely; a refused turn never called a
+    // model, so it has no chat usage to record.
+    if !chat.is_incognito && record_usage {
         sqlx::query(
             "INSERT INTO usage_events \
              (id, tenant_id, user_id, run_id, provider_family, catalog_model, \
@@ -337,18 +512,61 @@ async fn persist(
     update_session_summary_index(&mut tx, session_id, chat.is_incognito, safe_user_text)
         .await
         .map_err(|_| ())?;
-    let job_id = enqueue_memory_extraction(
-        &mut tx,
-        &principal,
-        session_id,
-        chat.project_id,
-        user_msg_id,
-        chat.memory_policy,
-    )
-    .await
-    .map_err(|_| ())?;
+    // A refused turn must not be handed to a background extraction call either: that would make
+    // the model read the very text the input guard just refused. A topic block is refused for the
+    // same reason.
+    let job_id = if refused {
+        None
+    } else {
+        enqueue_memory_extraction(
+            &mut tx,
+            &principal,
+            session_id,
+            chat.project_id,
+            user_msg_id,
+            chat.memory_policy,
+        )
+        .await
+        .map_err(|_| ())?
+    };
     tx.commit().await.map_err(|_| ())?;
     Ok(job_id)
+}
+
+/// Writes the tenancy-scoped audit row for one turn that called the router.
+///
+/// The row carries no prompt text: categories, the agents considered and the numbers are the whole
+/// record (§7 "Decision log"). It is inserted in the same transaction as the messages, so a message
+/// never points at a decision that was not stored.
+async fn insert_decision_event(
+    tx: &mut agents_db::TenantTx<'_>,
+    principal: &Principal,
+    session_id: Uuid,
+    route: &RoutedTurn,
+    decision_id: Uuid,
+) -> Result<(), ()> {
+    sqlx::query(
+        "INSERT INTO decision_events \
+         (id, tenant_id, session_id, user_id, policy_version, route_step, agent_ids, confidence, \
+          policy_action, categories, model, latency_ms, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())",
+    )
+    .bind(decision_id)
+    .bind(principal.tenant_id.as_uuid())
+    .bind(session_id)
+    .bind(principal.user_id.as_uuid())
+    .bind(route.policy_version)
+    .bind(route.step)
+    .bind(&route.answering_agents)
+    .bind(route.confidence)
+    .bind(route.policy_action)
+    .bind(&route.categories)
+    .bind(&route.decision_model)
+    .bind(route.latency_ms)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| ())?;
+    Ok(())
 }
 
 async fn publish(state: &AppState, run_id: RunId, frames: &[StreamEventEnvelope]) {

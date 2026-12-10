@@ -10,6 +10,7 @@ import type {
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf, settle } from "../../lib/resource";
+import { type Retraction, applyRedaction } from "./answerGuard";
 import type { RecentChat } from "./data";
 import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "./toolCalls";
 
@@ -25,6 +26,10 @@ export interface ThreadMessage {
   attachments?: readonly ChatAttachmentDto[];
   /** Tool steps the agent took for this answer, live while it streams. */
   toolCalls?: readonly ToolCallTrace[];
+  /** The agent Auto routed this answer to, from the run's `route` frame. */
+  answeredBy?: { agentId: string; agentName: string; step: string };
+  /** Set when a guardrail withdrew this answer; its text, sources and steps are already dropped. */
+  retracted?: Retraction;
 }
 
 export interface ChatThread {
@@ -125,6 +130,37 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
           ...m,
           toolCalls: applyToolEvent(m.toolCalls ?? [], event),
         })),
+      };
+    case "route":
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => ({
+          ...m,
+          answeredBy: { agentId: event.agentId, agentName: event.agentName, step: event.step },
+        })),
+      };
+    case "retract":
+      // Only the main answer exists today; tie answers (slot 1) arrive with the router.
+      if (event.slot !== 0) return { ...state, lastEventId };
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) => {
+          const { citations: _c, toolCalls: _t, ...rest } = m;
+          return { ...rest, content: "", retracted: { reasonCode: event.reasonCode } };
+        }),
+      };
+    case "redact":
+      if (event.slot !== 0) return { ...state, lastEventId };
+      return {
+        ...state,
+        lastEventId,
+        messages: patch(state.messages, turn.assistantId, (m) =>
+          m.retracted
+            ? m
+            : { ...m, content: applyRedaction(m.content, event.start, event.end, event.label) },
+        ),
       };
     case "failed":
       return {
@@ -263,6 +299,8 @@ export interface TurnInput {
   projectId?: string | null;
   /** Optional agent binding for new chats & turns. */
   agentId?: string | null;
+  /** `auto`: the server picks the agent for each turn (only for a new chat with no agent). */
+  routing?: "auto" | null;
   /** Optional explicit KB IDs to ground this turn (ignored in Incognito). */
   kbIds?: readonly string[];
   /** Uploaded files for this turn; their ids go out as `attachmentIds`. */
@@ -334,6 +372,7 @@ export async function runChatTurn(
         model: input.model === "auto" ? null : input.model,
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.routing ? { routing: input.routing } : {}),
         ...contextFields(input),
       },
       (event) => {
@@ -367,6 +406,8 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         role: m.role === "user" ? "user" : "assistant",
         content: m.content,
         status: "done",
+        // The server stores a withdrawn answer as an empty tombstone; show it as withdrawn.
+        ...(m.status === "retracted" ? { retracted: { reasonCode: "policy" } } : {}),
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       })),

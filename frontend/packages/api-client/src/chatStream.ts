@@ -33,6 +33,19 @@ export type ChatStreamEvent =
       approvalRequest?: McpApprovalRequest;
     }
   | { type: "heartbeat"; id: string | null }
+  /** Which agent answers this turn and why (`decided`, `sticky`, `fallback`, `tie`, `named`). */
+  | {
+      type: "route";
+      id: string | null;
+      agentId: string;
+      agentName: string;
+      step: string;
+      alternateAgentId: string | null;
+    }
+  /** A guardrail withdrew the whole answer (`slot` 0 is the answer; ties add slot 1). */
+  | { type: "retract"; id: string | null; reasonCode: string; slot: number }
+  /** A guardrail masked `[start, end)` (UTF-16 offsets into the answer text) as `[label]`. */
+  | { type: "redact"; id: string | null; start: number; end: number; label: string; slot: number }
   | { type: "done"; id: string | null }
   | { type: "failed"; id: string | null; reason: string };
 
@@ -55,6 +68,10 @@ function parseData(data: string): Record<string, unknown> {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function slotOf(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
 function parseCitations(raw: unknown): ChatCitation[] {
@@ -134,6 +151,28 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
     }
     case "heartbeat":
       return { type: "heartbeat", id };
+    case "route":
+      if (typeof data.agent_id !== "string" || data.agent_id === "") return null;
+      return {
+        type: "route",
+        id,
+        agentId: data.agent_id,
+        agentName: str(data.agent_name),
+        step: str(data.step),
+        alternateAgentId:
+          typeof data.alternate_agent_id === "string" ? data.alternate_agent_id : null,
+      };
+    case "retract":
+      return { type: "retract", id, reasonCode: str(data.reason_code), slot: slotOf(data.slot) };
+    case "redact": {
+      const start = data.start;
+      const end = data.end;
+      // A malformed span is dropped rather than guessed: masking the wrong text would be worse.
+      if (typeof start !== "number" || typeof end !== "number" || start < 0 || end <= start) {
+        return null;
+      }
+      return { type: "redact", id, start, end, label: str(data.label), slot: slotOf(data.slot) };
+    }
     case "done":
       return { type: "done", id };
     case "failed":

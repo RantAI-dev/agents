@@ -746,16 +746,25 @@ const LEGACY_SECRET_KEY: &str = "clientSecret";
 /// and a ciphertext sealed with this constant provides no confidentiality against a source reader.
 const DEV_FALLBACK_KEK_MATERIAL: &[u8] = b"rantai-dev-only-envelope-kek-do-not-ship";
 
+/// The server secret every derived key in this crate starts from.
+///
+/// `RANTAI_SSO_ENCRYPTION_KEY` wins when set, then the preview signing secret, then the development
+/// fallback. One lookup, so a sealed column and a keyed digest can never end up on different
+/// material after someone reorders the env reads.
+pub(crate) fn configured_secret_material(preview_signing_secret: Option<&[u8]>) -> Vec<u8> {
+    non_empty("RANTAI_SSO_ENCRYPTION_KEY")
+        .map(String::into_bytes)
+        .or_else(|| preview_signing_secret.map(<[u8]>::to_vec))
+        .unwrap_or_else(|| DEV_FALLBACK_KEK_MATERIAL.to_vec())
+}
+
 /// Derives the 32-byte KEK for one purpose from the configured material.
 ///
 /// SHA-256 over `purpose || 0x00 || material` keeps SSO provider secrets and TOTP secrets on
 /// different keys even when both are sealed under the same configured secret, and accepts any
 /// sufficiently long configured value (raw text or base64) without a length requirement.
 fn envelope_kek(purpose: &str, preview_signing_secret: Option<&[u8]>) -> [u8; 32] {
-    let material: Vec<u8> = non_empty("RANTAI_SSO_ENCRYPTION_KEY")
-        .map(String::into_bytes)
-        .or_else(|| preview_signing_secret.map(<[u8]>::to_vec))
-        .unwrap_or_else(|| DEV_FALLBACK_KEK_MATERIAL.to_vec());
+    let material = configured_secret_material(preview_signing_secret);
     let mut hasher = Sha256::new();
     hasher.update(b"rantai-envelope-kek-v1\x00");
     hasher.update(purpose.as_bytes());
@@ -782,6 +791,34 @@ fn envelope_ring(
     )
 }
 
+/// Seals one value into a named column of a named row.
+///
+/// AAD binds `(tenant_id, table, row_id, column, key_version)`, so a ciphertext copied to another
+/// tenant, row, or column fails authentication instead of decrypting.
+///
+/// # Errors
+/// Returns `CryptoError` when the KEK is unavailable or AEAD sealing fails.
+pub(crate) fn seal_column(
+    purpose: &str,
+    preview_signing_secret: Option<&[u8]>,
+    tenant_id: agents_kernel::TenantId,
+    table: &str,
+    row_id: &str,
+    column: &str,
+    plaintext: &str,
+) -> Result<serde_json::Value, agents_crypto::CryptoError> {
+    let ring = envelope_ring(purpose, preview_signing_secret)?;
+    let sealed = agents_crypto::seal(
+        &ring,
+        tenant_id,
+        table,
+        row_id,
+        column,
+        plaintext.as_bytes(),
+    )?;
+    serde_json::to_value(sealed).map_err(|_| agents_crypto::CryptoError::EncryptFailed)
+}
+
 /// Seals one write-only secret into the JSONB value stored in its row.
 ///
 /// AAD binds `(tenant_id, table, row_id, column, key_version)`, so a ciphertext copied to another
@@ -797,16 +834,33 @@ pub fn seal_stored_secret(
     row_id: &str,
     secret: &str,
 ) -> Result<serde_json::Value, agents_crypto::CryptoError> {
-    let ring = envelope_ring(purpose, preview_signing_secret)?;
-    let sealed = agents_crypto::seal(
-        &ring,
+    seal_column(
+        purpose,
+        preview_signing_secret,
         tenant_id,
         table,
         row_id,
         SECRET_ENVELOPE_COLUMN,
-        secret.as_bytes(),
-    )?;
-    serde_json::to_value(sealed).map_err(|_| agents_crypto::CryptoError::EncryptFailed)
+        secret,
+    )
+}
+
+/// Opens one sealed column value. `None` means the row carries no value or the envelope fails
+/// authentication (a rotated or foreign ciphertext is treated as unreadable, never trusted).
+#[must_use]
+pub(crate) fn open_column(
+    purpose: &str,
+    preview_signing_secret: Option<&[u8]>,
+    tenant_id: agents_kernel::TenantId,
+    table: &str,
+    row_id: &str,
+    column: &str,
+    stored: &serde_json::Value,
+) -> Option<String> {
+    let envelope: agents_crypto::SealedEnvelope = serde_json::from_value(stored.clone()).ok()?;
+    let ring = envelope_ring(purpose, preview_signing_secret).ok()?;
+    let opened = agents_crypto::open(&ring, tenant_id, table, row_id, column, &envelope).ok()?;
+    String::from_utf8(opened.to_vec()).ok()
 }
 
 /// Opens one stored secret, accepting both the sealed envelope and the legacy plaintext shape.
@@ -828,18 +882,15 @@ pub fn open_stored_secret(
     {
         return Some(legacy.to_owned());
     }
-    let envelope: agents_crypto::SealedEnvelope = serde_json::from_value(stored.clone()).ok()?;
-    let ring = envelope_ring(purpose, preview_signing_secret).ok()?;
-    let opened = agents_crypto::open(
-        &ring,
+    open_column(
+        purpose,
+        preview_signing_secret,
         tenant_id,
         table,
         row_id,
         SECRET_ENVELOPE_COLUMN,
-        &envelope,
+        stored,
     )
-    .ok()?;
-    String::from_utf8(opened.to_vec()).ok()
 }
 
 /// Loads and decrypts one provider's client secret inside the tenant's RLS context.

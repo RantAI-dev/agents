@@ -10,6 +10,7 @@ import { MessageActions } from "./MessageActions";
 import type { FileUrl } from "./MessageAttachments";
 import { ToolTrace } from "./ToolTrace";
 import { UserMessage } from "./UserMessage";
+import { retractionNotice } from "./answerGuard";
 import { type MessagePart, type ParsedArtifact, proseOf, splitArtifacts } from "./artifacts";
 import type { ChatThread, ThreadMessage } from "./chatThread";
 import { Glyph } from "./glyphs";
@@ -58,6 +59,8 @@ export interface ChatThreadViewProps {
         req: McpApprovalRequest,
       ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>)
     | undefined;
+  /** "switch" next to "Answered by": the person picks another agent for this answer. */
+  onSwitchAgent?: ((messageId: string) => void) | undefined;
   /** Persists denial of a durable MCP approval request. */
   onDenyTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
@@ -181,6 +184,7 @@ export function ChatThreadView({
   canvas,
   onApproveTool,
   onDenyTool,
+  onSwitchAgent,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
   const canvasOpen = Boolean(canvas);
@@ -253,8 +257,23 @@ export function ChatThreadView({
                       <span className="msg__by">
                         <PixelAgentTile glyph={glyph} size="sm" />
                         <span>
-                          Answered by <b>{agentName || BRAND_NAME}</b>
+                          Answered by <b>{m.answeredBy?.agentName || agentName || BRAND_NAME}</b>
                         </span>
+                        {m.answeredBy &&
+                        m.answeredBy.step !== "named" &&
+                        onSwitchAgent &&
+                        settled ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              className="msg__switch"
+                              onClick={() => onSwitchAgent(m.id)}
+                            >
+                              switch
+                            </button>
+                          </>
+                        ) : null}
                       </span>
                       {m.toolCalls && m.toolCalls.length > 0 ? (
                         <ToolTrace calls={m.toolCalls} />
@@ -274,7 +293,12 @@ export function ChatThreadView({
                               ) : null,
                             )
                         : null}
-                      {m.status === "streaming" && !m.content ? (
+                      {m.retracted ? (
+                        <output className="msg__retracted">
+                          <Icon name="shield" size={15} />
+                          <span>{retractionNotice(m.retracted.reasonCode)}</span>
+                        </output>
+                      ) : m.status === "streaming" && !m.content ? (
                         <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
                       ) : (
                         <AssistantBody
@@ -288,10 +312,19 @@ export function ChatThreadView({
                           }}
                         />
                       )}
-                      {m.status === "streaming" && m.content ? (
+                      {m.status === "streaming" && m.content && !m.retracted ? (
                         <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
                       ) : null}
-                      {settled && (m.content || canRetry) ? (
+                      {settled && m.retracted && canRetry && !thread.streaming ? (
+                        <button
+                          type="button"
+                          className="msg__retracted-retry"
+                          onClick={() => onRetry?.(prompt ?? "", asked?.attachments)}
+                        >
+                          Try again
+                        </button>
+                      ) : null}
+                      {settled && !m.retracted && (m.content || canRetry) ? (
                         <MessageActions
                           markdown={m.content}
                           prismSource={proseOf(parts)}

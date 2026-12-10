@@ -117,6 +117,24 @@ describe("ChatRunSession background suspension", () => {
     expect(server.streams).toHaveLength(2);
   });
 
+  test("guardrail frames mask a span of the answer, or withdraw it, after the user echo", async () => {
+    const { server, run, events, id } = await setup();
+    void run.send("Who is Budi?");
+    await until(() => server.streams.length === 1, "POST stream");
+    const post = server.streams[0];
+    post?.frame(id(0), "start");
+    post?.frame(id(1), "delta", { text: "Who is Budi?" });
+    post?.frame(id(2), "delta", { text: "NIK 3171234567890001 ok" });
+    post?.frame(id(3), "redact", { kind: "redact", start: 4, end: 20, label: "NIK", slot: 0 });
+    await until(() => events.length === 4, "redact frame");
+    expect(run.transcript).toBe("Who is Budi?NIK [NIK] ok");
+
+    post?.frame(id(4), "retract", { kind: "retract", reason_code: "policy", slot: 0 });
+    post?.frame(id(5), "delta", { text: "late" });
+    await until(() => events.length === 6, "retract frame");
+    expect(run.transcript).toBe("Who is Budi?");
+  });
+
   test("returning after the grace window refetches persisted messages instead", async () => {
     const { server, run, refetched, advance, id } = await setup({ graceWindowMs: 60_000 });
     void run.send("x");

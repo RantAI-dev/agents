@@ -33,14 +33,14 @@ pub(super) async fn insert_version_snapshot(
         "INSERT INTO agent_versions (
            id, tenant_id, agent_id, version, published_by, change_summary,
            name, description, intended_purpose, risk_tier, system_prompt, model_id,
-           opening_questions, cite_sources, only_from_sources, memory_enabled,
+           opening_questions, route_examples, cite_sources, only_from_sources, memory_enabled,
            answer_length, refused_topics, kb_ids, tool_ids, pipeline_ids
          )
          VALUES (
            $1, $2, $3, $4, $5, $6,
            $7, $8, $9, $10, $11, $12,
            $13, $14, $15, $16,
-           $17, $18, $19, $20, $21
+           $17, $18, $19, $20, $21, $22
          )",
     )
     .bind(version_id)
@@ -56,6 +56,7 @@ pub(super) async fn insert_version_snapshot(
     .bind(&row.system_prompt)
     .bind(&row.model_id)
     .bind(Jsonb(row.opening_questions.0.clone()))
+    .bind(&row.route_examples)
     .bind(row.cite_sources)
     .bind(row.only_from_sources)
     .bind(row.memory_enabled)
@@ -85,6 +86,7 @@ struct VersionRow {
     system_prompt: String,
     model_id: String,
     opening_questions: Jsonb<Vec<String>>,
+    route_examples: Vec<String>,
     cite_sources: bool,
     only_from_sources: bool,
     memory_enabled: bool,
@@ -141,9 +143,9 @@ async fn list_agent_versions(
             "SELECT v.id, v.agent_id, v.version, v.published_by, \
                     COALESCE(u.display_name, '') AS published_by_name, \
                     v.change_summary, v.name, v.description, v.intended_purpose, v.risk_tier, \
-                    v.system_prompt, v.model_id, v.opening_questions, v.cite_sources, \
-                    v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics, \
-                    v.kb_ids, v.tool_ids, v.pipeline_ids, v.created_at \
+                    v.system_prompt, v.model_id, v.opening_questions, v.route_examples, \
+                    v.cite_sources, v.only_from_sources, v.memory_enabled, v.answer_length, \
+                    v.refused_topics, v.kb_ids, v.tool_ids, v.pipeline_ids, v.created_at \
              FROM agent_versions v \
              LEFT JOIN users u ON u.id = v.published_by \
              WHERE v.agent_id = $1 \
@@ -174,6 +176,7 @@ async fn list_agent_versions(
                 system_prompt: r.system_prompt,
                 model_id: r.model_id,
                 opening_questions: r.opening_questions.0,
+                route_examples: r.route_examples,
                 cite_sources: r.cite_sources,
                 only_from_sources: r.only_from_sources,
                 memory_enabled: r.memory_enabled,
@@ -245,9 +248,9 @@ async fn rollback_agent_version(
         let target: VersionRow = sqlx::query_as(
             "SELECT v.id, v.agent_id, v.version, v.published_by, '' AS published_by_name, \
                     v.change_summary, v.name, v.description, v.intended_purpose, v.risk_tier, \
-                    v.system_prompt, v.model_id, v.opening_questions, v.cite_sources, \
-                    v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics, \
-                    v.kb_ids, v.tool_ids, v.pipeline_ids, v.created_at \
+                    v.system_prompt, v.model_id, v.opening_questions, v.route_examples, \
+                    v.cite_sources, v.only_from_sources, v.memory_enabled, v.answer_length, \
+                    v.refused_topics, v.kb_ids, v.tool_ids, v.pipeline_ids, v.created_at \
              FROM agent_versions v \
              WHERE v.agent_id = $1 AND v.id = $2",
         )
@@ -264,6 +267,7 @@ async fn rollback_agent_version(
                system_prompt = $6, model_id = $7, opening_questions = $8, cite_sources = $9, \
                only_from_sources = $10, memory_enabled = $11, answer_length = $12, \
                refused_topics = $13, kb_ids = $14, tool_ids = $15, pipeline_ids = $16, \
+               route_examples = $17, \
                status = 'published', version = version + 1, draft_revision = draft_revision + 1, \
                has_unpublished_changes = false, updated_at = now() \
              WHERE id = $1 AND deleted_at IS NULL \
@@ -285,6 +289,7 @@ async fn rollback_agent_version(
         .bind(&target.kb_ids)
         .bind(&target.tool_ids)
         .bind(&target.pipeline_ids)
+        .bind(&target.route_examples)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;

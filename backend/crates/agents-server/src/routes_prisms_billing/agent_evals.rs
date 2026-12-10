@@ -41,6 +41,7 @@ use crate::routes_workspace::kb_tools::{
 use crate::routes_workspace::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
 };
+use crate::routes_workspace::output_guard::AnswerWatch;
 
 const MAX_EVAL_CASES_PER_AGENT: i64 = 30;
 
@@ -652,6 +653,7 @@ async fn run_agent_evals(
                 &[],
                 &tools,
                 &[],
+                None,
             ) {
                 Some((client, llm_request, _)) => {
                     let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(1);
@@ -667,6 +669,7 @@ async fn run_agent_evals(
                         agent_id: Some(id),
                         agent_version_id: None,
                         run_id: eval_run_id.as_uuid(),
+                        policy: None,
                     };
                     let turn = run_agentic_llm_loop(
                         &state,
@@ -676,6 +679,7 @@ async fn run_agent_evals(
                         &loop_ctx,
                         initial_citations,
                         &mut emitter,
+                        AnswerWatch::off(),
                     )
                     .await;
                     (turn.reply, turn.tools_called, turn.failed)

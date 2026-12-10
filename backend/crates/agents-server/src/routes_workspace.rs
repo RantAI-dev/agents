@@ -5,28 +5,38 @@
 //! SECURITY`). No tenant query is made on the raw pool.
 
 mod agent_test;
+pub(crate) mod answer_outcome;
 pub(crate) mod chat_context;
 pub(crate) mod chat_grounding;
+pub(crate) mod chat_guard;
 mod chat_replay;
 pub(crate) mod chat_replies;
 mod chats;
 pub(crate) mod common;
+mod decision;
+mod decision_pool;
 pub(crate) mod file_extract;
 pub mod files;
+mod kb_tool_output;
 mod kb_tool_schemas;
 pub(crate) mod kb_tools;
+pub(crate) mod kb_turn_result;
 pub(crate) mod mcp_dispatch;
 pub(crate) mod mcp_execute;
 mod memory;
 pub(crate) mod memory_engine;
 pub(crate) mod memory_tools;
+pub(crate) mod output_guard;
 pub(crate) mod project_access;
 pub mod project_dto;
 mod project_grants;
 pub(crate) mod project_grounding;
 mod project_knowledge;
 mod projects;
+pub(crate) mod retention;
+pub mod safety_guard;
 mod stream_store;
+pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;
 
@@ -39,4 +49,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(agent_test::router())
         .merge(files::router())
         .merge(memory::router())
+        .merge(retention::router())
 }

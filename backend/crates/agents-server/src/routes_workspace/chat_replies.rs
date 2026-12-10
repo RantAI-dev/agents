@@ -1,9 +1,11 @@
 //! Model selection and reply generation for workspace chat.
 
 use agents_egress::EgressPolicy;
+use agents_guard::CompiledPolicy;
 use agents_llm::client::{LlmClient, LlmRequest};
 use serde_json::json;
 
+use super::chat_guard::mask_history_message;
 use crate::AppState;
 
 /// Only literal loopback destinations are operator-explicit test/dev stubs. Every other base URL
@@ -78,7 +80,7 @@ pub(crate) fn resolve_model_for_turn(
     resolve_model_id(state, requested)
 }
 
-fn detect_provider_family(base_url: &str) -> &'static str {
+pub(crate) fn detect_provider_family(base_url: &str) -> &'static str {
     let lower = base_url.to_ascii_lowercase();
     if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
         "tokenhub"
@@ -92,6 +94,9 @@ fn detect_provider_family(base_url: &str) -> &'static str {
 /// When `vision_parts` is non-empty, encodes the user message using OpenAI multimodal `content`
 /// parts (`text` + `image_url`).
 /// `None` means no LLM is configured and the caller must use the deterministic echo path.
+///
+/// `policy` is the turn's compiled L0 policy. History turns are masked with it before they reach
+/// the model: the stored messages keep what the user typed, but a later turn must not replay it.
 #[allow(
     clippy::too_many_arguments,
     reason = "distinct turn inputs for OpenAI-compatible multimodal request assembly"
@@ -104,6 +109,7 @@ pub(crate) fn build_llm_request(
     history: &[(String, String)],
     tools: &[serde_json::Value],
     vision_parts: &[serde_json::Value],
+    policy: Option<&CompiledPolicy>,
 ) -> Option<(LlmClient, LlmRequest, &'static str)> {
     let base_url = state.llm_base_url.as_deref()?;
     let provider_family = detect_provider_family(base_url);
@@ -127,9 +133,13 @@ pub(crate) fn build_llm_request(
             .push(json!({"role": "system", "content": system_prompt}));
     }
     for (role, text) in history {
+        let masked = match policy {
+            Some(policy) => mask_history_message(policy, role, text),
+            None => text.clone(),
+        };
         request
             .messages
-            .push(json!({"role": role, "content": text}));
+            .push(json!({"role": role, "content": masked}));
     }
     if vision_parts.is_empty() {
         let user_text = if content.trim().is_empty() {
@@ -231,7 +241,7 @@ mod tests {
             "type": "image_url",
             "image_url": { "url": "data:image/png;base64,AAAA" }
         })];
-        let built = build_llm_request(&state, "Describe this", "hy4", "", &[], &[], &parts);
+        let built = build_llm_request(&state, "Describe this", "hy4", "", &[], &[], &parts, None);
         assert!(built.is_some());
         if let Some((_, req, _)) = built {
             let last = req.messages.last();

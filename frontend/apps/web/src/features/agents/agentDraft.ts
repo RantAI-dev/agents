@@ -1,5 +1,6 @@
 // The agent being built or edited, kept local until the user saves; plus the pure rules the
 // builder chat and the editor's Build panel apply to it.
+import { DEFAULT_MODEL_ID, normalizeModelId } from "../workspace/data";
 
 import type {
   AgentDto,
@@ -26,7 +27,14 @@ export interface AgentDraft {
   memoryEnabled: boolean;
   answerLength: AnswerLength;
   refusedTopics: string;
+  /** Example prompts, ideally in Bahasa Indonesia and English, that Auto matches turns against. */
+  routeExamples: string[];
+  /** Whether Auto may pick this agent; off means it only answers when someone names it. */
+  routable: boolean;
 }
+
+/** The server accepts at most this many example prompts (`routeExamples`). */
+export const MAX_ROUTE_EXAMPLES = 8;
 
 export const RISK_TIERS: readonly RiskTier[] = ["low", "medium", "high"];
 export const ANSWER_LENGTHS: readonly AnswerLength[] = ["short", "balanced", "thorough"];
@@ -48,7 +56,7 @@ export function emptyDraft(): AgentDraft {
     name: "",
     description: "",
     intendedPurpose: "",
-    modelId: "auto",
+    modelId: DEFAULT_MODEL_ID,
     systemPrompt: "",
     openingQuestions: [],
     kbIds: [],
@@ -60,6 +68,8 @@ export function emptyDraft(): AgentDraft {
     memoryEnabled: false,
     answerLength: "balanced",
     refusedTopics: "",
+    routeExamples: [],
+    routable: true,
   };
 }
 
@@ -76,7 +86,7 @@ export function draftFromAgent(agent: AgentDto): AgentDraft {
     name: agent.name,
     description: agent.description,
     intendedPurpose: agent.intendedPurpose,
-    modelId: agent.modelId || "auto",
+    modelId: normalizeModelId(agent.modelId),
     systemPrompt: agent.systemPrompt,
     openingQuestions: [...agent.openingQuestions],
     kbIds: [...agent.kbIds],
@@ -88,6 +98,8 @@ export function draftFromAgent(agent: AgentDto): AgentDraft {
     memoryEnabled: agent.memoryEnabled,
     answerLength: asAnswerLength(agent.answerLength),
     refusedTopics: agent.refusedTopics,
+    routeExamples: [...(agent.routeExamples ?? [])],
+    routable: agent.routable ?? true,
   };
 }
 
@@ -107,6 +119,11 @@ function fields(draft: AgentDraft) {
     memoryEnabled: draft.memoryEnabled,
     answerLength: draft.answerLength,
     refusedTopics: draft.refusedTopics,
+    routeExamples: draft.routeExamples
+      .map((e) => e.trim())
+      .filter(Boolean)
+      .slice(0, MAX_ROUTE_EXAMPLES),
+    routable: draft.routable,
   };
 }
 
@@ -193,7 +210,7 @@ export function agentMeta(agent: AgentDto): string[] {
   const kb = agent.kbIds.length;
   const tools = agent.toolIds.length;
   return [
-    agent.modelId || "auto",
+    normalizeModelId(agent.modelId),
     `v${agent.version}`,
     `${kb} ${kb === 1 ? "KB" : "KBs"}`,
     `${tools} ${tools === 1 ? "tool" : "tools"}`,

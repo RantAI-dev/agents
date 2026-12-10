@@ -18,6 +18,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 mod chat_stream;
+mod message_store;
 
 use super::chat_context::{
     ChatContext, append_sources_to_prompt, load_agent, project_instructions,
@@ -29,6 +30,7 @@ use super::common::{
     ChatPage, ChatRow, ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest,
     UpdateChatRequest, chat_dto, memory_scope, next_cursor, page_limit, sse_stream_response,
 };
+use super::decision::{MODE_AUTO, MODE_FIXED, route_turn};
 use super::project_access::require_project_access;
 use super::project_dto::MoveChatProjectRequest;
 use crate::AppState;
@@ -45,6 +47,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(move_chat_project))
         .routes(routes!(delete_chat))
         .routes(routes!(post_chat_message))
+        .merge(super::decision::router())
         .merge(super::chat_replay::router())
 }
 
@@ -82,7 +85,8 @@ async fn list_chats(
             .filter(|s| !s.is_empty())
             .map(|s| format!("%{}%", s.replace('%', "\\%").replace('_', "\\_")));
         let rows = sqlx::query_as::<_, ChatRow>(
-            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
+            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \
+                    routing_mode \
              FROM chat_sessions \
              WHERE user_id = $1 AND deleted_at IS NULL AND NOT is_incognito \
                AND ($2::uuid IS NULL OR id < $2::uuid) \
@@ -163,7 +167,8 @@ async fn create_chat(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         let row = sqlx::query_as::<_, ChatRow>(
-            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
+            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \
+                    routing_mode \
              FROM chat_sessions WHERE id = $1",
         )
         .bind(id)
@@ -201,7 +206,8 @@ async fn get_chat(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         let session = sqlx::query_as::<_, ChatRow>(
-            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at \
+            "SELECT id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \
+                    routing_mode \
              FROM chat_sessions \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
                AND (expires_at IS NULL OR expires_at > now())",
@@ -221,11 +227,16 @@ async fn get_chat(
             DateTime<Utc>,
             Jsonb<Vec<ChatCitationDto>>,
             Jsonb<Vec<ChatAttachmentDto>>,
+            String,
+            Option<Uuid>,
+            Option<String>,
         );
         let rows = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, seq, role, content, exclude_from_memory, created_at,
-                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END,
-                    attachments \
+            "SELECT id, seq, role, \
+                    CASE WHEN status = 'retracted' THEN '\"\"'::jsonb ELSE content END, \
+                    exclude_from_memory, created_at, \
+                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END, \
+                    attachments, status, routed_agent_id, route_step \
              FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
         )
         .bind(id)
@@ -244,6 +255,9 @@ async fn get_chat(
                 created_at: format_iso_utc(row.5),
                 citations: row.6.0,
                 attachments: row.7.0,
+                status: row.8,
+                routed_agent_id: row.9,
+                route_step: row.10,
             })
             .collect();
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -291,7 +305,8 @@ async fn update_chat(
             "UPDATE chat_sessions SET title = $3, updated_at = now() \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
                AND (expires_at IS NULL OR expires_at > now()) \
-             RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at",
+             RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \
+                    routing_mode",
         )
         .bind(id)
         .bind(principal.user_id.as_uuid())
@@ -355,7 +370,8 @@ async fn move_chat_project(
         let row = sqlx::query_as::<_, ChatRow>(
             "UPDATE chat_sessions SET project_id = $3, updated_at = now() \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
-             RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at",
+             RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \
+                    routing_mode",
         )
         .bind(id)
         .bind(principal.user_id.as_uuid())
@@ -449,9 +465,25 @@ async fn post_chat_message(
         if (body.content.trim().is_empty() && !has_attachment_ids) || body.content.contains('\0') {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
+        if let Some(routing) = body.routing.as_deref()
+            && routing != MODE_AUTO
+            && routing != MODE_FIXED
+        {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
+        // Routing and the L1 verdict come first, in a committed read transaction of their own, so
+        // the decision call never runs while a Postgres connection is held (§5).
+        let route = route_turn(&state, &principal, id, &body, &body.content).await?;
+        // An Auto turn runs the agent the router chose, which is not the session's bound agent.
+        let mut load_body = body.clone();
+        if route.is_auto
+            && let Some(agent_id) = route.agent_id
+        {
+            load_body.agent_id = Some(agent_id);
+        }
         let mut chat = {
             let mut read_tx = tenant_tx(&state, &principal).await?;
-            let chat = ChatContext::load(&mut read_tx, principal.user_id, id, &body).await?;
+            let chat = ChatContext::load(&mut read_tx, principal.user_id, id, &load_body).await?;
             read_tx
                 .commit()
                 .await
@@ -496,6 +528,11 @@ async fn post_chat_message(
         // Outbound LLM calls must not hold a tenant database connection.
         let model =
             resolve_model_for_turn(&state, chat.model.as_deref(), !chat.vision_parts.is_empty());
+        // Compiling is pure CPU work, deliberately after `read_tx.commit()` so a turn never holds
+        // a Postgres connection while the rule set is built.
+        let policy =
+            super::chat_guard::compiled_policy(&state, principal.tenant_id, &chat.ai_policy)
+                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
         let run_id = RunId::new();
         let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(64);
         tokio::spawn(chat_stream::run(chat_stream::RunRequest {
@@ -505,6 +542,8 @@ async fn post_chat_message(
             content: body.content,
             chat,
             model,
+            policy,
+            route,
             run_id,
             tx,
         }));

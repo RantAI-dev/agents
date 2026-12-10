@@ -1,5 +1,6 @@
 // Pure rules behind the History tab: what a published version looked like, how it differs from
 // the live version or the editor's draft, and a line diff of its instructions.
+import { normalizeModelId } from "../workspace/data";
 
 import type { AgentVersionDto } from "@rantai/api-client";
 import type { AgentDraft } from "./agentDraft";
@@ -28,7 +29,7 @@ export function snapshotOf(source: AgentVersionDto | AgentDraft): ConfigSnapshot
     name: source.name,
     description: source.description,
     systemPrompt: source.systemPrompt,
-    modelId: source.modelId || "auto",
+    modelId: normalizeModelId(source.modelId),
     openingQuestions: source.openingQuestions.map((q) => q.trim()).filter(Boolean),
     citeSources: source.citeSources,
     onlyFromSources: source.onlyFromSources,
@@ -46,7 +47,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** Quiet one-line metadata for a version row. */
 export function versionMeta(v: ConfigSnapshot): string[] {
   return [
-    v.modelId || "auto",
+    normalizeModelId(v.modelId),
     plural(v.kbIds.length, "KB"),
     plural(v.toolIds.length, "tool"),
     v.answerLength,

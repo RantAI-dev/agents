@@ -228,6 +228,10 @@ export function createRantaiApi(config: ApiClientConfig) {
     getChat: (id: string) => unwrap(client.GET("/v1/chats/{id}", { params: { path: { id } } })),
     updateChat: (id: string, body: UpdateChatRequest) =>
       unwrap(client.PATCH("/v1/chats/{id}", { params: { path: { id } }, body })),
+    pinChatAgent: (id: string, agentId: string) =>
+      unwrap(
+        client.POST("/v1/chats/{id}/pin-agent", { params: { path: { id } }, body: { agentId } }),
+      ),
     deleteChat: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/chats/{id}", { params: { path: { id } } })),
     uploadFile: (body: UploadFileRequest) => unwrap(client.POST("/v1/files", { body })),
@@ -499,6 +503,14 @@ export function createRantaiApi(config: ApiClientConfig) {
     offboardAdminUser: (userId: string) =>
       unwrap(client.POST("/v1/admin/users/{id}/offboard", { params: { path: { id: userId } } })),
     listAdminRoles: () => unwrap(client.GET("/v1/admin/roles")),
+    getAdminAiPolicy: () => unwrap(client.GET("/v1/admin/ai-policy")),
+    updateAdminAiPolicy: (body: AdminTypes.UpdateAiPolicyRequest) =>
+      unwrap(client.PATCH("/v1/admin/ai-policy", { body })),
+    getAdminSafetyModel: () => unwrap(client.GET("/v1/admin/ai-policy/safety-model")),
+    setAdminSafetyModel: (body: AdminTypes.SetSafetyModelRequest) =>
+      unwrap(client.PUT("/v1/admin/ai-policy/safety-model", { body })),
+    clearAdminSafetyModel: () => unwrap(client.DELETE("/v1/admin/ai-policy/safety-model")),
+    testAdminSafetyModel: () => unwrap(client.POST("/v1/admin/ai-policy/safety-model/test")),
     createAdminRole: (body: AdminTypes.CreateRoleRequest) =>
       unwrap(client.POST("/v1/admin/roles", { body })),
     listAdminOrgUnits: () => unwrap(client.GET("/v1/admin/org-units")),

@@ -11,7 +11,10 @@ use agents_llm::UsageSource;
 use agents_llm::circuit_breaker::{
     BreakerState, CircuitBreaker, CircuitBreakerConfig, ProviderModel,
 };
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmError, LlmRequest};
+use agents_llm::client::{
+    Cancel, JsonCallError, JsonCallLimits, JsonResponseFormat, LlmClient, LlmDelta, LlmError,
+    LlmRequest,
+};
 use agents_llm::deadlines::StreamDeadlines;
 use agents_llm::json_repair::{
     DEFAULT_MAX_ARG_BYTES, ToolArgSchema, ToolJsonError, repair_tool_args,
@@ -29,13 +32,13 @@ async fn bind_stub() -> Result<(String, TcpListener), io::Error> {
     Ok((format!("http://{addr}/v1"), listener))
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<(), io::Error> {
+async fn read_request(stream: &mut TcpStream) -> Result<Vec<u8>, io::Error> {
     let mut buf = vec![0_u8; 4096];
     let mut data = Vec::new();
     let header_end = loop {
         let read = stream.read(&mut buf).await?;
         if read == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         data.extend_from_slice(buf.get(..read).unwrap_or(&[]));
         if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -62,7 +65,10 @@ async fn read_request(stream: &mut TcpStream) -> Result<(), io::Error> {
         }
         data.extend_from_slice(buf.get(..read).unwrap_or(&[]));
     }
-    Ok(())
+    Ok(data
+        .get(header_end.saturating_add(4)..needed)
+        .unwrap_or(&[])
+        .to_vec())
 }
 
 async fn write_headers(stream: &mut TcpStream, status: &str, headers: &str) -> io::Result<()> {
@@ -347,6 +353,209 @@ fn json_repair_enforces_byte_cap_and_schema() {
         repair_tool_args("[1,2]", &ToolArgSchema::default()),
         Err(ToolJsonError::NotAnObject)
     );
+}
+
+const JSON_ANSWER: &str = "{\"standaloneQuery\":\"book a room\",\"route\":{\"switch\":false}}";
+
+fn json_content_frame() -> String {
+    text_frame(JSON_ANSWER)
+}
+
+fn complete_usage_frame() -> String {
+    sse(&json!({
+        "choices": [],
+        "usage": {"prompt_tokens": 41, "completion_tokens": 7},
+    })
+    .to_string())
+}
+
+fn json_limits() -> JsonCallLimits {
+    JsonCallLimits::new(Duration::from_millis(500), Duration::from_millis(900))
+}
+
+#[tokio::test]
+async fn complete_json_returns_value_and_usage() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let _ = read_request(&mut stream).await;
+            let _ = write_headers(&mut stream, "200 OK", SSE_HEADERS).await;
+            let _ = write_chunk(&mut stream, &json_content_frame()).await;
+            let _ = write_chunk(&mut stream, &complete_usage_frame()).await;
+            let _ = write_chunk(&mut stream, &done_frame()).await;
+            finish_chunks(&mut stream).await;
+        }
+    });
+
+    let completion = stub_client()
+        .complete_json(&request(base_url), json_limits())
+        .await?;
+    server.abort();
+
+    assert_eq!(
+        completion
+            .value
+            .get("standaloneQuery")
+            .and_then(Value::as_str),
+        Some("book a room")
+    );
+    assert_eq!(completion.usage.source, UsageSource::Provider);
+    assert_eq!(completion.usage.input_tokens, 41);
+    assert_eq!(completion.usage.output_tokens, 7);
+    Ok(())
+}
+
+#[tokio::test]
+async fn complete_json_repairs_fenced_json_with_a_trailing_comma() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let _ = read_request(&mut stream).await;
+            let _ = write_headers(&mut stream, "200 OK", SSE_HEADERS).await;
+            let fenced = "```json\n{\"route\": {\"switch\": true,},}\n```";
+            let _ = write_chunk(&mut stream, &text_frame(fenced)).await;
+            let _ = write_chunk(&mut stream, &done_frame()).await;
+            finish_chunks(&mut stream).await;
+        }
+    });
+
+    let completion = stub_client()
+        .complete_json(&request(base_url), json_limits())
+        .await?;
+    server.abort();
+
+    assert_eq!(
+        completion.value.pointer("/route/switch"),
+        Some(&json!(true))
+    );
+    assert_eq!(completion.usage.source, UsageSource::Estimated);
+    Ok(())
+}
+
+#[tokio::test]
+async fn complete_json_times_out_on_a_silent_provider() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let _ = read_request(&mut stream).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+
+    let started = Instant::now();
+    let result = stub_client()
+        .complete_json(
+            &request(base_url),
+            JsonCallLimits::new(Duration::from_millis(100), Duration::from_millis(250)),
+        )
+        .await;
+    let elapsed = started.elapsed();
+    server.abort();
+
+    assert_eq!(result.err(), Some(JsonCallError::Timeout));
+    assert!(
+        elapsed < Duration::from_millis(1200),
+        "the side-call budget leaked: {elapsed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn complete_json_degrades_schema_to_object_to_prompt_only() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server_calls = Arc::clone(&calls);
+    let server_bodies = Arc::clone(&bodies);
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let attempt = server_calls.fetch_add(1, Ordering::SeqCst);
+            let raw = read_request(&mut stream).await.unwrap_or_default();
+            if let Ok(body) = serde_json::from_slice::<Value>(&raw)
+                && let Ok(mut list) = server_bodies.lock()
+            {
+                list.push(body);
+            }
+            if attempt < 2 {
+                let message = "{\"error\":{\"message\":\"response_format is not supported\"}}";
+                let headers = format!(
+                    "content-type: application/json\r\ncontent-length: {}\r\nconnection: close",
+                    message.len()
+                );
+                let _ = write_headers(&mut stream, "400 Bad Request", &headers).await;
+                let _ = stream.write_all(message.as_bytes()).await;
+                let _ = stream.flush().await;
+                continue;
+            }
+            let _ = write_headers(&mut stream, "200 OK", SSE_HEADERS).await;
+            let _ = write_chunk(&mut stream, &json_content_frame()).await;
+            let _ = write_chunk(&mut stream, &done_frame()).await;
+            finish_chunks(&mut stream).await;
+        }
+    });
+
+    let schema = json!({"type": "object", "properties": {"route": {"type": "object"}}});
+    let request =
+        request(base_url).with_response_format(JsonResponseFormat::schema("decision", schema));
+    let completion = stub_client().complete_json(&request, json_limits()).await?;
+    server.abort();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "expected the full chain");
+    let sent: Vec<Option<String>> = bodies
+        .lock()
+        .map_err(|_| "body log poisoned")?
+        .iter()
+        .map(|body| {
+            body.pointer("/response_format/type")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            Some("json_schema".to_owned()),
+            Some("json_object".to_owned()),
+            None
+        ]
+    );
+    assert_eq!(
+        completion
+            .value
+            .get("standaloneQuery")
+            .and_then(Value::as_str),
+        Some("book a room")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn complete_json_does_not_degrade_on_an_unrelated_4xx() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server_calls = Arc::clone(&calls);
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            server_calls.fetch_add(1, Ordering::SeqCst);
+            let _ = read_request(&mut stream).await;
+            let message = "{\"error\":{\"message\":\"model not found\"}}";
+            let headers = format!(
+                "content-type: application/json\r\ncontent-length: {}\r\nconnection: close",
+                message.len()
+            );
+            let _ = write_headers(&mut stream, "404 Not Found", &headers).await;
+            let _ = stream.write_all(message.as_bytes()).await;
+            let _ = stream.flush().await;
+        }
+    });
+
+    let request = request(base_url).with_response_format(JsonResponseFormat::JsonObject);
+    let result = stub_client().complete_json(&request, json_limits()).await;
+    server.abort();
+
+    assert_eq!(result.err(), Some(JsonCallError::Http { status: 404 }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "no fallback was warranted");
+    Ok(())
 }
 
 #[tokio::test]

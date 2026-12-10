@@ -95,6 +95,34 @@ pub fn repair_tool_args_with_limit(
     validate(value, schema)
 }
 
+/// Extracts the outermost JSON object from a reply that may be fenced, chatty, or both.
+///
+/// Returns the raw slice so callers that only need to re-parse it do not allocate twice.
+#[must_use]
+pub fn extract_json_object(raw: &str) -> Option<&str> {
+    let stripped = strip_fences(raw.trim()).trim();
+    let start = stripped.find('{')?;
+    let end = stripped.rfind('}')?;
+    if start > end {
+        return None;
+    }
+    stripped.get(start..=end)
+}
+
+/// Strict JSON first, then the existing extract-and-repair path.
+///
+/// Providers wrap JSON in markdown fences, add a sentence before it, or leave a trailing comma.
+/// A truncated document is never repaired: half an object is a parse failure, not a result the
+/// caller can trust.
+#[must_use]
+pub fn parse_json_response(raw: &str) -> Option<Value> {
+    if let Ok(value) = serde_json::from_str::<Value>(raw.trim()) {
+        return Some(value);
+    }
+    let object = extract_json_object(raw)?;
+    serde_json::from_str(&strip_trailing_commas(object)).ok()
+}
+
 fn strip_fences(raw: &str) -> &str {
     let Some(after_fence) = raw.strip_prefix("```") else {
         return raw;
@@ -208,6 +236,24 @@ mod tests {
         assert_eq!(value.get("city").and_then(Value::as_str), Some("Bandung"));
         assert_eq!(value.get("n").and_then(Value::as_u64), Some(2));
         Ok(())
+    }
+
+    #[test]
+    fn parses_strict_json_before_any_repair() -> Result<(), Box<dyn std::error::Error>> {
+        let value = parse_json_response("{\"ok\": true}").ok_or("strict JSON was rejected")?;
+        assert_eq!(value.get("ok").and_then(Value::as_bool), Some(true));
+        let fenced =
+            parse_json_response("Here you go:\n```json\n{\"ok\": true, \"n\": 1,}\n```\nDone.")
+                .ok_or("fenced JSON was not repaired")?;
+        assert_eq!(fenced.get("n").and_then(Value::as_u64), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_truncated_or_absent_json() {
+        for raw in ["", "no json here", "{\"a\":", "```json\n{\"a\": 1"] {
+            assert_eq!(parse_json_response(raw), None, "input: {raw}");
+        }
     }
 
     #[test]

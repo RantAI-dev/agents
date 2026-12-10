@@ -24,6 +24,9 @@ struct DefaultAgentSpec {
     model_id: &'static str,
     cite_sources: bool,
     opening_questions: &'static [&'static str],
+    /// Example prompts the router matches on (§3.2). Empty keeps an agent out of the router's
+    /// reach on examples alone; Just Chat is the fallback and does not need them.
+    route_examples: &'static [&'static str],
 }
 
 const DEFAULT_SPECS: [DefaultAgentSpec; 2] = [
@@ -40,6 +43,7 @@ const DEFAULT_SPECS: [DefaultAgentSpec; 2] = [
             "Help me draft a clear project update",
             "Break down a complex topic step by step",
         ],
+        route_examples: &[],
     },
     DefaultAgentSpec {
         slug: "knowledge-chat",
@@ -53,6 +57,13 @@ const DEFAULT_SPECS: [DefaultAgentSpec; 2] = [
             "What policies or SOPs are in our knowledge base?",
             "Find key facts and cite the exact pages",
             "Compare details across our uploaded documents",
+        ],
+        // Bilingual on purpose: the workspace's documents and its users are both ID and EN (§6).
+        route_examples: &[
+            "Apa kebijakan cuti kita?",
+            "What does our travel policy say?",
+            "Cari SOP pengadaan barang di knowledge base.",
+            "Show me the onboarding checklist from our documents.",
         ],
     },
 ];
@@ -83,6 +94,47 @@ pub(crate) fn is_default_agent(tenant_id: Uuid, agent_id: Uuid) -> bool {
 }
 
 /// Ensures both built-in default agents exist for `tenant_id` with workspace-wide edit access.
+/// Gives built-in defaults created before route cards existed their example prompts. Migration
+/// 0033 cannot do this: the migrator role does not bypass RLS, so its UPDATE sees no tenant rows.
+/// Only empty lists are filled, so an admin's own examples are never overwritten. The published
+/// snapshot is filled too because routing reads it; these two agents are system-owned seeds.
+async fn backfill_route_examples(tx: &mut TenantTx<'_>, tenant_id: Uuid) -> Result<(), ApiError> {
+    for spec in DEFAULT_SPECS
+        .iter()
+        .filter(|spec| !spec.route_examples.is_empty())
+    {
+        let id = default_agent_id(tenant_id, spec.slug);
+        let examples: Vec<String> = spec
+            .route_examples
+            .iter()
+            .map(|e| (*e).to_owned())
+            .collect();
+        sqlx::query(
+            "UPDATE agents SET route_examples = $3 \
+             WHERE tenant_id = $1 AND id = $2 AND cardinality(route_examples) = 0",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(&examples)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        sqlx::query(
+            "UPDATE agent_versions v SET route_examples = $3 \
+             FROM agents a \
+             WHERE v.tenant_id = $1 AND v.agent_id = $2 AND a.tenant_id = $1 AND a.id = $2 \
+               AND v.id = a.published_version_id AND cardinality(v.route_examples) = 0",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(&examples)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn ensure_default_agents(
     tx: &mut TenantTx<'_>,
     tenant_id: Uuid,
@@ -101,7 +153,7 @@ pub(crate) async fn ensure_default_agents(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     if existing == 2 {
-        return Ok(());
+        return backfill_route_examples(tx, tenant_id).await;
     }
 
     for spec in &DEFAULT_SPECS {
@@ -111,12 +163,18 @@ pub(crate) async fn ensure_default_agents(
             .iter()
             .map(|q| (*q).to_owned())
             .collect();
+        let examples: Vec<String> = spec
+            .route_examples
+            .iter()
+            .map(|q| (*q).to_owned())
+            .collect();
         let inserted = sqlx::query(
             "INSERT INTO agents
                (id, tenant_id, owner_user_id, name, description, intended_purpose, risk_tier,
-                system_prompt, model_id, opening_questions, cite_sources, only_from_sources,
-                memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids)
-             VALUES ($1, $2, $3, $4, $5, $6, 'low', $7, $8, $9, $10, false,
+                system_prompt, model_id, opening_questions, route_examples, cite_sources,
+                only_from_sources, memory_enabled, answer_length, refused_topics, status, kb_ids,
+                tool_ids)
+             VALUES ($1, $2, $3, $4, $5, $6, 'low', $7, $8, $9, $10, $11, false,
                      true, 'balanced', '', 'published', '{}', '{}')
              ON CONFLICT (tenant_id, id) DO NOTHING",
         )
@@ -129,6 +187,7 @@ pub(crate) async fn ensure_default_agents(
         .bind(spec.system_prompt)
         .bind(spec.model_id)
         .bind(Jsonb(questions))
+        .bind(&examples)
         .bind(spec.cite_sources)
         .execute(tx.conn())
         .await
@@ -140,13 +199,13 @@ pub(crate) async fn ensure_default_agents(
                 "INSERT INTO agent_versions (
                    id, tenant_id, agent_id, version, published_by, change_summary,
                    name, description, intended_purpose, risk_tier, system_prompt, model_id,
-                   opening_questions, cite_sources, only_from_sources, memory_enabled,
-                   answer_length, refused_topics, kb_ids, tool_ids
+                   opening_questions, route_examples, cite_sources, only_from_sources,
+                   memory_enabled, answer_length, refused_topics, kb_ids, tool_ids
                  )
                  VALUES (
                    $1, $2, $3, 1, $4, 'Built-in default',
                    $5, $6, $7, 'low', $8, $9,
-                   $10, $11, false, true, 'balanced', '', '{}', '{}'
+                   $10, $11, $12, false, true, 'balanced', '', '{}', '{}'
                  )
                  ON CONFLICT (tenant_id, agent_id, version) DO NOTHING",
             )
@@ -165,6 +224,7 @@ pub(crate) async fn ensure_default_agents(
                     .map(|q| (*q).to_owned())
                     .collect::<Vec<_>>(),
             ))
+            .bind(&examples)
             .bind(spec.cite_sources)
             .execute(tx.conn())
             .await

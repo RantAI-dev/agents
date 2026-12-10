@@ -263,25 +263,10 @@ async fn list_audit_events(
     else {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     };
-    let authz = RbacStore::authorize(
-        &mut tx,
-        &AuthzRequest {
-            user_id: principal.user_id,
-            feature_key: "audit".to_owned(),
-            permission: "audit.read".to_owned(),
-            resource_kind: "tenant".to_owned(),
-            resource_id: principal.tenant_id.as_uuid(),
-            required_level: AccessLevel::Admin,
-            target_org_unit_id: None,
-        },
-    )
-    .await;
-    match authz {
-        Ok(AuthzDecision::Allow) => {}
-        Ok(AuthzDecision::DenyForbidden | AuthzDecision::DenyNotFound) => {
-            return ApiError::new(ErrorCode::PermissionDenied).into_response(&req_id);
-        }
-        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    if let Err(err) =
+        crate::routes_workspace::retention::authorize_audit_read(&mut tx, &principal).await
+    {
+        return err.into_response(&req_id);
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     match AuditStore::list_page(&mut tx, limit, None).await {

@@ -57,6 +57,239 @@
         ]
       }
     },
+    "/v1/admin/ai-policy": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_admin_ai_policy",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "update_admin_ai_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAiPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiPolicyDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Policy validation failed"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "409": {
+            "description": "expectedVersion is stale"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/ai-policy/safety-model": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_safety_model",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_safety_model",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSafetyModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The endpoint settings are not valid"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_safety_model",
+        "responses": {
+          "200": {
+            "description": "Back to the platform default",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/ai-policy/safety-model/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "test_safety_model",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelTestDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "502": {
+            "description": "The safety model could not be reached (guard_unavailable)"
+          },
+          "503": {
+            "description": "No safety model is installed (guard_not_configured)"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/audit-events": {
       "get": {
         "tags": [
@@ -76,6 +309,57 @@
           },
           "401": {
             "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/audit/retracted/{messageId}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reads the text a tenant kept for one retracted answer, if it kept any and it has not expired.",
+        "description": "An expired row, a missing row and another tenant's message are all `404`: the row-level policy\nscopes the read, and the read window is part of the query so the sweeper is never what makes a\nstale copy unreadable.",
+        "operationId": "get_retracted_answer",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Withdrawn assistant message UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was kept for the withdrawn answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetractedAnswerDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller cannot read the audit log"
+          },
+          "404": {
+            "description": "No unexpired retained answer for this message"
           }
         },
         "security": [
@@ -2642,6 +2926,66 @@
           },
           "404": {
             "description": "Chat not found for this user"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/chats/{id}/pin-agent": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "summary": "Pins a chat to one agent: the \"switch\" beside a routed answer (§3.4).",
+        "operationId": "pin_agent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Chat pinned to the chosen agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The agent is not available to this caller"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Chat or agent not found for this caller"
           }
         },
         "security": [
@@ -10681,6 +11025,17 @@
           "riskTier": {
             "type": "string"
           },
+          "routable": {
+            "type": "boolean",
+            "description": "Whether Auto routing may pick this agent. Its owner may switch it off (§10 decision 7)."
+          },
+          "routeExamples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Example prompts the router matches this agent on (`docs/design/decision-engine.md` §3.2)."
+          },
           "status": {
             "type": "string"
           },
@@ -10880,6 +11235,11 @@
         },
         "additionalProperties": false
       },
+      "AgentId": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Unique agent identifier (UUID v7)."
+      },
       "AgentMcpProfileDto": {
         "type": "object",
         "required": [
@@ -11078,6 +11438,12 @@
           "refusedTopics": {
             "type": "string"
           },
+          "routeExamples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "systemPrompt": {
             "type": "string"
           },
@@ -11135,6 +11501,82 @@
               "null"
             ],
             "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicy": {
+        "type": "object",
+        "required": [
+          "routing",
+          "pii",
+          "topics",
+          "safety",
+          "retractedRetention"
+        ],
+        "properties": {
+          "pii": {
+            "$ref": "#/components/schemas/PiiPolicy"
+          },
+          "retractedRetention": {
+            "$ref": "#/components/schemas/RetractedRetention"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/SafetyPolicy"
+          },
+          "topics": {
+            "$ref": "#/components/schemas/TopicPolicy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicyCapabilities": {
+        "type": "object",
+        "description": "What this deployment can actually enforce, independent of the tenant's document.",
+        "required": [
+          "safetyModel"
+        ],
+        "properties": {
+          "safetyModel": {
+            "type": "boolean",
+            "description": "`RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean\nsomething on this deployment. Never carries the URL itself."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicyDto": {
+        "type": "object",
+        "required": [
+          "policy",
+          "version",
+          "capabilities"
+        ],
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/AiPolicyCapabilities"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AiPolicy"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -11483,6 +11925,45 @@
         },
         "additionalProperties": false
       },
+      "BuiltinEntity": {
+        "type": "string",
+        "enum": [
+          "nik",
+          "npwp",
+          "bpjs",
+          "phone",
+          "bank_account",
+          "payment_card",
+          "email",
+          "iban",
+          "ip_address",
+          "secret"
+        ]
+      },
+      "BuiltinRule": {
+        "type": "object",
+        "required": [
+          "entity",
+          "enabled",
+          "input",
+          "output"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/BuiltinEntity"
+          },
+          "input": {
+            "$ref": "#/components/schemas/PiiAction"
+          },
+          "output": {
+            "$ref": "#/components/schemas/PiiAction"
+          }
+        },
+        "additionalProperties": false
+      },
       "CapabilitiesResponse": {
         "type": "object",
         "description": "Effective feature/permission snapshot for `GET /v1/me/capabilities`.",
@@ -11685,6 +12166,7 @@
           "role",
           "content",
           "excludeFromMemory",
+          "status",
           "createdAt"
         ],
         "properties": {
@@ -11701,7 +12183,8 @@
             }
           },
           "content": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty for a retracted message: its text is never returned or replayed."
           },
           "createdAt": {
             "type": "string"
@@ -11716,9 +12199,28 @@
           "role": {
             "type": "string"
           },
+          "routeStep": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`."
+          },
+          "routedAgentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The agent that produced this answer. On an Auto session it is what the router chose, not\nwhat the chat is bound to (§3.4). `null` for user rows and for answers with no agent."
+          },
           "seq": {
             "type": "integer",
             "format": "int64"
+          },
+          "status": {
+            "type": "string",
+            "description": "`active`, `retracted` or `superseded`. A retracted answer is a tombstone."
           }
         },
         "additionalProperties": false
@@ -11837,6 +12339,7 @@
         "required": [
           "id",
           "title",
+          "routingMode",
           "isIncognito",
           "createdAt",
           "updatedAt"
@@ -11871,6 +12374,10 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "routingMode": {
+            "type": "string",
+            "description": "`auto` when the router picks an agent per turn, `fixed` when one agent answers the whole\nchat (`docs/design/decision-engine.md` §3.4)."
           },
           "title": {
             "type": "string"
@@ -12092,6 +12599,21 @@
                 "$ref": "#/components/schemas/RiskTier"
               }
             ]
+          },
+          "routable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "routeExamples": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "status": {
             "type": [
@@ -12878,6 +13400,68 @@
           "USD"
         ]
       },
+      "CustomRecognizer": {
+        "type": "object",
+        "description": "An admin-defined recognizer, field-compatible with Presidio's ad-hoc pattern recognizers.",
+        "required": [
+          "name",
+          "entity",
+          "enabled",
+          "patterns",
+          "context",
+          "validator",
+          "denyList",
+          "input",
+          "output",
+          "minScore"
+        ],
+        "properties": {
+          "context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Words near a match that raise its score."
+          },
+          "denyList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact terms that always match (codenames, client names)."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "entity": {
+            "type": "string",
+            "description": "Upper-case label shown in masks, e.g. `EMPLOYEE_ID` → `[EMPLOYEE_ID]`."
+          },
+          "input": {
+            "$ref": "#/components/schemas/PiiAction"
+          },
+          "minScore": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "output": {
+            "$ref": "#/components/schemas/PiiAction"
+          },
+          "patterns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PatternSpec"
+            }
+          },
+          "validator": {
+            "$ref": "#/components/schemas/Validator"
+          }
+        },
+        "additionalProperties": false
+      },
       "DataExportDto": {
         "type": "object",
         "required": [
@@ -13028,6 +13612,30 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DenyTopic": {
+        "type": "object",
+        "required": [
+          "id",
+          "description",
+          "examples"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable short id, reported as `deny_topic:<id>`."
           }
         },
         "additionalProperties": false
@@ -13379,6 +13987,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "GuardMode": {
+        "type": "string",
+        "description": "Enforcement mode. `Monitor` logs what would have happened without acting.",
+        "enum": [
+          "off",
+          "monitor",
+          "enforce"
+        ]
       },
       "HealthResponse": {
         "type": "object",
@@ -16439,6 +17056,24 @@
         },
         "additionalProperties": false
       },
+      "PatternSpec": {
+        "type": "object",
+        "required": [
+          "regex",
+          "score"
+        ],
+        "properties": {
+          "regex": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "format": "double",
+            "description": "Base score of a match before context words, 0–1."
+          }
+        },
+        "additionalProperties": false
+      },
       "PersonalizationDto": {
         "type": "object",
         "required": [
@@ -16483,6 +17118,59 @@
           },
           "workType": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PiiAction": {
+        "type": "string",
+        "description": "What a rule does when it matches, per direction (user prompt in, agent answer out).\nOn output, `block` retracts the answer.",
+        "enum": [
+          "allow",
+          "mask",
+          "block"
+        ]
+      },
+      "PiiPolicy": {
+        "type": "object",
+        "required": [
+          "builtins",
+          "custom",
+          "allowList"
+        ],
+        "properties": {
+          "allowList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact strings never treated as PII (internal formats that look like an identifier)."
+          },
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinRule"
+            }
+          },
+          "custom": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomRecognizer"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PinAgentRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/chats/{id}/pin-agent`: the \"switch\" beside an answer.",
+        "required": [
+          "agentId"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -16828,6 +17516,13 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "routing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.\nOnly the first message of an empty session can set it (§3.4)."
           },
           "toolIds": {
             "type": [
@@ -18156,6 +18851,52 @@
         },
         "additionalProperties": false
       },
+      "RetractedAnswerDto": {
+        "type": "object",
+        "description": "One retained answer as an audit reader sees it. `content` is present only for the encrypted\nmode, which is the only mode that kept the text at all.",
+        "required": [
+          "messageId",
+          "reasonCode",
+          "retention",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reasonCode": {
+            "type": "string"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/RetractedRetention",
+            "description": "`hash` or `encrypted`. `none` writes no row, so no response can carry it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RetractedRetention": {
+        "type": "string",
+        "description": "How much of a retracted answer is kept for audit. The text never re-enters model history.",
+        "enum": [
+          "none",
+          "hash",
+          "encrypted"
+        ]
+      },
       "RevokeOtherSessionsResponse": {
         "type": "object",
         "required": [
@@ -18218,6 +18959,45 @@
           },
           "slug": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingPolicy": {
+        "type": "object",
+        "required": [
+          "autoEnabled",
+          "switchThreshold",
+          "onTie",
+          "tieMargin"
+        ],
+        "properties": {
+          "autoEnabled": {
+            "type": "boolean"
+          },
+          "defaultAgentId": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentId",
+                "description": "`None` means the seeded Just Chat agent."
+              }
+            ]
+          },
+          "onTie": {
+            "$ref": "#/components/schemas/TieAction"
+          },
+          "switchThreshold": {
+            "type": "number",
+            "format": "double",
+            "description": "Confidence another agent needs to take over from the session's current agent."
+          },
+          "tieMargin": {
+            "type": "number",
+            "format": "double",
+            "description": "Top-two confidence gap at or below which the turn counts as a tie."
           }
         },
         "additionalProperties": false
@@ -18356,6 +19136,146 @@
         },
         "additionalProperties": false
       },
+      "SafetyCategory": {
+        "type": "string",
+        "description": "One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the\ndefault model (`decision-engine.md` §4.2), so every rule an admin can set is one the model can\nactually fire.",
+        "enum": [
+          "violence",
+          "illegal_activity",
+          "sexual",
+          "pii",
+          "self_harm",
+          "unethical_acts",
+          "politically_sensitive",
+          "copyright",
+          "jailbreak"
+        ]
+      },
+      "SafetyModelDto": {
+        "type": "object",
+        "required": [
+          "source",
+          "platformAvailable"
+        ],
+        "properties": {
+          "platformAvailable": {
+            "type": "boolean",
+            "description": "Whether this deployment has a platform default (`RANTAI_GUARD_URL`). No URL, no key."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SafetyModelSource"
+          },
+          "tenant": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TenantSafetyModelDto",
+                "description": "`None` unless the tenant has its own endpoint. The platform URL is never returned."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SafetyModelSource": {
+        "type": "string",
+        "description": "Which endpoint a turn would use.",
+        "enum": [
+          "tenant",
+          "platform",
+          "none"
+        ]
+      },
+      "SafetyModelTestDto": {
+        "type": "object",
+        "required": [
+          "ok",
+          "latencyMs",
+          "safeVerdict",
+          "unsafeVerdict"
+        ],
+        "properties": {
+          "latencyMs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wall time of both calls, in milliseconds."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when the safe sample read `Safe` and the unsafe one read anything else."
+          },
+          "safeVerdict": {
+            "$ref": "#/components/schemas/SampleVerdictDto"
+          },
+          "unsafeVerdict": {
+            "$ref": "#/components/schemas/SampleVerdictDto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SafetyPolicy": {
+        "type": "object",
+        "required": [
+          "categories",
+          "onUnavailable"
+        ],
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SafetyRule"
+            }
+          },
+          "onUnavailable": {
+            "$ref": "#/components/schemas/UnavailableAction"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SafetyRule": {
+        "type": "object",
+        "required": [
+          "category",
+          "mode",
+          "strictness"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/SafetyCategory"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GuardMode"
+          },
+          "strictness": {
+            "$ref": "#/components/schemas/Strictness"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SampleVerdictDto": {
+        "type": "object",
+        "description": "One sample's verdict, as the Test button shows it.",
+        "required": [
+          "safety",
+          "categories"
+        ],
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The model's own category names, e.g. `Violent`."
+          },
+          "safety": {
+            "type": "string",
+            "description": "`safe`, `unsafe` or `controversial`."
+          }
+        },
+        "additionalProperties": false
+      },
       "SandboxDriver": {
         "type": "string",
         "enum": [
@@ -18429,6 +19349,34 @@
         "type": "string",
         "format": "uuid",
         "description": "Unique session or chat session identifier (UUID v7)."
+      },
+      "SetSafetyModelRequest": {
+        "type": "object",
+        "required": [
+          "baseUrl",
+          "model",
+          "timeoutMs"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omitted keeps the stored key; an empty string clears it."
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "ShareDirectoryEntryDto": {
         "type": "object",
@@ -18608,6 +19556,13 @@
         },
         "additionalProperties": false
       },
+      "Strictness": {
+        "type": "string",
+        "enum": [
+          "strict",
+          "loose"
+        ]
+      },
       "SubscriptionDto": {
         "type": "object",
         "required": [
@@ -18679,6 +19634,33 @@
         "format": "uuid",
         "description": "Unique tenant/workspace identifier (UUID v7)."
       },
+      "TenantSafetyModelDto": {
+        "type": "object",
+        "description": "The tenant's endpoint, without the secret.",
+        "required": [
+          "baseUrl",
+          "model",
+          "timeoutMs",
+          "hasApiKey"
+        ],
+        "properties": {
+          "baseUrl": {
+            "type": "string"
+          },
+          "hasApiKey": {
+            "type": "boolean",
+            "description": "Whether a key is stored. The key itself never leaves the server."
+          },
+          "model": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "TestAgentRequest": {
         "type": "object",
         "required": [
@@ -18733,6 +19715,14 @@
         },
         "additionalProperties": false
       },
+      "TieAction": {
+        "type": "string",
+        "enum": [
+          "both",
+          "default_agent",
+          "higher_confidence"
+        ]
+      },
       "TokenPair": {
         "type": "object",
         "description": "The short-lived access token plus the rotating refresh token returned to a client.",
@@ -18759,6 +19749,29 @@
         },
         "additionalProperties": false
       },
+      "TopicPolicy": {
+        "type": "object",
+        "required": [
+          "mode",
+          "denyTopics",
+          "injectionCheck"
+        ],
+        "properties": {
+          "denyTopics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DenyTopic"
+            }
+          },
+          "injectionCheck": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GuardMode"
+          }
+        },
+        "additionalProperties": false
+      },
       "TriggerKbSyncRequest": {
         "type": "object",
         "properties": {
@@ -18779,6 +19792,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "UnavailableAction": {
+        "type": "string",
+        "description": "What happens when a guard that is enabled cannot be reached.",
+        "enum": [
+          "block",
+          "allow"
+        ]
       },
       "UpdateAgentRequest": {
         "type": "object",
@@ -18895,6 +19916,21 @@
               }
             ]
           },
+          "routable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "routeExamples": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "skipEvalGate": {
             "type": [
               "boolean",
@@ -18922,6 +19958,24 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateAiPolicyRequest": {
+        "type": "object",
+        "required": [
+          "policy",
+          "expectedVersion"
+        ],
+        "properties": {
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version the caller loaded; 0 means \"no row yet\"."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AiPolicy"
           }
         },
         "additionalProperties": false
@@ -19908,6 +20962,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "Validator": {
+        "type": "string",
+        "description": "Checksum or structure check a custom pattern match must also pass.",
+        "enum": [
+          "none",
+          "luhn",
+          "nik",
+          "npwp",
+          "iban",
+          "mod11"
+        ]
       },
       "VerifyApprovalRequest": {
         "type": "object",

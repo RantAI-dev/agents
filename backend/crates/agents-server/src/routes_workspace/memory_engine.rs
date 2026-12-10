@@ -5,7 +5,8 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode};
-use agents_llm::client::{Cancel, LlmDelta};
+use agents_llm::TokenUsage;
+use agents_llm::client::{JsonCallLimits, JsonResponseFormat};
 use agents_memory::{
     MemoryAccessContext, MemoryPolicyDecision, MemorySection, MemorySource, TurnInput, TurnRole,
     extractable_user_turns, guard_auto_update, guard_memory_write, slugify_memory_title,
@@ -21,6 +22,7 @@ use super::common::{
     memory_scope,
 };
 use super::memory::{MemoryRow, row_to_dto, user_sensitive_topics_enabled, verify_project_access};
+use super::usage::{SideUsage, UsagePurpose, record_side_usage};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -56,32 +58,70 @@ struct PlannedOp {
     pinned: Option<bool>,
 }
 
-async fn run_llm_json(state: &AppState, system: &str, user_prompt: &str) -> Option<String> {
-    let model = resolve_model_for_turn(state, Some("nano"), false);
-    let (client, req, _) = build_llm_request(state, user_prompt, &model, system, &[], &[], &[])?;
-    let mut stream = client.stream(req, Cancel::never());
-    let mut raw = String::new();
-    while let Some(ev) = stream.next_delta().await {
-        match ev {
-            Ok(LlmDelta::Text(t)) => raw.push_str(&t),
-            Ok(LlmDelta::Done) | Err(_) => break,
-            _ => {}
-        }
-    }
-    extract_json_object(&raw)
+/// One completed JSON side call plus everything accounting needs to file it.
+struct LlmJsonCall {
+    value: Value,
+    usage: TokenUsage,
+    model: String,
+    provider_family: &'static str,
 }
 
-fn extract_json_object(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .map(str::trim)
-        .and_then(|s| s.strip_suffix("```"))
-        .map_or(trimmed, str::trim);
-    let start = stripped.find('{')?;
-    let end = stripped.rfind('}')?;
-    stripped.get(start..=end).map(ToOwned::to_owned)
+async fn run_llm_json(state: &AppState, system: &str, user_prompt: &str) -> Option<LlmJsonCall> {
+    let model = resolve_model_for_turn(state, Some("nano"), false);
+    let (client, request, provider_family) =
+        build_llm_request(state, user_prompt, &model, system, &[], &[], &[], None)?;
+    let request = request.with_response_format(JsonResponseFormat::JsonObject);
+    // Memory output is long-form, so this side call keeps the streaming budget instead of the
+    // decision call's 1.2 s one; only the deadlines differ from a router verdict.
+    let completion = client
+        .complete_json(
+            &request,
+            JsonCallLimits::from_deadlines(state.llm_deadlines),
+        )
+        .await
+        .ok()?;
+    Some(LlmJsonCall {
+        value: completion.value,
+        usage: completion.usage,
+        model,
+        provider_family,
+    })
+}
+
+/// Files the side call's cost in its own transaction, after the memory writes committed.
+///
+/// A failed accounting insert must not roll back a plan the model already produced and the user
+/// already paid for, so it is logged here rather than returned. Separate is also what keeps a
+/// poisoned insert from aborting the memory transaction.
+async fn record_memory_usage(
+    state: &AppState,
+    principal: &Principal,
+    call: &LlmJsonCall,
+    is_incognito: bool,
+) {
+    let Ok(mut tx) = tenant_tx(state, principal).await else {
+        tracing::warn!("memory usage transaction unavailable");
+        return;
+    };
+    if let Err(error) = record_side_usage(
+        &mut tx,
+        SideUsage {
+            agent_id: None,
+            is_incognito,
+            provider_family: call.provider_family,
+            catalog_model: &call.model,
+            purpose: UsagePurpose::Memory,
+        },
+        call.usage,
+    )
+    .await
+    {
+        tracing::warn!(error = ?error, "memory usage record failed");
+        return;
+    }
+    if let Err(error) = tx.commit().await {
+        tracing::warn!(error = ?error, "memory usage commit failed");
+    }
 }
 
 /// Deterministic local command planner used when no external LLM key is configured (e.g. CI).
@@ -250,8 +290,9 @@ pub(crate) async fn run_memory_command(
     })
     .to_string();
 
-    let planned = match run_llm_json(state, sys_prompt, &user_prompt).await {
-        Some(raw) => serde_json::from_str::<PlannedCommand>(&raw)
+    let planned_call = run_llm_json(state, sys_prompt, &user_prompt).await;
+    let planned = match &planned_call {
+        Some(call) => serde_json::from_value::<PlannedCommand>(call.value.clone())
             .unwrap_or_else(|_| fallback_plan_command(instruction, body.project_id, &existing)),
         None => fallback_plan_command(instruction, body.project_id, &existing),
     };
@@ -374,6 +415,10 @@ pub(crate) async fn run_memory_command(
         }
     }
     tx.commit().await.map_err(|_| internal())?;
+    if let Some(call) = &planned_call {
+        // The command bar has no session, so it can never be incognito.
+        record_memory_usage(state, principal, call, false).await;
+    }
 
     let summary = if planned.summary.trim().is_empty() {
         format!("Applied {} memory change(s).", changes.len())
@@ -532,13 +577,14 @@ pub(crate) async fn process_memory_extraction_job(
         .await
         .ok()?;
         let (mem_enabled, mem_paused, allow_sensitive) = pref.unwrap_or((true, false, false));
-        let session_ok: Option<bool> = sqlx::query_scalar(
-            "SELECT NOT is_incognito AND deleted_at IS NULL FROM chat_sessions WHERE id = $1",
+        let session: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT is_incognito, deleted_at IS NULL FROM chat_sessions WHERE id = $1",
         )
         .bind(session_id)
         .fetch_optional(tx.conn())
         .await
         .ok()?;
+        let (is_incognito, is_live) = session.unwrap_or((false, false));
         let project_ok = match project_id {
             Some(pid) => verify_project_access(&mut tx, principal.user_id, pid)
                 .await
@@ -547,7 +593,7 @@ pub(crate) async fn process_memory_extraction_job(
                 .is_some(),
             None => true,
         };
-        if !mem_enabled || mem_paused || !session_ok.unwrap_or(false) || !project_ok {
+        if !mem_enabled || mem_paused || is_incognito || !is_live || !project_ok {
             let _ = sqlx::query(
                 "UPDATE memory_extraction_jobs SET status = 'skipped', processed_at = now() WHERE id = $1",
             )
@@ -560,7 +606,8 @@ pub(crate) async fn process_memory_extraction_job(
 
         let user_msgs: Vec<String> = sqlx::query_scalar(
             "SELECT content #>> '{}'::text[] FROM chat_messages \
-             WHERE session_id = $1 AND role = 'user' AND NOT exclude_from_memory \
+             WHERE session_id = $1 AND role = 'user' AND status = 'active' \
+               AND NOT exclude_from_memory \
              ORDER BY seq DESC LIMIT 6",
         )
         .bind(session_id)
@@ -614,9 +661,10 @@ pub(crate) async fn process_memory_extraction_job(
     })
     .to_string();
 
-    let planned = run_llm_json(&state, sys_prompt, &prompt)
-        .await
-        .and_then(|raw| serde_json::from_str::<PlannedCommand>(&raw).ok());
+    let planned_call = run_llm_json(&state, sys_prompt, &prompt).await;
+    let planned = planned_call
+        .as_ref()
+        .and_then(|call| serde_json::from_value::<PlannedCommand>(call.value.clone()).ok());
 
     // 3. Re-check consent & commit validated auto-updates (never overwriting manual or pinned cards).
     let Ok(mut tx) = tenant_tx(&state, &principal).await else {
@@ -729,4 +777,8 @@ pub(crate) async fn process_memory_extraction_job(
     .execute(tx.conn())
     .await;
     let _ = tx.commit().await;
+    if let Some(call) = &planned_call {
+        // The outbox only claims live, non-incognito sessions, so this row is never incognito.
+        record_memory_usage(&state, &principal, call, false).await;
+    }
 }

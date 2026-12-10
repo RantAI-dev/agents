@@ -1,5 +1,6 @@
 //! Tenant-scoped knowledge, MCP configuration, pipeline runs, and deck validation.
 
+pub(crate) mod ai_policy;
 pub(crate) mod dto;
 mod kb;
 mod kb_connectors;
@@ -29,6 +30,7 @@ mod pipeline_runs_api;
 mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
+pub(crate) mod safety_model;
 pub(crate) mod workspace_features;
 
 use agents_db::TenantTx;
@@ -61,6 +63,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(pipeline_runs_api::router())
         .merge(pipelines_sandbox::router())
         .merge(workspace_features::router())
+        .merge(ai_policy::router())
+        .merge(safety_model::router())
 }
 
 async fn grant_creator(

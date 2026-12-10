@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use agents_kernel::RunId;
+use agents_kernel::{AgentId, RunId};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -44,6 +44,43 @@ pub enum StreamEventKind {
     Heartbeat,
     Citations {
         citations: Vec<serde_json::Value>,
+    },
+    /// Which agent answers this turn and which rule picked it (`docs/design/decision-engine.md`
+    /// §3.4). Emitted immediately after `start` and before the user echo, so the answer can be
+    /// labelled ("Answered by X · switch") while it streams.
+    ///
+    /// `step` is one of `named`, `sticky`, `decided`, `fallback` or `tie`. `alternate_agent_id` is
+    /// the other half of a tie and `null` for every other step. Field names stay snake_case for the
+    /// same reason as `retract`'s `reason_code`: the enum-level rename only renames variants.
+    Route {
+        agent_id: AgentId,
+        agent_name: String,
+        step: String,
+        alternate_agent_id: Option<AgentId>,
+    },
+    /// Withdraws the whole assistant answer of this run after it already reached the client.
+    ///
+    /// `slot` is the answer slot inside the run (`0` today; a tie later delivers a second answer
+    /// as slot `1`). `reason_code` is a stable policy code, never the phrase that tripped it.
+    ///
+    /// Wire fields stay snake_case (`reason_code`) because `StreamEventKind` sets
+    /// `rename_all = "snake_case"` on the enum only: it renames variants, not fields, matching
+    /// `tool_call`'s `call_id` / `tool_result`'s `elapsed_ms` the clients already decode.
+    Retract {
+        reason_code: String,
+        slot: u8,
+    },
+    /// Masks one span of an already-streamed answer instead of withdrawing the whole message.
+    ///
+    /// `start`/`end` are UTF-16 code-unit offsets into the assistant answer text the client
+    /// accumulated from this run's `delta` frames, excluding the first delta (the user echo).
+    /// The client replaces `[start, end)` with `[LABEL]`; the label is a policy category, never
+    /// the masked text itself.
+    Redact {
+        start: u32,
+        end: u32,
+        label: String,
+        slot: u8,
     },
     RunCompleted,
     RunFailed {
@@ -236,6 +273,60 @@ mod tests {
                 .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         };
         (tick, clock)
+    }
+
+    #[test]
+    fn retract_and_redact_serialize_as_tagged_snake_case_frames() {
+        let retract = serde_json::to_value(StreamEventKind::Retract {
+            reason_code: "org_policy".to_owned(),
+            slot: 0,
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            retract,
+            serde_json::json!({"kind": "retract", "reason_code": "org_policy", "slot": 0})
+        );
+
+        let redact = serde_json::to_value(StreamEventKind::Redact {
+            start: 8,
+            end: 24,
+            label: "EMAIL".to_owned(),
+            slot: 0,
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            redact,
+            serde_json::json!({"kind": "redact", "start": 8, "end": 24, "label": "EMAIL", "slot": 0})
+        );
+
+        let decoded: StreamEventKind =
+            serde_json::from_value(retract).unwrap_or(StreamEventKind::Heartbeat);
+        assert!(matches!(
+            decoded,
+            StreamEventKind::Retract { ref reason_code, slot: 0 } if reason_code == "org_policy"
+        ));
+    }
+
+    #[test]
+    fn route_frame_names_the_agent_and_its_rule() {
+        let agent = AgentId::new();
+        let route = serde_json::to_value(StreamEventKind::Route {
+            agent_id: agent,
+            agent_name: "Contract reviewer".to_owned(),
+            step: "decided".to_owned(),
+            alternate_agent_id: None,
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            route,
+            serde_json::json!({
+                "kind": "route",
+                "agent_id": agent.to_string(),
+                "agent_name": "Contract reviewer",
+                "step": "decided",
+                "alternate_agent_id": null,
+            })
+        );
     }
 
     #[test]

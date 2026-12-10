@@ -189,7 +189,15 @@ describe("LoginScreenController", () => {
 
 function chat(id: string, isIncognito: boolean): ChatSessionDto {
   const at = "2026-11-28T08:30:00.000Z";
-  return { id, title: id, isIncognito, createdAt: at, updatedAt: at, projectId: null };
+  return {
+    id,
+    title: id,
+    isIncognito,
+    routingMode: "fixed",
+    createdAt: at,
+    updatedAt: at,
+    projectId: null,
+  };
 }
 
 async function signedIn() {

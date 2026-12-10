@@ -113,6 +113,8 @@ export interface MessageItem {
   readonly text: string;
   readonly status: MessageStatus;
   readonly toolCalls: readonly string[];
+  /** A guardrail withdrew this answer; `text` is empty and the UI shows a notice instead. */
+  readonly retracted?: boolean;
 }
 
 export type StreamingStatus =
@@ -294,6 +296,12 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
       messages: this.state.messages.map((m) => {
         if (m.key !== replyKey) return m;
         if (event.type === "delta") return { ...m, text: run.transcript };
+        if (event.type === "redact" && event.slot === 0 && !m.retracted) {
+          return { ...m, text: run.transcript };
+        }
+        if (event.type === "retract" && event.slot === 0) {
+          return { ...m, text: "", toolCalls: [], retracted: true };
+        }
         if (event.type === "tool_call") return { ...m, toolCalls: [...m.toolCalls, event.name] };
         if (event.type === "done") return { ...m, status: "complete" };
         if (event.type === "failed") return { ...m, status: "failed" };

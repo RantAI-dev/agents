@@ -83,6 +83,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(std::sync::Arc::<str>::from);
+    // The guard's address stays here: the admin surface only reports whether one exists.
+    let guard_platform =
+        agents_server::routes_workspace::safety_guard::GuardPlatformConfig::from_env();
+    let safety_model_configured = guard_platform.is_some();
     let mut allowed_origins = vec![
         "http://localhost:5173".to_owned(),
         "https://app.rantai.ai".to_owned(),
@@ -144,6 +148,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         llm_api_key,
         llm_default_model,
         redis_url,
+        safety_model_configured,
+        guard_platform: guard_platform.map(std::sync::Arc::new),
         dev_insecure_cookie,
         storage,
         rantai_kb,

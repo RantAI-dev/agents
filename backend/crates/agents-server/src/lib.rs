@@ -73,6 +73,12 @@ pub struct AppState {
     pub llm_deadlines: agents_llm::deadlines::StreamDeadlines,
     /// Optional Redis URL (`REDIS_URL`, e.g. `redis://127.0.0.1:56379`) for cross-pod SSE stream replay.
     pub redis_url: Option<Arc<str>>,
+    /// Whether a safety model is configured (`RANTAI_GUARD_URL` set and non-empty). Only the
+    /// boolean leaves the composition root — the guard's address is never served or logged.
+    pub safety_model_configured: bool,
+    /// The platform safety-model endpoint (`RANTAI_GUARD_*`). In-process only: the admin surface
+    /// reports `platformAvailable`, never the URL or its key.
+    pub guard_platform: Option<Arc<routes_workspace::safety_guard::GuardPlatformConfig>>,
     /// Explicit plain-HTTP LAN dev opt-in (`RANTAI_DEV_INSECURE_COOKIE=true`). Always `false` in production.
     pub dev_insecure_cookie: bool,
     /// S3-compatible object store (RustFS / MinIO / R2 / AWS S3) or local fallback for chat attachments.
@@ -84,6 +90,9 @@ pub struct AppState {
     pub sandbox: Arc<agents_sandbox::DockerSandboxExecutor>,
     /// Bounded SHA-256 cache of compiled offline Prism preview HTML bundles (max 64 entries).
     pub prism_bundle_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Compiled tenant L0 policies, keyed by `(tenant id, policy version)`; bounded, see
+    /// `routes_workspace::chat_guard::AiPolicyCache`.
+    pub ai_policy_cache: Arc<std::sync::Mutex<routes_workspace::chat_guard::AiPolicyCache>>,
     /// Test-only opt-in allowing loopback (`127.0.0.1`) MCP stub endpoints in integration tests.
     /// Always `false` in production so `agents-egress` blocks all private/loopback MCP targets.
     pub allow_loopback_mcp_for_tests: bool,
@@ -107,11 +116,16 @@ impl Default for AppState {
             llm_default_model: Arc::from("local-echo"),
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
+            safety_model_configured: false,
+            guard_platform: None,
             dev_insecure_cookie: false,
             storage: storage::ObjectStore::default(),
             rantai_kb: None,
             sandbox: Arc::new(agents_sandbox::DockerSandboxExecutor::default()),
             prism_bundle_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            ai_policy_cache: Arc::new(std::sync::Mutex::new(
+                routes_workspace::chat_guard::AiPolicyCache::default(),
+            )),
             allow_loopback_mcp_for_tests: false,
             federation: oauth_config::FederationConfig::default(),
         }

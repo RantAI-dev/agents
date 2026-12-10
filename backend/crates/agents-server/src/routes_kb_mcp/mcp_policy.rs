@@ -140,7 +140,9 @@ pub(crate) async fn is_tenant_admin(
     Ok(capabilities.permissions.iter().any(|permission| {
         matches!(
             permission.as_str(),
-            "tenant.admin" | "mcp.admin" | "mcp.write" | "sso.write" | "users.manage"
+            // `*` is the wildcard every `RbacStore::authorize` check already honours; without it a
+            // wildcard role could pass a resource check but not an admin-policy route.
+            "*" | "tenant.admin" | "mcp.admin" | "mcp.write" | "sso.write" | "users.manage"
         )
     }))
 }
