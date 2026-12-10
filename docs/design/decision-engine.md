@@ -381,10 +381,20 @@ takes the §3.1 fallback for routing and `unknown` for policy, as with an unpars
 
 **Availability and failure.** The decision model is available when the server has a decisions
 endpoint key: `RANTAI_DECISION_MODEL_API_KEY`, falling back to `OPENROUTER_API_KEY`. The URL is
-`RANTAI_DECISION_MODEL_URL` and the model is `RANTAI_DECISION_MODEL`. Without a key, Admin shows
-the option as unavailable and the tenant stays on `llm`. If the decision model times out or errors
-on a turn, that turn retries once on the language model (same budget rules as §5), so routing and
-the topic check never silently disappear.
+`RANTAI_DECISION_MODEL_URL`, the catalog is derived from its origin, and the model is
+`RANTAI_DECISION_MODEL`. The key never leaves the server: Admin sees `capabilities.decisionModel`
+(a boolean) and the model list, never the endpoint or the key. If the decision model times out or
+errors on a turn, that turn retries once on the language model (same budget rules as §5), so
+routing and the topic check never silently disappear.
+
+**Automatic by default.** `routing.engine` is `null` for "automatic", and automatic means the
+decision model whenever this deployment has a key for one, the language model otherwise. That is
+the shipped default, so every tenant starts using the decision model the moment the operator sets a
+key — no per-tenant migration — and an on-prem deployment with no key keeps working unchanged. An
+admin may still pin `llm` or `decision_model`; pinning `decision_model` on a deployment with no key
+is refused when the policy is saved. The resolution lives in one function
+(`RouterEngine::resolve`), and `GET /v1/admin/ai-policy` reports its result as the read-only
+`effectiveEngine`, so Admin can show "Automatic (Decision model)".
 
 **Shadow comparison.** `routing.compare` (off by default) runs the backend the tenant did not pick
 in parallel on the same turn. It never affects the answer: its result is recorded on
@@ -392,8 +402,10 @@ in parallel on the same turn. It never affects the answer: its result is recorde
 is billed as `purpose = decision`. This is how the default backend gets chosen from live Bahasa
 and English traffic rather than vendor benchmarks, which are English-only.
 
-**Billing.** Both backends record `purpose = decision`. Jev bills input tokens only; OpenRouter
-returns the cost per call.
+**Billing.** Both backends record `purpose = decision`, under the model id that actually ran. A
+decision model bills input tokens only; OpenRouter returns the cost per call, which is kept on the
+usage row. A comparison is billed the same way: it is a real call, and its price is part of what
+comparing costs.
 
 ## 6. Default assistant
 
@@ -505,3 +517,6 @@ review. Needed for:
 9. **Router backend.** Both: a language model or a decision model, chosen per tenant, and the
    decision model itself is selectable from OpenRouter's catalog, with an optional shadow
    comparison (§5.1). Recorded 2026-12-10.
+10. **Default router.** Automatic: the decision model when the deployment has a key for one, the
+    language model otherwise. An admin can still pin either backend, and automatic is what new and
+    existing tenants get without re-saving their policy. Recorded 2026-12-10.
