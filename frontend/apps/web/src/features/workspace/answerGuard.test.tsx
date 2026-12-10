@@ -158,6 +158,7 @@ describe("guardrail frames", () => {
     expect(retractionNotice("something_new")).toContain("AI policy");
     expect(retractionNotice("safety_input")).toContain("wasn't sent");
     expect(retractionNotice("safety_unavailable")).toContain("Try again in a moment");
+    expect(retractionNotice("model_refusal")).toContain("The model declined");
     expect(retractionNotice("safety_output")).toBe(retractionNotice("something_new"));
   });
 });
