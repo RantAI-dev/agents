@@ -2,13 +2,17 @@
 //!
 //! All outbound provider HTTP calls route through `agents-egress` with 4-part deadlines.
 
+pub mod anthropic;
+mod cancel;
 pub mod circuit_breaker;
 pub mod client;
 pub mod deadlines;
 pub mod decision_model;
 pub mod json_call;
 pub mod json_repair;
+pub mod provider;
 pub mod sse;
+mod wire;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;

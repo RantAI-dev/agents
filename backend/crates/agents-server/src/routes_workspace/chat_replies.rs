@@ -80,14 +80,7 @@ pub(crate) fn resolve_model_for_turn(
     resolve_model_id(state, requested)
 }
 
-pub(crate) fn detect_provider_family(base_url: &str) -> &'static str {
-    let lower = base_url.to_ascii_lowercase();
-    if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
-        "tokenhub"
-    } else {
-        "openai-compatible"
-    }
-}
+pub(crate) use agents_llm::provider::detect_provider_family;
 
 /// Builds the streaming client and OpenAI-compatible request. The message order is
 /// `[system?, ...history, user]`, so every persisted turn is visible to the next model call.
