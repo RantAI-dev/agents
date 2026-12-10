@@ -42,6 +42,9 @@ pub(crate) struct SideUsage<'a> {
     pub(crate) provider_family: &'a str,
     pub(crate) catalog_model: &'a str,
     pub(crate) purpose: UsagePurpose,
+    /// The provider's own price for this call in micro-USD, when it reported one. `0` means "not
+    /// reported": the token columns are then the only record, which is all a chat provider gives.
+    pub(crate) cost_micro_usd: i64,
 }
 
 /// Records one side call inside the caller's tenant transaction.
@@ -73,8 +76,8 @@ pub(crate) async fn record_side_usage(
         "INSERT INTO usage_events \
          (id, tenant_id, user_id, run_id, provider_family, catalog_model, \
           input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, \
-          agent_id, purpose, occurred_at) \
-         VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10, $11, now())",
+          agent_id, purpose, cost_micro_usd, occurred_at) \
+         VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())",
     )
     .bind(Uuid::now_v7())
     .bind(tenant_id)
@@ -87,6 +90,7 @@ pub(crate) async fn record_side_usage(
     .bind(i64::try_from(usage.reasoning_tokens).unwrap_or(i64::MAX))
     .bind(side.agent_id)
     .bind(side.purpose.as_str())
+    .bind(side.cost_micro_usd.max(0))
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -152,6 +156,7 @@ mod tests {
                     provider_family: "stub-provider",
                     catalog_model: "stub-model",
                     purpose,
+                    cost_micro_usd: 0,
                 },
                 TokenUsage {
                     input_tokens: 12,

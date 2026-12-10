@@ -348,6 +348,7 @@ async fn draft_agent(
                     ),
                     catalog_model: &state.llm_default_model,
                     purpose: UsagePurpose::Draft,
+                    cost_micro_usd: 0,
                 },
                 usage,
             )

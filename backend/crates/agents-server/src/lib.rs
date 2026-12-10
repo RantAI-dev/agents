@@ -79,6 +79,11 @@ pub struct AppState {
     /// The platform safety-model endpoint (`RANTAI_GUARD_*`). In-process only: the admin surface
     /// reports `platformAvailable`, never the URL or its key.
     pub guard_platform: Option<Arc<routes_workspace::safety_guard::GuardPlatformConfig>>,
+    /// The platform decision-model endpoint (`RANTAI_DECISION_MODEL_*`, `OPENROUTER_API_KEY`).
+    /// In-process only, like the guard: a tenant picks a *model id*, never an endpoint or a key.
+    pub decision_model: Option<Arc<routes_workspace::decision_engine::DecisionModelPlatform>>,
+    /// The decision-model catalog cache (about one hour). Empty until the admin surface asks.
+    pub decision_model_catalog: Arc<routes_kb_mcp::decision_models::DecisionModelCatalog>,
     /// Explicit plain-HTTP LAN dev opt-in (`RANTAI_DEV_INSECURE_COOKIE=true`). Always `false` in production.
     pub dev_insecure_cookie: bool,
     /// S3-compatible object store (RustFS / MinIO / R2 / AWS S3) or local fallback for chat attachments.
@@ -118,6 +123,10 @@ impl Default for AppState {
             redis_url: None,
             safety_model_configured: false,
             guard_platform: None,
+            decision_model: None,
+            decision_model_catalog: Arc::new(
+                routes_kb_mcp::decision_models::DecisionModelCatalog::default(),
+            ),
             dev_insecure_cookie: false,
             storage: storage::ObjectStore::default(),
             rantai_kb: None,

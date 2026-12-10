@@ -88,6 +88,7 @@ struct PolicyEnvelope {
 #[serde(rename_all = "camelCase")]
 struct Capabilities {
     safety_model: bool,
+    decision_model: bool,
 }
 
 fn request(
@@ -421,6 +422,10 @@ async fn missing_row_serves_defaults_and_patch_round_trips() -> TestResult {
         before.capabilities.safety_model,
         "capability comes from AppState"
     );
+    assert!(
+        !before.capabilities.decision_model,
+        "no decision-model key is configured in this fixture"
+    );
 
     // A capability-less deployment reports false, and only the boolean exists in the body.
     let (plain, _) = build_router_and_openapi(AppState {
@@ -442,11 +447,22 @@ async fn missing_row_serves_defaults_and_patch_round_trips() -> TestResult {
         Some(&json!(false))
     );
     assert_eq!(
+        body.pointer("/capabilities/decisionModel"),
+        Some(&json!(false))
+    );
+    assert_eq!(
         body.get("capabilities")
             .and_then(|caps| caps.as_object())
             .map(|o| o.len()),
-        Some(1),
-        "capabilities must not leak the guard URL or anything else"
+        Some(2),
+        "capabilities must not leak a URL, a key or anything else"
+    );
+    // `engine` is null by default (automatic), so the deployment decides: no key here, so the
+    // language model is the effective backend and Admin can say "Automatic (Language model)".
+    assert_eq!(body.pointer("/policy/routing/engine"), Some(&Value::Null));
+    assert_eq!(
+        body.pointer("/effectiveEngine").and_then(Value::as_str),
+        Some("llm")
     );
 
     let mut edited = defaults.clone();

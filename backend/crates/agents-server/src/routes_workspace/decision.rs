@@ -18,21 +18,17 @@
 //! has to land even when the user named the agent.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use agents_auth::sessions::Principal;
 use agents_core::ai_policy::{GuardMode, RetractedRetention};
 use agents_core::decision::{
     Candidate, Decision, DecisionInput, PolicyCategory, PolicyVerdict, Role, RouteContext,
-    RouteOutcome, RouteStep, build_messages, parse_decision, policy_verdict, resolve_route,
-    response_schema,
+    RouteOutcome, RouteStep, policy_verdict, resolve_route,
 };
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, TenantAiPolicy};
 use agents_db::guard_endpoint::TenantGuardEndpoint;
 use agents_kernel::{AgentId, ApiError, ErrorCode};
-use agents_llm::TokenUsage;
-use agents_llm::client::{JsonCallLimits, JsonResponseFormat};
 use agents_runtime::stream::StreamEventKind;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -45,14 +41,15 @@ use uuid::Uuid;
 
 use super::chat_context::load_agent;
 use super::chat_guard::{compiled_policy, scan_input};
-use super::chat_replies::{build_llm_request, resolve_model_for_turn};
 use super::common::{ApiResult, ChatRow, PinAgentRequest, PostMessageRequest, chat_dto, internal};
+use super::decision_engine::{
+    ComparisonAnswer, DecisionComparison, DecisionOutcome, decide_turn, effective_engine,
+};
 use super::decision_pool::{candidate_pool, single_card};
 use super::safety_guard::{
     AnswerSafety, ResolvedGuard, SafetyCheck, answer_safety, check_turn, read_tenant_endpoint,
     resolve_guard,
 };
-use super::usage::{SideUsage, UsagePurpose, record_side_usage};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::default_agents::{ensure_default_agents, just_chat_agent_id};
@@ -116,11 +113,19 @@ pub(crate) struct RoutedTurn {
     pub confidence: Option<f32>,
     pub policy_version: i32,
     pub decision_model: String,
+    /// `decision_events.engine`: the backend the route actually came from (§5.1). A failover
+    /// records the engine that answered, so the row never claims an engine that produced nothing.
+    pub engine: &'static str,
     pub latency_ms: Option<i32>,
     /// Primary key of the `decision_events` row this turn writes.
     pub decision_id: Option<Uuid>,
     /// One decision log row per turn that called the model.
     pub has_decision: bool,
+    /// The other engine running beside this turn, collected after the answer is decided so it never
+    /// reaches the user's path (§5.1).
+    pub comparison: Option<DecisionComparison>,
+    /// What that comparison said, once [`super::decision_engine::collect_comparison`] has run.
+    pub shadow: Option<ComparisonAnswer>,
     /// The L2 answer check for this run (§4.3), when the guard is installed and a category is on.
     /// Resolved here so the prompt and the answer are judged by the same endpoint and policy.
     pub answer_safety: Option<AnswerSafety>,
@@ -142,16 +147,36 @@ impl RoutedTurn {
             alternate_agent_id: self.alternate_agent_id.map(AgentId::from_uuid),
         })
     }
-}
 
-/// One decision call and what accounting needs to file it.
-struct DecisionAnswer {
-    decision: Option<Decision>,
-    usage: Option<TokenUsage>,
-    model: String,
-    provider_family: &'static str,
-    latency_ms: i32,
-    decision_id: Uuid,
+    /// The engine the other one would have used, for `decision_events.shadow_engine`.
+    #[must_use]
+    pub(crate) fn shadow_engine(&self) -> Option<&'static str> {
+        self.shadow.as_ref().map(|shadow| shadow.engine.label())
+    }
+
+    /// Whether both engines named the same agent: `NULL` when there is no comparison, because "the
+    /// shadow said nothing" is not the same record as "the shadow disagreed".
+    #[must_use]
+    pub(crate) fn agreed(&self) -> Option<bool> {
+        self.shadow
+            .as_ref()
+            .and_then(|shadow| shadow.agreed_with(self.agent_id))
+    }
+
+    /// The agent the comparison would have routed to, for `decision_events.shadow_agent_id`.
+    #[must_use]
+    pub(crate) fn shadow_agent_id(&self) -> Option<Uuid> {
+        self.shadow
+            .as_ref()
+            .and_then(|shadow| shadow.agent)
+            .map(AgentId::as_uuid)
+    }
+
+    /// The comparison's latency, for `decision_events.shadow_latency_ms`.
+    #[must_use]
+    pub(crate) fn shadow_latency_ms(&self) -> Option<i32> {
+        self.shadow.as_ref().map(|shadow| shadow.latency_ms)
+    }
 }
 
 /// Resolves routing and the L1 verdict for one turn, holding no connection across the call.
@@ -174,7 +199,7 @@ pub(crate) async fn route_turn(
     if content.trim().is_empty() {
         // An attachments-only turn has no text to route on: asking would spend a call to learn
         // nothing, so the session's current agent answers.
-        return Ok(skipped_turn(&prepared, &resolved));
+        return Ok(skipped_turn(&prepared, &resolved, state));
     }
     // The L0 policy is compiled here as well as in the chat path because this call reads the user's
     // text too: a personal identifier must not reach the router any more than it reaches the answer.
@@ -184,20 +209,35 @@ pub(crate) async fn route_turn(
     if input.blocked {
         // The chat stream refuses this turn before any model call; routing it would cost a call
         // whose answer could never be used.
-        return Ok(skipped_turn(&prepared, &resolved));
+        return Ok(skipped_turn(&prepared, &resolved, state));
     }
 
     // The decision call and the safety model run in parallel, so L2 adds no serial latency (§4).
-    let (answer, safety) = tokio::join!(
-        async {
-            if prepared.needs_decision {
-                let call = decide(state, &prepared, input.masked.as_str()).await;
-                record_decision_usage(state, principal, &prepared, &call).await;
-                Some(call)
-            } else {
-                None
-            }
-        },
+    let call = async {
+        if prepared.needs_decision {
+            let decision = DecisionInput {
+                candidates: &prepared.candidates,
+                current_agent: prepared.current_agent.map(AgentId::from_uuid),
+                history: &prepared.history,
+                user_text: input.masked.as_str(),
+                policy: &prepared.ai_policy.policy,
+            };
+            decide_turn(
+                state,
+                principal,
+                prepared.is_incognito,
+                &decision,
+                AgentId::from_uuid(prepared.default_agent_id),
+            )
+            .await
+        } else {
+            // A fixed chat with no topic layer has nothing to ask: the answer would cost a call
+            // whose route step and policy verdict nothing would read.
+            DecisionOutcome::not_asked(effective_engine(state, &prepared.ai_policy.policy.routing))
+        }
+    };
+    let (outcome, safety) = tokio::join!(
+        call,
         safety_check(
             state,
             principal,
@@ -206,7 +246,7 @@ pub(crate) async fn route_turn(
             input.masked.as_str()
         ),
     );
-    Ok(assemble(&prepared, answer.as_ref(), &safety, &resolved))
+    Ok(assemble(&prepared, outcome, &safety, &resolved))
 }
 
 /// The L2 half of the parallel join. Never fatal: an unreachable guard becomes the tenant's
@@ -413,112 +453,14 @@ async fn recent_turns(
     Ok(turns)
 }
 
-/// One bounded decision call. A failure is not an error: the turn falls back (§5).
-#[instrument(skip_all)]
-async fn decide(state: &AppState, prepared: &PreparedTurn, user_text: &str) -> DecisionAnswer {
-    let model = decision_model(state);
-    let started = Instant::now();
-    let (system, prompt) = build_messages(&DecisionInput {
-        candidates: &prepared.candidates,
-        current_agent: prepared.current_agent.map(AgentId::from_uuid),
-        history: &prepared.history,
-        user_text,
-        policy: &prepared.ai_policy.policy,
-    });
-    let Some((client, request, provider_family)) =
-        build_llm_request(state, &prompt, &model, &system, &[], &[], &[], None)
-    else {
-        return DecisionAnswer {
-            decision: None,
-            usage: None,
-            model,
-            provider_family: "local",
-            latency_ms: elapsed_ms(started),
-            decision_id: Uuid::now_v7(),
-        };
-    };
-    let request = request.with_response_format(JsonResponseFormat::schema(
-        "decision",
-        response_schema(&prepared.candidates),
-    ));
-    let completion = client
-        .complete_json(&request, JsonCallLimits::default())
-        .await;
-    let latency_ms = elapsed_ms(started);
-    let decision = completion.as_ref().ok().and_then(|done| {
-        parse_decision(
-            &done.value,
-            &prepared.candidates,
-            &prepared.ai_policy.policy.topics,
-        )
-    });
-    DecisionAnswer {
-        decision,
-        usage: completion.ok().map(|done| done.usage),
-        model,
-        provider_family,
-        latency_ms,
-        decision_id: Uuid::now_v7(),
-    }
-}
-
-/// Records the call's cost after it finished, in its own transaction.
-///
-/// Accounting never fails the turn: the answer the caller already paid for matters more than a
-/// missing usage row, which is logged instead.
-async fn record_decision_usage(
-    state: &AppState,
-    principal: &Principal,
-    prepared: &PreparedTurn,
-    call: &DecisionAnswer,
-) {
-    let Some(usage) = call.usage else {
-        return;
-    };
-    let Ok(mut tx) = tenant_tx(state, principal).await else {
-        tracing::warn!("decision usage transaction unavailable");
-        return;
-    };
-    let recorded = record_side_usage(
-        &mut tx,
-        SideUsage {
-            agent_id: None,
-            is_incognito: prepared.is_incognito,
-            provider_family: call.provider_family,
-            catalog_model: &call.model,
-            purpose: UsagePurpose::Decision,
-        },
-        usage,
-    )
-    .await;
-    if let Err(error) = recorded {
-        tracing::warn!(error = ?error, "decision usage record failed");
-        return;
-    }
-    if let Err(error) = tx.commit().await {
-        tracing::warn!(error = ?error, "decision usage commit failed");
-    }
-}
-
-fn elapsed_ms(started: Instant) -> i32 {
-    i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX)
-}
-
-/// The model one decision call uses: `RANTAI_LLM_DECISION_MODEL`, else the `nano` alias (§5).
-fn decision_model(state: &AppState) -> String {
-    std::env::var("RANTAI_LLM_DECISION_MODEL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| resolve_model_for_turn(state, Some("nano"), false))
-}
-
 /// Turns the prepared turn plus the optional calls into the answer for this run.
 fn assemble(
     prepared: &PreparedTurn,
-    answer: Option<&DecisionAnswer>,
+    outcome: DecisionOutcome,
     safety: &SafetyCheck,
     resolved: &ResolvedGuard,
 ) -> RoutedTurn {
+    let answer = outcome.answer.as_ref();
     let verdict = policy_verdict(
         answer.and_then(|call| call.decision.as_ref()),
         &prepared.ai_policy.policy.topics,
@@ -540,9 +482,7 @@ fn assemble(
         .map(AgentId::as_uuid);
     let name = primary.and_then(|id| prepared.names.get(&id).cloned());
     let has_decision = answer.is_some() || safety.has_record();
-    let decision_id = answer
-        .map(|call| call.decision_id)
-        .or_else(|| has_decision.then(Uuid::now_v7));
+    let decision_id = has_decision.then(Uuid::now_v7);
     let (decision_model, latency_ms) = match answer {
         Some(call) => (call.model.clone(), Some(call.latency_ms)),
         None => (
@@ -570,9 +510,12 @@ fn assemble(
             .map(|_| f64_to_f32(route.as_ref().map_or(0.0, |chosen| chosen.confidence))),
         policy_version: prepared.ai_policy.version,
         decision_model,
+        engine: outcome.engine.label(),
         latency_ms,
         decision_id,
         has_decision,
+        comparison: outcome.comparison,
+        shadow: None,
         answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
         retracted_retention: prepared.ai_policy.policy.retracted_retention,
     }
@@ -594,7 +537,7 @@ fn merge_actions(topic: &'static str, safety: &'static str) -> &'static str {
 }
 
 /// The turn never got as far as choosing: the L0 layer refuses it.
-fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard) -> RoutedTurn {
+fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard, state: &AppState) -> RoutedTurn {
     RoutedTurn {
         agent_id: None,
         agent_name: None,
@@ -608,9 +551,14 @@ fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard) -> RoutedTurn
         confidence: None,
         policy_version: prepared.ai_policy.version,
         decision_model: String::new(),
+        // No engine ran, so the row names the one the tenant would have used: a NULL would not
+        // satisfy the column, and naming a backend that produced nothing would be worse.
+        engine: effective_engine(state, &prepared.ai_policy.policy.routing).label(),
         latency_ms: None,
         decision_id: None,
         has_decision: false,
+        comparison: None,
+        shadow: None,
         answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
         retracted_retention: prepared.ai_policy.policy.retracted_retention,
     }
@@ -834,9 +782,13 @@ mod tests {
             guard_endpoint: None,
         };
         assert!(
-            skipped_turn(&prepared, &ResolvedGuard::NotInstalled)
-                .frame()
-                .is_none()
+            skipped_turn(
+                &prepared,
+                &ResolvedGuard::NotInstalled,
+                &AppState::default()
+            )
+            .frame()
+            .is_none()
         );
     }
 }

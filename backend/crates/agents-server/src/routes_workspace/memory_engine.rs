@@ -111,6 +111,7 @@ async fn record_memory_usage(
             provider_family: call.provider_family,
             catalog_model: &call.model,
             purpose: UsagePurpose::Memory,
+            cost_micro_usd: 0,
         },
         call.usage,
     )
