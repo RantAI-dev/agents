@@ -135,6 +135,15 @@ fn card_block(candidate: &Candidate) -> String {
     out.push_str("id: ");
     out.push_str(&candidate.agent_id.to_string());
     out.push('\n');
+    out.push_str(&card_text(candidate));
+    out
+}
+
+/// The card a matcher reads, without the `id:` line: the prompt section above and a decision
+/// model's `choice` criterion describe the same agent, so both are written here and cannot drift.
+/// The id is kept out because the decision model is given labelled options instead (§5.1).
+pub(crate) fn card_text(candidate: &Candidate) -> String {
+    let mut out = String::new();
     out.push_str("description: ");
     out.push_str(&one_line(&candidate.description));
     out.push('\n');
@@ -196,6 +205,18 @@ fn current_line(input: &DecisionInput<'_>) -> String {
 }
 
 fn history(turns: &[(Role, String)]) -> String {
+    let lines = history_lines(turns);
+    if lines.is_empty() {
+        "None.\n".to_owned()
+    } else {
+        lines
+    }
+}
+
+/// The last [`MAX_HISTORY_TURNS`] turns, oldest first, one per line and each cut to
+/// [`MAX_HISTORY_CHARS`]. Shared with the decision model's `state` (§5.1) so both backends see the
+/// same conversation window; empty means there is no history to send.
+pub(crate) fn history_lines(turns: &[(Role, String)]) -> String {
     let start = turns.len().saturating_sub(MAX_HISTORY_TURNS);
     let mut out = String::new();
     for (role, text) in turns.get(start..).unwrap_or_default() {
@@ -204,15 +225,12 @@ fn history(turns: &[(Role, String)]) -> String {
         out.push_str(&escape_untrusted(&truncate_chars(text, MAX_HISTORY_CHARS)));
         out.push('\n');
     }
-    if out.is_empty() {
-        out.push_str("None.\n");
-    }
     out
 }
 
 /// Replaces the characters the delimiter is built from, so no user or history text can close or
 /// reopen the untrusted block. The entities read the same to a model.
-fn escape_untrusted(text: &str) -> String {
+pub(crate) fn escape_untrusted(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
@@ -226,7 +244,7 @@ fn escape_untrusted(text: &str) -> String {
 
 /// Folds a tenant-supplied string onto one line, so a line break in a description cannot forge a
 /// new prompt section.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
