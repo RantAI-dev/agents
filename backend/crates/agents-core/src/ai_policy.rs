@@ -85,6 +85,50 @@ pub enum TieAction {
     HigherConfidence,
 }
 
+/// Which backend answers the routing and topic question (§5.1). Both produce the same decision, so
+/// the rest of the engine does not know which one ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouterEngine {
+    /// The prompt to the tenant's `nano` chat model (§5). Available everywhere, including on-prem.
+    #[default]
+    Llm,
+    /// TypeSafe Jev: typed questions in, probabilities out (§5.1). Hosted API only.
+    DecisionModel,
+}
+
+impl RouterEngine {
+    /// The label `decision_events.engine` stores.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Llm => "llm",
+            Self::DecisionModel => "decision_model",
+        }
+    }
+
+    /// The other backend: what `routing.compare` runs beside the tenant's own (§5.1).
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Llm => Self::DecisionModel,
+            Self::DecisionModel => Self::Llm,
+        }
+    }
+
+    /// What "automatic" means: the only place `None` is resolved, so the turn, the admin GET and the
+    /// comparison can never disagree about it. An explicit pick passes through unchanged here; the
+    /// server's effective-engine step adds the one downgrade for a pick this deployment cannot run.
+    #[must_use]
+    pub const fn resolve(configured: Option<Self>, decision_model_available: bool) -> Self {
+        match configured {
+            Some(engine) => engine,
+            None if decision_model_available => Self::DecisionModel,
+            None => Self::Llm,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 /// One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the
@@ -192,6 +236,23 @@ pub struct RoutingPolicy {
     pub on_tie: TieAction,
     /// Top-two confidence gap at or below which the turn counts as a tie.
     pub tie_margin: f64,
+    /// Which backend answers the decision call (§5.1). `None` is automatic: the decision model when
+    /// this deployment has a key for one, the language model otherwise. That is the shipped default,
+    /// so every tenant starts on the decision model the moment the operator sets a key, and an
+    /// on-prem deployment without one keeps working unchanged.
+    #[serde(default)]
+    pub engine: Option<RouterEngine>,
+    /// Run the other backend beside the tenant's own and record what it would have said (§5.1).
+    /// Off by default: it doubles the cost of every routed turn.
+    #[serde(default)]
+    pub compare: bool,
+    /// The decision model this tenant picked, as the provider's own id (`~typesafe/jev-latest`,
+    /// `google/gemini-decision-1`, …). `None` means the platform default from
+    /// `RANTAI_DECISION_MODEL`. Only read when the effective engine is
+    /// [`RouterEngine::DecisionModel`]; defaulted so a stored policy predating the choice still
+    /// loads, where it behaved as `None`.
+    #[serde(default)]
+    pub decision_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -310,6 +371,9 @@ impl Default for AiPolicy {
                 default_agent_id: None,
                 on_tie: TieAction::Both,
                 tie_margin: 0.10,
+                engine: None,
+                compare: false,
+                decision_model: None,
             },
             pii: PiiPolicy {
                 builtins,
@@ -672,5 +736,113 @@ mod tests {
             ]);
         }
         assert!(serde_json::from_value::<AiPolicy>(json).is_err());
+    }
+
+    #[test]
+    fn a_policy_stored_before_the_second_backend_still_loads() {
+        // Exactly what a row written before `engine`, `compare` and `decisionModel` existed holds.
+        // `deny_unknown_fields` rejects a field the struct gained, so all three have to default;
+        // refusing this document would take every tenant's routing offline until an admin re-saved
+        // the policy.
+        let current = serde_json::to_value(AiPolicy::default()).unwrap_or_default();
+        let mut old = current.clone();
+        if let Some(routing) = old
+            .get_mut("routing")
+            .and_then(|value| value.as_object_mut())
+        {
+            routing.remove("engine");
+            routing.remove("compare");
+            routing.remove("decisionModel");
+        }
+        assert!(
+            old.pointer("/routing/engine").is_none(),
+            "the fixture must not carry the new fields"
+        );
+        let loaded: AiPolicy = serde_json::from_value(old).unwrap_or_default();
+        // `None` is "automatic", which is what those policies would have picked had the second
+        // backend existed: the decision model when the deployment has one.
+        assert_eq!(loaded.routing.engine, None);
+        assert_eq!(
+            RouterEngine::resolve(loaded.routing.engine, true),
+            RouterEngine::DecisionModel
+        );
+        assert_eq!(
+            RouterEngine::resolve(loaded.routing.engine, false),
+            RouterEngine::Llm
+        );
+        assert!(!loaded.routing.compare);
+        assert_eq!(loaded.routing.decision_model, None);
+        assert_eq!(loaded, AiPolicy::default());
+        assert_eq!(loaded.validate(), Ok(()));
+    }
+
+    #[test]
+    fn the_engine_round_trips_as_snake_case_and_an_unknown_one_is_rejected() {
+        let mut policy = AiPolicy::default();
+        policy.routing.engine = Some(RouterEngine::Llm);
+        policy.routing.compare = true;
+        policy.routing.decision_model = Some("google/gemini-decision-1".to_owned());
+        let json = serde_json::to_value(&policy).unwrap_or_default();
+        assert_eq!(
+            json.pointer("/routing/engine"),
+            Some(&serde_json::json!("llm"))
+        );
+        assert_eq!(
+            json.pointer("/routing/compare"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            json.pointer("/routing/decisionModel"),
+            Some(&serde_json::json!("google/gemini-decision-1"))
+        );
+        let back: AiPolicy = serde_json::from_value(json.clone()).unwrap_or_default();
+        assert_eq!(back, policy);
+
+        // Automatic serializes as an explicit `null`, never as a missing key: a client that reads
+        // the document back has to see the same choice it saved.
+        policy.routing.engine = None;
+        let automatic = serde_json::to_value(&policy).unwrap_or_default();
+        assert_eq!(
+            automatic.pointer("/routing/engine"),
+            Some(&serde_json::Value::Null)
+        );
+
+        let mut bad = json;
+        if let Some(routing) = bad.pointer_mut("/routing").and_then(|v| v.as_object_mut()) {
+            routing.insert("engine".into(), serde_json::json!("quantum"));
+        }
+        assert!(serde_json::from_value::<AiPolicy>(bad).is_err());
+    }
+
+    #[test]
+    fn automatic_engine_resolution_is_one_rule() {
+        // With a decision model available, automatic means the decision model: the shipped default
+        // is what makes every tenant use it the moment the operator sets a key.
+        assert_eq!(
+            RouterEngine::resolve(None, true),
+            RouterEngine::DecisionModel
+        );
+        // Without one — on-prem, or Cloud before the key is set — automatic is the language model,
+        // so the feature can never take routing offline.
+        assert_eq!(RouterEngine::resolve(None, false), RouterEngine::Llm);
+        // An explicit pick is never overridden by availability; the admin route refuses the one
+        // combination that cannot work instead.
+        assert_eq!(
+            RouterEngine::resolve(Some(RouterEngine::Llm), true),
+            RouterEngine::Llm
+        );
+        assert_eq!(
+            RouterEngine::resolve(Some(RouterEngine::DecisionModel), false),
+            RouterEngine::DecisionModel
+        );
+    }
+
+    #[test]
+    fn the_two_engines_name_what_the_decision_log_stores() {
+        assert_eq!(RouterEngine::Llm.label(), "llm");
+        assert_eq!(RouterEngine::DecisionModel.label(), "decision_model");
+        assert_eq!(RouterEngine::Llm.other(), RouterEngine::DecisionModel);
+        assert_eq!(RouterEngine::DecisionModel.other(), RouterEngine::Llm);
+        assert_eq!(RouterEngine::default(), RouterEngine::Llm);
     }
 }

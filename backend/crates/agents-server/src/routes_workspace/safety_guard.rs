@@ -386,6 +386,7 @@ pub(crate) async fn record_guard_usage(
             provider_family,
             catalog_model: model,
             purpose: UsagePurpose::Guard,
+            cost_micro_usd: 0,
         },
         usage,
     )

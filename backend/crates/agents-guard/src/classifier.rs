@@ -13,7 +13,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use agents_llm::TokenUsage;
-use agents_llm::client::{JsonCallLimits, LlmClient, LlmRequest, TextCompletion};
+use agents_llm::client::{JsonCallLimits, LlmClient, LlmRequest, TextCompletion, WireFormat};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tracing::warn;
@@ -165,7 +165,10 @@ impl Qwen3GuardClassifier {
             self.endpoint.model.clone(),
             self.endpoint.base_url.clone(),
             self.endpoint.api_key.clone(),
-        );
+        )
+        // Qwen3Guard is served behind an OpenAI-compatible vLLM endpoint, never Anthropic
+        // Messages, even when the platform's chat provider is configured for it.
+        .with_wire_format(WireFormat::OpenAiChat);
         request.messages = messages;
         // One budget for the whole call: a guard is a side call, not a chat turn. The first token
         // may take as long as the total, because a CPU-served 0.6B model still has to answer.

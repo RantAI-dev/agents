@@ -24,6 +24,9 @@ export function retractionNotice(reasonCode: string): string {
   if (reasonCode === "safety_unavailable") {
     return "Safety checks are unavailable right now, so this wasn't answered. Try again in a moment.";
   }
+  if (reasonCode === "model_refusal") {
+    return "The model declined to answer this. Try rephrasing, or pick another agent.";
+  }
   if (reasonCode === "pii" || reasonCode === "pii_output") {
     return "This answer was withdrawn because it contained personal information.";
   }

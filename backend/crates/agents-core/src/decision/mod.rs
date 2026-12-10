@@ -6,16 +6,27 @@
 //! [`build_messages`], sends it with the schema from [`response_schema`], and hands the raw JSON
 //! back to [`parse_decision`].
 //!
+//! There are two backends and both end in the same [`Decision`] (§5.1): the language model above,
+//! and a decision model that answers typed questions instead of writing JSON.
+//! [`build_decisions_request`] renders that second call and [`parse_decisions_response`] reads it,
+//! so stickiness, the confidence floor, ties and the policy verdict are one code path whichever
+//! backend answered.
+//!
 //! The model's answer is data, never authority:
 //!
 //! - [`parse_decision`] keeps only agents the caller listed as candidates, so a turn that talks the
-//!   model into naming another agent cannot escape the pool (§3.3, §8).
+//!   model into naming another agent cannot escape the pool (§3.3, §8). [`parse_decisions_response`]
+//!   gets the same property from the other direction: the request carries labelled options, not
+//!   ids, and [`DecisionOptions`] is the only map from an answer back to an agent.
 //! - [`resolve_route`] applies the confidence floor, stickiness and the tie rules, and every route
 //!   *choice* it takes is an agent from the candidate list or the tenant default, never anything
 //!   else. The only other agent it can return is the one the session already had, which is kept,
 //!   not granted.
 //! - [`policy_verdict`] bounds the model's judgement by the tenant's guard mode; a model "allow"
 //!   never unlocks anything, and a block is acted on only as far as the mode allows.
+//! - A missing, refused or malformed answer is never "no switch" and never "safe". Both parsers
+//!   return `None` or an empty ranking, and the caller takes the §3.1 fallback with an `unknown`
+//!   policy verdict.
 //!
 //! **A named agent skips routing, not the call.** An @mention, a pick in the agent picker or a chat
 //! started from an agent's page is final (§3.1 step 1). The caller then skips [`resolve_route`] and
@@ -28,6 +39,7 @@
 //! same model may have set to false.
 
 mod candidate;
+mod decisions_api;
 mod parse;
 mod policy;
 mod prompt;
@@ -35,6 +47,11 @@ mod route;
 mod schema;
 
 pub use candidate::{Candidate, DecisionInput, Role};
+pub use decisions_api::{
+    AGENT_QUESTION, DecisionOptions, DecisionsRequest, INJECTION_QUESTION, MAX_AGENT_OPTIONS,
+    MAX_CHOICE_OPTIONS, POLICY_PROBABILITY_THRESHOLD, TOPIC_NONE, TOPIC_QUESTION,
+    build_decisions_request, parse_decisions_response,
+};
 pub use parse::{
     Decision, ModelPolicy, ModelVerdict, PolicyCategory, RankedChoice, RouteChoice, RouteRanking,
     parse_decision,

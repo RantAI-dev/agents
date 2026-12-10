@@ -186,3 +186,22 @@
     padding-left: 12px;
   }
 }
+
+/* An inline recovery action inside a row's description. */
+.aip-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--rai-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  border-radius: var(--rai-radius-sm);
+}
+.aip-link:hover {
+  text-decoration-thickness: 2px;
+}
+.aip-advanced .rai-setlist {
+  margin-top: 16px;
+}

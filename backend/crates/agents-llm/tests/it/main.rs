@@ -628,3 +628,5 @@ async fn open_breaker_blocks_requests_without_http_calls() -> TestResult {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
+
+mod anthropic;

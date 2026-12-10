@@ -7,7 +7,7 @@
 //! `agents_db::ai_policy`; this module only adds HTTP, the cross-table check on the default agent,
 //! and the audit trail.
 
-use agents_core::ai_policy::AiPolicy;
+use agents_core::ai_policy::{AiPolicy, RouterEngine};
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, AiPolicyStoreError, TenantAiPolicy};
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
@@ -25,11 +25,13 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::decision_models::{self, DecisionModelOption};
 use super::mcp_policy::is_tenant_admin;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::decision_engine::effective_engine;
 
 /// What this deployment can actually enforce, independent of the tenant's document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -38,6 +40,9 @@ pub(crate) struct AiPolicyCapabilities {
     /// `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
     /// something on this deployment. Never carries the URL itself.
     pub safety_model: bool,
+    /// A decision-model key is configured, so `routing.engine = decision_model` can be selected and
+    /// a `routing.decisionModel` means something. Never carries the URL or the key.
+    pub decision_model: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -48,16 +53,52 @@ pub(crate) struct AiPolicyDto {
     pub updated_at: Option<String>,
     pub updated_by: Option<Uuid>,
     pub capabilities: AiPolicyCapabilities,
+    /// Read-only: which backend this policy actually uses here. `routing.engine` is `null` for
+    /// "automatic", and this is what automatic resolves to on this deployment, so Admin can show
+    /// "Automatic (Decision model)" without repeating the rule.
+    pub effective_engine: RouterEngine,
 }
 
 impl AiPolicyDto {
-    fn from_stored(stored: &TenantAiPolicy, safety_model: bool) -> Self {
+    fn from_stored(stored: &TenantAiPolicy, state: &AppState) -> Self {
         Self {
             policy: stored.policy.clone(),
             version: stored.version,
             updated_at: format_iso_utc_opt(stored.updated_at),
             updated_by: stored.updated_by,
-            capabilities: AiPolicyCapabilities { safety_model },
+            capabilities: AiPolicyCapabilities {
+                safety_model: state.safety_model_configured,
+                decision_model: state.decision_model.is_some(),
+            },
+            effective_engine: effective_engine(state, &stored.policy.routing),
+        }
+    }
+}
+
+/// The decision models this deployment offers, and which one a tenant gets by default (§5.1).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DecisionModelsDto {
+    /// Whether a decision model can be selected at all. `false` means the tenant stays on the
+    /// language model, which is not an outage.
+    pub available: bool,
+    /// The id `routing.decisionModel = null` resolves to.
+    pub default_model: String,
+    pub models: Vec<DecisionModelOption>,
+}
+
+impl DecisionModelsDto {
+    async fn from(state: &AppState) -> Self {
+        let listing = decision_models::catalog(state).await;
+        let default_model = state
+            .decision_model
+            .as_deref()
+            .map(|platform| platform.model.clone())
+            .unwrap_or_default();
+        Self {
+            available: state.decision_model.is_some(),
+            default_model,
+            models: listing.models,
         }
     }
 }
@@ -75,17 +116,61 @@ pub(crate) struct UpdateAiPolicyRequest {
 /// Structural limits first, then every pattern compiled by the same engine chat uses. A pattern
 /// the browser accepts (JavaScript has look-arounds) but Rust's linear-time engine rejects would
 /// otherwise be saved and then fail every chat turn closed.
-fn body_errors(policy: &AiPolicy) -> Vec<FieldError> {
+fn body_errors(policy: &AiPolicy, decision_model_available: bool) -> Vec<FieldError> {
     let errors = match policy.validate() {
         Ok(()) => CompiledPolicy::compile(&policy.pii)
             .err()
             .unwrap_or_default(),
         Err(errors) => errors,
     };
-    errors
+    let mut errors: Vec<FieldError> = errors
         .into_iter()
         .map(|error| FieldError::new(format!("/policy{}", error.field), error.code, error.message))
-        .collect()
+        .collect();
+    // The engine is a deployment capability, not a document limit: this is the one check that needs
+    // the server's own configuration, so it cannot live in `AiPolicy::validate`.
+    if policy.routing.engine == Some(RouterEngine::DecisionModel) && !decision_model_available {
+        errors.push(FieldError::new(
+            "/policy/routing/engine",
+            "invalid_value",
+            "This deployment has no decision model configured.",
+        ));
+    }
+    errors
+}
+
+/// The model a tenant picked must exist. Checked against the provider's catalog, not a hard-coded
+/// list, because the catalog is what the admin page showed.
+async fn model_errors(
+    state: &AppState,
+    policy: &AiPolicy,
+    stored: Option<&str>,
+) -> Vec<FieldError> {
+    let Some(chosen) = policy.routing.decision_model.as_deref() else {
+        // `None` means the platform default, which is always real.
+        return Vec::new();
+    };
+    let listing = decision_models::catalog(state).await;
+    let default = state
+        .decision_model
+        .as_deref()
+        .map(|platform| platform.model.as_str());
+    if decision_models::accepts(&listing, default, chosen, stored) {
+        return Vec::new();
+    }
+    // A list we could not refresh is not the tenant's fault: say what can still be chosen, instead
+    // of claiming that a real model does not exist.
+    let message = if listing.authoritative {
+        "Choose a decision model from the list."
+    } else {
+        "The model list is unavailable right now. Only the default model, or the model already \
+         saved, can be selected until it can be read again."
+    };
+    vec![FieldError::new(
+        "/policy/routing/decisionModel",
+        "invalid_value",
+        message,
+    )]
 }
 
 /// A default agent must be usable by everyone in the workspace, or the router would send members
@@ -151,11 +236,40 @@ async fn get_admin_ai_policy(
         }
         let stored = load(&mut tx).await?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(AiPolicyDto::from_stored(
-            &stored,
-            state.safety_model_configured,
-        ))
-        .into_response())
+        Ok(Json(AiPolicyDto::from_stored(&stored, &state)).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+/// The decision models an admin may pick (`docs/design/decision-engine.md` §5.1).
+///
+/// It reads the provider's catalog, cached for about an hour, and reports whether this deployment
+/// has a decision model at all. Same permission as the policy it configures: a reader needs to see
+/// the list to know what `routing.decisionModel` may hold.
+#[utoipa::path(
+    get, path = "/v1/admin/ai-policy/decision-models", tag = "admin",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, body = DecisionModelsDto),
+        (status = 401),
+        (status = 403)
+    )
+)]
+async fn get_decision_models(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        if !is_tenant_admin(&mut tx, principal.user_id).await? {
+            return Err(ApiError::new(ErrorCode::PermissionDenied));
+        }
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(DecisionModelsDto::from(&state).await).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -214,7 +328,7 @@ async fn update_admin_ai_policy(
         if !can_change_ai_policy(&mut tx, principal.user_id).await? {
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
-        let mut errors = body_errors(&body.policy);
+        let mut errors = body_errors(&body.policy, state.decision_model.is_some());
         if body.expected_version < 0 {
             errors.push(FieldError::new(
                 "expectedVersion",
@@ -236,6 +350,17 @@ async fn update_admin_ai_policy(
         }
 
         let current = load(&mut tx).await?;
+        // The catalog is fetched outside the transaction that holds the policy row: a provider call
+        // must never hold a connection, and an unreachable catalog is not a save failure.
+        let errors = model_errors(
+            &state,
+            &body.policy,
+            current.policy.routing.decision_model.as_deref(),
+        )
+        .await;
+        if !errors.is_empty() {
+            return Err(ApiError::invalid(errors));
+        }
         let saved = AiPolicyStore::update(
             &mut tx,
             body.expected_version,
@@ -251,11 +376,7 @@ async fn update_admin_ai_policy(
         })?;
         record_change(&mut tx, principal.user_id, &current, &saved).await?;
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(AiPolicyDto::from_stored(
-            &saved,
-            state.safety_model_configured,
-        ))
-        .into_response())
+        Ok(Json(AiPolicyDto::from_stored(&saved, &state)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -291,5 +412,9 @@ async fn record_change(
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get_admin_ai_policy, update_admin_ai_policy))
+    // One `routes!` per path: the macro combines handlers into one method router, so two paths in
+    // one call would collide on their shared method.
+    OpenApiRouter::new()
+        .routes(routes!(get_admin_ai_policy, update_admin_ai_policy))
+        .routes(routes!(get_decision_models))
 }

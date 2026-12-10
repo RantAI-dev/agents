@@ -14,6 +14,7 @@ pub(crate) mod chat_replies;
 mod chats;
 pub(crate) mod common;
 mod decision;
+pub mod decision_engine;
 mod decision_pool;
 pub(crate) mod file_extract;
 pub mod files;

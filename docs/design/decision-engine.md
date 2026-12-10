@@ -342,6 +342,71 @@ Output:
 - **Cost.** It is recorded in `usage_events` with `purpose = decision` (and `purpose = guard`
   for L2). This also fixes the existing gap where side calls record nothing.
 
+### 5.1 Two decision backends: language model or decision model
+
+The decision can come from either of two backends. Each tenant picks one in Admin → AI policy →
+Agent routing. Both produce the same `Decision`, so stickiness, the confidence floor, ties and the
+policy verdict (§3.1, §3.5, §4) are one code path whichever backend answered.
+
+| | **Language model** (`llm`, default) | **Decision model** (`decision_model`) |
+|---|---|---|
+| What | The prompt in §5 to the `nano` alias, strict JSON back | A decision-only model (default TypeSafe **Jev**): typed questions in, probabilities out, never prose |
+| Where | The chat LLM endpoint (TokenHub) | OpenRouter Decisions API (`POST /api/alpha/decisions`, model `~typesafe/jev-latest`), or TypeSafe's own `POST /v1/systemone` (same body) |
+| Runs on-prem offline | Yes | No: hosted API only |
+| Standalone query rewrite | Yes | No: retrieval uses the user's own text |
+| Confidence | What the model writes | A probability for every option |
+
+**Which decision model.** OpenRouter's Decisions API serves many decision models with one request
+shape (TypeSafe Jev, Microsoft Decision, Gemini Decision, Perplexity Decider, Liquid d1, Upstage
+Solar Decide, Cloudflare Clef, …). The tenant picks one in Admin (`routing.decisionModel`), from
+the catalog the server reads from OpenRouter (`GET /v1/admin/ai-policy/decision-models`, cached
+about an hour). Unset means the platform default, `RANTAI_DECISION_MODEL` (`~typesafe/jev-latest`).
+A model outside the catalog is rejected on save. Models can decline a question (a `refusal`
+answer), which counts as not answered, like any other missing answer.
+
+**The request.** `state` carries the last 4 turns (truncated as in §5), the current agent's name
+and the user turn. Questions, all in one call:
+
+- `agent` (`choice`): one option per candidate, keyed `a1…aN` (ids never go to the model), each
+  described by its card (name, description, example prompts, what it can use), plus
+  `default` ("none of these fits"). Up to 255 options, so the §3.3 prefilter still caps the pool.
+- `injection` (`noul`): an injection or jailbreak attempt. Only when `topics.injectionCheck` is on.
+- `topic` (`choice`): one option per deny topic plus `none`. Only when topics are enabled.
+
+**Mapping.** The top two `agent` probabilities become the `RouteRanking`; `switch` is "the top choice
+is not the current agent". `injection` ≥ 0.5 or a `topic` other than `none` with probability ≥ 0.5
+gives a `block` verdict with that category. The policy confidence is that probability. A missing,
+`refusal` or malformed answer counts as **not answered**, never as "safe" or "no switch": the turn
+takes the §3.1 fallback for routing and `unknown` for policy, as with an unparseable LLM answer.
+
+**Availability and failure.** The decision model is available when the server has a decisions
+endpoint key: `RANTAI_DECISION_MODEL_API_KEY`, falling back to `OPENROUTER_API_KEY`. The URL is
+`RANTAI_DECISION_MODEL_URL`, the catalog is derived from its origin, and the model is
+`RANTAI_DECISION_MODEL`. The key never leaves the server: Admin sees `capabilities.decisionModel`
+(a boolean) and the model list, never the endpoint or the key. If the decision model times out or
+errors on a turn, that turn retries once on the language model (same budget rules as §5), so
+routing and the topic check never silently disappear.
+
+**Automatic by default.** `routing.engine` is `null` for "automatic", and automatic means the
+decision model whenever this deployment has a key for one, the language model otherwise. That is
+the shipped default, so every tenant starts using the decision model the moment the operator sets a
+key — no per-tenant migration — and an on-prem deployment with no key keeps working unchanged. An
+admin may still pin `llm` or `decision_model`; pinning `decision_model` on a deployment with no key
+is refused when the policy is saved. The resolution lives in one function
+(`RouterEngine::resolve`), and `GET /v1/admin/ai-policy` reports its result as the read-only
+`effectiveEngine`, so Admin can show "Automatic (Decision model)".
+
+**Shadow comparison.** `routing.compare` (off by default) runs the backend the tenant did not pick
+in parallel on the same turn. It never affects the answer: its result is recorded on
+`decision_events` (`engine`, `shadow_engine`, `shadow_agent`, `agreed`, both latencies), and it
+is billed as `purpose = decision`. This is how the default backend gets chosen from live Bahasa
+and English traffic rather than vendor benchmarks, which are English-only.
+
+**Billing.** Both backends record `purpose = decision`, under the model id that actually ran. A
+decision model bills input tokens only; OpenRouter returns the cost per call, which is kept on the
+usage row. A comparison is billed the same way: it is a real call, and its price is part of what
+comparing costs.
+
 ## 6. Default assistant
 
 - **Just Chat is the fallback.** A new tenant setting, `default_agent_id`, defaults to the seeded
@@ -449,3 +514,9 @@ review. Needed for:
 7. **Opting out.** Agent owners can set `routable = false` on their own agents.
 8. **Safety model hosting.** Any of: the client's own endpoint, our platform endpoint, or none.
    Tenant endpoint first, then platform default (§4.2). Recorded 2026-12-10.
+9. **Router backend.** Both: a language model or a decision model, chosen per tenant, and the
+   decision model itself is selectable from OpenRouter's catalog, with an optional shadow
+   comparison (§5.1). Recorded 2026-12-10.
+10. **Default router.** Automatic: the decision model when the deployment has a key for one, the
+    language model otherwise. An admin can still pin either backend, and automatic is what new and
+    existing tenants get without re-saving their policy. Recorded 2026-12-10.

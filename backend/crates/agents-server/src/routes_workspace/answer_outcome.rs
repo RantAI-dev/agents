@@ -15,6 +15,9 @@ use super::kb_tools::SseEmitter;
 /// The only assistant answer slot a run delivers today.
 pub(crate) const ANSWER_SLOT: u8 = 0;
 
+/// `chat_messages.retraction_reason` when the provider's model refused to answer.
+pub(crate) const MODEL_REFUSAL_REASON: &str = "model_refusal";
+
 /// What happened to the assistant answer of one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AnswerOutcome {
@@ -53,6 +56,17 @@ impl RunAnswer {
         Self {
             outcome,
             redactions: Vec::new(),
+        }
+    }
+
+    /// Withdraws a delivered answer when the provider's model refused to answer. A stricter
+    /// policy reason already on the answer wins.
+    #[must_use]
+    pub(crate) fn withdrawn_for_model_refusal(self) -> Self {
+        if self.retraction_reason().is_some() {
+            self
+        } else {
+            Self::from_retraction(Some(MODEL_REFUSAL_REASON.to_owned()))
         }
     }
 

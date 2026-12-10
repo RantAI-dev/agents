@@ -87,6 +87,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let guard_platform =
         agents_server::routes_workspace::safety_guard::GuardPlatformConfig::from_env();
     let safety_model_configured = guard_platform.is_some();
+    // The decision model's URL and key stay here, like the guard's: an admin picks a model id and
+    // learns only whether the capability exists.
+    let decision_model =
+        agents_server::routes_workspace::decision_engine::DecisionModelPlatform::from_env();
+    if let Some(platform) = decision_model.as_ref() {
+        tracing::info!(
+            model = %platform.model,
+            catalog = platform.catalog_url.is_some(),
+            "decision-model backend wired"
+        );
+    }
     let mut allowed_origins = vec![
         "http://localhost:5173".to_owned(),
         "https://app.rantai.ai".to_owned(),
@@ -150,6 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         redis_url,
         safety_model_configured,
         guard_platform: guard_platform.map(std::sync::Arc::new),
+        decision_model: decision_model.map(std::sync::Arc::new),
         dev_insecure_cookie,
         storage,
         rantai_kb,

@@ -12,16 +12,19 @@ use agents_egress::{EgressError, EgressPolicy, build_pinned_client};
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::sync::watch;
 use tracing::{instrument, warn};
 use url::Url;
 
+use crate::TokenUsage;
+use crate::anthropic::{self, AnthropicEvent, StopReason};
 use crate::circuit_breaker::{CircuitBreaker, ProviderModel};
 use crate::deadlines::StreamDeadlines;
 use crate::json_call::{JSON_CALL_ATTEMPTS, degrade_response_format};
 use crate::json_repair::parse_json_response;
 use crate::sse::{SseEvent, SseParser};
-use crate::{TokenUsage, UsageSource};
+use crate::wire::{chat_completions_url, drain_error_body, estimated_usage_for, parse_usage};
+
+pub use crate::anthropic::WireFormat;
 
 pub use crate::json_call::{
     DEFAULT_JSON_FIRST_TOKEN_TIMEOUT, DEFAULT_JSON_TOTAL_DEADLINE, JsonCallError, JsonCallLimits,
@@ -71,6 +74,15 @@ pub enum LlmError {
     OverallDeadline,
     #[error("stream ended before the done sentinel")]
     StreamTruncated,
+    /// The model declined to answer. Not a provider failure, so it never trips the breaker.
+    #[error("model refused the request")]
+    Refused,
+    /// The model stopped at its output limit; the answer is incomplete.
+    #[error("model stopped at the output token limit")]
+    MaxTokens,
+    /// The provider reported an error frame inside an otherwise successful stream.
+    #[error("provider reported an error mid-stream")]
+    ProviderError,
     #[error("stream was cancelled")]
     Cancelled,
 }
@@ -94,6 +106,10 @@ pub struct LlmRequest {
     pub extra_headers: BTreeMap<String, String>,
     /// Omitted from the body when `None`, so existing streaming requests are unchanged.
     pub response_format: Option<JsonResponseFormat>,
+    /// Which provider protocol the request speaks. Resolved from the base URL unless overridden.
+    pub wire_format: WireFormat,
+    /// Anthropic requires an explicit cap; OpenAI-compatible providers ignore it when absent.
+    pub max_tokens: u32,
 }
 
 impl LlmRequest {
@@ -104,15 +120,19 @@ impl LlmRequest {
         base_url: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Self {
+        let base_url = base_url.into();
+        let wire_format = WireFormat::resolve(&base_url);
         Self {
             provider: provider.into(),
             model: model.into(),
             api_key: api_key.into(),
-            base_url: base_url.into(),
+            base_url,
             messages: Vec::new(),
             tools: Vec::new(),
             extra_headers: BTreeMap::new(),
             response_format: None,
+            wire_format,
+            max_tokens: anthropic::DEFAULT_MAX_TOKENS,
         }
     }
 
@@ -122,7 +142,27 @@ impl LlmRequest {
         self
     }
 
+    /// Forces a wire protocol, bypassing the environment and host detection.
+    #[must_use]
+    pub const fn with_wire_format(mut self, wire_format: WireFormat) -> Self {
+        self.wire_format = wire_format;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = max_tokens;
+        self
+    }
+
     fn body(&self) -> Value {
+        match self.wire_format {
+            WireFormat::OpenAiChat => self.openai_body(),
+            WireFormat::AnthropicMessages => anthropic::build_body(self),
+        }
+    }
+
+    fn openai_body(&self) -> Value {
         let mut body = json!({
             "model": self.model,
             "messages": self.messages,
@@ -141,53 +181,7 @@ impl LlmRequest {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Cancel {
-    rx: watch::Receiver<bool>,
-    _keepalive: watch::Sender<bool>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CancelHandle {
-    tx: watch::Sender<bool>,
-}
-
-impl CancelHandle {
-    pub fn cancel(&self) {
-        let _ = self.tx.send(true);
-    }
-}
-
-impl Cancel {
-    #[must_use]
-    pub fn never() -> Self {
-        let (tx, rx) = watch::channel(false);
-        Self { rx, _keepalive: tx }
-    }
-
-    #[must_use]
-    pub fn channel() -> (CancelHandle, Self) {
-        let (tx, rx) = watch::channel(false);
-        (CancelHandle { tx: tx.clone() }, Self { rx, _keepalive: tx })
-    }
-
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        *self.rx.borrow()
-    }
-
-    pub async fn cancelled(&self) {
-        let mut rx = self.rx.clone();
-        if *rx.borrow_and_update() {
-            return;
-        }
-        while rx.changed().await.is_ok() {
-            if *rx.borrow_and_update() {
-                return;
-            }
-        }
-    }
-}
+pub use crate::cancel::{Cancel, CancelHandle};
 
 #[derive(Debug, Clone)]
 pub struct LlmClient {
@@ -359,7 +353,16 @@ impl LlmClient {
                         attempts,
                         "provider rejected the response format; retrying a simpler JSON mode"
                     );
-                    format = degraded;
+                    // Anthropic has no `json_object` mode, so the schema degrades straight to
+                    // prompt-only JSON instead of sending an empty middle attempt.
+                    let anthropic_object_mode = request.wire_format
+                        == WireFormat::AnthropicMessages
+                        && matches!(degraded, Some(JsonResponseFormat::JsonObject));
+                    format = if anthropic_object_mode {
+                        None
+                    } else {
+                        degraded
+                    };
                     continue;
                 }
                 warn!(error = ?mapped, attempts, "side JSON call failed");
@@ -455,6 +458,8 @@ impl LlmClient {
             tool_args: String::new(),
             provider_usage: None,
             rejection: None,
+            anthropic: anthropic::StreamState::default(),
+            stop_reason: None,
             finished: false,
         }
     }
@@ -481,6 +486,12 @@ enum EventOutcome {
     Failed,
 }
 
+enum PayloadOutcome {
+    Continue,
+    Done,
+    Failed,
+}
+
 #[derive(Debug)]
 pub struct LlmStream {
     client: LlmClient,
@@ -501,6 +512,8 @@ pub struct LlmStream {
     provider_usage: Option<TokenUsage>,
     /// Bounded excerpt of the last non-success response, kept only to classify the rejection.
     rejection: Option<String>,
+    anthropic: anthropic::StreamState,
+    stop_reason: Option<StopReason>,
     finished: bool,
 }
 
@@ -552,7 +565,9 @@ impl LlmStream {
     pub fn rejection_mentions_response_format(&self) -> bool {
         self.rejection.as_deref().is_some_and(|detail| {
             let lower = detail.to_ascii_lowercase();
-            lower.contains("response_format") || lower.contains("response format")
+            lower.contains("response_format")
+                || lower.contains("response format")
+                || lower.contains("output_config")
         })
     }
 
@@ -568,15 +583,22 @@ impl LlmStream {
             self.admitted = true;
             self.failure_recorded = false;
             let (http, url) = self.build_http_client().await?;
-            let endpoint = chat_completions_url(&url)?;
             let mut builder = http
-                .post(endpoint)
+                .post(match self.request.wire_format {
+                    WireFormat::OpenAiChat => chat_completions_url(&url)?,
+                    WireFormat::AnthropicMessages => anthropic::messages_url(&url)?,
+                })
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(reqwest::header::ACCEPT, "text/event-stream")
-                .header(
+                .header(reqwest::header::ACCEPT, "text/event-stream");
+            builder = match self.request.wire_format {
+                WireFormat::OpenAiChat => builder.header(
                     reqwest::header::AUTHORIZATION,
                     format!("Bearer {}", self.request.api_key),
-                );
+                ),
+                WireFormat::AnthropicMessages => builder
+                    .header("x-api-key", self.request.api_key.as_str())
+                    .header("anthropic-version", anthropic::ANTHROPIC_VERSION),
+            };
             for (name, value) in &self.request.extra_headers {
                 builder = builder.header(name.as_str(), value.as_str());
             }
@@ -746,41 +768,49 @@ impl LlmStream {
     fn handle_events(&mut self, events: Vec<SseEvent>) -> EventOutcome {
         for event in events {
             match event {
-                SseEvent::Data(payload) => {
-                    if !self.handle_payload(&payload) {
-                        self.fail(LlmError::InvalidResponse);
-                        return EventOutcome::Failed;
-                    }
-                }
+                SseEvent::Data(payload) => match self.handle_payload(&payload) {
+                    PayloadOutcome::Continue => {}
+                    PayloadOutcome::Done => return EventOutcome::Done,
+                    PayloadOutcome::Failed => return EventOutcome::Failed,
+                },
                 SseEvent::Done => return EventOutcome::Done,
             }
         }
         EventOutcome::Continue
     }
 
-    fn handle_payload(&mut self, payload: &str) -> bool {
+    fn handle_payload(&mut self, payload: &str) -> PayloadOutcome {
+        match self.request.wire_format {
+            WireFormat::OpenAiChat => self.handle_openai_payload(payload),
+            WireFormat::AnthropicMessages => self.handle_anthropic_payload(payload),
+        }
+    }
+
+    fn handle_openai_payload(&mut self, payload: &str) -> PayloadOutcome {
         let value: Value = match serde_json::from_str(payload) {
             Ok(value) => value,
             Err(_) => {
                 warn!("provider sent an invalid event payload");
-                return false;
+                self.fail(LlmError::InvalidResponse);
+                return PayloadOutcome::Failed;
             }
         };
         if value.get("error").is_some() {
             warn!("provider reported an error frame");
-            return false;
+            self.fail(LlmError::InvalidResponse);
+            return PayloadOutcome::Failed;
         }
         if let Some(usage) = value.get("usage") {
             self.provider_usage = Some(parse_usage(usage));
         }
         let Some(choices) = value.get("choices").and_then(Value::as_array) else {
-            return true;
+            return PayloadOutcome::Continue;
         };
         let Some(choice) = choices.first() else {
-            return true;
+            return PayloadOutcome::Continue;
         };
         let Some(delta) = choice.get("delta") else {
-            return true;
+            return PayloadOutcome::Continue;
         };
         if let Some(text) = delta.get("content").and_then(Value::as_str)
             && !text.is_empty()
@@ -794,7 +824,60 @@ impl LlmStream {
                 self.handle_tool_delta(call);
             }
         }
-        true
+        PayloadOutcome::Continue
+    }
+
+    fn handle_anthropic_payload(&mut self, payload: &str) -> PayloadOutcome {
+        let events = match self.anthropic.handle(payload) {
+            Ok(events) => events,
+            Err(()) => {
+                warn!("provider reported an error frame");
+                self.fail(LlmError::ProviderError);
+                return PayloadOutcome::Failed;
+            }
+        };
+        for event in events {
+            match event {
+                AnthropicEvent::Text(text) => {
+                    self.text.push_str(&text);
+                    self.seen_token = true;
+                    self.pending.push_back(Ok(LlmDelta::Text(text)));
+                }
+                AnthropicEvent::ToolStart { index, id, name } => {
+                    self.pending
+                        .push_back(Ok(LlmDelta::ToolCallDelta(ToolCallDelta {
+                            index,
+                            id: Some(id),
+                            name: Some(name),
+                            arguments_delta: String::new(),
+                        })));
+                }
+                AnthropicEvent::ToolArgs { index, delta } => {
+                    self.tool_args.push_str(&delta);
+                    self.seen_token = true;
+                    self.pending
+                        .push_back(Ok(LlmDelta::ToolCallDelta(ToolCallDelta {
+                            index,
+                            id: None,
+                            name: None,
+                            arguments_delta: delta,
+                        })));
+                }
+                AnthropicEvent::Stop(reason) => self.stop_reason = Some(reason),
+                AnthropicEvent::MessageStop => match self.stop_reason {
+                    Some(StopReason::Refusal) => {
+                        self.finish_with(LlmError::Refused, false);
+                        return PayloadOutcome::Failed;
+                    }
+                    Some(StopReason::MaxTokens) => {
+                        self.finish_with(LlmError::MaxTokens, false);
+                        return PayloadOutcome::Failed;
+                    }
+                    _ => return PayloadOutcome::Done,
+                },
+            }
+        }
+        PayloadOutcome::Continue
     }
 
     fn handle_tool_delta(&mut self, call: &Value) {
@@ -838,6 +921,7 @@ impl LlmStream {
         let usage = self
             .provider_usage
             .take()
+            .or_else(|| self.anthropic.usage())
             .unwrap_or_else(|| self.estimated_usage());
         self.pending.push_back(Ok(LlmDelta::Usage(usage)));
         self.pending.push_back(Ok(LlmDelta::Done));
@@ -846,8 +930,16 @@ impl LlmStream {
     }
 
     fn fail(&mut self, error: LlmError) {
+        self.finish_with(error, true);
+    }
+
+    fn finish_with(&mut self, error: LlmError, record_breaker_failure: bool) {
         // A cancelled half-open probe must not leave the breaker stuck open forever.
-        if self.admitted && !self.failure_recorded && error != LlmError::CircuitOpen {
+        if record_breaker_failure
+            && self.admitted
+            && !self.failure_recorded
+            && error != LlmError::CircuitOpen
+        {
             let key = ProviderModel::new(self.request.provider.clone(), self.request.model.clone());
             self.client.breaker.record_failure(&key);
             self.failure_recorded = true;
@@ -855,86 +947,13 @@ impl LlmStream {
         let usage = self
             .provider_usage
             .take()
+            .or_else(|| self.anthropic.usage())
             .unwrap_or_else(|| self.estimated_usage());
         self.pending.push_back(Ok(LlmDelta::Usage(usage)));
         self.pending.push_back(Err(error));
         self.state = StreamPhase::Finished;
         self.finished = true;
     }
-}
-
-fn estimated_usage_for(messages: &[Value], text: &str, tool_args: &str) -> TokenUsage {
-    let serialized = serde_json::to_string(messages).unwrap_or_default();
-    TokenUsage {
-        input_tokens: estimate_tokens(&serialized),
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        output_tokens: estimate_tokens(text).saturating_add(estimate_tokens(tool_args)),
-        reasoning_tokens: 0,
-        source: UsageSource::Estimated,
-    }
-}
-
-fn chat_completions_url(base: &Url) -> Result<Url, LlmError> {
-    let mut url = base.clone();
-    let mut path = url.path().to_owned();
-    if !path.ends_with('/') {
-        path.push('/');
-    }
-    url.set_path(&path);
-    url.join("chat/completions")
-        .map_err(|_| LlmError::InvalidResponse)
-}
-
-fn as_u64(value: Option<&Value>) -> u64 {
-    value.and_then(Value::as_u64).unwrap_or(0)
-}
-
-fn parse_usage(value: &Value) -> TokenUsage {
-    let input = value
-        .get("prompt_tokens")
-        .or_else(|| value.get("input_tokens"));
-    let output = value
-        .get("completion_tokens")
-        .or_else(|| value.get("output_tokens"));
-    let cached = value
-        .get("prompt_tokens_details")
-        .and_then(|details| details.get("cached_tokens"))
-        .or_else(|| value.get("cache_read_input_tokens"));
-    let reasoning = value
-        .get("completion_tokens_details")
-        .and_then(|details| details.get("reasoning_tokens"))
-        .or_else(|| value.get("reasoning_tokens"));
-    TokenUsage {
-        input_tokens: as_u64(input),
-        cache_read_tokens: as_u64(cached),
-        cache_write_tokens: as_u64(value.get("cache_creation_input_tokens")),
-        output_tokens: as_u64(output),
-        reasoning_tokens: as_u64(reasoning),
-        source: UsageSource::Provider,
-    }
-}
-
-/// Four characters per token is the standard character-based fallback estimate.
-fn estimate_tokens(text: &str) -> u64 {
-    let chars = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
-    chars.saturating_add(3) / 4
-}
-
-/// Keeps provider error bodies out of user-facing errors; only a bounded excerpt is logged.
-async fn drain_error_body(mut response: reqwest::Response, limit: usize) -> String {
-    let mut body = Vec::new();
-    while body.len() < limit {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                let room = limit.saturating_sub(body.len());
-                let take = chunk.len().min(room);
-                body.extend_from_slice(chunk.get(..take).unwrap_or(&[]));
-            }
-            Ok(None) | Err(_) => break,
-        }
-    }
-    String::from_utf8_lossy(&body).chars().take(512).collect()
 }
 
 #[cfg(test)]

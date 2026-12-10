@@ -22,6 +22,7 @@ use super::super::chat_guard::{OutputGuard, PII_INPUT_REASON, PiiTally, scan_inp
 use super::super::chat_replies::build_llm_request;
 use super::super::common::{ChatAttachmentDto, ChatCitationDto, append_stream};
 use super::super::decision::RoutedTurn;
+use super::super::decision_engine::{collect_comparison, comparison_budget};
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use super::super::memory_engine::{
     enqueue_memory_extraction, process_memory_extraction_job, should_spawn_memory_synthesis,
@@ -57,7 +58,7 @@ pub(super) async fn run(request: RunRequest) {
         mut chat,
         model,
         policy,
-        route,
+        mut route,
         run_id,
         tx,
     } = request;
@@ -234,6 +235,10 @@ pub(super) async fn run(request: RunRequest) {
     if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
         emitter.emit_retract(reason_code).await;
     }
+
+    // The other engine ran beside this turn; its result is collected only now, after every token
+    // has been emitted and the route is fixed, so it cannot reach the user's path (§5.1).
+    route.shadow = collect_comparison(route.comparison.take(), comparison_budget(&state)).await;
 
     let extraction_job = match persist(
         &state,
@@ -548,8 +553,10 @@ async fn insert_decision_event(
     sqlx::query(
         "INSERT INTO decision_events \
          (id, tenant_id, session_id, user_id, policy_version, route_step, agent_ids, confidence, \
-          policy_action, categories, model, latency_ms, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())",
+          policy_action, categories, model, latency_ms, engine, shadow_engine, shadow_agent_id, \
+          shadow_latency_ms, agreed, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+                 now())",
     )
     .bind(decision_id)
     .bind(principal.tenant_id.as_uuid())
@@ -563,6 +570,11 @@ async fn insert_decision_event(
     .bind(&route.categories)
     .bind(&route.decision_model)
     .bind(route.latency_ms)
+    .bind(route.engine)
+    .bind(route.shadow_engine())
+    .bind(route.shadow_agent_id())
+    .bind(route.shadow_latency_ms())
+    .bind(route.agreed())
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;

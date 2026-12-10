@@ -139,6 +139,42 @@
         ]
       }
     },
+    "/v1/admin/ai-policy/decision-models": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The decision models an admin may pick (`docs/design/decision-engine.md` §5.1).",
+        "description": "It reads the provider's catalog, cached for about an hour, and reports whether this deployment\nhas a decision model at all. Same permission as the policy it configures: a reader needs to see\nthe list to know what `routing.decisionModel` may hold.",
+        "operationId": "get_decision_models",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionModelsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/ai-policy/safety-model": {
       "get": {
         "tags": [
@@ -11537,9 +11573,14 @@
         "type": "object",
         "description": "What this deployment can actually enforce, independent of the tenant's document.",
         "required": [
-          "safetyModel"
+          "safetyModel",
+          "decisionModel"
         ],
         "properties": {
+          "decisionModel": {
+            "type": "boolean",
+            "description": "A decision-model key is configured, so `routing.engine = decision_model` can be selected and\na `routing.decisionModel` means something. Never carries the URL or the key."
+          },
           "safetyModel": {
             "type": "boolean",
             "description": "`RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean\nsomething on this deployment. Never carries the URL itself."
@@ -11552,11 +11593,16 @@
         "required": [
           "policy",
           "version",
-          "capabilities"
+          "capabilities",
+          "effectiveEngine"
         ],
         "properties": {
           "capabilities": {
             "$ref": "#/components/schemas/AiPolicyCapabilities"
+          },
+          "effectiveEngine": {
+            "$ref": "#/components/schemas/RouterEngine",
+            "description": "Read-only: which backend this policy actually uses here. `routing.engine` is `null` for\n\"automatic\", and this is what automatic resolves to on this deployment, so Admin can show\n\"Automatic (Decision model)\" without repeating the rule."
           },
           "policy": {
             "$ref": "#/components/schemas/AiPolicy"
@@ -13530,6 +13576,61 @@
           "requests": {
             "type": "integer",
             "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DecisionModelOption": {
+        "type": "object",
+        "description": "One model an admin can pick.",
+        "required": [
+          "id",
+          "name",
+          "promptPricePerMTok",
+          "free"
+        ],
+        "properties": {
+          "free": {
+            "type": "boolean",
+            "description": "True when the model costs nothing to call."
+          },
+          "id": {
+            "type": "string",
+            "description": "The id the request's `model` field carries, e.g. `~typesafe/jev-latest`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The provider's display name."
+          },
+          "promptPricePerMTok": {
+            "type": "number",
+            "format": "double",
+            "description": "Input price per million tokens, in US dollars: decision models bill input only. Spelled out\nbecause `camelCase` would render it `promptPricePerMtok`, which is not a unit anyone reads."
+          }
+        }
+      },
+      "DecisionModelsDto": {
+        "type": "object",
+        "description": "The decision models this deployment offers, and which one a tenant gets by default (§5.1).",
+        "required": [
+          "available",
+          "defaultModel",
+          "models"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether a decision model can be selected at all. `false` means the tenant stays on the\nlanguage model, which is not an outage."
+          },
+          "defaultModel": {
+            "type": "string",
+            "description": "The id `routing.decisionModel = null` resolves to."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecisionModelOption"
+            }
           }
         },
         "additionalProperties": false
@@ -18963,6 +19064,14 @@
         },
         "additionalProperties": false
       },
+      "RouterEngine": {
+        "type": "string",
+        "description": "Which backend answers the routing and topic question (§5.1). Both produce the same decision, so\nthe rest of the engine does not know which one ran.",
+        "enum": [
+          "llm",
+          "decision_model"
+        ]
+      },
       "RoutingPolicy": {
         "type": "object",
         "required": [
@@ -18975,6 +19084,17 @@
           "autoEnabled": {
             "type": "boolean"
           },
+          "compare": {
+            "type": "boolean",
+            "description": "Run the other backend beside the tenant's own and record what it would have said (§5.1).\nOff by default: it doubles the cost of every routed turn."
+          },
+          "decisionModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The decision model this tenant picked, as the provider's own id (`~typesafe/jev-latest`,\n`google/gemini-decision-1`, …). `None` means the platform default from\n`RANTAI_DECISION_MODEL`. Only read when the effective engine is\n[`RouterEngine::DecisionModel`]; defaulted so a stored policy predating the choice still\nloads, where it behaved as `None`."
+          },
           "defaultAgentId": {
             "oneOf": [
               {
@@ -18983,6 +19103,17 @@
               {
                 "$ref": "#/components/schemas/AgentId",
                 "description": "`None` means the seeded Just Chat agent."
+              }
+            ]
+          },
+          "engine": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterEngine",
+                "description": "Which backend answers the decision call (§5.1). `None` is automatic: the decision model when\nthis deployment has a key for one, the language model otherwise. That is the shipped default,\nso every tenant starts on the decision model the moment the operator sets a key, and an\non-prem deployment without one keeps working unchanged."
               }
             ]
           },

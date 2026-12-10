@@ -128,6 +128,12 @@ pub enum JsonCallError {
     Transport,
     #[error("provider response was not valid JSON")]
     Parse,
+    /// The provider completed the call, but the model declined to answer.
+    #[error("model refused the request")]
+    Refused,
+    /// The provider stopped at the output limit, so the answer is incomplete.
+    #[error("model stopped at the output token limit")]
+    Truncated,
     #[error("side call was cancelled")]
     Cancelled,
 }
@@ -143,7 +149,11 @@ impl JsonCallError {
             | LlmError::IdleDeadline
             | LlmError::OverallDeadline => Self::Timeout,
             LlmError::Cancelled => Self::Cancelled,
-            LlmError::InvalidResponse | LlmError::StreamTruncated => Self::Parse,
+            LlmError::Refused => Self::Refused,
+            LlmError::MaxTokens => Self::Truncated,
+            LlmError::InvalidResponse | LlmError::StreamTruncated | LlmError::ProviderError => {
+                Self::Parse
+            }
         }
     }
 
