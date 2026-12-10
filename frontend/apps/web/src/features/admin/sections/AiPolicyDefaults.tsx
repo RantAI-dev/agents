@@ -1,7 +1,6 @@
-import type { AiPolicyPromptsDto, DefaultPromptDto, PersonaPromptDto } from "@rantai/api-client";
+import type { AiPolicyPromptsDto, DefaultPromptDto } from "@rantai/api-client";
 import { Button, Card } from "@rantai/ui";
 import { useEffect, useId, useState } from "react";
-import { SectionLink } from "../SectionLink";
 import {
   MAX_OVERRIDE_CHARS,
   editorStart,
@@ -37,9 +36,6 @@ export function DefaultBehaviourCard({
             <FixedRow key={row.id} row={row} />
           ),
         )}
-        {prompts.personas.map((p) => (
-          <PersonaRow key={p.agentId} persona={p} />
-        ))}
       </ul>
     </Card>
   );
@@ -238,33 +234,6 @@ function FixedRow({ row }: { row: DefaultPromptDto }) {
         </div>
       </div>
       {open ? <pre className="aip-default__body">{row.text}</pre> : null}
-    </li>
-  );
-}
-
-function PersonaRow({ persona }: { persona: PersonaPromptDto }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <li className="aip-default">
-      <div className="aip-default__head">
-        <div className="aip-default__text">
-          <span className="aip-default__title">{persona.name}</span>
-          <span className="aip-default__status">
-            {persona.usesDefault
-              ? "RantAI default. Follows our updates."
-              : "Customised in the agent's own instructions."}
-          </span>
-        </div>
-        <div className="aip-default__actions">
-          <Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-            {open ? "Hide" : "View default"}
-          </Button>
-          <SectionLink section="agents" agentId={persona.agentId} className="aip-default__link">
-            Edit agent
-          </SectionLink>
-        </div>
-      </div>
-      {open ? <pre className="aip-default__body">{persona.text}</pre> : null}
     </li>
   );
 }

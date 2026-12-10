@@ -113,10 +113,8 @@ describe("the default behaviour card", () => {
     expect(html).toContain(">Edit<");
   });
 
-  test("default agents link to their own editor", () => {
-    const html = render(prompts());
-    expect(html).toContain("Just Chat");
-    expect(html).toMatch(/href="\/admin\?section=agents&amp;agentId=jc"/);
+  test("default agents are not listed; their instructions live in the agent editor", () => {
+    expect(render(prompts())).not.toContain("Just Chat");
   });
 
   test("platform rules are listed read-only with when they apply", () => {

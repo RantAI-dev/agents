@@ -288,22 +288,6 @@
   flex: none;
   gap: 6px;
 }
-.aip-default__link {
-  padding: 0 8px;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--rai-accent);
-  text-decoration: none;
-}
-.aip-default__link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.aip-default__link:focus-visible {
-  outline: 2px solid var(--rai-accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
 .aip-default__body {
   max-height: 22rem;
   margin: 12px 0 0;
