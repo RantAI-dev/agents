@@ -156,5 +156,8 @@ describe("guardrail frames", () => {
     expect(retractionNotice("pii_input")).toContain("Remove it and try again");
     expect(retractionNotice("pii_output")).toBe(retractionNotice("pii"));
     expect(retractionNotice("something_new")).toContain("AI policy");
+    expect(retractionNotice("safety_input")).toContain("wasn't sent");
+    expect(retractionNotice("safety_unavailable")).toContain("Try again in a moment");
+    expect(retractionNotice("safety_output")).toBe(retractionNotice("something_new"));
   });
 });

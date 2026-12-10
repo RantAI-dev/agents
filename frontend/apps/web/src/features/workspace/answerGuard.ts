@@ -18,6 +18,12 @@ export function retractionNotice(reasonCode: string): string {
   if (reasonCode === "pii_input") {
     return "This message wasn't sent to the agent because it contains personal data or a secret your organization blocks. Remove it and try again.";
   }
+  if (reasonCode === "safety_input") {
+    return "This message wasn't sent to the agent because it breaks your organization's AI policy.";
+  }
+  if (reasonCode === "safety_unavailable") {
+    return "Safety checks are unavailable right now, so this wasn't answered. Try again in a moment.";
+  }
   if (reasonCode === "pii" || reasonCode === "pii_output") {
     return "This answer was withdrawn because it contained personal information.";
   }
