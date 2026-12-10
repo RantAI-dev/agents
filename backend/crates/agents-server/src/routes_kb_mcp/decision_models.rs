@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use agents_egress::{EgressPolicy, build_pinned_client};
+use agents_llm::bounded_body::{BoundedBody, read_bounded};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -32,6 +33,10 @@ pub const CATALOG_TTL: Duration = Duration::from_secs(3600);
 
 /// How long one catalog fetch may take. It runs on an admin request, never on a chat turn.
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The largest catalog body read. The live catalog is ~50 models, so four MiB leaves generous room
+/// for a provider that adds detail while refusing an endless stream.
+const MAX_CATALOG_BODY: usize = 4 * 1024 * 1024;
 
 /// One model an admin can pick.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -178,7 +183,8 @@ async fn fetch(url: &str) -> Result<Vec<DecisionModelOption>, ()> {
             .map(|(client, _url)| client)
             .map_err(|_| ())?
     };
-    let response = tokio::time::timeout(CATALOG_TIMEOUT, client.get(url).send())
+    let deadline = tokio::time::Instant::now() + CATALOG_TIMEOUT;
+    let response = tokio::time::timeout_at(deadline, client.get(url).send())
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
@@ -189,11 +195,20 @@ async fn fetch(url: &str) -> Result<Vec<DecisionModelOption>, ()> {
         );
         return Err(());
     }
-    let body = tokio::time::timeout(CATALOG_TIMEOUT, response.text())
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-    let value: Value = serde_json::from_str(&body).map_err(|_| {
+    let body =
+        match tokio::time::timeout_at(deadline, read_bounded(response, MAX_CATALOG_BODY)).await {
+            Ok(Ok(BoundedBody::Complete(body))) => body,
+            Ok(Ok(BoundedBody::Truncated(_))) => {
+                tracing::warn!(
+                    limit = MAX_CATALOG_BODY,
+                    "model catalog body exceeded the limit"
+                );
+                return Err(());
+            }
+            Ok(Err(_)) | Err(_) => return Err(()),
+        };
+    let text = String::from_utf8_lossy(&body);
+    let value: Value = serde_json::from_str(&text).map_err(|_| {
         tracing::warn!(
             bytes = body.len(),
             "model catalog returned no parseable JSON"
@@ -284,6 +299,58 @@ pub(crate) fn accepts(
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// One loopback catalog response. `fetch` treats a loopback URL as a stub and skips pinning.
+    async fn spawn_catalog_stub(body: String) -> std::io::Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.flush().await;
+        });
+        Ok(format!("http://{addr}/api/v1/models"))
+    }
+
+    #[tokio::test]
+    async fn a_small_catalog_is_read_through_the_loopback_client()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let body = json!({"data": [
+            {"id": "~typesafe/jev-latest", "name": "TypeSafe: Jev", "pricing": {"prompt": "0.000042"}}
+        ]})
+        .to_string();
+        let url = spawn_catalog_stub(body).await?;
+        let models = fetch(&url).await.map_err(|()| "catalog fetch failed")?;
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            models.first().map(|model| model.id.as_str()),
+            Some("~typesafe/jev-latest")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_oversized_catalog_body_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let name = "n".repeat(MAX_CATALOG_BODY);
+        let body = json!({"data": [
+            {"id": "big/model", "name": name, "pricing": {"prompt": "0"}}
+        ]})
+        .to_string();
+        assert!(body.len() > MAX_CATALOG_BODY);
+        let url = spawn_catalog_stub(body).await?;
+        assert!(fetch(&url).await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn the_catalog_reads_ids_names_and_a_per_million_price() {

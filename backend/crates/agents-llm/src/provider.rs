@@ -10,6 +10,8 @@ pub fn detect_provider_family(base_url: &str) -> &'static str {
     let lower = base_url.to_ascii_lowercase();
     if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
         "tokenhub"
+    } else if lower.contains("anthropic.com") {
+        "anthropic"
     } else {
         "openai-compatible"
     }
@@ -31,6 +33,23 @@ mod tests {
         );
         assert_eq!(
             detect_provider_family("https://api.openai.com/v1"),
+            "openai-compatible"
+        );
+    }
+
+    #[test]
+    fn anthropic_hosts_are_their_own_family() {
+        assert_eq!(
+            detect_provider_family("https://api.anthropic.com/v1"),
+            "anthropic"
+        );
+        // The wire-format label is not a cache key anywhere, but it must stay stable per host.
+        assert_eq!(
+            detect_provider_family("https://API.ANTHROPIC.COM"),
+            "anthropic"
+        );
+        assert_eq!(
+            detect_provider_family("https://proxy.example.test/v1"),
             "openai-compatible"
         );
     }
