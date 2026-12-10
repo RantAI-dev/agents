@@ -25,7 +25,7 @@ use crate::{TokenUsage, UsageSource};
 
 pub use crate::json_call::{
     DEFAULT_JSON_FIRST_TOKEN_TIMEOUT, DEFAULT_JSON_TOTAL_DEADLINE, JsonCallError, JsonCallLimits,
-    JsonCompletion, JsonResponseFormat,
+    JsonCompletion, JsonResponseFormat, TextCompletion,
 };
 
 pub const DEFAULT_MAX_RETRIES: u32 = 2;
@@ -377,6 +377,58 @@ impl LlmClient {
             let usage = usage.unwrap_or_else(|| estimated_usage_for(&request.messages, &text, ""));
             return Ok(JsonCompletion { value, usage });
         }
+    }
+
+    /// Runs one bounded completion and returns its text plus token usage.
+    ///
+    /// This is the non-JSON sibling of [`Self::complete_json`], for side calls whose contract is a
+    /// short piece of text rather than a document (a safety model's `Safety: …` verdict). It makes
+    /// exactly one attempt: there is no response-format fallback to degrade through.
+    ///
+    /// # Errors
+    /// Returns [`JsonCallError::Timeout`] when either deadline expires, [`JsonCallError::Http`] for
+    /// a provider status, [`JsonCallError::Transport`] for a network or egress failure,
+    /// [`JsonCallError::Parse`] when the stream ends without its done sentinel, and
+    /// [`JsonCallError::Cancelled`] when cancellation wins.
+    #[instrument(skip_all, fields(provider = %request.provider, model = %request.model))]
+    pub async fn complete_text(
+        &self,
+        request: &LlmRequest,
+        limits: JsonCallLimits,
+    ) -> Result<TextCompletion, JsonCallError> {
+        let remaining = limits.overall_deadline;
+        if remaining.is_zero() {
+            return Err(JsonCallError::Timeout);
+        }
+        let deadline = StreamDeadlines {
+            first_token_timeout: limits.first_token_timeout.min(remaining),
+            inter_chunk_idle_timeout: self.deadlines.inter_chunk_idle_timeout.min(remaining),
+            overall_run_deadline: remaining,
+            ..self.deadlines
+        };
+        let mut stream = LlmClient {
+            deadlines: deadline,
+            ..self.clone()
+        }
+        .stream(request.clone(), Cancel::never());
+
+        let mut text = String::new();
+        let mut usage = None;
+        while let Some(delta) = stream.next_delta().await {
+            match delta {
+                Ok(LlmDelta::Text(part)) => text.push_str(&part),
+                Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
+                Ok(LlmDelta::Done) => break,
+                Ok(LlmDelta::ToolCallDelta(_)) => {}
+                Err(error) => {
+                    let mapped = JsonCallError::from_stream(error);
+                    warn!(error = ?mapped, "side text call failed");
+                    return Err(mapped);
+                }
+            }
+        }
+        let usage = usage.unwrap_or_else(|| estimated_usage_for(&request.messages, &text, ""));
+        Ok(TextCompletion { text, usage })
     }
 
     /// Starts a stream. The returned value borrows neither the client nor the request.
