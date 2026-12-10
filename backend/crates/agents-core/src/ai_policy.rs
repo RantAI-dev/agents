@@ -116,8 +116,9 @@ impl RouterEngine {
         }
     }
 
-    /// The backend a tenant actually gets. This is the only place `None` is resolved, so the turn,
-    /// the admin GET and the comparison can never disagree about what "automatic" means.
+    /// What "automatic" means: the only place `None` is resolved, so the turn, the admin GET and the
+    /// comparison can never disagree about it. An explicit pick passes through unchanged here; the
+    /// server's effective-engine step adds the one downgrade for a pick this deployment cannot run.
     #[must_use]
     pub const fn resolve(configured: Option<Self>, decision_model_available: bool) -> Self {
         match configured {
