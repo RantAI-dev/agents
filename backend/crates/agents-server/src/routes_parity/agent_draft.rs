@@ -6,6 +6,7 @@ use agents_egress::EgressPolicy;
 use agents_kernel::{ApiError, ErrorCode};
 use agents_llm::TokenUsage;
 use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
+use agents_llm::provider::detect_provider_family;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, Uri};
@@ -162,15 +163,6 @@ fn parse_draft(text: &str, fallback: &AgentDraftPayload) -> Option<(AgentDraftPa
         "Generated a structured agent draft from the prompt.",
     );
     Some((draft, summary))
-}
-
-fn detect_provider_family(base_url: &str) -> &'static str {
-    let lower = base_url.to_ascii_lowercase();
-    if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
-        "tokenhub"
-    } else {
-        "openai-compatible"
-    }
 }
 
 /// The draft result (when the reply parsed) and the tokens spent getting it, which is reported
