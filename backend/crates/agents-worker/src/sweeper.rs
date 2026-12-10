@@ -4,6 +4,7 @@
 //! moved to `failed` rather than silently requeued.
 
 use agents_db::DbPool;
+use agents_db::retracted::RetractedAnswerStore;
 use agents_kernel::TenantId;
 use tracing::instrument;
 use uuid::Uuid;
@@ -15,13 +16,15 @@ pub struct LeaseReapReport {
     pub jobs_failed: u64,
     pub chat_runs_failed: u64,
     pub incognito_sessions_purged: u64,
+    pub retracted_answers_purged: u64,
 }
 
-/// Fails every `running` row whose lease has expired (in `jobs` and `chat_runs`) and purges
-/// expired Incognito `chat_sessions` (cascading their messages/runs).
+/// Fails every `running` row whose lease has expired (in `jobs` and `chat_runs`), purges expired
+/// Incognito `chat_sessions` (cascading their messages/runs), and deletes retained copies of
+/// retracted answers past their 30-day window (§4.3 step 4).
 ///
-/// `chat_runs` and `chat_sessions` enforce RLS, so they are swept one tenant at a time inside
-/// `rantai_maintenance` tenant transactions using the maintenance sweep policies.
+/// `chat_runs`, `chat_sessions` and `retracted_answers` enforce RLS, so they are swept one tenant at
+/// a time inside `rantai_maintenance` tenant transactions using the maintenance sweep policies.
 ///
 /// # Errors
 /// Returns a database error on failure.
@@ -41,6 +44,7 @@ pub async fn reap_expired_leases(pool: &DbPool) -> Result<LeaseReapReport, Worke
 
     let mut chat_runs_failed = 0_u64;
     let mut incognito_sessions_purged = 0_u64;
+    let mut retracted_answers_purged = 0_u64;
     for tenant_uuid in tenants {
         let mut tx = pool
             .begin_tenant(TenantId::from_uuid(tenant_uuid), None)
@@ -63,6 +67,9 @@ pub async fn reap_expired_leases(pool: &DbPool) -> Result<LeaseReapReport, Worke
         .rows_affected();
         incognito_sessions_purged += purged;
 
+        let retained_purged = RetractedAnswerStore::purge_expired(&mut tx).await?;
+        retracted_answers_purged += retained_purged;
+
         tx.commit().await?;
     }
 
@@ -70,5 +77,6 @@ pub async fn reap_expired_leases(pool: &DbPool) -> Result<LeaseReapReport, Worke
         jobs_failed,
         chat_runs_failed,
         incognito_sessions_purged,
+        retracted_answers_purged,
     })
 }

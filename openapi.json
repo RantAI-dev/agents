@@ -321,6 +321,57 @@
         ]
       }
     },
+    "/v1/admin/audit/retracted/{messageId}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reads the text a tenant kept for one retracted answer, if it kept any and it has not expired.",
+        "description": "An expired row, a missing row and another tenant's message are all `404`: the row-level policy\nscopes the read, and the read window is part of the query so the sweeper is never what makes a\nstale copy unreadable.",
+        "operationId": "get_retracted_answer",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Withdrawn assistant message UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was kept for the withdrawn answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetractedAnswerDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller cannot read the audit log"
+          },
+          "404": {
+            "description": "No unexpired retained answer for this message"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/erasure": {
       "post": {
         "tags": [
@@ -18796,6 +18847,43 @@
               "minimum": 0
             },
             "description": "Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RetractedAnswerDto": {
+        "type": "object",
+        "description": "One retained answer as an audit reader sees it. `content` is present only for the encrypted\nmode, which is the only mode that kept the text at all.",
+        "required": [
+          "messageId",
+          "reasonCode",
+          "retention",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reasonCode": {
+            "type": "string"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/RetractedRetention",
+            "description": "`hash` or `encrypted`. `none` writes no row, so no response can carry it."
           }
         },
         "additionalProperties": false

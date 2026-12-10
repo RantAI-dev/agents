@@ -65,6 +65,22 @@ impl RunAnswer {
         }
     }
 
+    /// The text the retention store keeps for a retracted answer, if this run was retracted.
+    ///
+    /// It is the text the user would otherwise have received: the answer after L0 masking. A turn
+    /// refused before an answer existed (an input block, a topic refusal) keeps the masked prompt
+    /// instead, because the reason for the refusal is what an audit reader has to judge.
+    #[must_use]
+    pub(crate) fn retained_text(&self, reply: &str, masked_prompt: &str) -> Option<String> {
+        match self.outcome {
+            AnswerOutcome::Delivered => None,
+            AnswerOutcome::Retracted { .. } => match reply.trim() {
+                "" => Some(masked_prompt.to_owned()),
+                _ => Some(mask_redactions(reply, &self.redactions)),
+            },
+        }
+    }
+
     /// `chat_messages.status` for the assistant row.
     #[must_use]
     pub(crate) fn message_status(&self) -> &'static str {
@@ -332,5 +348,31 @@ mod tests {
         assert_eq!(answer.persisted_content("anything at all"), "");
         assert_eq!(answer.message_status(), "retracted");
         assert_eq!(answer.retraction_reason(), Some("org_policy"));
+    }
+
+    #[test]
+    fn the_retained_copy_is_the_answer_the_user_received_after_masking() {
+        let answer = RunAnswer {
+            outcome: AnswerOutcome::Retracted {
+                reason_code: "pii_output".to_owned(),
+            },
+            redactions: vec![redaction(8, 24, "EMAIL")],
+        };
+        assert_eq!(
+            answer.retained_text("Contact bob@example.test now", "the prompt"),
+            Some("Contact [EMAIL] now".to_owned()),
+            "the retained answer keeps the L0 mask the client already saw"
+        );
+        // A turn refused before an answer existed keeps the masked prompt instead.
+        let refusal = RunAnswer::from_retraction(Some("pii_input".to_owned()));
+        assert_eq!(
+            refusal.retained_text("", "mail [EMAIL]"),
+            Some("mail [EMAIL]".to_owned())
+        );
+        // A delivered answer was never withdrawn, so there is nothing separate to retain.
+        assert_eq!(
+            RunAnswer::from_retraction(None).retained_text("an answer", "a prompt"),
+            None
+        );
     }
 }
