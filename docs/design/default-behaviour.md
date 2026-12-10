@@ -226,8 +226,9 @@ Instructions tab:
      - When `outdated` is true, a note offers *Compare* (both texts side by side), *Keep my
        version* (`acknowledgeUpdate`) and *Use RantAI's default*.
    - **Canvas choice row.** Read-only, with *View*.
-   - **Persona rows** (Just Chat, Knowledge Chat). Status plus *Edit agent*, which deep-links to
-     `?section=agents&agentId=…` (a new deep link in the admin console and agents view).
+   - Just Chat and Knowledge Chat are **not** listed (owner's call after review): their
+     instructions are managed in the agent editor, which shows the default state itself. The API
+     still returns `personas`; the preview uses them to default its agent picker.
    - Without `canEdit`, every edit control is hidden and the rows are view-only.
 3. **Platform rules.** A collapsed disclosure, "Rules every agent follows". Each rule has its title,
    a "when" label and its text.
