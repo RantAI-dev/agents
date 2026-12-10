@@ -30,10 +30,21 @@ export function isAdminSectionId(value: unknown): value is AdminSectionId {
   return typeof value === "string" && (ADMIN_SECTION_IDS as readonly string[]).includes(value);
 }
 
+export interface AdminSearch {
+  section?: AdminSectionId;
+  /** With `section=agents`: open this agent's editor. */
+  agentId?: string;
+}
+
 /** `?section=` for `/admin`: unknown values fall back to Overview instead of erroring. */
-export function adminSearch(search: Record<string, unknown>): { section?: AdminSectionId } {
+export function adminSearch(search: Record<string, unknown>): AdminSearch {
   if (search.section === "workspace") return { section: "general" };
-  return isAdminSectionId(search.section) ? { section: search.section } : {};
+  if (!isAdminSectionId(search.section)) return {};
+  const agentId =
+    search.section === "agents" && typeof search.agentId === "string" && search.agentId !== ""
+      ? search.agentId
+      : undefined;
+  return agentId ? { section: search.section, agentId } : { section: search.section };
 }
 
 /** Wide sections embed tables or full workspace views; the rest are settings pages. */

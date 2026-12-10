@@ -1,5 +1,5 @@
 import type { AgentDto, RantaiApi } from "@rantai/api-client";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useResource } from "../../lib/resource";
 import { AgentEditorView } from "./AgentEditorView";
 import { AgentsList } from "./AgentsList";
@@ -23,6 +23,8 @@ export interface AgentsViewProps {
   chrome?: "standalone" | "embedded";
   /** Host header for the list screen when embedded; receives the "new agent" action. */
   renderHead?: (create: () => void) => ReactNode;
+  /** Opens this agent's editor once the list has loaded (a deep link); ignored if not found. */
+  openAgentId?: string | undefined;
 }
 
 export function AgentsView({
@@ -32,9 +34,18 @@ export function AgentsView({
   initialScreen = { kind: "list" },
   chrome = "standalone",
   renderHead,
+  openAgentId,
 }: AgentsViewProps) {
   const [screen, setScreen] = useState<AgentsScreen>(initialScreen);
   const [agents, reload] = useResource(loadAgents, api);
+  const [opened, setOpened] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openAgentId || opened === openAgentId || agents.kind !== "ready") return;
+    setOpened(openAgentId);
+    const agent = agents.data.find((a) => a.id === openAgentId);
+    if (agent) setScreen({ kind: "edit", agent });
+  }, [openAgentId, opened, agents]);
 
   const openCreate = (template: StarterTemplate | null) =>
     setScreen({ kind: "create", draft: draftFromTemplate(template) });

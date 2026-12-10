@@ -1,11 +1,11 @@
-import type { AiPolicy, AiPolicyDto, RetractedRetention } from "@rantai/api-client";
+import type { AiPolicy, AiPolicyDto, AiPolicyPatch, RetractedRetention } from "@rantai/api-client";
 import { Button, Card, Segmented, SettingRow, SettingsList, type TabItem, Tabs } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, useResource } from "../../../lib/resource";
 import { useSaveStatus } from "../saveStatus";
 import { SafetyCard, TopicsCard } from "./AiPolicyGuards";
-import { InstructionsCard } from "./AiPolicyInstructions";
+import { InstructionsTab } from "./AiPolicyInstructionsTab";
 import { PiiCard } from "./AiPolicyPii";
 import { RoutingCard } from "./AiPolicyRouting";
 import { useSafetyModel } from "./AiPolicySafetyModel";
@@ -18,7 +18,8 @@ import "../aiPolicy.css";
 export interface PolicyEditor {
   policy: AiPolicy;
   saving: boolean;
-  save: (next: AiPolicy) => void;
+  /** A whole policy, or one with `defaults` in patch form (reset, acknowledge). */
+  save: (next: AiPolicyPatch) => void;
 }
 
 const RETENTION_HINT: Record<RetractedRetention, string> = {
@@ -94,7 +95,7 @@ export function AiPolicySection({
             {tab === "routing" ? (
               <RoutingCard api={api} editor={editor} dto={dto} />
             ) : tab === "instructions" ? (
-              <InstructionsCard editor={editor} />
+              <InstructionsTab api={api} editor={editor} version={dto.version} />
             ) : tab === "personal-data" ? (
               <PiiCard editor={editor} />
             ) : (

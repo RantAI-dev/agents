@@ -38,6 +38,7 @@ function SectionBody({
   tenantId,
   orgName,
   onNavigatePath,
+  agentId,
 }: {
   id: AdminSectionId;
   edition: Edition | null;
@@ -47,6 +48,7 @@ function SectionBody({
   tenantId: string;
   orgName: string;
   onNavigatePath: (to: "/" | "/tools") => void;
+  agentId?: string | undefined;
 }) {
   switch (id) {
     case "overview":
@@ -60,7 +62,9 @@ function SectionBody({
     case "roles":
       return <RolesSection api={api} access={access} features={features} tenantId={tenantId} />;
     case "agents":
-      return <AgentsSection api={api} onOpenChat={() => onNavigatePath("/")} />;
+      return (
+        <AgentsSection api={api} openAgentId={agentId} onOpenChat={() => onNavigatePath("/")} />
+      );
     case "knowledge":
       return <KnowledgeSection api={api} onOpenChat={() => onNavigatePath("/")} />;
     case "tools":
@@ -122,10 +126,13 @@ export function AdminGateView({
 export function AdminConsole({
   api = liveApi,
   section = "overview",
+  agentId,
 }: {
   api?: RantaiApi;
   /** Active section, owned by the `?section=` search param. */
   section?: AdminSectionId;
+  /** `?agentId=`: the agent the Agents section opens straight into. */
+  agentId?: string;
 }) {
   const navigate = useNavigate();
   const health = useHealth();
@@ -240,6 +247,7 @@ export function AdminConsole({
               tenantId={tenantId}
               orgName={orgName}
               onNavigatePath={(to) => void navigate({ to })}
+              agentId={agentId}
             />
           </div>
         </div>

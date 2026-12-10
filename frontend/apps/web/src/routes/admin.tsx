@@ -4,6 +4,6 @@ import { AdminConsole } from "../features/admin/AdminConsole";
 const adminRoute = getRouteApi("/admin");
 
 export function AdminRoute() {
-  const { section } = adminRoute.useSearch();
-  return <AdminConsole section={section ?? "overview"} />;
+  const { section, agentId } = adminRoute.useSearch();
+  return <AdminConsole section={section ?? "overview"} {...(agentId ? { agentId } : {})} />;
 }
