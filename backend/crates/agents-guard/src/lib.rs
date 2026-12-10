@@ -30,15 +30,21 @@ mod builtins;
 mod classifier;
 mod engine;
 mod masker;
+mod output_window;
 mod safety;
 mod validators;
 
 pub use classifier::{
     DEFAULT_GUARD_MODEL, DEFAULT_GUARD_TIMEOUT, GuardEndpoint, GuardUsage, MAX_GUARD_INPUT_CHARS,
-    Qwen3GuardClassifier, SafetyClassifier, SafetyError, classify_timed, is_loopback_url,
+    Qwen3GuardClassifier, SafetyClassifier, SafetyError, classify_response_timed, classify_timed,
+    is_loopback_url,
 };
 pub use engine::{CompiledPolicy, Direction, Finding};
 pub use masker::{MAX_HELD, StreamMasker, mask, utf16_span};
+pub use output_window::{
+    Claim, GuardJob, MAX_PENDING_WINDOWS, Offered, OutputWindow, WINDOW_CHARS,
+    WINDOW_OVERLAP_CHARS, WindowPlanner, WindowQueue,
+};
 pub use safety::{
     GuardCategory, SafetyAction, SafetyLevel, SafetyParseError, SafetyVerdict, is_enabled,
     parse_verdict, policy_action, unavailable_action,
