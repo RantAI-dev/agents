@@ -84,6 +84,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/audit/retracted/{messageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reads the text a tenant kept for one retracted answer, if it kept any and it has not expired.
+         * @description An expired row, a missing row and another tenant's message are all `404`: the row-level policy
+         *     scopes the read, and the read window is part of the query so the sweeper is never what makes a
+         *     stale copy unreadable.
+         */
+        get: operations["get_retracted_answer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/erasure": {
         parameters: {
             query?: never;
@@ -3039,8 +3061,10 @@ export interface components {
         };
         /** @description What this deployment can actually enforce, independent of the tenant's document. */
         AiPolicyCapabilities: {
-            /** @description `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
-             *     something on this deployment. Never carries the URL itself. */
+            /**
+             * @description `RANTAI_GUARD_URL` is configured: a safety model exists, so `safety` category modes mean
+             *     something on this deployment. Never carries the URL itself.
+             */
             safetyModel: boolean;
         };
         AiPolicyDto: {
@@ -3275,8 +3299,10 @@ export interface components {
             isIncognito: boolean;
             /** Format: uuid */
             projectId?: string | null;
-            /** @description `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
-             *     chat (`docs/design/decision-engine.md` §3.4). */
+            /**
+             * @description `auto` when the router picks an agent per turn, `fixed` when one agent answers the whole
+             *     chat (`docs/design/decision-engine.md` §3.4).
+             */
             routingMode: string;
             title: string;
             updatedAt: string;
@@ -3634,10 +3660,12 @@ export interface components {
             replyPreview: string;
             toolsCalled: string[];
         };
-        /** @description One citation receipt plus the context needed to verify it without trusting the cache.
+        /**
+         * @description One citation receipt plus the context needed to verify it without trusting the cache.
          *
          *     `pageText` is re-derived from the live document at read time, so a caller who lost the KB grant
-         *     or the document ACL cannot read a quote out of a stored evidence row. */
+         *     or the document ACL cannot read a quote out of a stored evidence row.
+         */
         EvidenceDetailDto: {
             createdAt: string;
             /** Format: uuid */
@@ -4130,8 +4158,10 @@ export interface components {
         };
         McpDecisionRequest: {
             decision: string;
-            /** @description Approve and execute in one round trip, so a one-click approval does not need a second
-             *     model turn (or a client-side "Proceed" message) to actually run the tool. */
+            /**
+             * @description Approve and execute in one round trip, so a one-click approval does not need a second
+             *     model turn (or a client-side "Proceed" message) to actually run the tool.
+             */
             execute?: boolean | null;
             /** Format: int64 */
             expectedRevision?: number | null;
@@ -4236,8 +4266,10 @@ export interface components {
             valid: boolean;
         };
         McpServerDto: {
-            /** @description `true` when this caller may change the server's configuration: a tenant admin, or the
-             *     owner/manager of a non-global (personal or individually shared) server. */
+            /**
+             * @description `true` when this caller may change the server's configuration: a tenant admin, or the
+             *     owner/manager of a non-global (personal or individually shared) server.
+             */
             canAdminServer?: boolean;
             canEdit?: boolean;
             canManageAccess?: boolean;
@@ -4251,8 +4283,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             isEnabled: boolean;
-            /** @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
-             *     configuration is tenant-admin-only; every member may still connect and use it. */
+            /**
+             * @description Workspace-level integration (built-in catalog app or `tenant_service` server). Its
+             *     configuration is tenant-admin-only; every member may still connect and use it.
+             */
             isGlobal?: boolean;
             lastSyncAt?: string | null;
             lastSyncError?: string | null;
@@ -4296,8 +4330,10 @@ export interface components {
             toolCount: number;
         };
         McpToolDto: {
-            /** @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
-             *     input: `readOnlyHint` alone cannot widen what the write floor allows. */
+            /**
+             * @description Upstream `annotations` verbatim. Untrusted evidence for an admin, never an authorization
+             *     input: `readOnlyHint` alone cannot widen what the write floor allows.
+             */
             annotations?: unknown;
             /** @description Per-action approval policy: `automatic`, `ask` (default), or `disabled`. */
             approvalPolicy: string;
@@ -4545,9 +4581,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             idempotencyKey?: string | null;
-            /** @description `true` when this response was projected for a viewer other than the run's runner, so
+            /**
+             * @description `true` when this response was projected for a viewer other than the run's runner, so
              *     outputs, step errors, invocation handles and the idempotency key were withheld. `null`
-             *     (absent) for the runner and for the responses returned by start/resume/cancel. */
+             *     (absent) for the runner and for the responses returned by start/resume/cancel.
+             */
             outputsRedacted?: boolean | null;
             /** Format: uuid */
             pipelineId: string;
@@ -4566,12 +4604,16 @@ export interface components {
             argsHash?: string | null;
             /** Format: int32 */
             index?: number | null;
-            /** @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
-             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`. */
+            /**
+             * @description Typed template mapping that builds this step's arguments from `{{input}}`, `{{prev}}` and
+             *     `{{steps.<index>.<path>}}` placeholders. Evaluated by `pipeline_mapping`.
+             */
             inputMapping?: unknown;
-            /** @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
+            /**
+             * @description Step-level KB narrowing. Intersected with the caller's authorized KBs and the run scope;
              *     it can only ever narrow, never widen. An explicitly empty list restricts the step to zero
-             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics. */
+             *     KBs (it never means "unrestricted"), matching the run-level `kbScopeIds` semantics.
+             */
             kbIds?: string[] | null;
             name: string;
             requiresApproval?: boolean | null;
@@ -4598,8 +4640,10 @@ export interface components {
              * @description `mcp_invocations` row the step paused on, so a resume can inspect the human decision.
              */
             invocationId?: string | null;
-            /** @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
-             *     because a step may have used that runner's personal MCP credentials or private KBs. */
+            /**
+             * @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
+             *     because a step may have used that runner's personal MCP credentials or private KBs.
+             */
             output?: unknown;
             status: string;
         };
@@ -4625,8 +4669,10 @@ export interface components {
             mode?: string | null;
             model?: string | null;
             prismIds?: string[] | null;
-            /** @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
-             *     Only the first message of an empty session can set it (§3.4). */
+            /**
+             * @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
+             *     Only the first message of an empty session can set it (§3.4).
+             */
             routing?: string | null;
             toolIds?: string[] | null;
             useMemory?: boolean | null;
@@ -4982,6 +5028,20 @@ export interface components {
             approvedStepIndices?: number[] | null;
         };
         /**
+         * @description One retained answer as an audit reader sees it. `content` is present only for the encrypted
+         *     mode, which is the only mode that kept the text at all.
+         */
+        RetractedAnswerDto: {
+            content?: string | null;
+            createdAt: string;
+            expiresAt: string;
+            /** Format: uuid */
+            messageId: string;
+            reasonCode: string;
+            /** @description `hash` or `encrypted`. `none` writes no row, so no response can carry it. */
+            retention: components["schemas"]["RetractedRetention"];
+        };
+        /**
          * @description How much of a retracted answer is kept for audit. The text never re-enters model history.
          * @enum {string}
          */
@@ -5023,21 +5083,27 @@ export interface components {
             approvedStepIndices?: number[] | null;
             /** @description Collapses repeated starts into one run for the same (pipeline, actor, key). */
             idempotencyKey?: string | null;
-            /** @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
+            /**
+             * @description The run's initial input. Any JSON value: a string is passed through verbatim, and an object
              *     or array can be addressed from a step's `inputMapping` (`{{input.field}}`) with its types
-             *     preserved. */
+             *     preserved.
+             */
             input?: unknown;
-            /** @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
+            /**
+             * @description Per-run KB narrowing, intersected with the caller's authorized KBs. `[]` restricts the run
              *     to zero KBs; omitting the field leaves the run unrestricted. The distinction is persisted
-             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope. */
+             *     (`pipelineRuns.kbScopeMode`) so a resume can never widen an empty scope.
+             */
             kbScopeIds?: string[] | null;
         };
         RunPrismCodeRequest: {
             language?: null | components["schemas"]["CodeLanguage"];
             /** @description When true with `session_id`, destroys any existing microVM for that session and starts fresh. */
             resetSession?: boolean;
-            /** @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
-             *     persistent CubeSandbox KVM microVM with auto-pause across turns. */
+            /**
+             * @description Optional caller-scoped session identifier (e.g. conversation or prism ID) to reuse a
+             *     persistent CubeSandbox KVM microVM with auto-pause across turns.
+             */
             sessionId?: string | null;
             /** @description Optional unsaved code buffer to execute (requires Edit access on the Prism). */
             sourceOverride?: string | null;
@@ -5170,8 +5236,10 @@ export interface components {
             message?: string | null;
             /** @description `oauth_redirect` when the browser must be sent to the provider, `manual_token` otherwise. */
             mode: string;
-            /** @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
-             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`. */
+            /**
+             * @description Typed reason for `manual_token`: `dcr_unsupported`, `discovery_unavailable`,
+             *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`.
+             */
             reasonCode?: string | null;
             state?: string | null;
         };
@@ -5314,8 +5382,10 @@ export interface components {
         UpdateMcpServerRequest: {
             isEnabled?: boolean | null;
             name?: string | null;
-            /** @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
-             *     control rather than an admin footgun. */
+            /**
+             * @description Built-in LLM guidance for this integration. Capped so prompt size stays an availability
+             *     control rather than an admin footgun.
+             */
             skillMd?: string | null;
             toolUpdates?: components["schemas"]["UpdateMcpToolInput"][] | null;
         };
@@ -5328,8 +5398,10 @@ export interface components {
         UpdateMcpToolRequest: {
             approvalPolicy?: string | null;
             approveObservedSchema?: boolean | null;
-            /** @description Admin-owned capability label. The write floor requires approval for every value except an
-             *     explicit `read_only`, so this is the only way to let a tool run without a prompt. */
+            /**
+             * @description Admin-owned capability label. The write floor requires approval for every value except an
+             *     explicit `read_only`, so this is the only way to let a tool run without a prompt.
+             */
             capabilityClassification?: string | null;
             isDelegatedEnabled?: boolean | null;
             pinnedParams?: unknown;
@@ -5845,6 +5917,50 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_retracted_answer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Withdrawn assistant message UUID v7 */
+                messageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was kept for the withdrawn answer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetractedAnswerDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller cannot read the audit log */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No unexpired retained answer for this message */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

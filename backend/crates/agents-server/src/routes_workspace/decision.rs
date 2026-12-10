@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use agents_auth::sessions::Principal;
-use agents_core::ai_policy::GuardMode;
+use agents_core::ai_policy::{GuardMode, RetractedRetention};
 use agents_core::decision::{
     Candidate, Decision, DecisionInput, PolicyCategory, PolicyVerdict, Role, RouteContext,
     RouteOutcome, RouteStep, build_messages, parse_decision, policy_verdict, resolve_route,
@@ -124,6 +124,10 @@ pub(crate) struct RoutedTurn {
     /// The L2 answer check for this run (§4.3), when the guard is installed and a category is on.
     /// Resolved here so the prompt and the answer are judged by the same endpoint and policy.
     pub answer_safety: Option<AnswerSafety>,
+    /// How much of a withdrawn answer this turn keeps (§4.3 step 4), read from the same policy
+    /// document whose version [`Self::policy_version`] stamps the decision row. Captured once here
+    /// so a policy edit between this read and the tombstone cannot change what a turn promised.
+    pub retracted_retention: RetractedRetention,
 }
 
 impl RoutedTurn {
@@ -570,6 +574,7 @@ fn assemble(
         decision_id,
         has_decision,
         answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
+        retracted_retention: prepared.ai_policy.policy.retracted_retention,
     }
 }
 
@@ -607,6 +612,7 @@ fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard) -> RoutedTurn
         decision_id: None,
         has_decision: false,
         answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
+        retracted_retention: prepared.ai_policy.policy.retracted_retention,
     }
 }
 

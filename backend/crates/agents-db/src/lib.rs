@@ -13,6 +13,7 @@ pub mod audit;
 pub mod federation;
 pub mod guard_endpoint;
 pub mod rbac;
+pub mod retracted;
 
 use agents_kernel::{SessionId, TenantId, UserId};
 use chrono::{DateTime, Utc};

@@ -240,6 +240,7 @@ pub(super) async fn run(request: RunRequest) {
         principal,
         session_id,
         &safe_user_text,
+        &input.masked,
         &reply,
         &answer,
         &chat,
@@ -306,6 +307,7 @@ async fn persist(
     principal: Principal,
     session_id: Uuid,
     safe_user_text: &str,
+    masked_prompt: &str,
     reply: &str,
     answer: &RunAnswer,
     chat: &ChatContext,
@@ -370,6 +372,24 @@ async fn persist(
     let exclude_from_memory =
         chat.is_incognito || !chat.memory_policy.enqueue_extraction || refused;
     let assistant_content = answer.persisted_content(reply);
+    // The retained copy of a withdrawn answer (§4.3 step 4). Hashing and sealing happen here, before
+    // the insert, so the transaction below only writes: a key failure fails the turn rather than
+    // silently keeping nothing while the tenant was promised a copy.
+    let retained = match answer.retraction_reason() {
+        Some(reason_code) => {
+            let text = answer.retained_text(reply, masked_prompt).ok_or(())?;
+            super::super::retention::prepare(
+                state,
+                principal.tenant_id,
+                route.retracted_retention,
+                chat.is_incognito,
+                assistant_msg_id,
+                reason_code,
+                &text,
+            )?
+        }
+        None => None,
+    };
     // The user row names no agent; the assistant row records which agent answered and why, so a
     // later turn can be sticky and the client can show "Answered by X" from history (§3.4).
     let rows = [
@@ -431,6 +451,11 @@ async fn persist(
         )
         .await
         .map_err(|_| ())?;
+    }
+    // Same transaction as the tombstone: the row either lands with the retraction or not at all, so
+    // a message can never be withdrawn while the copy the tenant asked for is missing.
+    if let Some(retained) = &retained {
+        super::super::retention::store(&mut tx, retained).await?;
     }
     if route.has_decision
         && let Some(decision_id) = route.decision_id

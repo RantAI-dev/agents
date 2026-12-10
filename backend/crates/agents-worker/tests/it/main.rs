@@ -341,6 +341,52 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
         tx.commit().await?;
     }
 
+    // Retained copies of retracted answers (§4.3 step 4): one past its 30-day window, one still
+    // inside it, so the sweep proves both the deletion and that it is scoped by the window.
+    let (expired_retained, live_retained) = {
+        let session_id = Uuid::now_v7();
+        let expired_message = Uuid::now_v7();
+        let live_message = Uuid::now_v7();
+        let mut tx = pool.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query(
+            "INSERT INTO chat_sessions (id, tenant_id, user_id, title) \
+             VALUES ($1, $2, $3, 'retention sweep')",
+        )
+        .bind(session_id)
+        .bind(tenant_a.as_uuid())
+        .bind(user_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        for (message_id, seq) in [(expired_message, 1_i64), (live_message, 2_i64)] {
+            sqlx::query(
+                "INSERT INTO chat_messages \
+                 (id, tenant_id, session_id, seq, role, content, status, retraction_reason) \
+                 VALUES ($1, $2, $3, $4, 'assistant', '\"\"'::jsonb, 'retracted', 'pii_output')",
+            )
+            .bind(message_id)
+            .bind(tenant_a.as_uuid())
+            .bind(session_id)
+            .bind(seq)
+            .execute(tx.conn())
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO retracted_answers \
+               (message_id, tenant_id, reason_code, retention, content_hmac, created_at, expires_at) \
+             VALUES ($1, $2, 'pii_output', 'hash', $3, \
+                     now() - INTERVAL '31 days', now() - INTERVAL '1 day'), \
+                    ($4, $2, 'pii_output', 'hash', $3, now(), now() + INTERVAL '30 days')",
+        )
+        .bind(expired_message)
+        .bind(tenant_a.as_uuid())
+        .bind(vec![7_u8; 32])
+        .bind(live_message)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        (expired_message, live_message)
+    };
+
     let report = reap_expired_leases(&maint).await?;
     assert!(report.jobs_failed >= 1, "no expired job was reaped");
     assert!(
@@ -350,6 +396,10 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     assert!(
         report.incognito_sessions_purged >= 1,
         "expired incognito session must be purged by maintenance sweeper"
+    );
+    assert!(
+        report.retracted_answers_purged >= 1,
+        "a retained answer past its window must be purged by the maintenance sweeper"
     );
     {
         let mut tx = pool.begin_tenant(tenant_a, Some(user_a)).await?;
@@ -364,6 +414,24 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
             .await?;
         assert_eq!(expired_left, 0, "expired incognito row must be deleted");
         assert_eq!(live_left, 1, "live incognito row must remain untouched");
+        let expired_retained_left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM retracted_answers WHERE message_id = $1")
+                .bind(expired_retained)
+                .fetch_one(tx.conn())
+                .await?;
+        let live_retained_left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM retracted_answers WHERE message_id = $1")
+                .bind(live_retained)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(
+            expired_retained_left, 0,
+            "a retained answer past its window must be deleted"
+        );
+        assert_eq!(
+            live_retained_left, 1,
+            "a retained answer inside its window must remain"
+        );
         tx.commit().await?;
     }
     assert_eq!(job_status(&pool, expired_job).await?, "failed");
