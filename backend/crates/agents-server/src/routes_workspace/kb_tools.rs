@@ -11,7 +11,7 @@ use std::time::Instant;
 use agents_auth::sessions::Principal;
 use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
 use agents_kernel::RunId;
-use agents_llm::client::{LlmClient, LlmDelta, LlmRequest};
+use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use serde_json::{Value, json};
@@ -676,6 +676,8 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut kb_calls_used = 0_usize;
     let mut total_calls_used = 0_usize;
     let mut failed = false;
+    // A provider refusal withdraws the answer; it is not a run failure.
+    let mut model_refused = false;
 
     for step in 0..MAX_AGENT_STEPS {
         let mut step_text = String::new();
@@ -732,9 +734,14 @@ pub(crate) async fn run_agentic_llm_loop(
                     step_out = usage.output_tokens;
                 }
                 Ok(LlmDelta::Done) => break,
-                Err(_) => {
-                    // A cancellation the answer guard asked for is a policy stop, not a failure.
-                    failed = !watch.stops_writes();
+                Err(error) => {
+                    if error == LlmError::Refused {
+                        model_refused = true;
+                        failed = false;
+                    } else {
+                        // A cancellation the answer guard asked for is a policy stop, not a failure.
+                        failed = !watch.stops_writes();
+                    }
                     break;
                 }
             }
@@ -972,7 +979,10 @@ pub(crate) async fn run_agentic_llm_loop(
     }
 
     guard.flush(&mut reply, emitter).await;
-    let (answer, pii_output) = guard.verdict(&reply);
+    let (mut answer, pii_output) = guard.verdict(&reply);
+    if model_refused {
+        answer = answer.withdrawn_for_model_refusal();
+    }
 
     AgenticTurnResult {
         reply,
