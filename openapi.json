@@ -19050,16 +19050,17 @@
       },
       "SafetyCategory": {
         "type": "string",
+        "description": "One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the\ndefault model (`decision-engine.md` §4.2), so every rule an admin can set is one the model can\nactually fire.",
         "enum": [
           "violence",
-          "self_harm",
-          "sexual",
-          "hate",
           "illegal_activity",
-          "weapons",
-          "jailbreak",
+          "sexual",
           "pii",
-          "politically_sensitive"
+          "self_harm",
+          "unethical_acts",
+          "politically_sensitive",
+          "copyright",
+          "jailbreak"
         ]
       },
       "SafetyModelDto": {

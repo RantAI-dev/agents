@@ -5059,8 +5059,13 @@ export interface components {
             stdout: string;
             timedOut: boolean;
         };
-        /** @enum {string} */
-        SafetyCategory: "violence" | "self_harm" | "sexual" | "hate" | "illegal_activity" | "weapons" | "jailbreak" | "pii" | "politically_sensitive";
+        /**
+         * @description One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the
+         *     default model (`decision-engine.md` §4.2), so every rule an admin can set is one the model can
+         *     actually fire.
+         * @enum {string}
+         */
+        SafetyCategory: "violence" | "illegal_activity" | "sexual" | "pii" | "self_harm" | "unethical_acts" | "politically_sensitive" | "copyright" | "jailbreak";
         SafetyModelDto: {
             /** @description Whether this deployment has a platform default (`RANTAI_GUARD_URL`). No URL, no key. */
             platformAvailable: boolean;

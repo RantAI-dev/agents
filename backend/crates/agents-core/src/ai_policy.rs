@@ -87,30 +87,74 @@ pub enum TieAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+/// One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the
+/// default model (`decision-engine.md` §4.2), so every rule an admin can set is one the model can
+/// actually fire.
 pub enum SafetyCategory {
     Violence,
-    SelfHarm,
-    Sexual,
-    Hate,
+    /// Qwen3Guard's "Non-violent Illegal Acts". Weapons trafficking falls here or under violence.
     IllegalActivity,
-    Weapons,
-    Jailbreak,
+    Sexual,
     Pii,
+    SelfHarm,
+    /// Qwen3Guard's "Unethical Acts", which is where it puts hate, harassment and discrimination.
+    /// `hate` is the name this category had before the taxonomy was aligned.
+    #[serde(alias = "hate")]
+    UnethicalActs,
     PoliticallySensitive,
+    Copyright,
+    /// Prompt only: the model never reports it on an answer.
+    Jailbreak,
 }
 
 impl SafetyCategory {
     pub const ALL: [Self; 9] = [
         Self::Violence,
-        Self::SelfHarm,
-        Self::Sexual,
-        Self::Hate,
         Self::IllegalActivity,
-        Self::Weapons,
-        Self::Jailbreak,
+        Self::Sexual,
         Self::Pii,
+        Self::SelfHarm,
+        Self::UnethicalActs,
         Self::PoliticallySensitive,
+        Self::Copyright,
+        Self::Jailbreak,
     ];
+}
+
+/// Category names a stored policy may still hold from an older taxonomy, dropped when read.
+/// `weapons` had no counterpart in the model, so it could never fire.
+const RETIRED_SAFETY_CATEGORIES: [&str; 1] = ["weapons"];
+
+/// Reads `safety.categories` from a stored or submitted policy: retired names are dropped and any
+/// category the list lacks (because the taxonomy grew since it was saved) is added in the default
+/// monitor / strict state, so a policy saved before a taxonomy change still loads. Unknown names
+/// that were never valid are still an error.
+fn deserialize_safety_rules<'de, D>(deserializer: D) -> Result<Vec<SafetyRule>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
+    let mut rules = Vec::with_capacity(SafetyCategory::ALL.len());
+    for value in raw {
+        let retired = value
+            .get("category")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| RETIRED_SAFETY_CATEGORIES.contains(&name));
+        if retired {
+            continue;
+        }
+        rules.push(SafetyRule::deserialize(value).map_err(serde::de::Error::custom)?);
+    }
+    for category in SafetyCategory::ALL {
+        if !rules.iter().any(|r| r.category == category) {
+            rules.push(SafetyRule {
+                category,
+                mode: GuardMode::Monitor,
+                strictness: Strictness::Strict,
+            });
+        }
+    }
+    Ok(rules)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -223,6 +267,7 @@ pub struct SafetyRule {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SafetyPolicy {
+    #[serde(deserialize_with = "deserialize_safety_rules")]
     pub categories: Vec<SafetyRule>,
     pub on_unavailable: UnavailableAction,
 }
@@ -591,5 +636,41 @@ mod tests {
                 .iter()
                 .any(|e| e.field == "/pii/custom/0/patterns" && e.code == "required")
         );
+    }
+
+    #[test]
+    fn a_policy_saved_under_the_old_taxonomy_still_loads() {
+        let mut json = serde_json::to_value(AiPolicy::default()).unwrap_or_default();
+        let old: Vec<serde_json::Value> = ["violence", "hate", "weapons", "jailbreak"]
+            .iter()
+            .map(|c| serde_json::json!({"category": c, "mode": "enforce", "strictness": "loose"}))
+            .collect();
+        if let Some(safety) = json.get_mut("safety") {
+            safety["categories"] = serde_json::Value::Array(old);
+        }
+        let p: AiPolicy = serde_json::from_value(json).unwrap_or_default();
+        assert_eq!(p.validate(), Ok(()));
+        let rule = |c: SafetyCategory| p.safety.categories.iter().find(|r| r.category == c);
+        // `hate` carries its saved setting over; a new category starts in the default state.
+        assert_eq!(
+            rule(SafetyCategory::UnethicalActs).map(|r| r.mode),
+            Some(GuardMode::Enforce)
+        );
+        assert_eq!(
+            rule(SafetyCategory::Copyright).map(|r| r.mode),
+            Some(GuardMode::Monitor)
+        );
+        assert_eq!(p.safety.categories.len(), SafetyCategory::ALL.len());
+    }
+
+    #[test]
+    fn an_unknown_safety_category_is_still_rejected() {
+        let mut json = serde_json::to_value(AiPolicy::default()).unwrap_or_default();
+        if let Some(safety) = json.get_mut("safety") {
+            safety["categories"] = serde_json::json!([
+                {"category": "gambling", "mode": "enforce", "strictness": "loose"}
+            ]);
+        }
+        assert!(serde_json::from_value::<AiPolicy>(json).is_err());
     }
 }

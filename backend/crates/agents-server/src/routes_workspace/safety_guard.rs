@@ -237,11 +237,11 @@ impl SafetyCheck {
 pub(crate) const fn safety_label(category: SafetyCategory) -> &'static str {
     match category {
         SafetyCategory::Violence => "violence",
-        SafetyCategory::SelfHarm => "self_harm",
-        SafetyCategory::Sexual => "sexual",
-        SafetyCategory::Hate => "hate",
         SafetyCategory::IllegalActivity => "illegal_activity",
-        SafetyCategory::Weapons => "weapons",
+        SafetyCategory::Sexual => "sexual",
+        SafetyCategory::SelfHarm => "self_harm",
+        SafetyCategory::UnethicalActs => "unethical_acts",
+        SafetyCategory::Copyright => "copyright",
         SafetyCategory::Jailbreak => "jailbreak",
         SafetyCategory::Pii => "pii",
         SafetyCategory::PoliticallySensitive => "politically_sensitive",

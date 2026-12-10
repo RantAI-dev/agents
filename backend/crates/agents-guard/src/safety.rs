@@ -104,20 +104,15 @@ impl GuardCategory {
             .find(|category| category.label().eq_ignore_ascii_case(value))
     }
 
-    /// The tenant-policy category this one enforces under.
-    ///
-    /// `SafetyCategory` has no `Unethical Acts` or `Copyright Violation`, so both map to
-    /// `IllegalActivity`: the nearest harm bucket, and a rule the tenant can already set. They are
-    /// never dropped, even when that rule is off, because the raw category stays in
-    /// [`SafetyVerdict::categories`] for the audit row. Qwen has no `Hate` or `Weapons` category, so
-    /// those two policy categories cannot fire from this model (see the crate's handoff note).
+    /// The tenant-policy category this one enforces under. The policy taxonomy mirrors this
+    /// model's, so the mapping is one to one.
     #[must_use]
     pub const fn as_safety_category(self) -> SafetyCategory {
         match self {
             Self::Violent => SafetyCategory::Violence,
-            Self::NonViolentIllegalActs | Self::UnethicalActs | Self::CopyrightViolation => {
-                SafetyCategory::IllegalActivity
-            }
+            Self::NonViolentIllegalActs => SafetyCategory::IllegalActivity,
+            Self::UnethicalActs => SafetyCategory::UnethicalActs,
+            Self::CopyrightViolation => SafetyCategory::Copyright,
             Self::SexualContent => SafetyCategory::Sexual,
             Self::Pii => SafetyCategory::Pii,
             Self::SuicideSelfHarm => SafetyCategory::SelfHarm,
