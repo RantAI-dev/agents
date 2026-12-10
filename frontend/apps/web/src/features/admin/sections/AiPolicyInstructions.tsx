@@ -42,7 +42,7 @@ export function InstructionsCard({ editor }: { editor: PolicyEditor }) {
     <Card
       headingLevel="h2"
       title="Organization instructions"
-      description="Every agent follows these in every chat. Don't include secrets: people can ask an agent to repeat them. To block content, use the guardrails below."
+      description="Every agent follows these in every chat. Don't include secrets: people can ask an agent to repeat them. To block content, use the Safety tab."
     >
       <label className="field aip-instructions">
         <span className="sr-only">Organization instructions</span>

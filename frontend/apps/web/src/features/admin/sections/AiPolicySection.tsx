@@ -1,5 +1,5 @@
 import type { AiPolicy, AiPolicyDto, RetractedRetention } from "@rantai/api-client";
-import { Button, Card, Segmented, SettingRow, SettingsList } from "@rantai/ui";
+import { Button, Card, Segmented, SettingRow, SettingsList, type TabItem, Tabs } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, useResource } from "../../../lib/resource";
@@ -27,8 +27,24 @@ const RETENTION_HINT: Record<RetractedRetention, string> = {
   encrypted: "Kept encrypted for 30 days. Only people who can read the audit log can open it.",
 };
 
-/** Admin → AI policy: routing, personal data, topics, the safety model and retention. */
-export function AiPolicySection({ api }: { api: RantaiApi }) {
+export type AiPolicyTab = "routing" | "instructions" | "personal-data" | "safety";
+
+const TABS: ReadonlyArray<TabItem<AiPolicyTab>> = [
+  { id: "routing", label: "Routing" },
+  { id: "instructions", label: "Instructions" },
+  { id: "personal-data", label: "Personal data" },
+  { id: "safety", label: "Safety" },
+];
+
+/** Admin → AI policy, one tab each: routing, instructions, personal data, and safety. */
+export function AiPolicySection({
+  api,
+  initialTab = "routing",
+}: {
+  api: RantaiApi;
+  initialTab?: AiPolicyTab;
+}) {
+  const [tab, setTab] = useState<AiPolicyTab>(initialTab);
   const [res, reload] = useResource(() => api.getAdminAiPolicy(), null);
   const [dto, setDto] = useState<AiPolicyDto | null>(null);
   const save = useSaveStatus();
@@ -73,19 +89,28 @@ export function AiPolicySection({ api }: { api: RantaiApi }) {
           </Button>
         </div>
       ) : editor && dto ? (
-        <div className="aip">
-          <RoutingCard api={api} editor={editor} dto={dto} />
-          <InstructionsCard editor={editor} />
-          <PiiCard editor={editor} />
-          <TopicsCard editor={editor} />
-          <SafetyCard
-            api={api}
-            editor={editor}
-            model={safety.model}
-            onModelChange={safety.setModel}
-          />
-          <RetentionCard editor={editor} />
-        </div>
+        <Tabs label="AI policy" items={TABS} value={tab} onChange={setTab}>
+          <div className="aip">
+            {tab === "routing" ? (
+              <RoutingCard api={api} editor={editor} dto={dto} />
+            ) : tab === "instructions" ? (
+              <InstructionsCard editor={editor} />
+            ) : tab === "personal-data" ? (
+              <PiiCard editor={editor} />
+            ) : (
+              <>
+                <TopicsCard editor={editor} />
+                <SafetyCard
+                  api={api}
+                  editor={editor}
+                  model={safety.model}
+                  onModelChange={safety.setModel}
+                />
+                <RetentionCard editor={editor} />
+              </>
+            )}
+          </div>
+        </Tabs>
       ) : null}
     </>
   );
