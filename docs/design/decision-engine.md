@@ -249,10 +249,24 @@ protection, runs **L0 + L1 only**. That is the minimum on-prem setup and needs n
 - **It isn't trusted until tested.** Before any tenant can enforce it, we run it on
   SEA-SafeguardBench (Indonesian subset) and our own set (§8). If Indonesian recall is weak,
   SEA-Guard-4B is the fallback candidate.
-- **Hosting.** It runs as a separate service behind an OpenAI-compatible endpoint
-  (`RANTAI_GUARD_URL`), so cloud and on-prem use one code path.
-  - Without the URL, L2 is "not available" in Admin, and L0 and L1 still work.
-  - Cloud uses 4B on a GPU. On-prem uses 0.6B on CPU as the minimum, or 4B on a GPU.
+- **Hosting.** The guard is never in-process. It runs as a separate service behind an
+  OpenAI-compatible endpoint (vLLM, SGLang or a hosted API), so every setup uses one code path.
+  Where it runs is configuration, resolved per turn in this order:
+  1. **The tenant's own endpoint**, set in Admin → AI policy → Safety model (URL, model name, API
+     key, timeout). For clients who run their own GPU or cloud account.
+  2. **The platform default**, from server config (`RANTAI_GUARD_URL`, `RANTAI_GUARD_MODEL`,
+     `RANTAI_GUARD_API_KEY`, `RANTAI_GUARD_TIMEOUT_MS`). This is "ours": Cloud runs 4B on a GPU;
+     on-prem runs 0.6B on CPU as the minimum, or 4B on a GPU.
+  3. **None.** L2 shows "not installed" in Admin, and L0 and L1 still work. This is not "down", so
+     `on_unavailable` doesn't apply.
+- **The tenant endpoint is not part of the policy JSON.** It holds a secret, so it lives in its
+  own table (`tenant_guard_endpoints`), the key sealed with `agents-crypto`, write-only in the API
+  (the response says only whether a key is set). Outbound calls go through `agents-egress`
+  `build_pinned_client`, so a tenant URL can't reach private addresses unless the deployment allows
+  it (on-prem). Admin gets a **Test** button that sends one known-safe and one known-unsafe sample
+  and shows the verdicts and latency.
+- **Billing.** Calls to the platform endpoint are charged as `purpose = guard`. Calls to a tenant's
+  own endpoint are recorded with zero cost.
 - **Trait.** `SafetyClassifier` lives in `agents-guard`, so swapping models, or using a cloud
   API on the Cloud edition only, is configuration.
 
@@ -433,3 +447,5 @@ review. Needed for:
 6. **Ties.** The top two agents answer in parallel and the user picks (§3.5), only when neither can
    run a write tool. Tenant setting `on_tie`.
 7. **Opting out.** Agent owners can set `routable = false` on their own agents.
+8. **Safety model hosting.** Any of: the client's own endpoint, our platform endpoint, or none.
+   Tenant endpoint first, then platform default (§4.2). Recorded 2026-12-10.
