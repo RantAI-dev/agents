@@ -483,7 +483,14 @@ async fn post_chat_message(
         }
         let mut chat = {
             let mut read_tx = tenant_tx(&state, &principal).await?;
-            let chat = ChatContext::load(&mut read_tx, principal.user_id, id, &load_body).await?;
+            let chat = ChatContext::load(
+                &mut read_tx,
+                principal.user_id,
+                id,
+                &load_body,
+                route.ai_policy.clone(),
+            )
+            .await?;
             read_tx
                 .commit()
                 .await

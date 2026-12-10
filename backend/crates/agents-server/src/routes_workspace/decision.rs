@@ -133,6 +133,9 @@ pub(crate) struct RoutedTurn {
     /// document whose version [`Self::policy_version`] stamps the decision row. Captured once here
     /// so a policy edit between this read and the tombstone cannot change what a turn promised.
     pub retracted_retention: RetractedRetention,
+    /// The single policy snapshot this turn used for routing, shared with `ChatContext::load` so
+    /// one turn never splits across two versions (§5).
+    pub ai_policy: TenantAiPolicy,
 }
 
 impl RoutedTurn {
@@ -518,6 +521,7 @@ fn assemble(
         shadow: None,
         answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
         retracted_retention: prepared.ai_policy.policy.retracted_retention,
+        ai_policy: prepared.ai_policy.clone(),
     }
 }
 
@@ -561,6 +565,7 @@ fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard, state: &AppSt
         shadow: None,
         answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
         retracted_retention: prepared.ai_policy.policy.retracted_retention,
+        ai_policy: prepared.ai_policy.clone(),
     }
 }
 

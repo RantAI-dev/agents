@@ -24,6 +24,7 @@ mod it_mcp_hardening;
 mod it_mcp_skills_and_gates;
 mod it_mcp_sota;
 mod it_memory_sota;
+mod it_org_instructions;
 mod it_phase4_kb_mcp;
 mod it_phase5_chat_me;
 mod it_phase5_parity;
