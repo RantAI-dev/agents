@@ -11,7 +11,7 @@ use std::time::Instant;
 use agents_auth::sessions::Principal;
 use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
 use agents_kernel::RunId;
-use agents_llm::client::{Cancel, LlmClient, LlmDelta, LlmRequest};
+use agents_llm::client::{LlmClient, LlmDelta, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use serde_json::{Value, json};
@@ -20,12 +20,14 @@ use uuid::Uuid;
 
 use super::chat_guard::OutputGuard;
 use super::common::{ChatCitationDto, envelope_for, frame};
+use super::kb_tool_output::{ToolExecOutput, truncate_json_for_model};
 use super::kb_turn_result::AgenticTurnResult;
 use super::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool,
     record_tool_event,
 };
 use super::memory_tools::{execute_memory_tool, is_memory_tool};
+use super::output_guard::AnswerWatch;
 use crate::AppState;
 use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
@@ -71,7 +73,6 @@ impl SseEmitter {
 pub(crate) const MAX_KB_TOOL_CALLS: usize = 6;
 const MAX_TOTAL_TOOL_CALLS: usize = 8;
 const MAX_AGENT_STEPS: usize = 7;
-const MAX_TOOL_OUTPUT_CHARS: usize = 14_000;
 
 pub(crate) use super::kb_tool_schemas::{is_kb_tool, kb_tool_definitions};
 
@@ -95,26 +96,6 @@ pub(crate) struct AgenticLoopContext<'a> {
     pub run_id: Uuid,
     /// Present on the workspace chat path: every assistant delta is masked through it.
     pub policy: Option<&'a agents_guard::CompiledPolicy>,
-}
-
-struct ToolExecOutput {
-    ok: bool,
-    summary: String,
-    payload: Value,
-    new_citations: Vec<ChatCitationDto>,
-}
-
-fn truncate_json_for_model(val: &Value) -> String {
-    let raw = serde_json::to_string(val).unwrap_or_else(|_| "{}".to_owned());
-    if raw.chars().count() <= MAX_TOOL_OUTPUT_CHARS {
-        return raw;
-    }
-    let truncated: String = raw.chars().take(MAX_TOOL_OUTPUT_CHARS).collect();
-    json!({
-        "truncated": true,
-        "preview": truncated,
-    })
-    .to_string()
 }
 
 /// Renumbers tool-emitted citations so their bracketed markers continue the caller's existing
@@ -670,6 +651,7 @@ async fn execute_kb_tool(
 }
 
 /// Runs the bounded multi-step agentic LLM loop across KB tools, live MCP tools, and bound pipelines.
+#[allow(clippy::too_many_arguments, reason = "one argument per stream input")]
 pub(crate) async fn run_agentic_llm_loop(
     state: &AppState,
     principal: &Principal,
@@ -678,6 +660,7 @@ pub(crate) async fn run_agentic_llm_loop(
     ctx: &AgenticLoopContext<'_>,
     initial_citations: Vec<ChatCitationDto>,
     emitter: &mut SseEmitter,
+    mut watch: AnswerWatch<'_>,
 ) -> AgenticTurnResult {
     let mut reply = String::new();
     // Every assistant delta is masked before it is emitted or accumulated (design §4.3).
@@ -701,7 +684,8 @@ pub(crate) async fn run_agentic_llm_loop(
         let mut step_in = 0_u64;
         let mut step_out = 0_u64;
 
-        let mut stream = client.stream(request.clone(), Cancel::never());
+        // The guard holds a handle to this cancellation: an enforced violation stops the stream.
+        let mut stream = client.stream(request.clone(), watch.cancel.clone());
         while let Some(delta) = stream.next_delta().await {
             match delta {
                 Ok(LlmDelta::Text(part)) => {
@@ -712,6 +696,8 @@ pub(crate) async fn run_agentic_llm_loop(
                     }
                     step_text.push_str(&text);
                     reply.push_str(&text);
+                    // The guard reads what the client already has; it never holds the delta back.
+                    watch.push(&text);
                     emitter.emit(StreamEventKind::MessageDelta { text }).await;
                 }
                 Ok(LlmDelta::ToolCallDelta(call)) => {
@@ -747,7 +733,8 @@ pub(crate) async fn run_agentic_llm_loop(
                 }
                 Ok(LlmDelta::Done) => break,
                 Err(_) => {
-                    failed = true;
+                    // A cancellation the answer guard asked for is a policy stop, not a failure.
+                    failed = !watch.stops_writes();
                     break;
                 }
             }
@@ -760,6 +747,11 @@ pub(crate) async fn run_agentic_llm_loop(
         }
 
         let calls: Vec<PendingToolCall> = pending.into_values().collect();
+        // §4.3 "Limit": a write tool must not start once the answer has been flagged. KB tools
+        // only read, so they still run and the turn can still finish with a grounded answer.
+        if calls.iter().any(|call| !is_kb_tool(&call.name)) && watch.stops_writes() {
+            break;
+        }
         let any_supported = calls.iter().any(|c| {
             is_kb_tool(&c.name)
                 || (is_memory_tool(&c.name) && ctx.memory_policy.is_some())

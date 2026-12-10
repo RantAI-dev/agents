@@ -49,7 +49,8 @@ use super::chat_replies::{build_llm_request, resolve_model_for_turn};
 use super::common::{ApiResult, ChatRow, PinAgentRequest, PostMessageRequest, chat_dto, internal};
 use super::decision_pool::{candidate_pool, single_card};
 use super::safety_guard::{
-    ResolvedGuard, SafetyCheck, check_turn, read_tenant_endpoint, resolve_guard,
+    AnswerSafety, ResolvedGuard, SafetyCheck, answer_safety, check_turn, read_tenant_endpoint,
+    resolve_guard,
 };
 use super::usage::{SideUsage, UsagePurpose, record_side_usage};
 use crate::AppState;
@@ -120,6 +121,9 @@ pub(crate) struct RoutedTurn {
     pub decision_id: Option<Uuid>,
     /// One decision log row per turn that called the model.
     pub has_decision: bool,
+    /// The L2 answer check for this run (§4.3), when the guard is installed and a category is on.
+    /// Resolved here so the prompt and the answer are judged by the same endpoint and policy.
+    pub answer_safety: Option<AnswerSafety>,
 }
 
 impl RoutedTurn {
@@ -160,10 +164,13 @@ pub(crate) async fn route_turn(
     content: &str,
 ) -> Result<RoutedTurn, ApiError> {
     let prepared = prepare(state, principal, session_id, body).await?;
+    // Resolved before the early returns: an attachments-only turn still runs the answer model, so
+    // its answer is checked even though there is no text to route on.
+    let resolved = resolve_guard(state, principal.tenant_id, prepared.guard_endpoint.as_ref());
     if content.trim().is_empty() {
         // An attachments-only turn has no text to route on: asking would spend a call to learn
         // nothing, so the session's current agent answers.
-        return Ok(skipped_turn(&prepared));
+        return Ok(skipped_turn(&prepared, &resolved));
     }
     // The L0 policy is compiled here as well as in the chat path because this call reads the user's
     // text too: a personal identifier must not reach the router any more than it reaches the answer.
@@ -173,11 +180,9 @@ pub(crate) async fn route_turn(
     if input.blocked {
         // The chat stream refuses this turn before any model call; routing it would cost a call
         // whose answer could never be used.
-        return Ok(skipped_turn(&prepared));
+        return Ok(skipped_turn(&prepared, &resolved));
     }
 
-    // L2 endpoint resolution is pure once the tenant row was read, so it happens before the calls.
-    let resolved = resolve_guard(state, principal.tenant_id, prepared.guard_endpoint.as_ref());
     // The decision call and the safety model run in parallel, so L2 adds no serial latency (§4).
     let (answer, safety) = tokio::join!(
         async {
@@ -197,7 +202,7 @@ pub(crate) async fn route_turn(
             input.masked.as_str()
         ),
     );
-    Ok(assemble(&prepared, answer.as_ref(), &safety))
+    Ok(assemble(&prepared, answer.as_ref(), &safety, &resolved))
 }
 
 /// The L2 half of the parallel join. Never fatal: an unreachable guard becomes the tenant's
@@ -508,6 +513,7 @@ fn assemble(
     prepared: &PreparedTurn,
     answer: Option<&DecisionAnswer>,
     safety: &SafetyCheck,
+    resolved: &ResolvedGuard,
 ) -> RoutedTurn {
     let verdict = policy_verdict(
         answer.and_then(|call| call.decision.as_ref()),
@@ -563,6 +569,7 @@ fn assemble(
         latency_ms,
         decision_id,
         has_decision,
+        answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
     }
 }
 
@@ -582,7 +589,7 @@ fn merge_actions(topic: &'static str, safety: &'static str) -> &'static str {
 }
 
 /// The turn never got as far as choosing: the L0 layer refuses it.
-fn skipped_turn(prepared: &PreparedTurn) -> RoutedTurn {
+fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard) -> RoutedTurn {
     RoutedTurn {
         agent_id: None,
         agent_name: None,
@@ -599,6 +606,7 @@ fn skipped_turn(prepared: &PreparedTurn) -> RoutedTurn {
         latency_ms: None,
         decision_id: None,
         has_decision: false,
+        answer_safety: answer_safety(resolved, &prepared.ai_policy.policy),
     }
 }
 
@@ -819,6 +827,10 @@ mod tests {
             history: Vec::new(),
             guard_endpoint: None,
         };
-        assert!(skipped_turn(&prepared).frame().is_none());
+        assert!(
+            skipped_turn(&prepared, &ResolvedGuard::NotInstalled)
+                .frame()
+                .is_none()
+        );
     }
 }

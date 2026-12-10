@@ -41,6 +41,7 @@ use crate::routes_workspace::kb_tools::{
 use crate::routes_workspace::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
 };
+use crate::routes_workspace::output_guard::AnswerWatch;
 
 const MAX_EVAL_CASES_PER_AGENT: i64 = 30;
 
@@ -678,6 +679,7 @@ async fn run_agent_evals(
                         &loop_ctx,
                         initial_citations,
                         &mut emitter,
+                        AnswerWatch::off(),
                     )
                     .await;
                     (turn.reply, turn.tools_called, turn.failed)

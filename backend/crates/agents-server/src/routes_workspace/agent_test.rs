@@ -35,6 +35,7 @@ use super::kb_tools::{AgenticLoopContext, SseEmitter, kb_tool_definitions, run_a
 use super::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
 };
+use super::output_guard::AnswerWatch;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
@@ -370,6 +371,7 @@ async fn test_agent(
                         &loop_ctx,
                         final_citations,
                         &mut emitter,
+                        AnswerWatch::off(),
                     )
                     .await;
                     final_citations = turn.citations;

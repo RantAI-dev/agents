@@ -9,6 +9,7 @@ use std::sync::Arc;
 use agents_auth::sessions::Principal;
 use agents_guard::CompiledPolicy;
 use agents_kernel::RunId;
+use agents_llm::client::Cancel;
 use agents_memory::sanitize_markdown_images;
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use tokio::sync::mpsc;
@@ -26,6 +27,7 @@ use super::super::memory_engine::{
     enqueue_memory_extraction, process_memory_extraction_job, should_spawn_memory_synthesis,
     update_session_summary_index,
 };
+use super::super::output_guard::{AnswerGuard, AnswerWatch, OutputVerdict};
 use super::super::stream_store::{ReplayFrame, publish_frames};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
@@ -89,7 +91,9 @@ pub(super) async fn run(request: RunRequest) {
     let mut record_usage = true;
     let mut output_tally = PiiTally::default();
     // A refused turn is the only path that starts withdrawn; the model path takes its verdict.
-    let answer: RunAnswer;
+    let mut answer: RunAnswer;
+    // Started only when the answer model runs: an echo or a refused turn has nothing to check.
+    let mut answer_guard: Option<AnswerGuard> = None;
 
     let reply = if let Some(reason) = route.blocked_reason.clone() {
         // The tenant's topic layer refuses the turn: no model call at all, and the same tombstone
@@ -127,6 +131,26 @@ pub(super) async fn run(request: RunRequest) {
                     run_id: run_id.as_uuid(),
                     policy: Some(&policy),
                 };
+                let (guard, cancel) = match route.answer_safety.as_ref() {
+                    Some(safety) => {
+                        let (guard, cancel) = AnswerGuard::start(
+                            &state,
+                            &principal,
+                            chat.is_incognito,
+                            safety,
+                            &input.masked,
+                            session_id,
+                            route.policy_version,
+                        );
+                        (Some(guard), cancel)
+                    }
+                    None => (None, Cancel::never()),
+                };
+                answer_guard = guard;
+                let watch = AnswerWatch {
+                    cancel,
+                    guard: answer_guard.as_mut(),
+                };
                 let turn = run_agentic_llm_loop(
                     &state,
                     &principal,
@@ -135,6 +159,7 @@ pub(super) async fn run(request: RunRequest) {
                     &loop_ctx,
                     chat.citations.clone(),
                     &mut emitter,
+                    watch,
                 )
                 .await;
                 chat.citations = turn.citations;
@@ -171,6 +196,26 @@ pub(super) async fn run(request: RunRequest) {
             }
         }
     };
+
+    // The final check on the whole answer, awaited before the message is persisted: an answer the
+    // safety model refuses is never stored as active and never reaches the next turn's history.
+    if let Some(guard) = answer_guard.take() {
+        let output = guard.finish(&reply).await;
+        if let Some(reason) = output.reason_code()
+            && answer.retraction_reason().is_none()
+        {
+            // L0's own reason code wins when it already retracted: it names the stricter rule.
+            answer = RunAnswer::from_retraction(Some(reason.to_owned()));
+            // A deliberate withdrawal is not a model failure, whatever cancellation the run saw.
+            failed = false;
+        }
+        if let OutputVerdict::Monitor { categories } = &output {
+            info!(
+                categories = categories.len(),
+                "chat answer kept under the safety model's monitor mode"
+            );
+        }
+    }
 
     // Counts only: the entity label comes from the policy, never from the matched text.
     info!(
