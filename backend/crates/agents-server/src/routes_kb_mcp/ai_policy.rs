@@ -8,8 +8,8 @@
 //! and the audit trail.
 
 use agents_core::ai_policy::{
-    AiPolicy, OrgInstructions, PiiPolicy, RetractedRetention, RouterEngine, RoutingPolicy,
-    SafetyPolicy, TopicPolicy,
+    AiPolicy, DefaultOverrides, OrgInstructions, PiiPolicy, PromptOverride, RetractedRetention,
+    RouterEngine, RoutingPolicy, SafetyPolicy, TopicPolicy, normalize_text,
 };
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, AiPolicyStoreError, TenantAiPolicy};
@@ -17,6 +17,7 @@ use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::RbacStore;
 use agents_guard::CompiledPolicy;
 use agents_kernel::{ApiError, ErrorCode, FieldError, UserId, format_iso_utc_opt};
+use agents_memory::{MemoryPolicyDecision, MemoryPolicyInputs};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, Uri};
@@ -32,8 +33,16 @@ use super::decision_models::{self, DecisionModelOption};
 use super::mcp_policy::is_tenant_admin;
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_prisms_billing::default_agents::{
+    DEFAULT_KNOWLEDGE_CHAT_PURPOSE, ensure_default_agents, is_default_agent, just_chat_agent_id,
+    knowledge_chat_agent_id,
+};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
-use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::chat_context::{
+    PromptInputs, build_system_prompt_with_revs, load_agent,
+};
+use crate::routes_workspace::chat_grounding::{UserCapabilityPrefs, UserPromptContext};
+use crate::routes_workspace::common::{ApiResult, double_option, internal};
 use crate::routes_workspace::decision_engine::effective_engine;
 
 /// What this deployment can actually enforce, independent of the tenant's document.
@@ -106,9 +115,14 @@ impl DecisionModelsDto {
     }
 }
 
+/// Tri-state patch field: outer `None` is absent (keep stored), `Some(None)` is explicit `null`
+/// (reset), `Some(Some(value))` is set. Deserialised by [`double_option`].
+type Patch<T> = Option<Option<T>>;
+
 /// The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the
 /// whole document, so a client built before the field existed must not wipe saved text by omission.
 /// Absent keeps the stored value; `{"text": ""}` clears it (`organization-instructions.md` §2).
+/// `defaults` follows the same never-clear-by-omission rule, with `null` resetting an override.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AiPolicyPatch {
@@ -119,10 +133,63 @@ pub(crate) struct AiPolicyPatch {
     pub retracted_retention: RetractedRetention,
     #[serde(default)]
     pub instructions: Option<OrgInstructions>,
+    #[serde(default)]
+    pub defaults: Option<DefaultOverridesPatch>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DefaultOverridesPatch {
+    #[serde(default, with = "double_option")]
+    pub art_direction: Patch<PromptOverridePatch>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PromptOverridePatch {
+    pub text: String,
+    /// Accepted for round-trips of the whole policy document; always ignored (server-stamped).
+    #[serde(default)]
+    pub based_on: Option<String>,
+    #[serde(default)]
+    pub acknowledge_update: bool,
+}
+
+/// Resolves the tri-state `defaults` patch against the stored overrides. A set whose normalised
+/// text is unchanged keeps the stored `based_on` unless `acknowledgeUpdate` confirms the new
+/// registry revision; any changed text stamps the current revision.
+fn resolve_defaults(
+    patch: Option<DefaultOverridesPatch>,
+    stored: &DefaultOverrides,
+) -> DefaultOverrides {
+    let Some(patch) = patch else {
+        return stored.clone();
+    };
+    match patch.art_direction {
+        None => stored.clone(),
+        Some(None) => DefaultOverrides::default(),
+        Some(Some(set)) => {
+            let PromptOverridePatch {
+                text,
+                based_on: _ignored_client_based_on,
+                acknowledge_update,
+            } = set;
+            let text = normalize_text(&text);
+            let based_on = match &stored.art_direction {
+                Some(existing) if existing.text == text && !acknowledge_update => {
+                    existing.based_on.clone()
+                }
+                _ => agents_prompts::prompt(agents_prompts::PromptId::ArtDirection).provenance(),
+            };
+            DefaultOverrides {
+                art_direction: Some(PromptOverride { text, based_on }),
+            }
+        }
+    }
 }
 
 impl AiPolicyPatch {
-    fn into_policy(self, stored_instructions: &OrgInstructions) -> AiPolicy {
+    fn into_policy(self, stored: &AiPolicy) -> AiPolicy {
         AiPolicy {
             routing: self.routing,
             pii: self.pii,
@@ -131,7 +198,8 @@ impl AiPolicyPatch {
             retracted_retention: self.retracted_retention,
             instructions: self
                 .instructions
-                .unwrap_or_else(|| stored_instructions.clone()),
+                .unwrap_or_else(|| stored.instructions.clone()),
+            defaults: resolve_defaults(self.defaults, &stored.defaults),
         }
     }
 }
@@ -363,7 +431,7 @@ async fn update_admin_ai_policy(
         }
         let body_expected_version = body.expected_version;
         let current = load(&mut tx).await?;
-        let mut policy = body.policy.into_policy(&current.policy.instructions);
+        let mut policy = body.policy.into_policy(&current.policy);
         policy.normalize();
         let mut errors = body_errors(&policy, state.decision_model.is_some());
         if body_expected_version < 0 {
@@ -443,10 +511,338 @@ async fn record_change(
     .map_err(|_| internal())
 }
 
+/// When a platform rule is in the composed prompt (`default-behaviour.md` API).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlatformRuleWhen {
+    Always,
+    CanvasesOn,
+    CanvasesOff,
+    KnowledgeTools,
+    ToolLoop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PromptOverrideDto {
+    pub text: String,
+    pub based_on: String,
+    pub outdated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DefaultPromptDto {
+    pub id: String,
+    pub title: String,
+    pub revision: String,
+    pub text: String,
+    #[serde(rename = "override")]
+    pub override_: Option<PromptOverrideDto>,
+    pub overridable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PersonaPromptDto {
+    pub agent_id: Uuid,
+    pub name: String,
+    pub uses_default: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PlatformRuleDto {
+    pub id: String,
+    pub title: String,
+    pub when: PlatformRuleWhen,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AiPolicyPromptsDto {
+    pub can_edit: bool,
+    pub defaults: Vec<DefaultPromptDto>,
+    pub personas: Vec<PersonaPromptDto>,
+    pub platform_rules: Vec<PlatformRuleDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PromptPreviewRequest {
+    pub agent_id: Uuid,
+    pub canvases: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PromptPreviewDto {
+    pub text: String,
+    pub prompt_revs: Vec<String>,
+}
+
+type PersonaRow = (Uuid, String, String, String);
+
+/// The published default agents in Just Chat, Knowledge Chat order. `text` is always the
+/// registry persona; `uses_default` follows the published version, matching chat and preview.
+fn persona_dtos(rows: &[PersonaRow], tenant_id: Uuid) -> Vec<PersonaPromptDto> {
+    let ordered_ids = [
+        just_chat_agent_id(tenant_id),
+        knowledge_chat_agent_id(tenant_id),
+    ];
+    ordered_ids
+        .iter()
+        .filter_map(|agent_id| {
+            let (id, name, purpose, system_prompt) = rows.iter().find(|row| &row.0 == agent_id)?;
+            let text = agents_prompts::default_persona_id(purpose)
+                .map_or_else(String::new, |persona_id| {
+                    agents_prompts::prompt(persona_id).text.to_owned()
+                });
+            Some(PersonaPromptDto {
+                agent_id: *id,
+                name: name.clone(),
+                uses_default: agents_prompts::uses_default_prompt(
+                    is_default_agent(tenant_id, *id),
+                    purpose,
+                    system_prompt,
+                ),
+                text,
+            })
+        })
+        .collect()
+}
+
+fn default_prompt_dtos(policy: &AiPolicy) -> Vec<DefaultPromptDto> {
+    use agents_prompts::{PromptId, prompt};
+
+    let art = prompt(PromptId::ArtDirection);
+    let art_override = policy
+        .defaults
+        .art_direction
+        .as_ref()
+        .map(|override_| PromptOverrideDto {
+            text: override_.text.clone(),
+            based_on: override_.based_on.clone(),
+            outdated: override_.based_on != art.provenance(),
+        });
+    let craft = prompt(PromptId::CanvasCraft);
+    vec![
+        DefaultPromptDto {
+            id: art.id.as_str().to_owned(),
+            title: "Canvas style".to_owned(),
+            revision: art.provenance(),
+            text: art.text.to_owned(),
+            override_: art_override,
+            overridable: true,
+        },
+        DefaultPromptDto {
+            id: craft.id.as_str().to_owned(),
+            title: "Canvas choice".to_owned(),
+            revision: craft.provenance(),
+            text: craft.text.to_owned(),
+            override_: None,
+            overridable: false,
+        },
+    ]
+}
+
+fn platform_rule_dtos() -> Vec<PlatformRuleDto> {
+    use agents_prompts::PromptId;
+
+    let rules: [(PromptId, &str, PlatformRuleWhen); 6] = [
+        (
+            PromptId::PlatformRules,
+            "Platform rules",
+            PlatformRuleWhen::Always,
+        ),
+        (
+            PromptId::ArtifactContract,
+            "Canvas format",
+            PlatformRuleWhen::CanvasesOn,
+        ),
+        (
+            PromptId::CanvasesOff,
+            "Canvases off",
+            PlatformRuleWhen::CanvasesOff,
+        ),
+        (
+            PromptId::KbTools,
+            "Knowledge tools",
+            PlatformRuleWhen::KnowledgeTools,
+        ),
+        (PromptId::ToolLoop, "Tool loop", PlatformRuleWhen::ToolLoop),
+        (
+            PromptId::ToolBudget,
+            "Tool budget",
+            PlatformRuleWhen::ToolLoop,
+        ),
+    ];
+    rules
+        .iter()
+        .map(|(id, title, when)| {
+            let registered = agents_prompts::prompt(*id);
+            PlatformRuleDto {
+                id: registered.id.as_str().to_owned(),
+                title: (*title).to_owned(),
+                when: *when,
+                text: registered.text.to_owned(),
+            }
+        })
+        .collect()
+}
+
+#[utoipa::path(
+    get, path = "/v1/admin/ai-policy/prompts", tag = "admin",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, body = AiPolicyPromptsDto),
+        (status = 401),
+        (status = 403)
+    )
+)]
+async fn get_admin_ai_policy_prompts(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        if !is_tenant_admin(&mut tx, principal.user_id).await? {
+            return Err(ApiError::new(ErrorCode::PermissionDenied));
+        }
+        let can_edit = can_change_ai_policy(&mut tx, principal.user_id).await?;
+        let tenant_id = principal.tenant_id.as_uuid();
+        ensure_default_agents(&mut tx, tenant_id, principal.user_id.as_uuid()).await?;
+        let stored = load(&mut tx).await?;
+        let persona_ids = [
+            just_chat_agent_id(tenant_id),
+            knowledge_chat_agent_id(tenant_id),
+        ];
+        let rows: Vec<PersonaRow> = sqlx::query_as(
+            "SELECT a.id, v.name, v.intended_purpose, v.system_prompt \
+             FROM agents a \
+             JOIN agent_versions v \
+               ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
+             WHERE a.id = ANY($1) AND a.deleted_at IS NULL",
+        )
+        .bind(&persona_ids[..])
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let dto = AiPolicyPromptsDto {
+            can_edit,
+            defaults: default_prompt_dtos(&stored.policy),
+            personas: persona_dtos(&rows, tenant_id),
+            platform_rules: platform_rule_dtos(),
+        };
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(dto).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    post, path = "/v1/admin/ai-policy/prompt-preview", tag = "admin",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    request_body = PromptPreviewRequest,
+    responses(
+        (status = 200, body = PromptPreviewDto),
+        (status = 401),
+        (status = 403),
+        (status = 404, description = "Agent not found, unpublished, or not viewable by the caller")
+    )
+)]
+async fn post_admin_ai_policy_prompt_preview(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<PromptPreviewRequest>,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        if !is_tenant_admin(&mut tx, principal.user_id).await? {
+            return Err(ApiError::new(ErrorCode::PermissionDenied));
+        }
+        let stored = load(&mut tx).await?;
+        // `load_agent` applies the L1-L5 View grant check and the published-version filter, so a
+        // narrower admin cannot preview a private agent by UUID (else-branch returns its 404).
+        let agent = load_agent(&mut tx, principal.user_id, body.agent_id).await?;
+        let is_knowledge_chat = agent.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
+        let has_kb_tools = is_knowledge_chat || !agent.kb_ids.is_empty();
+        let prefs = UserCapabilityPrefs {
+            prisms: body.canvases,
+            ..UserCapabilityPrefs::default()
+        };
+        let user_ctx = UserPromptContext {
+            display_name: "Preview".to_owned(),
+            memory_block: None,
+            policy: MemoryPolicyDecision::evaluate(MemoryPolicyInputs {
+                is_incognito: false,
+                project_id: None,
+                project_authorized: true,
+                user_memory_enabled: true,
+                user_memory_paused: false,
+                user_reference_past_chats: true,
+                user_sensitive_topics: false,
+                agent_memory_enabled: true,
+                turn_use_memory: true,
+            }),
+            prefs,
+        };
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let built = build_system_prompt_with_revs(&PromptInputs {
+            agent: Some(&agent),
+            org_instructions: &stored.policy.instructions.text,
+            org_canvas_style: stored
+                .policy
+                .defaults
+                .art_direction
+                .as_ref()
+                .map(|override_| override_.text.as_str()),
+            user_ctx: &user_ctx,
+            project_name: "",
+            instructions: "",
+            project_files: None,
+            design_system: None,
+            attached_prisms: None,
+            attached_files: None,
+            mcp_skills: None,
+            sources: &[],
+            cite_sources: agent.cite_sources,
+            is_knowledge_chat,
+            has_kb_tools,
+            today: &today,
+        });
+        let prompt_revs = built
+            .prompt_revs
+            .split(' ')
+            .filter(|rev| !rev.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<String>>();
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(PromptPreviewDto {
+            text: built.text,
+            prompt_revs,
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     // One `routes!` per path: the macro combines handlers into one method router, so two paths in
     // one call would collide on their shared method.
     OpenApiRouter::new()
         .routes(routes!(get_admin_ai_policy, update_admin_ai_policy))
         .routes(routes!(get_decision_models))
+        .routes(routes!(get_admin_ai_policy_prompts))
+        .routes(routes!(post_admin_ai_policy_prompt_preview))
 }

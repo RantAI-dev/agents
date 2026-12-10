@@ -405,6 +405,20 @@ pub(crate) fn internal() -> ApiError {
     ApiError::new(ErrorCode::Internal)
 }
 
+/// Tri-state patch fields: outer `None` is "absent" (keep the stored value), `Some(None)` is an
+/// explicit `null` (reset/clear), `Some(Some(value))` is "set". Pair with `#[serde(default)]`.
+pub(crate) mod double_option {
+    use serde::{Deserialize, Deserializer};
+
+    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        Option::<T>::deserialize(deserializer).map(Some)
+    }
+}
+
 pub(crate) fn page_limit(limit: Option<i64>) -> i64 {
     limit.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE)
 }

@@ -15,6 +15,7 @@ pub const MAX_DENY_TOPICS: usize = 30;
 pub const MAX_TOPIC_TEXT_LEN: usize = 500;
 pub const MAX_TOPIC_EXAMPLES: usize = 8;
 pub const MAX_ORG_INSTRUCTIONS_CHARS: usize = 3000;
+pub const MAX_PROMPT_OVERRIDE_CHARS: usize = 6000;
 
 /// What a rule does when it matches, per direction (user prompt in, agent answer out).
 /// On output, `block` retracts the answer.
@@ -342,6 +343,24 @@ pub struct OrgInstructions {
     pub text: String,
 }
 
+/// Per-organization overrides of overridable house defaults (`default-behaviour.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DefaultOverrides {
+    #[serde(default)]
+    pub art_direction: Option<PromptOverride>,
+}
+
+/// One overridable default replaced by organization text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptOverride {
+    /// Normalised like [`OrgInstructions`]: CRLF/CR become LF, then trimmed; 1..=6000 chars.
+    pub text: String,
+    /// Registry provenance when last confirmed, e.g. `art_direction@2`; server-set.
+    pub based_on: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiPolicy {
@@ -352,6 +371,8 @@ pub struct AiPolicy {
     pub retracted_retention: RetractedRetention,
     #[serde(default)]
     pub instructions: OrgInstructions,
+    #[serde(default)]
+    pub defaults: DefaultOverrides,
 }
 
 impl Default for AiPolicy {
@@ -409,8 +430,18 @@ impl Default for AiPolicy {
             },
             retracted_retention: RetractedRetention::Encrypted,
             instructions: OrgInstructions::default(),
+            defaults: DefaultOverrides::default(),
         }
     }
+}
+
+/// CRLF and lone CR become LF, then the text is trimmed.
+#[must_use]
+pub fn normalize_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned()
 }
 
 fn unit_interval(field: &str, value: f64, errors: &mut Vec<FieldError>) {
@@ -498,10 +529,10 @@ impl AiPolicy {
     /// Normalises the organization instructions before validation: CRLF and lone CR become LF,
     /// then the text is trimmed (so whitespace-only becomes empty).
     pub fn normalize(&mut self) {
-        let text = &mut self.instructions.text;
-        *text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let trimmed = text.trim().to_owned();
-        *text = trimmed;
+        self.instructions.text = normalize_text(&self.instructions.text);
+        if let Some(override_) = self.defaults.art_direction.as_mut() {
+            override_.text = normalize_text(&override_.text);
+        }
     }
 
     /// Structural validation. Regex syntax is checked by the guard engine, which owns the
@@ -614,6 +645,35 @@ impl AiPolicy {
                 "invalid_format",
                 "Only newline and tab control characters are allowed.",
             ));
+        }
+
+        if let Some(override_) = &self.defaults.art_direction {
+            let field = "/defaults/artDirection/text";
+            if override_.text.trim().is_empty() {
+                errors.push(FieldError::new(
+                    field,
+                    "required",
+                    "Must not be empty. Use null to reset to the RantAI default.",
+                ));
+            }
+            if override_.text.chars().count() > MAX_PROMPT_OVERRIDE_CHARS {
+                errors.push(FieldError::new(
+                    field,
+                    "too_long",
+                    format!("At most {MAX_PROMPT_OVERRIDE_CHARS} characters."),
+                ));
+            }
+            if override_
+                .text
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t')
+            {
+                errors.push(FieldError::new(
+                    field,
+                    "invalid_format",
+                    "Only newline and tab control characters are allowed.",
+                ));
+            }
         }
 
         for category in SafetyCategory::ALL {
@@ -942,5 +1002,76 @@ mod tests {
         ws.normalize();
         assert_eq!(ws.instructions.text, "");
         assert_eq!(ws.validate(), Ok(()));
+    }
+
+    fn policy_with_override(text: &str) -> AiPolicy {
+        let mut p = AiPolicy::default();
+        p.defaults.art_direction = Some(PromptOverride {
+            text: text.to_owned(),
+            based_on: "art_direction@2".to_owned(),
+        });
+        p
+    }
+
+    #[test]
+    fn a_policy_stored_before_defaults_existed_still_loads() {
+        let mut json = serde_json::to_value(AiPolicy::default()).unwrap_or_default();
+        if let Some(obj) = json.as_object_mut() {
+            obj.remove("defaults");
+        }
+        let loaded: AiPolicy = serde_json::from_value(json).unwrap_or_default();
+        assert_eq!(loaded.defaults, DefaultOverrides::default());
+        assert_eq!(loaded.validate(), Ok(()));
+    }
+
+    #[test]
+    fn prompt_override_validation_uses_the_defaults_pointer() {
+        let required = policy_with_override("  \n ")
+            .validate()
+            .err()
+            .unwrap_or_default();
+        assert!(
+            required
+                .iter()
+                .any(|e| e.field == "/defaults/artDirection/text" && e.code == "required"),
+            "{required:?}"
+        );
+        let too_long = policy_with_override(&"é".repeat(MAX_PROMPT_OVERRIDE_CHARS + 1))
+            .validate()
+            .err()
+            .unwrap_or_default();
+        assert!(
+            too_long
+                .iter()
+                .any(|e| e.field == "/defaults/artDirection/text" && e.code == "too_long"),
+            "{too_long:?}"
+        );
+        let control = policy_with_override("hello\u{0}world")
+            .validate()
+            .err()
+            .unwrap_or_default();
+        assert!(
+            control
+                .iter()
+                .any(|e| e.field == "/defaults/artDirection/text" && e.code == "invalid_format"),
+            "{control:?}"
+        );
+        assert_eq!(
+            policy_with_override(&"é".repeat(MAX_PROMPT_OVERRIDE_CHARS)).validate(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn prompt_override_normalises_like_org_instructions() {
+        let mut p = policy_with_override("\r\n  brand colours\r\nsecond\rthird  \r\n");
+        p.normalize();
+        let text = p
+            .defaults
+            .art_direction
+            .as_ref()
+            .map(|override_| override_.text.as_str());
+        assert_eq!(text, Some("brand colours\nsecond\nthird"));
+        assert_eq!(p.validate(), Ok(()));
     }
 }

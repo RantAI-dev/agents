@@ -267,6 +267,12 @@ async fn test_agent(
             let built = build_system_prompt_with_revs(&PromptInputs {
                 agent: Some(&agent),
                 org_instructions: &ai_policy.policy.instructions.text,
+                org_canvas_style: ai_policy
+                    .policy
+                    .defaults
+                    .art_direction
+                    .as_ref()
+                    .map(|override_| override_.text.as_str()),
                 user_ctx: &user_ctx,
                 project_name: "",
                 instructions: "",
