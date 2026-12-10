@@ -21,6 +21,7 @@ use tracing::{instrument, warn};
 
 use crate::TokenUsage;
 use crate::UsageSource;
+use crate::bounded_body::{BoundedBody, read_bounded};
 
 /// Defaults from §5.1: the same 1.2 s total the language-model decision call gets, so switching
 /// backends cannot change the budget the turn is planned around.
@@ -34,6 +35,10 @@ pub const DECISION_MODEL_FAMILY: &str = "typesafe";
 
 /// The largest error body read for its code. The body is never surfaced to a client.
 const MAX_ERROR_BODY: usize = 2048;
+
+/// The largest success body read. A decision answer is one small JSON document; anything bigger is
+/// a provider problem, not an answer.
+const MAX_RESPONSE_BODY: usize = 256 * 1024;
 
 /// One resolved decision-model destination. Built once from server config, never serialized.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,14 +162,21 @@ impl DecisionModelClient {
             });
         }
         let started = std::time::Instant::now();
-        let http = self.http_client().await?;
+        // One deadline for the whole call: DNS, headers and body share it, so a provider that
+        // accepts and then stalls cannot spend a second budget.
+        let deadline = tokio::time::Instant::now() + self.config.timeout;
+        let http = match tokio::time::timeout_at(deadline, self.http_client()).await {
+            Ok(Ok(http)) => http,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(DecisionModelError::Timeout),
+        };
         let request = http
             .post(&self.config.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json")
             .bearer_auth(&self.config.api_key)
             .json(body);
-        let response = match tokio::time::timeout(self.config.timeout, request.send()).await {
+        let response = match tokio::time::timeout_at(deadline, request.send()).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 warn!(error = ?error, "decision model transport failed");
@@ -175,17 +187,32 @@ impl DecisionModelClient {
         let status = response.status();
         if !status.is_success() {
             let code = status.as_u16();
-            let body = tokio::time::timeout(self.config.timeout, response.text())
+            // The status is already known; a body that does not arrive in what is left of the
+            // deadline only costs the provider's short error code.
+            let body = tokio::time::timeout_at(deadline, read_bounded(response, MAX_ERROR_BODY))
                 .await
                 .ok()
                 .and_then(Result::ok)
+                .map(BoundedBody::into_bytes)
                 .unwrap_or_default();
             let error = classify_status(code, &body);
             warn!(status = code, error = ?error, "decision model rejected the request");
             return Err(error);
         }
-        let text = match tokio::time::timeout(self.config.timeout, response.text()).await {
-            Ok(Ok(text)) => text,
+        let body = match tokio::time::timeout_at(
+            deadline,
+            read_bounded(response, MAX_RESPONSE_BODY),
+        )
+        .await
+        {
+            Ok(Ok(BoundedBody::Complete(body))) => body,
+            Ok(Ok(BoundedBody::Truncated(_))) => {
+                warn!(
+                    limit = MAX_RESPONSE_BODY,
+                    "decision model answer exceeded the body limit"
+                );
+                return Err(DecisionModelError::Parse);
+            }
             Ok(Err(error)) => {
                 warn!(error = ?error, "decision model response could not be read");
                 return Err(DecisionModelError::Transport);
@@ -193,9 +220,10 @@ impl DecisionModelClient {
             Err(_) => return Err(DecisionModelError::Timeout),
         };
         let latency_ms = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
+        let text = String::from_utf8_lossy(&body);
         let value: Value = serde_json::from_str(&text).map_err(|_| {
             warn!(
-                bytes = text.len(),
+                bytes = body.len(),
                 "decision model returned no parseable JSON"
             );
             DecisionModelError::Parse
@@ -243,7 +271,7 @@ impl DecisionModelClient {
 }
 
 /// Maps a non-success status and its body to the typed error callers branch on.
-fn classify_status(status: u16, body: &str) -> DecisionModelError {
+fn classify_status(status: u16, body: &[u8]) -> DecisionModelError {
     match status {
         429 => DecisionModelError::RateLimited,
         529 => DecisionModelError::Overloaded,
@@ -257,9 +285,10 @@ fn classify_status(status: u16, body: &str) -> DecisionModelError {
 
 /// The provider's short error code from either body shape. Bounded, and never the message: a body
 /// can echo the request, and none of it may reach a client or a usage row.
-fn error_code(body: &str) -> String {
-    let bounded = &body[..body.len().min(MAX_ERROR_BODY)];
-    let value: Option<Value> = serde_json::from_str(bounded).ok();
+fn error_code(body: &[u8]) -> String {
+    let bounded = body.get(..body.len().min(MAX_ERROR_BODY)).unwrap_or(body);
+    let text = String::from_utf8_lossy(bounded);
+    let value: Option<Value> = serde_json::from_str(&text).ok();
     let code = value.as_ref().and_then(extract_code);
     code.unwrap_or_else(|| "provider_error".to_owned())
 }
@@ -442,6 +471,47 @@ mod tests {
         Ok((format!("http://{addr}/api/alpha/decisions"), captured))
     }
 
+    /// A stub that answers the headers after `header_delay`, writes `prefix`, then holds the socket
+    /// open for `body_stall` without finishing the body. `declared_len` is what the headers promise,
+    /// so a client that trusts it will wait for bytes that never come.
+    async fn spawn_stalling_stub(
+        header_delay: Duration,
+        declared_len: usize,
+        prefix: Vec<u8>,
+        body_stall: Duration,
+    ) -> TestResult<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf: Vec<u8> = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 4096];
+                let Ok(read) = stream.read(&mut chunk).await else {
+                    return;
+                };
+                if read == 0 {
+                    return;
+                }
+                buf.extend_from_slice(chunk.get(..read).unwrap_or(&[]));
+                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            tokio::time::sleep(header_delay).await;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {declared_len}\r\nconnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(headers.as_bytes()).await;
+            let _ = stream.write_all(&prefix).await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(body_stall).await;
+        });
+        Ok(format!("http://{addr}/api/alpha/decisions"))
+    }
+
     fn config(url: &str, timeout_ms: u64) -> DecisionModelConfig {
         DecisionModelConfig {
             url: url.to_owned(),
@@ -584,6 +654,55 @@ mod tests {
                 .decide(&body())
                 .await,
             Err(DecisionModelError::Timeout)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_past_the_deadline_fails_within_one_timeout() -> TestResult {
+        // Headers arrive inside the budget, then the body never finishes. A per-stage timeout would
+        // wait for the send budget and then a second one; one deadline spends it once.
+        let url = spawn_stalling_stub(
+            Duration::from_millis(150),
+            100,
+            Vec::new(),
+            Duration::from_secs(2),
+        )
+        .await?;
+        let started = std::time::Instant::now();
+        let result = DecisionModelClient::new(config(&url, 200))
+            .decide(&body())
+            .await;
+        let elapsed = started.elapsed();
+        assert_eq!(result, Err(DecisionModelError::Timeout));
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "a 200 ms budget took {elapsed:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_oversized_success_body_is_rejected_without_draining_it() -> TestResult {
+        // More than the cap arrives immediately, the rest is promised but withheld. Reading the
+        // whole body would hit the deadline; stopping at the cap answers `Parse` at once.
+        let prefix = vec![b'x'; MAX_RESPONSE_BODY + 1];
+        let url = spawn_stalling_stub(
+            Duration::ZERO,
+            10 * 1024 * 1024,
+            prefix,
+            Duration::from_secs(2),
+        )
+        .await?;
+        let started = std::time::Instant::now();
+        let result = DecisionModelClient::new(config(&url, 500))
+            .decide(&body())
+            .await;
+        let elapsed = started.elapsed();
+        assert_eq!(result, Err(DecisionModelError::Parse));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "the capped read took {elapsed:?}"
         );
         Ok(())
     }

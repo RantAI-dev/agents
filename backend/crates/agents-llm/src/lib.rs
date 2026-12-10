@@ -3,6 +3,7 @@
 //! All outbound provider HTTP calls route through `agents-egress` with 4-part deadlines.
 
 pub mod anthropic;
+pub mod bounded_body;
 mod cancel;
 pub mod circuit_breaker;
 pub mod client;
