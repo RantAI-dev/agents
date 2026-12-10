@@ -262,7 +262,20 @@ export function AgentEditorView({
             aria-labelledby={`ag-tab-${tab}`}
           >
             {tab === "general" ? (
-              <GeneralPane draft={draft} onChange={setDraft} isDefault={builtIn} />
+              <GeneralPane
+                draft={draft}
+                onChange={setDraft}
+                isDefault={builtIn}
+                defaults={
+                  builtIn
+                    ? {
+                        builtIn,
+                        savedUsesDefault: agent.usesDefaultPrompt ?? false,
+                        savedPrompt: agent.systemPrompt,
+                      }
+                    : undefined
+                }
+              />
             ) : null}
             {tab === "knowledge" ? (
               <KnowledgePane draft={draft} onChange={setDraft} kbs={sources.kbs} />
