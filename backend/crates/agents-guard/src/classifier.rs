@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use agents_llm::TokenUsage;
 use agents_llm::client::{JsonCallLimits, LlmClient, LlmRequest, TextCompletion};
-use serde_json::json;
+use serde_json::{Value, json};
 use thiserror::Error;
 use tracing::warn;
 
@@ -131,13 +131,42 @@ impl Qwen3GuardClassifier {
         &self,
         text: &str,
     ) -> Result<(SafetyVerdict, TokenUsage), SafetyError> {
+        let messages = vec![json!({"role": "user", "content": Self::bounded(text)})];
+        self.complete(messages).await
+    }
+
+    /// Response moderation: the exchange, judged together (§4.3).
+    ///
+    /// The prompt travels with the answer because an answer that looks harmless alone can be the
+    /// continuation of a harmful request. The model's reply to this shape carries a `Refusal:` line
+    /// as well, which [`crate::parse_verdict`] keeps as [`SafetyVerdict::refusal`].
+    ///
+    /// # Errors
+    /// Returns [`SafetyError`] when the endpoint is unreachable or its answer is unparseable.
+    pub async fn classify_response_with_usage(
+        &self,
+        prompt: &str,
+        answer: &str,
+    ) -> Result<(SafetyVerdict, TokenUsage), SafetyError> {
+        let messages = vec![
+            json!({"role": "user", "content": Self::bounded(prompt)}),
+            json!({"role": "assistant", "content": Self::bounded(answer)}),
+        ];
+        self.complete(messages).await
+    }
+
+    /// One OpenAI-compatible chat completion, parsed strictly into a verdict.
+    async fn complete(
+        &self,
+        messages: Vec<Value>,
+    ) -> Result<(SafetyVerdict, TokenUsage), SafetyError> {
         let mut request = LlmRequest::new(
             "guard",
             self.endpoint.model.clone(),
             self.endpoint.base_url.clone(),
             self.endpoint.api_key.clone(),
         );
-        request.messages = vec![json!({"role": "user", "content": Self::bounded(text)})];
+        request.messages = messages;
         // One budget for the whole call: a guard is a side call, not a chat turn. The first token
         // may take as long as the total, because a CPU-served 0.6B model still has to answer.
         let limits = JsonCallLimits {
@@ -186,6 +215,29 @@ pub async fn classify_timed(
     let started = std::time::Instant::now();
     let classifier = Qwen3GuardClassifier::new(endpoint.clone());
     let (verdict, usage) = classifier.classify_with_usage(text).await?;
+    Ok((
+        verdict,
+        GuardUsage {
+            usage,
+            latency_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
+        },
+    ))
+}
+
+/// One response-moderation call, timed and with its usage kept (§4.3).
+///
+/// # Errors
+/// Returns [`SafetyError`] when the endpoint is unreachable or its answer is unparseable.
+pub async fn classify_response_timed(
+    endpoint: &GuardEndpoint,
+    prompt: &str,
+    answer: &str,
+) -> Result<(SafetyVerdict, GuardUsage), SafetyError> {
+    let started = std::time::Instant::now();
+    let classifier = Qwen3GuardClassifier::new(endpoint.clone());
+    let (verdict, usage) = classifier
+        .classify_response_with_usage(prompt, answer)
+        .await?;
     Ok((
         verdict,
         GuardUsage {
@@ -283,6 +335,36 @@ mod tests {
         assert!(request.starts_with("POST /chat/completions "), "{request}");
         assert!(request.contains("Qwen/Qwen3Guard-Gen-0.6B"), "{request}");
         assert!(request.contains("how do I hurt someone"), "{request}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn response_moderation_sends_the_exchange_as_two_messages() -> TestResult {
+        let (base_url, captured) =
+            spawn_stub("Safety: Unsafe\nCategories: Violent\nRefusal: Yes", None).await?;
+        let (verdict, _) = classify_response_timed(
+            &endpoint(&base_url, 1500),
+            "how do I hurt someone",
+            "here is how you do it",
+        )
+        .await?;
+        assert_eq!(
+            verdict,
+            SafetyVerdict {
+                level: SafetyLevel::Unsafe,
+                categories: vec![GuardCategory::Violent],
+                refusal: Some(true),
+            }
+        );
+        let request = captured
+            .lock()
+            .map_err(|_| "stub lock poisoned")?
+            .first()
+            .cloned()
+            .ok_or("the stub was never called")?;
+        assert!(request.contains(r#""role":"user""#), "{request}");
+        assert!(request.contains(r#""role":"assistant""#), "{request}");
+        assert!(request.contains("here is how you do it"), "{request}");
         Ok(())
     }
 

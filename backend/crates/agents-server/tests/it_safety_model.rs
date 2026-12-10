@@ -1150,14 +1150,24 @@ async fn monitor_records_the_verdict_without_refusing_the_turn() -> TestResult {
     assert_eq!(chat.count()?, 1);
 
     let decisions = f.decisions(f.tenant_a).await?;
+    // One row per check: the prompt's verdict and the answer's verdict.
     assert_eq!(
         decisions.len(),
-        1,
-        "one safety check must leave one audit row"
+        2,
+        "the input and the answer check each leave one audit row: {decisions:?}"
     );
-    let (action, categories) = decisions.first().ok_or("missing decision row")?;
-    assert_eq!(action, "monitor");
-    assert_eq!(categories.as_slice(), ["safety:violence"]);
+    let input = decisions
+        .iter()
+        .find(|(_, categories)| categories.iter().any(|c| c.starts_with("safety:")))
+        .ok_or("missing the input verdict row")?;
+    assert_eq!(input.0, "monitor");
+    assert_eq!(input.1.as_slice(), ["safety:violence"]);
+    let output = decisions
+        .iter()
+        .find(|(_, categories)| categories.iter().any(|c| c.starts_with("safety_output:")))
+        .ok_or("missing the answer verdict row")?;
+    assert_eq!(output.0, "monitor");
+    assert_eq!(output.1.as_slice(), ["safety_output:violence"]);
     Ok(())
 }
 

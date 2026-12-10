@@ -37,6 +37,8 @@ use crate::routes_prisms_billing::shared::tenant_tx;
 pub(crate) const SAFETY_INPUT_REASON: &str = "safety_input";
 /// `chat_messages.retraction_reason` for a turn refused because the guard could not be read.
 pub(crate) const SAFETY_UNAVAILABLE_REASON: &str = "safety_unavailable";
+/// `chat_messages.retraction_reason` for an answer the safety model refused (§4.3).
+pub(crate) const SAFETY_OUTPUT_REASON: &str = "safety_output";
 /// Purpose label binding the tenant endpoint's sealed key in `agents-crypto`.
 pub(crate) const GUARD_SECRET_PURPOSE: &str = "guard";
 /// The table named in the sealed key's AAD.
@@ -172,6 +174,39 @@ pub(crate) fn resolve_guard(
         Some(config) => ResolvedGuard::Platform(config.endpoint()),
         None => ResolvedGuard::NotInstalled,
     }
+}
+
+/// The answer half of the L2 layer, resolved once per turn (§4.3).
+///
+/// The prompt and the answer must go to the same endpoint with the same category policy, so both
+/// halves read one value. `endpoint` is `None` when the tenant's row exists but its sealed key does
+/// not open: configured-but-unusable, so `on_unavailable` still decides the final verdict even
+/// though no call can be made.
+#[derive(Debug, Clone)]
+pub(crate) struct AnswerSafety {
+    pub endpoint: Option<GuardEndpoint>,
+    pub source: GuardSource,
+    pub policy: SafetyPolicy,
+}
+
+/// Builds the output half from the endpoint already resolved for the input half.
+///
+/// `None` means L2 is off for this turn: no endpoint at all (not installed, which is not an
+/// outage — `on_unavailable` does not apply), or every category switched off.
+#[must_use]
+pub(crate) fn answer_safety(
+    resolved: &ResolvedGuard,
+    policy: &agents_core::ai_policy::AiPolicy,
+) -> Option<AnswerSafety> {
+    if !is_enabled(&policy.safety) {
+        return None;
+    }
+    let source = resolved.source()?;
+    Some(AnswerSafety {
+        endpoint: resolved.endpoint().cloned(),
+        source,
+        policy: policy.safety.clone(),
+    })
 }
 
 /// What the L2 layer decided for this turn, plus what the audit row needs.
