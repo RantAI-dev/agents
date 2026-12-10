@@ -5,6 +5,7 @@ import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, useResource } from "../../../lib/resource";
 import { useSaveStatus } from "../saveStatus";
 import { SafetyCard, TopicsCard } from "./AiPolicyGuards";
+import { InstructionsCard } from "./AiPolicyInstructions";
 import { PiiCard } from "./AiPolicyPii";
 import { RoutingCard } from "./AiPolicyRouting";
 import { useSafetyModel } from "./AiPolicySafetyModel";
@@ -74,6 +75,7 @@ export function AiPolicySection({ api }: { api: RantaiApi }) {
       ) : editor && dto ? (
         <div className="aip">
           <RoutingCard api={api} editor={editor} dto={dto} />
+          <InstructionsCard editor={editor} />
           <PiiCard editor={editor} />
           <TopicsCard editor={editor} />
           <SafetyCard

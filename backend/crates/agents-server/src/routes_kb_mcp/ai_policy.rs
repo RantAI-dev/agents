@@ -7,7 +7,10 @@
 //! `agents_db::ai_policy`; this module only adds HTTP, the cross-table check on the default agent,
 //! and the audit trail.
 
-use agents_core::ai_policy::{AiPolicy, RouterEngine};
+use agents_core::ai_policy::{
+    AiPolicy, OrgInstructions, PiiPolicy, RetractedRetention, RouterEngine, RoutingPolicy,
+    SafetyPolicy, TopicPolicy,
+};
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, AiPolicyStoreError, TenantAiPolicy};
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
@@ -103,10 +106,40 @@ impl DecisionModelsDto {
     }
 }
 
+/// The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the
+/// whole document, so a client built before the field existed must not wipe saved text by omission.
+/// Absent keeps the stored value; `{"text": ""}` clears it (`organization-instructions.md` §2).
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AiPolicyPatch {
+    pub routing: RoutingPolicy,
+    pub pii: PiiPolicy,
+    pub topics: TopicPolicy,
+    pub safety: SafetyPolicy,
+    pub retracted_retention: RetractedRetention,
+    #[serde(default)]
+    pub instructions: Option<OrgInstructions>,
+}
+
+impl AiPolicyPatch {
+    fn into_policy(self, stored_instructions: &OrgInstructions) -> AiPolicy {
+        AiPolicy {
+            routing: self.routing,
+            pii: self.pii,
+            topics: self.topics,
+            safety: self.safety,
+            retracted_retention: self.retracted_retention,
+            instructions: self
+                .instructions
+                .unwrap_or_else(|| stored_instructions.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UpdateAiPolicyRequest {
-    pub policy: AiPolicy,
+    pub policy: AiPolicyPatch,
     /// The version the caller loaded; 0 means "no row yet".
     pub expected_version: i32,
 }
@@ -328,15 +361,19 @@ async fn update_admin_ai_policy(
         if !can_change_ai_policy(&mut tx, principal.user_id).await? {
             return Err(ApiError::new(ErrorCode::PermissionDenied));
         }
-        let mut errors = body_errors(&body.policy, state.decision_model.is_some());
-        if body.expected_version < 0 {
+        let body_expected_version = body.expected_version;
+        let current = load(&mut tx).await?;
+        let mut policy = body.policy.into_policy(&current.policy.instructions);
+        policy.normalize();
+        let mut errors = body_errors(&policy, state.decision_model.is_some());
+        if body_expected_version < 0 {
             errors.push(FieldError::new(
                 "expectedVersion",
                 "out_of_range",
                 "Must be 0 or greater.",
             ));
         }
-        if let Some(agent_id) = body.policy.routing.default_agent_id
+        if let Some(agent_id) = policy.routing.default_agent_id
             && !is_tenant_published_agent(&mut tx, agent_id.as_uuid()).await?
         {
             errors.push(FieldError::new(
@@ -349,31 +386,26 @@ async fn update_admin_ai_policy(
             return Err(ApiError::invalid(errors));
         }
 
-        let current = load(&mut tx).await?;
         // The catalog is fetched outside the transaction that holds the policy row: a provider call
         // must never hold a connection, and an unreachable catalog is not a save failure.
         let errors = model_errors(
             &state,
-            &body.policy,
+            &policy,
             current.policy.routing.decision_model.as_deref(),
         )
         .await;
         if !errors.is_empty() {
             return Err(ApiError::invalid(errors));
         }
-        let saved = AiPolicyStore::update(
-            &mut tx,
-            body.expected_version,
-            &body.policy,
-            principal.user_id,
-        )
-        .await
-        .map_err(|error| {
-            if matches!(error, AiPolicyStoreError::Sqlx(_)) {
-                tracing::error!(error = %error, "saving the tenant AI policy failed");
-            }
-            save_error(&error)
-        })?;
+        let saved =
+            AiPolicyStore::update(&mut tx, body_expected_version, &policy, principal.user_id)
+                .await
+                .map_err(|error| {
+                    if matches!(error, AiPolicyStoreError::Sqlx(_)) {
+                        tracing::error!(error = %error, "saving the tenant AI policy failed");
+                    }
+                    save_error(&error)
+                })?;
         record_change(&mut tx, principal.user_id, &current, &saved).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(AiPolicyDto::from_stored(&saved, &state)).into_response())

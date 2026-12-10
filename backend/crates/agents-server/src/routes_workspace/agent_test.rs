@@ -258,8 +258,12 @@ async fn test_agent(
                 tools.extend(kb_tool_definitions());
             }
             let cite_sources = agent.cite_sources;
+            let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
+                .await
+                .map_err(|_| internal())?;
             let prompt = build_system_prompt(&PromptInputs {
                 agent: Some(&agent),
+                org_instructions: &ai_policy.policy.instructions.text,
                 user_ctx: &user_ctx,
                 project_name: "",
                 instructions: "",

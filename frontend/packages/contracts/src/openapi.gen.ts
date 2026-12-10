@@ -3075,6 +3075,7 @@ export interface components {
             nextCursor?: string | null;
         };
         AiPolicy: {
+            instructions?: components["schemas"]["OrgInstructions"];
             pii: components["schemas"]["PiiPolicy"];
             retractedRetention: components["schemas"]["RetractedRetention"];
             routing: components["schemas"]["RoutingPolicy"];
@@ -3102,6 +3103,17 @@ export interface components {
             updatedBy?: string | null;
             /** Format: int32 */
             version: number;
+        };
+        /** @description The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the
+         *     whole document, so a client built before the field existed must not wipe saved text by omission.
+         *     Absent keeps the stored value; `{"text": ""}` clears it (`organization-instructions.md` §2). */
+        AiPolicyPatch: {
+            instructions?: null | components["schemas"]["OrgInstructions"];
+            pii: components["schemas"]["PiiPolicy"];
+            retractedRetention: components["schemas"]["RetractedRetention"];
+            routing: components["schemas"]["RoutingPolicy"];
+            safety: components["schemas"]["SafetyPolicy"];
+            topics: components["schemas"]["TopicPolicy"];
         };
         ApiErrorBody: {
             code: string;
@@ -4540,6 +4552,12 @@ export interface components {
         OkResponse: {
             ok: boolean;
         };
+        /** @description Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).
+         *     Empty text means none set. */
+        OrgInstructions: {
+            /** @default  */
+            text: string;
+        };
         OrgUnitRow: {
             /** Format: uuid */
             id: string;
@@ -5375,7 +5393,7 @@ export interface components {
              * @description The version the caller loaded; 0 means "no row yet".
              */
             expectedVersion: number;
-            policy: components["schemas"]["AiPolicy"];
+            policy: components["schemas"]["AiPolicyPatch"];
         };
         UpdateChatRequest: {
             title: string;

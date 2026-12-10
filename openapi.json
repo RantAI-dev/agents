@@ -11551,6 +11551,9 @@
           "retractedRetention"
         ],
         "properties": {
+          "instructions": {
+            "$ref": "#/components/schemas/OrgInstructions"
+          },
           "pii": {
             "$ref": "#/components/schemas/PiiPolicy"
           },
@@ -11623,6 +11626,45 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicyPatch": {
+        "type": "object",
+        "description": "The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the\nwhole document, so a client built before the field existed must not wipe saved text by omission.\nAbsent keeps the stored value; `{\"text\": \"\"}` clears it (`organization-instructions.md` §2).",
+        "required": [
+          "routing",
+          "pii",
+          "topics",
+          "safety",
+          "retractedRetention"
+        ],
+        "properties": {
+          "instructions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OrgInstructions"
+              }
+            ]
+          },
+          "pii": {
+            "$ref": "#/components/schemas/PiiPolicy"
+          },
+          "retractedRetention": {
+            "$ref": "#/components/schemas/RetractedRetention"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/RoutingPolicy"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/SafetyPolicy"
+          },
+          "topics": {
+            "$ref": "#/components/schemas/TopicPolicy"
           }
         },
         "additionalProperties": false
@@ -17038,6 +17080,17 @@
         },
         "additionalProperties": false
       },
+      "OrgInstructions": {
+        "type": "object",
+        "description": "Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).\nEmpty text means none set.",
+        "properties": {
+          "text": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "additionalProperties": false
+      },
       "OrgUnitRow": {
         "type": "object",
         "required": [
@@ -20106,7 +20159,7 @@
             "description": "The version the caller loaded; 0 means \"no row yet\"."
           },
           "policy": {
-            "$ref": "#/components/schemas/AiPolicy"
+            "$ref": "#/components/schemas/AiPolicyPatch"
           }
         },
         "additionalProperties": false

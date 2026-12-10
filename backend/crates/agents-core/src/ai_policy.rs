@@ -14,6 +14,7 @@ pub const MAX_TERM_LEN: usize = 120;
 pub const MAX_DENY_TOPICS: usize = 30;
 pub const MAX_TOPIC_TEXT_LEN: usize = 500;
 pub const MAX_TOPIC_EXAMPLES: usize = 8;
+pub const MAX_ORG_INSTRUCTIONS_CHARS: usize = 3000;
 
 /// What a rule does when it matches, per direction (user prompt in, agent answer out).
 /// On output, `block` retracts the answer.
@@ -333,6 +334,14 @@ pub struct SafetyPolicy {
     pub on_unavailable: UnavailableAction,
 }
 
+/// Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).
+/// Empty text means none set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct OrgInstructions {
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiPolicy {
@@ -341,6 +350,8 @@ pub struct AiPolicy {
     pub topics: TopicPolicy,
     pub safety: SafetyPolicy,
     pub retracted_retention: RetractedRetention,
+    #[serde(default)]
+    pub instructions: OrgInstructions,
 }
 
 impl Default for AiPolicy {
@@ -397,6 +408,7 @@ impl Default for AiPolicy {
                 on_unavailable: UnavailableAction::Block,
             },
             retracted_retention: RetractedRetention::Encrypted,
+            instructions: OrgInstructions::default(),
         }
     }
 }
@@ -483,6 +495,15 @@ fn validate_custom(i: usize, r: &CustomRecognizer, errors: &mut Vec<FieldError>)
 }
 
 impl AiPolicy {
+    /// Normalises the organization instructions before validation: CRLF and lone CR become LF,
+    /// then the text is trimmed (so whitespace-only becomes empty).
+    pub fn normalize(&mut self) {
+        let text = &mut self.instructions.text;
+        *text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let trimmed = text.trim().to_owned();
+        *text = trimmed;
+    }
+
     /// Structural validation. Regex syntax is checked by the guard engine, which owns the
     /// compiler; this only bounds sizes so a policy can't be used to exhaust memory.
     pub fn validate(&self) -> Result<(), Vec<FieldError>> {
@@ -573,6 +594,26 @@ impl AiPolicy {
                     &mut errors,
                 );
             }
+        }
+
+        if self.instructions.text.chars().count() > MAX_ORG_INSTRUCTIONS_CHARS {
+            errors.push(FieldError::new(
+                "/instructions/text",
+                "too_long",
+                format!("At most {MAX_ORG_INSTRUCTIONS_CHARS} characters."),
+            ));
+        }
+        if self
+            .instructions
+            .text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            errors.push(FieldError::new(
+                "/instructions/text",
+                "invalid_format",
+                "Only newline and tab control characters are allowed.",
+            ));
         }
 
         for category in SafetyCategory::ALL {
@@ -844,5 +885,62 @@ mod tests {
         assert_eq!(RouterEngine::Llm.other(), RouterEngine::DecisionModel);
         assert_eq!(RouterEngine::DecisionModel.other(), RouterEngine::Llm);
         assert_eq!(RouterEngine::default(), RouterEngine::Llm);
+    }
+
+    #[test]
+    fn org_instructions_default_empty_and_old_policy_without_field_loads() {
+        assert_eq!(OrgInstructions::default().text, "");
+        assert_eq!(AiPolicy::default().instructions.text, "");
+        let mut json = serde_json::to_value(AiPolicy::default()).unwrap_or_default();
+        if let Some(obj) = json.as_object_mut() {
+            obj.remove("instructions");
+        }
+        let loaded: AiPolicy = serde_json::from_value(json).unwrap_or_default();
+        assert_eq!(loaded.instructions.text, "");
+        assert_eq!(loaded.validate(), Ok(()));
+    }
+
+    #[test]
+    fn org_instructions_char_limit_counts_unicode_scalars() {
+        let mut p = AiPolicy::default();
+        p.instructions.text = "é".repeat(MAX_ORG_INSTRUCTIONS_CHARS);
+        assert_eq!(p.validate(), Ok(()));
+        p.instructions.text = "é".repeat(MAX_ORG_INSTRUCTIONS_CHARS + 1);
+        let errors = p.validate().err().unwrap_or_default();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.field == "/instructions/text" && e.code == "too_long"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn org_instructions_reject_control_chars_except_newline_and_tab() {
+        let mut p = AiPolicy::default();
+        p.instructions.text = "hello\u{0}world".to_owned();
+        let errors = p.validate().err().unwrap_or_default();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.field == "/instructions/text" && e.code == "invalid_format"),
+            "{errors:?}"
+        );
+        p.instructions.text = "line one\nline\ttwo".to_owned();
+        assert_eq!(p.validate(), Ok(()));
+    }
+
+    #[test]
+    fn normalize_converts_crlf_and_cr_then_trims() {
+        let mut p = AiPolicy::default();
+        p.instructions.text = "\r\n  first\r\nsecond\rthird  \r\n".to_owned();
+        p.normalize();
+        assert_eq!(p.instructions.text, "first\nsecond\nthird");
+
+        let mut ws = AiPolicy::default();
+        ws.instructions.text = "  \r\n\t \n".to_owned();
+        ws.normalize();
+        assert_eq!(ws.instructions.text, "");
+        assert_eq!(ws.validate(), Ok(()));
     }
 }

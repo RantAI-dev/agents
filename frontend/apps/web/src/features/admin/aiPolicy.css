@@ -205,3 +205,33 @@
 .aip-advanced .rai-setlist {
   margin-top: 16px;
 }
+
+/* Organization instructions: a prose textarea with its count and note underneath. */
+.aip-instructions textarea {
+  min-height: 9.5rem;
+  padding: 10px 12px;
+  resize: vertical;
+  line-height: 1.55;
+}
+.aip-instructions__foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.aip-instructions__note[role="status"] {
+  color: var(--rai-text-primary);
+}
+.aip-instructions__count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.aip-instructions__count[data-over] {
+  color: var(--rai-danger);
+  font-weight: 550;
+}
+.aip-instructions + .aip-sub__actions {
+  margin-top: 12px;
+}
