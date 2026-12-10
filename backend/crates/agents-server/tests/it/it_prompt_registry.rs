@@ -370,7 +370,8 @@ async fn provenance_is_stamped_for_model_turns_and_null_for_echo_turns() -> Test
         "platform_rules@1",
         "default_style@1",
         "artifact_contract@1",
-        "art_direction@1",
+        "canvas_craft@1",
+        "art_direction@2",
         "tool_loop@1",
     ] {
         assert!(revs.contains(needle), "missing {needle} in {revs}");

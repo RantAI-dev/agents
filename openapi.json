@@ -175,6 +175,87 @@
         ]
       }
     },
+    "/v1/admin/ai-policy/prompt-preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_admin_ai_policy_prompt_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptPreviewDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Agent not found, unpublished, or not viewable by the caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/ai-policy/prompts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_admin_ai_policy_prompts",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiPolicyPromptsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/ai-policy/safety-model": {
       "get": {
         "tags": [
@@ -11555,6 +11636,9 @@
           "retractedRetention"
         ],
         "properties": {
+          "defaults": {
+            "$ref": "#/components/schemas/DefaultOverrides"
+          },
           "instructions": {
             "$ref": "#/components/schemas/OrgInstructions"
           },
@@ -11636,7 +11720,7 @@
       },
       "AiPolicyPatch": {
         "type": "object",
-        "description": "The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the\nwhole document, so a client built before the field existed must not wipe saved text by omission.\nAbsent keeps the stored value; `{\"text\": \"\"}` clears it (`organization-instructions.md` §2).",
+        "description": "The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the\nwhole document, so a client built before the field existed must not wipe saved text by omission.\nAbsent keeps the stored value; `{\"text\": \"\"}` clears it (`organization-instructions.md` §2).\n`defaults` follows the same never-clear-by-omission rule, with `null` resetting an override.",
         "required": [
           "routing",
           "pii",
@@ -11645,6 +11729,16 @@
           "retractedRetention"
         ],
         "properties": {
+          "defaults": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DefaultOverridesPatch"
+              }
+            ]
+          },
           "instructions": {
             "oneOf": [
               {
@@ -11669,6 +11763,39 @@
           },
           "topics": {
             "$ref": "#/components/schemas/TopicPolicy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiPolicyPromptsDto": {
+        "type": "object",
+        "required": [
+          "canEdit",
+          "defaults",
+          "personas",
+          "platformRules"
+        ],
+        "properties": {
+          "canEdit": {
+            "type": "boolean"
+          },
+          "defaults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DefaultPromptDto"
+            }
+          },
+          "personas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonaPromptDto"
+            }
+          },
+          "platformRules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformRuleDto"
+            }
           }
         },
         "additionalProperties": false
@@ -13759,6 +13886,70 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefaultOverrides": {
+        "type": "object",
+        "description": "Per-organization overrides of overridable house defaults (`default-behaviour.md`).",
+        "properties": {
+          "artDirection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PromptOverride"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefaultOverridesPatch": {
+        "type": "object",
+        "properties": {
+          "artDirection": {
+            "$ref": "#/components/schemas/Option_PromptOverridePatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefaultPromptDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "revision",
+          "text",
+          "overridable"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "overridable": {
+            "type": "boolean"
+          },
+          "override": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PromptOverrideDto"
+              }
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -17084,6 +17275,35 @@
         },
         "additionalProperties": false
       },
+      "Option_PromptOverridePatch": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "acknowledgeUpdate": {
+                "type": "boolean"
+              },
+              "basedOn": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Accepted for round-trips of the whole policy document; always ignored (server-stamped)."
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
       "OrgInstructions": {
         "type": "object",
         "description": "Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).\nEmpty text means none set.",
@@ -17228,6 +17448,31 @@
             "type": "number",
             "format": "double",
             "description": "Base score of a match before context words, 0–1."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PersonaPromptDto": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "name",
+          "usesDefault",
+          "text"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "usesDefault": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -17607,6 +17852,41 @@
           "pro",
           "team",
           "max"
+        ]
+      },
+      "PlatformRuleDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "when",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "when": {
+            "$ref": "#/components/schemas/PlatformRuleWhen"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PlatformRuleWhen": {
+        "type": "string",
+        "description": "When a platform rule is in the composed prompt (`default-behaviour.md` API).",
+        "enum": [
+          "always",
+          "canvases_on",
+          "canvases_off",
+          "knowledge_tools",
+          "tool_loop"
         ]
       },
       "PostMessageRequest": {
@@ -18477,6 +18757,81 @@
             "items": {
               "$ref": "#/components/schemas/ProjectShareDirectoryEntryDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PromptOverride": {
+        "type": "object",
+        "description": "One overridable default replaced by organization text.",
+        "required": [
+          "text",
+          "basedOn"
+        ],
+        "properties": {
+          "basedOn": {
+            "type": "string",
+            "description": "Registry provenance when last confirmed, e.g. `art_direction@2`; server-set."
+          },
+          "text": {
+            "type": "string",
+            "description": "Normalised like [`OrgInstructions`]: CRLF/CR become LF, then trimmed; 1..=6000 chars."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PromptOverrideDto": {
+        "type": "object",
+        "required": [
+          "text",
+          "basedOn",
+          "outdated"
+        ],
+        "properties": {
+          "basedOn": {
+            "type": "string"
+          },
+          "outdated": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PromptPreviewDto": {
+        "type": "object",
+        "required": [
+          "text",
+          "promptRevs"
+        ],
+        "properties": {
+          "promptRevs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PromptPreviewRequest": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "canvases"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "canvases": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

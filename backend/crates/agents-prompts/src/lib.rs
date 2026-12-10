@@ -34,6 +34,7 @@ pub enum PromptId {
     ArtifactContract,
     CanvasesOff,
     DefaultStyle,
+    CanvasCraft,
     ArtDirection,
     ChartsOff,
     FilesOff,
@@ -69,6 +70,7 @@ impl PromptId {
             Self::ArtifactContract => "artifact_contract",
             Self::CanvasesOff => "canvases_off",
             Self::DefaultStyle => "default_style",
+            Self::CanvasCraft => "canvas_craft",
             Self::ArtDirection => "art_direction",
             Self::ChartsOff => "charts_off",
             Self::FilesOff => "files_off",
@@ -105,6 +107,7 @@ impl PromptId {
             Self::ArtifactContract,
             Self::CanvasesOff,
             Self::DefaultStyle,
+            Self::CanvasCraft,
             Self::ArtDirection,
             Self::ChartsOff,
             Self::FilesOff,
@@ -158,9 +161,14 @@ const DEFAULT_STYLE: Prompt = Prompt {
     rev: 1,
     text: include_str!("../prompts/chat/default_style.md"),
 };
+const CANVAS_CRAFT: Prompt = Prompt {
+    id: PromptId::CanvasCraft,
+    rev: 1,
+    text: include_str!("../prompts/chat/canvas_craft.md"),
+};
 const ART_DIRECTION: Prompt = Prompt {
     id: PromptId::ArtDirection,
-    rev: 1,
+    rev: 2,
     text: include_str!("../prompts/chat/art_direction.md"),
 };
 const CHARTS_OFF: Prompt = Prompt {
@@ -288,6 +296,7 @@ pub const fn prompt(id: PromptId) -> &'static Prompt {
         PromptId::ArtifactContract => &ARTIFACT_CONTRACT,
         PromptId::CanvasesOff => &CANVASES_OFF,
         PromptId::DefaultStyle => &DEFAULT_STYLE,
+        PromptId::CanvasCraft => &CANVAS_CRAFT,
         PromptId::ArtDirection => &ART_DIRECTION,
         PromptId::ChartsOff => &CHARTS_OFF,
         PromptId::FilesOff => &FILES_OFF,

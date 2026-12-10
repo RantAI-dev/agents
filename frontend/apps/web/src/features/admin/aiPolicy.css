@@ -235,3 +235,186 @@
 .aip-instructions + .aip-sub__actions {
   margin-top: 12px;
 }
+
+/* Instructions → Default behaviour: one hairline-separated row per default, details below it. */
+.aip-defaults,
+.aip-rules ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.aip-default + .aip-default {
+  border-top: 1px solid var(--rai-hair);
+}
+.aip-default {
+  padding: 14px 0;
+}
+.aip-default:first-child {
+  padding-top: 0;
+}
+.aip-default:last-child {
+  padding-bottom: 0;
+}
+.aip-default__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.aip-default__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.aip-default__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--rai-text-primary);
+}
+.aip-default__status {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--rai-text-muted);
+}
+.aip-default__status[data-tone="warning"] {
+  color: var(--rai-warning);
+}
+.aip-default__actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+.aip-default__link {
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--rai-accent);
+  text-decoration: none;
+}
+.aip-default__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.aip-default__link:focus-visible {
+  outline: 2px solid var(--rai-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.aip-default__body {
+  max-height: 22rem;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--rai-hair);
+  border-radius: var(--rai-radius-md);
+  background: var(--rai-bg-base);
+  font-family: var(--rai-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--rai-text-secondary);
+}
+.aip-default__edit {
+  margin-top: 12px;
+}
+.aip-default__edit .aip-instructions textarea {
+  min-height: 16rem;
+  font-family: var(--rai-font-mono);
+  font-size: 12.5px;
+}
+.aip-default__reset {
+  margin-right: auto;
+}
+.aip-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 12px;
+}
+.aip-compare .aip-default__body {
+  margin-top: 6px;
+}
+.aip-compare__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rai-text-secondary);
+}
+.aip-compare__actions {
+  grid-column: 1 / -1;
+}
+
+/* Platform rules: collapsed by default; the rules are reference, not something to act on. */
+.aip-rules summary {
+  width: fit-content;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+}
+.aip-rules summary:hover {
+  color: var(--rai-text-primary);
+}
+.aip-rules summary:focus-visible {
+  outline: 2px solid var(--rai-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.aip-rules ul {
+  gap: 16px;
+  margin-top: 14px;
+}
+.aip-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.aip-rule .aip-default__body {
+  margin-top: 8px;
+}
+
+/* Instructions → Preview */
+.aip-preview__bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.aip-preview__bar .rai-select {
+  flex: 1 1 14rem;
+  max-width: 22rem;
+}
+.aip-preview__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+  cursor: pointer;
+}
+.aip-preview__copy {
+  margin-left: auto;
+}
+.aip-preview__text {
+  max-height: 32rem;
+}
+.aip-preview__state {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--rai-text-muted);
+}
+
+@media (max-width: 640px) {
+  .aip-default__head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .aip-compare {
+    grid-template-columns: 1fr;
+  }
+}

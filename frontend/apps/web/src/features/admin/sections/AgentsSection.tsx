@@ -4,12 +4,21 @@ import { AgentsView } from "../../agents/AgentsView";
 import { PageHead } from "./PageHead";
 
 /** Admin Agents: the same live agents CRUD as the workspace, under the console's own header. */
-export function AgentsSection({ api, onOpenChat }: { api: RantaiApi; onOpenChat: () => void }) {
+export function AgentsSection({
+  api,
+  openAgentId,
+  onOpenChat,
+}: {
+  api: RantaiApi;
+  openAgentId?: string | undefined;
+  onOpenChat: () => void;
+}) {
   return (
     <div className="adm-embed">
       <AgentsView
         api={api}
         chrome="embedded"
+        openAgentId={openAgentId}
         onStartChatWithAgent={() => onOpenChat()}
         renderHead={(create) => (
           <PageHead

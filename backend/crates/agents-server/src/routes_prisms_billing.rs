@@ -5,6 +5,7 @@
 //! `payment_events`) are reached through the narrow `rantai_maintenance` pool instead.
 
 pub(crate) mod agent_evals;
+pub(crate) mod agent_evals_dto;
 pub(crate) mod agent_mcp_profiles;
 mod agent_versions;
 mod agents_mcp;

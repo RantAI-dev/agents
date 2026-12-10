@@ -58,6 +58,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/ai-policy/prompt-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_admin_ai_policy_prompt_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/ai-policy/prompts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_admin_ai_policy_prompts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/ai-policy/safety-model": {
         parameters: {
             query?: never;
@@ -3079,6 +3111,7 @@ export interface components {
             nextCursor?: string | null;
         };
         AiPolicy: {
+            defaults?: components["schemas"]["DefaultOverrides"];
             instructions?: components["schemas"]["OrgInstructions"];
             pii: components["schemas"]["PiiPolicy"];
             retractedRetention: components["schemas"]["RetractedRetention"];
@@ -3110,14 +3143,22 @@ export interface components {
         };
         /** @description The PATCH body for `policy`. `instructions` is optional here (and only here): PATCH replaces the
          *     whole document, so a client built before the field existed must not wipe saved text by omission.
-         *     Absent keeps the stored value; `{"text": ""}` clears it (`organization-instructions.md` §2). */
+         *     Absent keeps the stored value; `{"text": ""}` clears it (`organization-instructions.md` §2).
+         *     `defaults` follows the same never-clear-by-omission rule, with `null` resetting an override. */
         AiPolicyPatch: {
+            defaults?: null | components["schemas"]["DefaultOverridesPatch"];
             instructions?: null | components["schemas"]["OrgInstructions"];
             pii: components["schemas"]["PiiPolicy"];
             retractedRetention: components["schemas"]["RetractedRetention"];
             routing: components["schemas"]["RoutingPolicy"];
             safety: components["schemas"]["SafetyPolicy"];
             topics: components["schemas"]["TopicPolicy"];
+        };
+        AiPolicyPromptsDto: {
+            canEdit: boolean;
+            defaults: components["schemas"]["DefaultPromptDto"][];
+            personas: components["schemas"]["PersonaPromptDto"][];
+            platformRules: components["schemas"]["PlatformRuleDto"][];
         };
         ApiErrorBody: {
             code: string;
@@ -3672,6 +3713,21 @@ export interface components {
             /** Format: int32 */
             slideNumber: number;
             speakerNotes?: string | null;
+        };
+        /** @description Per-organization overrides of overridable house defaults (`default-behaviour.md`). */
+        DefaultOverrides: {
+            artDirection?: null | components["schemas"]["PromptOverride"];
+        };
+        DefaultOverridesPatch: {
+            artDirection?: components["schemas"]["Option_PromptOverridePatch"];
+        };
+        DefaultPromptDto: {
+            id: string;
+            overridable: boolean;
+            override?: null | components["schemas"]["PromptOverrideDto"];
+            revision: string;
+            text: string;
+            title: string;
         };
         DenyTopic: {
             description: string;
@@ -4556,6 +4612,12 @@ export interface components {
         OkResponse: {
             ok: boolean;
         };
+        Option_PromptOverridePatch: null | {
+            acknowledgeUpdate?: boolean;
+            /** @description Accepted for round-trips of the whole policy document; always ignored (server-stamped). */
+            basedOn?: string | null;
+            text: string;
+        };
         /** @description Organization instructions every agent in the tenant follows (`organization-instructions.md` §2).
          *     Empty text means none set. */
         OrgInstructions: {
@@ -4594,6 +4656,13 @@ export interface components {
              * @description Base score of a match before context words, 0–1.
              */
             score: number;
+        };
+        PersonaPromptDto: {
+            /** Format: uuid */
+            agentId: string;
+            name: string;
+            text: string;
+            usesDefault: boolean;
         };
         PersonalizationDto: {
             displayRole: string;
@@ -4710,6 +4779,17 @@ export interface components {
          * @enum {string}
          */
         PlanTier: "free" | "lite" | "pro" | "team" | "max";
+        PlatformRuleDto: {
+            id: string;
+            text: string;
+            title: string;
+            when: components["schemas"]["PlatformRuleWhen"];
+        };
+        /**
+         * @description When a platform rule is in the composed prompt (`default-behaviour.md` API).
+         * @enum {string}
+         */
+        PlatformRuleWhen: "always" | "canvases_on" | "canvases_off" | "knowledge_tools" | "tool_loop";
         PostMessageRequest: {
             /** Format: uuid */
             agentId?: string | null;
@@ -4940,6 +5020,27 @@ export interface components {
         };
         ProjectShareDirectoryResponse: {
             data: components["schemas"]["ProjectShareDirectoryEntryDto"][];
+        };
+        /** @description One overridable default replaced by organization text. */
+        PromptOverride: {
+            /** @description Registry provenance when last confirmed, e.g. `art_direction@2`; server-set. */
+            basedOn: string;
+            /** @description Normalised like [`OrgInstructions`]: CRLF/CR become LF, then trimmed; 1..=6000 chars. */
+            text: string;
+        };
+        PromptOverrideDto: {
+            basedOn: string;
+            outdated: boolean;
+            text: string;
+        };
+        PromptPreviewDto: {
+            promptRevs: string[];
+            text: string;
+        };
+        PromptPreviewRequest: {
+            /** Format: uuid */
+            agentId: string;
+            canvases: boolean;
         };
         PublicLinkResponse: {
             expiresAt?: string | null;
@@ -5815,6 +5916,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionModelsDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_admin_ai_policy_prompt_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptPreviewDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found, unpublished, or not viewable by the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_admin_ai_policy_prompts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiPolicyPromptsDto"];
                 };
             };
             401: {

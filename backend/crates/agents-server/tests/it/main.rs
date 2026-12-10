@@ -17,6 +17,7 @@ mod it_chat_attachments;
 mod it_chat_pii_guard;
 mod it_decision_model;
 mod it_decision_routing;
+mod it_default_behaviour;
 mod it_kb_sota;
 mod it_kb_wave2_3;
 mod it_mcp_easy_connect;

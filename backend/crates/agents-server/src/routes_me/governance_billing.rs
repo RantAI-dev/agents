@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
-use crate::routes_workspace::common::ApiResult;
+use crate::routes_workspace::common::{ApiResult, double_option};
 
 const DEFAULT_RETENTION_DAYS: i32 = 365;
 const MAX_RETENTION_DAYS: i32 = 3650;
@@ -109,18 +109,6 @@ pub struct UpdateGovernanceRequest {
     /// `None` leaves the budget untouched; an explicit `null` clears it.
     #[serde(default, with = "double_option")]
     pub monthly_budget_usd: Option<Option<f64>>,
-}
-
-/// Distinguishes "field absent" from "explicit null" so clearing a budget is expressible.
-mod double_option {
-    use serde::{Deserialize, Deserializer};
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Option<f64>>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<f64>::deserialize(deserializer).map(Some)
-    }
 }
 
 type GovernanceRow = (i32, i32, bool, bool, Option<f64>, DateTime<Utc>);

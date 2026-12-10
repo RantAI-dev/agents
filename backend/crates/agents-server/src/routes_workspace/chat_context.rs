@@ -70,7 +70,7 @@ fn is_default_purpose(purpose: &str) -> bool {
 
 /// Loads the immutable **published** revision of an agent for normal chat execution.
 /// Unpublished draft-only agents return `NotFound` here (editors test drafts via `/v1/agents/{id}/test`).
-pub(super) async fn load_agent(
+pub(crate) async fn load_agent(
     tx: &mut TenantTx<'_>,
     user: UserId,
     id: Uuid,
@@ -328,6 +328,12 @@ impl ChatContext {
         let built = build_system_prompt_with_revs(&PromptInputs {
             agent: agent.as_ref(),
             org_instructions: &ai_policy.policy.instructions.text,
+            org_canvas_style: ai_policy
+                .policy
+                .defaults
+                .art_direction
+                .as_ref()
+                .map(|override_| override_.text.as_str()),
             user_ctx: &user_ctx,
             project_name: &project_name,
             instructions: &instructions,
@@ -372,6 +378,9 @@ pub(crate) struct PromptInputs<'a> {
     pub agent: Option<&'a AgentConfig>,
     /// The tenant's organization instructions, inserted literally (no placeholder interpolation).
     pub org_instructions: &'a str,
+    /// The tenant's canvas-style override, inserted literally after `<default_style>`; `None`
+    /// keeps the registry `art_direction` inside `<default_style>`.
+    pub org_canvas_style: Option<&'a str>,
     pub user_ctx: &'a UserPromptContext,
     pub project_name: &'a str,
     pub instructions: &'a str,
@@ -430,7 +439,9 @@ pub(crate) struct BuiltPrompt {
 /// 1. `<platform_rules>` — contracts (KB tools, the artifact contract or the canvases-off
 ///    rule), ending with today's date.
 /// 2. `<default_style>` — house defaults: the intro sentence, a default agent's registry
-///    persona when it answers unedited, and art direction only when canvases are on.
+///    persona when it answers unedited, canvas craft and (absent an organization override)
+///    art direction only when canvases are on. An override follows as
+///    `<organization_canvas_style>`, outside the block.
 /// 3. `<organization_instructions>` — the tenant's own rules, overriding the defaults above.
 /// 4. MCP skills, the member's capability opt-outs, then the agent slot (a custom agent's
 ///    prompt, or a default agent's edited prompt) with answer length, refused topics and
@@ -443,6 +454,7 @@ pub(crate) fn build_system_prompt_with_revs(inputs: &PromptInputs<'_>) -> BuiltP
     let PromptInputs {
         agent,
         org_instructions,
+        org_canvas_style,
         user_ctx,
         project_name,
         instructions,
@@ -511,14 +523,36 @@ pub(crate) fn build_system_prompt_with_revs(inputs: &PromptInputs<'_>) -> BuiltP
         style.push(prompt(persona).text.to_owned());
         record(&mut revs, persona);
     }
+    // The organization canvas override replaces the registry art direction outside
+    // `<default_style>`, so that block stays tenant-independent for the shared prefix.
+    let canvas_override = if canvases_on {
+        org_canvas_style.filter(|text| !text.trim().is_empty())
+    } else {
+        None
+    };
     if canvases_on {
-        style.push(prompt(PromptId::ArtDirection).text.to_owned());
-        record(&mut revs, PromptId::ArtDirection);
+        style.push(prompt(PromptId::CanvasCraft).text.to_owned());
+        record(&mut revs, PromptId::CanvasCraft);
+        if canvas_override.is_none() {
+            style.push(prompt(PromptId::ArtDirection).text.to_owned());
+            record(&mut revs, PromptId::ArtDirection);
+        }
     }
     parts.push(format!(
         "<default_style>\n{}\n</default_style>",
         style.join("\n\n")
     ));
+    if let Some(override_text) = canvas_override {
+        let digest = crate::storage::sha256_hex(override_text.as_bytes());
+        revs.push(format!(
+            "art_direction@org:{}",
+            digest.get(..8).unwrap_or_default()
+        ));
+        parts.push(format!(
+            "<organization_canvas_style>\n{override_text}\n</organization_canvas_style>\n\
+             This replaces the house canvas style above. Platform rules still apply."
+        ));
+    }
 
     // 3. The organization's instructions.
     if !org_instructions.trim().is_empty() {
@@ -676,6 +710,36 @@ mod tests {
         has_kb_tools: bool,
         mcp_skills: Option<&str>,
     ) -> BuiltPrompt {
+        build_with_canvas(
+            prefs,
+            org,
+            project_instructions,
+            agent,
+            sources,
+            cite_sources,
+            is_knowledge_chat,
+            has_kb_tools,
+            mcp_skills,
+            None,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per prompt section in tests"
+    )]
+    fn build_with_canvas(
+        prefs: UserCapabilityPrefs,
+        org: &str,
+        project_instructions: &str,
+        agent: Option<&AgentConfig>,
+        sources: &[ChatCitationDto],
+        cite_sources: bool,
+        is_knowledge_chat: bool,
+        has_kb_tools: bool,
+        mcp_skills: Option<&str>,
+        org_canvas_style: Option<&str>,
+    ) -> BuiltPrompt {
         let user_ctx = UserPromptContext {
             display_name: "User".to_owned(),
             memory_block: None,
@@ -685,6 +749,7 @@ mod tests {
         build_system_prompt_with_revs(&PromptInputs {
             agent,
             org_instructions: org,
+            org_canvas_style,
             user_ctx: &user_ctx,
             project_name: "",
             instructions: project_instructions,
@@ -891,7 +956,8 @@ mod tests {
             "platform_rules@1",
             "default_style@1",
             "artifact_contract@1",
-            "art_direction@1",
+            "canvas_craft@1",
+            "art_direction@2",
             "answer_length@1",
             "refused_topics@1",
             "only_from_sources@1",
@@ -940,6 +1006,118 @@ mod tests {
         );
         assert!(
             !built.prompt_revs.contains("art_direction@"),
+            "{}",
+            built.prompt_revs
+        );
+        assert!(
+            !built.prompt_revs.contains("canvas_craft@"),
+            "{}",
+            built.prompt_revs
+        );
+    }
+
+    #[test]
+    fn canvas_override_sits_after_default_style_with_org_provenance() {
+        let override_text = "OVERRIDE brand colours {{today}}";
+        let built = build_with_canvas(
+            UserCapabilityPrefs::default(),
+            "ORGMARK",
+            "",
+            None,
+            &[],
+            false,
+            false,
+            false,
+            None,
+            Some(override_text),
+        );
+        let style_close = built.text.find("</default_style>").unwrap_or(usize::MAX);
+        let block_pos = built
+            .text
+            .find("<organization_canvas_style>")
+            .unwrap_or(usize::MAX);
+        let org_pos = built
+            .text
+            .find("<organization_instructions>")
+            .unwrap_or(usize::MAX);
+        assert!(
+            style_close < block_pos && block_pos < org_pos,
+            "override block must sit between <default_style> and org instructions: {}",
+            built.text
+        );
+        // Literal insertion: placeholders are not filled, and the registry art direction is absent.
+        assert!(built.text.contains(&format!(
+            "<organization_canvas_style>\n{override_text}\n</organization_canvas_style>\n\
+             This replaces the house canvas style above. Platform rules still apply."
+        )));
+        assert!(
+            !built.text.contains("Visual craft standards"),
+            "registry art direction leaked with an override: {}",
+            built.text
+        );
+        // Canvas craft (kind choice and integrity) stays inside <default_style>.
+        let craft_pos = built
+            .text
+            .find("Choose `kind` automatically")
+            .unwrap_or(usize::MAX);
+        assert!(craft_pos < style_close, "{}", built.text);
+        assert!(
+            built.text.contains("NEVER invent fake ratings"),
+            "{}",
+            built.text
+        );
+        let digest = crate::storage::sha256_hex(override_text.as_bytes());
+        let expected_rev = format!("art_direction@org:{}", digest.get(..8).unwrap_or_default());
+        assert!(
+            built.prompt_revs.contains(&expected_rev),
+            "missing {expected_rev}: {}",
+            built.prompt_revs
+        );
+        assert!(
+            !built.prompt_revs.contains("art_direction@2"),
+            "{}",
+            built.prompt_revs
+        );
+        assert!(
+            built.prompt_revs.contains("canvas_craft@1"),
+            "{}",
+            built.prompt_revs
+        );
+    }
+
+    #[test]
+    fn canvas_override_is_absent_with_canvases_off() {
+        let prefs = UserCapabilityPrefs {
+            prisms: false,
+            charts: true,
+            create_files: true,
+            suggest_tools: true,
+        };
+        let built = build_with_canvas(
+            prefs,
+            "",
+            "",
+            None,
+            &[],
+            false,
+            false,
+            false,
+            None,
+            Some("OVERRIDE-MARK"),
+        );
+        assert!(!built.text.contains("OVERRIDE-MARK"), "{}", built.text);
+        assert!(
+            !built.text.contains("<organization_canvas_style>"),
+            "{}",
+            built.text
+        );
+        assert!(
+            !built.prompt_revs.contains("art_direction@"),
+            "{}",
+            built.prompt_revs
+        );
+        assert!(
+            !built.prompt_revs.contains("canvas_craft@"),
             "{}",
             built.prompt_revs
         );
