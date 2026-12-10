@@ -1,4 +1,4 @@
-import type { GuardMode, Strictness, UnavailableAction } from "@rantai/api-client";
+import type { GuardMode, SafetyModelDto, Strictness, UnavailableAction } from "@rantai/api-client";
 import {
   Button,
   Card,
@@ -10,6 +10,7 @@ import {
   Switch,
 } from "@rantai/ui";
 import { useState } from "react";
+import type { RantaiApi } from "../../../lib/api";
 import {
   MODE_OPTIONS,
   SAFETY_LABEL,
@@ -19,6 +20,7 @@ import {
   upsertTopic,
 } from "../aiPolicy";
 import { TopicModal } from "./AiPolicyModals";
+import { SafetyModelRow } from "./AiPolicySafetyModel";
 import type { PolicyEditor } from "./AiPolicySection";
 
 const MODE_HINT: Record<GuardMode, string> = {
@@ -140,25 +142,29 @@ export function TopicsCard({ editor }: { editor: PolicyEditor }) {
   );
 }
 
-/** Categories the safety model checks; inert, and labelled so, when no model is installed. */
-export function SafetyCard({ editor, installed }: { editor: PolicyEditor; installed: boolean }) {
+/** Which safety model runs, and the categories it checks; inert when none is installed. */
+export function SafetyCard({
+  api,
+  editor,
+  model,
+  onModelChange,
+}: {
+  api: RantaiApi;
+  editor: PolicyEditor;
+  /** `null` until loaded, or when the endpoint settings couldn't be read. */
+  model: SafetyModelDto | null;
+  onModelChange: (next: SafetyModelDto) => void;
+}) {
   const { policy, saving, save } = editor;
+  const installed = model ? model.source !== "none" : true;
   return (
     <Card
       headingLevel="h2"
       title="General safety"
       description="A safety model checks prompts and answers for harmful content. Answers stream straight away and are withdrawn if they fail."
     >
-      {installed ? null : (
-        <p className="aip-note" role="note">
-          <Icon name="server" size={15} />
-          <span>
-            No safety model is installed on this deployment, so these categories aren't checked yet.
-            Personal-data rules and blocked topics still apply.
-          </span>
-        </p>
-      )}
-      <div className="adm-tbl-wrap">
+      {model ? <SafetyModelRow api={api} model={model} onChange={onModelChange} /> : null}
+      <div className="adm-tbl-wrap" data-inert={installed ? undefined : "true"}>
         <table className="adm-tbl aip-tbl">
           <thead>
             <tr>

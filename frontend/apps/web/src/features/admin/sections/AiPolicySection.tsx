@@ -13,6 +13,7 @@ import { DEFAULT_JUST_CHAT_PURPOSE } from "../../agents/agentDraft";
 import { useSaveStatus } from "../saveStatus";
 import { SafetyCard, TopicsCard } from "./AiPolicyGuards";
 import { PiiCard } from "./AiPolicyPii";
+import { useSafetyModel } from "./AiPolicySafetyModel";
 import { Skeleton } from "./LiveState";
 import { PageHead } from "./PageHead";
 import { SaveError, SaveIndicator } from "./SaveFeedback";
@@ -48,6 +49,7 @@ export function AiPolicySection({ api }: { api: RantaiApi }) {
   const [res, reload] = useResource(() => api.getAdminAiPolicy(), null);
   const [dto, setDto] = useState<AiPolicyDto | null>(null);
   const save = useSaveStatus();
+  const safety = useSafetyModel(api);
 
   useEffect(() => {
     if (res.kind === "ready") setDto(res.data);
@@ -92,7 +94,12 @@ export function AiPolicySection({ api }: { api: RantaiApi }) {
           <RoutingCard api={api} editor={editor} />
           <PiiCard editor={editor} />
           <TopicsCard editor={editor} />
-          <SafetyCard editor={editor} installed={dto.capabilities.safetyModel} />
+          <SafetyCard
+            api={api}
+            editor={editor}
+            model={safety.model}
+            onModelChange={safety.setModel}
+          />
           <RetentionCard editor={editor} />
         </div>
       ) : null}

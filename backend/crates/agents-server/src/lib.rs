@@ -76,6 +76,9 @@ pub struct AppState {
     /// Whether a safety model is configured (`RANTAI_GUARD_URL` set and non-empty). Only the
     /// boolean leaves the composition root — the guard's address is never served or logged.
     pub safety_model_configured: bool,
+    /// The platform safety-model endpoint (`RANTAI_GUARD_*`). In-process only: the admin surface
+    /// reports `platformAvailable`, never the URL or its key.
+    pub guard_platform: Option<Arc<routes_workspace::safety_guard::GuardPlatformConfig>>,
     /// Explicit plain-HTTP LAN dev opt-in (`RANTAI_DEV_INSECURE_COOKIE=true`). Always `false` in production.
     pub dev_insecure_cookie: bool,
     /// S3-compatible object store (RustFS / MinIO / R2 / AWS S3) or local fallback for chat attachments.
@@ -114,6 +117,7 @@ impl Default for AppState {
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
             safety_model_configured: false,
+            guard_platform: None,
             dev_insecure_cookie: false,
             storage: storage::ObjectStore::default(),
             rantai_kb: None,

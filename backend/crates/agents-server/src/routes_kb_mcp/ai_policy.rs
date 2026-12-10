@@ -164,7 +164,10 @@ async fn get_admin_ai_policy(
 /// Changing the AI policy can switch guardrails off, so it needs full tenant administration
 /// (`owner`/`admin` membership, `tenant.admin`, or `*`), not the narrower admin permissions
 /// (`mcp.write`, `sso.write`, `users.manage`) that may read it.
-async fn can_change_ai_policy(tx: &mut TenantTx<'_>, user_id: UserId) -> Result<bool, ApiError> {
+pub(super) async fn can_change_ai_policy(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+) -> Result<bool, ApiError> {
     let role: Option<String> = sqlx::query_scalar(
         "SELECT role_slug FROM tenant_memberships \
          WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'",

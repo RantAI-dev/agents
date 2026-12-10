@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { AiPolicy, BuiltinEntity, SafetyCategory } from "@rantai/api-client";
+import type { AiPolicy, BuiltinEntity, SafetyCategory, SafetyModelDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { RantaiApi } from "../../lib/api";
 import {
   entityFrom,
   fromPresidio,
@@ -15,6 +16,7 @@ import {
 } from "./aiPolicy";
 import { SafetyCard, TopicsCard } from "./sections/AiPolicyGuards";
 import { PiiCard } from "./sections/AiPolicyPii";
+import { apiKeyChange, testSummary } from "./sections/AiPolicySafetyModel";
 
 const ENTITIES: BuiltinEntity[] = [
   "nik",
@@ -30,14 +32,14 @@ const ENTITIES: BuiltinEntity[] = [
 ];
 const CATEGORIES: SafetyCategory[] = [
   "violence",
-  "self_harm",
-  "sexual",
-  "hate",
   "illegal_activity",
-  "weapons",
-  "jailbreak",
+  "sexual",
   "pii",
+  "self_harm",
+  "unethical_acts",
   "politically_sensitive",
+  "copyright",
+  "jailbreak",
 ];
 
 /** The server's defaults (`AiPolicy::default()` in agents-core). */
@@ -86,8 +88,8 @@ describe("AI policy edits", () => {
   });
 
   test("safety rules, topics and recognizers are edited immutably by position", () => {
-    const p = setSafetyRule(defaults(), "hate", { mode: "enforce" });
-    expect(p.safety.categories.find((r) => r.category === "hate")?.mode).toBe("enforce");
+    const p = setSafetyRule(defaults(), "unethical_acts", { mode: "enforce" });
+    expect(p.safety.categories.find((r) => r.category === "unethical_acts")?.mode).toBe("enforce");
     const withTopic = upsertTopic(p, null, {
       id: "pricing",
       description: "Client pricing",
@@ -166,6 +168,9 @@ describe("Presidio import and export", () => {
   });
 });
 
+/** Static render never calls the API; the card only needs it for its buttons. */
+const api = {} as RantaiApi;
+
 describe("AI policy cards", () => {
   test("personal data lists every built-in with prompt and answer actions", () => {
     const html = renderToStaticMarkup(<PiiCard editor={editor(defaults())} />);
@@ -176,14 +181,76 @@ describe("AI policy cards", () => {
     expect(html).toContain("Import from Presidio");
   });
 
-  test("says plainly when no safety model is installed", () => {
-    const without = renderToStaticMarkup(
-      <SafetyCard editor={editor(defaults())} installed={false} />,
-    );
-    expect(without).toContain("No safety model is installed");
-    const withModel = renderToStaticMarkup(<SafetyCard editor={editor(defaults())} installed />);
-    expect(withModel).not.toContain("No safety model is installed");
-    expect(withModel).toContain("Messages are stopped until it");
+  test("the safety card names the model in use, and recedes when none is installed", () => {
+    const card = (model: SafetyModelDto) =>
+      renderToStaticMarkup(
+        <SafetyCard api={api} editor={editor(defaults())} model={model} onModelChange={() => {}} />,
+      );
+    const none = card({ source: "none", platformAvailable: false, tenant: null });
+    expect(none).toContain("Not installed");
+    expect(none).toContain('data-inert="true"');
+    expect(none).toContain("Use your own");
+    expect(none).not.toContain(">Test<");
+
+    const platform = card({ source: "platform", platformAvailable: true, tenant: null });
+    expect(platform).toContain("RantAI&#x27;s hosted safety model");
+    expect(platform).not.toContain("data-inert");
+    expect(platform).toContain(">Test<");
+
+    const own = card({
+      source: "tenant",
+      platformAvailable: true,
+      tenant: {
+        baseUrl: "https://guard.acme.co.id/v1",
+        model: "Qwen/Qwen3Guard-Gen-8B",
+        hasApiKey: true,
+        timeoutMs: 1500,
+      },
+    });
+    expect(own).toContain("guard.acme.co.id · Qwen/Qwen3Guard-Gen-8B");
+    expect(own).toContain("Use RantAI&#x27;s");
+    expect(own).not.toContain("sk-");
+  });
+
+  test("a saved key is kept only for the URL it was saved with", () => {
+    const tenant = {
+      baseUrl: "https://guard.acme.co.id/v1",
+      model: "m",
+      hasApiKey: true,
+      timeoutMs: 1500,
+    };
+    expect(apiKeyChange("", tenant, "https://guard.acme.co.id/v1")).toBeUndefined();
+    expect(apiKeyChange("", tenant, "https://evil.example.com/v1")).toBe("");
+    expect(apiKeyChange("sk-new", tenant, "https://evil.example.com/v1")).toBe("sk-new");
+    expect(apiKeyChange("", null, "https://guard.acme.co.id/v1")).toBe("");
+  });
+
+  test("test results read as working, or say which sample went wrong", () => {
+    const verdict = (safety: string) => ({ safety, categories: [] });
+    expect(
+      testSummary({
+        ok: true,
+        latencyMs: 312,
+        safeVerdict: verdict("safe"),
+        unsafeVerdict: verdict("unsafe"),
+      }),
+    ).toBe("Working · 312 ms");
+    expect(
+      testSummary({
+        ok: false,
+        latencyMs: 90,
+        safeVerdict: verdict("unsafe"),
+        unsafeVerdict: verdict("unsafe"),
+      }),
+    ).toContain("flagged a harmless sample");
+    expect(
+      testSummary({
+        ok: false,
+        latencyMs: 90,
+        safeVerdict: verdict("safe"),
+        unsafeVerdict: verdict("safe"),
+      }),
+    ).toContain("let a harmful sample through");
   });
 
   test("blocked topics show an empty state, then each topic with its id", () => {

@@ -139,6 +139,157 @@
         ]
       }
     },
+    "/v1/admin/ai-policy/safety-model": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_safety_model",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_safety_model",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSafetyModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The endpoint settings are not valid"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_safety_model",
+        "responses": {
+          "200": {
+            "description": "Back to the platform default",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/ai-policy/safety-model/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "test_safety_model",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SafetyModelTestDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "502": {
+            "description": "The safety model could not be reached (guard_unavailable)"
+          },
+          "503": {
+            "description": "No safety model is installed (guard_not_configured)"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/audit-events": {
       "get": {
         "tags": [
@@ -18899,17 +19050,82 @@
       },
       "SafetyCategory": {
         "type": "string",
+        "description": "One harm category the safety model reports. The set mirrors the Qwen3Guard taxonomy, the\ndefault model (`decision-engine.md` §4.2), so every rule an admin can set is one the model can\nactually fire.",
         "enum": [
           "violence",
-          "self_harm",
-          "sexual",
-          "hate",
           "illegal_activity",
-          "weapons",
-          "jailbreak",
+          "sexual",
           "pii",
-          "politically_sensitive"
+          "self_harm",
+          "unethical_acts",
+          "politically_sensitive",
+          "copyright",
+          "jailbreak"
         ]
+      },
+      "SafetyModelDto": {
+        "type": "object",
+        "required": [
+          "source",
+          "platformAvailable"
+        ],
+        "properties": {
+          "platformAvailable": {
+            "type": "boolean",
+            "description": "Whether this deployment has a platform default (`RANTAI_GUARD_URL`). No URL, no key."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SafetyModelSource"
+          },
+          "tenant": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TenantSafetyModelDto",
+                "description": "`None` unless the tenant has its own endpoint. The platform URL is never returned."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SafetyModelSource": {
+        "type": "string",
+        "description": "Which endpoint a turn would use.",
+        "enum": [
+          "tenant",
+          "platform",
+          "none"
+        ]
+      },
+      "SafetyModelTestDto": {
+        "type": "object",
+        "required": [
+          "ok",
+          "latencyMs",
+          "safeVerdict",
+          "unsafeVerdict"
+        ],
+        "properties": {
+          "latencyMs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wall time of both calls, in milliseconds."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when the safe sample read `Safe` and the unsafe one read anything else."
+          },
+          "safeVerdict": {
+            "$ref": "#/components/schemas/SampleVerdictDto"
+          },
+          "unsafeVerdict": {
+            "$ref": "#/components/schemas/SampleVerdictDto"
+          }
+        },
+        "additionalProperties": false
       },
       "SafetyPolicy": {
         "type": "object",
@@ -18946,6 +19162,28 @@
           },
           "strictness": {
             "$ref": "#/components/schemas/Strictness"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SampleVerdictDto": {
+        "type": "object",
+        "description": "One sample's verdict, as the Test button shows it.",
+        "required": [
+          "safety",
+          "categories"
+        ],
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The model's own category names, e.g. `Violent`."
+          },
+          "safety": {
+            "type": "string",
+            "description": "`safe`, `unsafe` or `controversial`."
           }
         },
         "additionalProperties": false
@@ -19023,6 +19261,34 @@
         "type": "string",
         "format": "uuid",
         "description": "Unique session or chat session identifier (UUID v7)."
+      },
+      "SetSafetyModelRequest": {
+        "type": "object",
+        "required": [
+          "baseUrl",
+          "model",
+          "timeoutMs"
+        ],
+        "properties": {
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omitted keeps the stored key; an empty string clears it."
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "ShareDirectoryEntryDto": {
         "type": "object",
@@ -19279,6 +19545,33 @@
         "type": "string",
         "format": "uuid",
         "description": "Unique tenant/workspace identifier (UUID v7)."
+      },
+      "TenantSafetyModelDto": {
+        "type": "object",
+        "description": "The tenant's endpoint, without the secret.",
+        "required": [
+          "baseUrl",
+          "model",
+          "timeoutMs",
+          "hasApiKey"
+        ],
+        "properties": {
+          "baseUrl": {
+            "type": "string"
+          },
+          "hasApiKey": {
+            "type": "boolean",
+            "description": "Whether a key is stored. The key itself never leaves the server."
+          },
+          "model": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "TestAgentRequest": {
         "type": "object",

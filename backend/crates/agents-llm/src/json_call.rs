@@ -108,6 +108,14 @@ pub struct JsonCompletion {
     pub usage: TokenUsage,
 }
 
+/// One bounded text completion and what it cost (`LlmClient::complete_text`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextCompletion {
+    /// The streamed content, concatenated in order. Callers parse it.
+    pub text: String,
+    pub usage: TokenUsage,
+}
+
 /// Typed failure of a side call. Messages are fixed text: an upstream body or a driver string is
 /// never surfaced, it stays in the log line that recorded the attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

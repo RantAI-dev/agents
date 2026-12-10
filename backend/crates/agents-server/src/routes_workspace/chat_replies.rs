@@ -80,7 +80,7 @@ pub(crate) fn resolve_model_for_turn(
     resolve_model_id(state, requested)
 }
 
-fn detect_provider_family(base_url: &str) -> &'static str {
+pub(crate) fn detect_provider_family(base_url: &str) -> &'static str {
     let lower = base_url.to_ascii_lowercase();
     if lower.contains("tencentcloudmaas.") || lower.contains("tencentmaas.") {
         "tokenhub"

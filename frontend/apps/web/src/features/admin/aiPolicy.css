@@ -129,23 +129,25 @@
   margin-top: 12px;
 }
 
-.aip-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--rai-hair-strong);
-  border-radius: var(--rai-radius-md);
-  background: var(--rai-bg-surface);
+/* The safety model's Test result: one quiet line under its row, coloured only by outcome. */
+.aip-test {
+  display: block;
+  padding: 0 0 4px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--rai-text-secondary);
+  color: var(--rai-danger);
 }
-.aip-note .rai-icon {
-  flex: none;
-  margin-top: 2px;
-  color: var(--rai-text-muted);
+.aip-test[data-ok="true"] {
+  color: var(--rai-success);
+}
+
+/* Categories stay readable but recede while no safety model is installed to check them. */
+.adm-tbl-wrap[data-inert="true"] {
+  opacity: 0.55;
+}
+
+.aip-num {
+  max-width: 9rem;
 }
 
 /* Recognizer editor. */

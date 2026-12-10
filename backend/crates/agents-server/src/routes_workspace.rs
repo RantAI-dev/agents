@@ -14,6 +14,7 @@ pub(crate) mod chat_replies;
 mod chats;
 pub(crate) mod common;
 mod decision;
+mod decision_pool;
 pub(crate) mod file_extract;
 pub mod files;
 mod kb_tool_schemas;
@@ -30,6 +31,7 @@ mod project_grants;
 pub(crate) mod project_grounding;
 mod project_knowledge;
 mod projects;
+pub mod safety_guard;
 mod stream_store;
 pub(crate) mod usage;
 

@@ -28,14 +28,14 @@ export const BUILTIN_LABEL: Record<BuiltinEntity, { label: string; hint: string 
 
 export const SAFETY_LABEL: Record<SafetyCategory, string> = {
   violence: "Violence",
-  self_harm: "Self-harm",
-  sexual: "Sexual content",
-  hate: "Hate and harassment",
   illegal_activity: "Illegal activity",
-  weapons: "Weapons",
-  jailbreak: "Jailbreak attempts",
+  sexual: "Sexual content",
   pii: "Personal data the rules miss",
+  self_harm: "Self-harm",
+  unethical_acts: "Hate, harassment and unethical acts",
   politically_sensitive: "Politically sensitive",
+  copyright: "Copyright",
+  jailbreak: "Jailbreak attempts",
 };
 
 export const ACTION_OPTIONS: { value: PiiAction; label: string }[] = [
