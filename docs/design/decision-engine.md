@@ -350,13 +350,21 @@ policy verdict (§3.1, §3.5, §4) are one code path whichever backend answered.
 
 | | **Language model** (`llm`, default) | **Decision model** (`decision_model`) |
 |---|---|---|
-| What | The prompt in §5 to the `nano` alias, strict JSON back | TypeSafe **Jev**, a decision-only model: typed questions in, probabilities out, never prose |
+| What | The prompt in §5 to the `nano` alias, strict JSON back | A decision-only model (default TypeSafe **Jev**): typed questions in, probabilities out, never prose |
 | Where | The chat LLM endpoint (TokenHub) | OpenRouter Decisions API (`POST /api/alpha/decisions`, model `~typesafe/jev-latest`), or TypeSafe's own `POST /v1/systemone` (same body) |
 | Runs on-prem offline | Yes | No: hosted API only |
 | Standalone query rewrite | Yes | No: retrieval uses the user's own text |
 | Confidence | What the model writes | A probability for every option |
 
-**The Jev request.** `state` carries the last 4 turns (truncated as in §5), the current agent's name
+**Which decision model.** OpenRouter's Decisions API serves many decision models with one request
+shape (TypeSafe Jev, Microsoft Decision, Gemini Decision, Perplexity Decider, Liquid d1, Upstage
+Solar Decide, Cloudflare Clef, …). The tenant picks one in Admin (`routing.decisionModel`), from
+the catalog the server reads from OpenRouter (`GET /v1/admin/ai-policy/decision-models`, cached
+about an hour). Unset means the platform default, `RANTAI_DECISION_MODEL` (`~typesafe/jev-latest`).
+A model outside the catalog is rejected on save. Models can decline a question (a `refusal`
+answer), which counts as not answered, like any other missing answer.
+
+**The request.** `state` carries the last 4 turns (truncated as in §5), the current agent's name
 and the user turn. Questions, all in one call:
 
 - `agent` (`choice`): one option per candidate, keyed `a1…aN` (ids never go to the model), each
@@ -494,5 +502,6 @@ review. Needed for:
 7. **Opting out.** Agent owners can set `routable = false` on their own agents.
 8. **Safety model hosting.** Any of: the client's own endpoint, our platform endpoint, or none.
    Tenant endpoint first, then platform default (§4.2). Recorded 2026-12-10.
-9. **Router backend.** Both: a language model or a decision model (Jev), chosen per tenant, with
-   an optional shadow comparison (§5.1). Recorded 2026-12-10.
+9. **Router backend.** Both: a language model or a decision model, chosen per tenant, and the
+   decision model itself is selectable from OpenRouter's catalog, with an optional shadow
+   comparison (§5.1). Recorded 2026-12-10.
