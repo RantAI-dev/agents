@@ -35,6 +35,7 @@ mod it_prism_sandbox;
 mod it_prism_sota;
 mod it_prisms_billing;
 mod it_projects_sota;
+mod it_prompt_registry;
 mod it_rantai_kb_wiring;
 mod it_retracted_retention;
 mod it_safety_model;

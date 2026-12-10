@@ -1,0 +1,1 @@
+Tool calling is now closed for this turn. Write your final grounded answer in plain Markdown directly from the tool results already retrieved above. Do not emit any tool call syntax or XML tags.

@@ -64,7 +64,9 @@ pub(super) async fn run(request: RunRequest) {
     } = request;
     let mut emitter = SseEmitter::new(run_id, tx);
 
-    emitter.emit(StreamEventKind::RunStarted).await;
+    emitter
+        .emit(StreamEventKind::RunStarted { prompt_revs: None })
+        .await;
 
     // The user's own bubble shows what they typed; only the model input and the stored history
     // are masked. A `block` finding refuses the turn before any model call is built.
@@ -87,6 +89,10 @@ pub(super) async fn run(request: RunRequest) {
 
     let mut input_tokens = 0_u64;
     let mut output_tokens = 0_u64;
+    // Prompt provenance for `chat_runs.prompt_revs` (§3): stamped only when a model answered
+    // through the agentic loop. Echo and refused turns build no answer prompt, so they stay
+    // NULL; the tool-loop rev rides along only because the loop ran.
+    let mut prompt_revs: Option<String> = None;
     let mut provider_family = "local";
     let mut failed = false;
     let mut record_usage = true;
@@ -169,6 +175,12 @@ pub(super) async fn run(request: RunRequest) {
                 failed = turn.failed;
                 output_tally = turn.pii_output;
                 answer = turn.answer;
+                let tool_loop_rev =
+                    agents_prompts::prompt(agents_prompts::PromptId::ToolLoop).provenance();
+                prompt_revs = Some(match &chat.prompt_revs {
+                    Some(base) => format!("{base} {tool_loop_rev}"),
+                    None => tool_loop_rev,
+                });
                 turn.reply
             }
             None => {
@@ -258,6 +270,7 @@ pub(super) async fn run(request: RunRequest) {
         failed,
         record_usage,
         input_blocked,
+        prompt_revs,
     )
     .await
     {
@@ -325,6 +338,7 @@ async fn persist(
     run_failed: bool,
     record_usage: bool,
     input_blocked: bool,
+    prompt_revs: Option<String>,
 ) -> Result<Option<Uuid>, ()> {
     let mut tx = tenant_tx(state, &principal).await.map_err(|_| ())?;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
@@ -351,8 +365,8 @@ async fn persist(
 
     sqlx::query(
         "INSERT INTO chat_runs \
-         (id, tenant_id, session_id, user_id, status, last_seq, agent_id, agent_version_id) \
-         VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)",
+         (id, tenant_id, session_id, user_id, status, last_seq, agent_id, agent_version_id, prompt_revs) \
+         VALUES ($1, $2, $3, $4, 'running', $5, $6, $7, $8)",
     )
     .bind(run_id.as_uuid())
     .bind(principal.tenant_id.as_uuid())
@@ -361,6 +375,7 @@ async fn persist(
     .bind(next_seq.saturating_add(1))
     .bind(chat.agent_id)
     .bind(chat.agent_version_id)
+    .bind(prompt_revs)
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;
@@ -554,8 +569,8 @@ async fn insert_decision_event(
         "INSERT INTO decision_events \
          (id, tenant_id, session_id, user_id, policy_version, route_step, agent_ids, confidence, \
           policy_action, categories, model, latency_ms, engine, shadow_engine, shadow_agent_id, \
-          shadow_latency_ms, agreed, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+          shadow_latency_ms, agreed, prompt_rev, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
                  now())",
     )
     .bind(decision_id)
@@ -575,6 +590,7 @@ async fn insert_decision_event(
     .bind(route.shadow_agent_id())
     .bind(route.shadow_latency_ms())
     .bind(route.agreed())
+    .bind(&route.prompt_rev)
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;

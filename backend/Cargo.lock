@@ -82,6 +82,7 @@ name = "agents-core"
 version = "0.1.0"
 dependencies = [
  "agents-kernel",
+ "agents-prompts",
  "chrono",
  "serde",
  "serde_json",
@@ -257,6 +258,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agents-prompts"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "agents-runtime"
 version = "0.1.0"
 dependencies = [
@@ -304,6 +312,7 @@ dependencies = [
  "agents-memory",
  "agents-pipeline",
  "agents-prism",
+ "agents-prompts",
  "agents-runtime",
  "agents-sandbox",
  "agents-telemetry",

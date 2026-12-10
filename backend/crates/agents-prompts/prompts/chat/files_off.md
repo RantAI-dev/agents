@@ -1,0 +1,1 @@
+Do not generate downloadable files or attachments unless the user explicitly asks for one.

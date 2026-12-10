@@ -117,7 +117,7 @@ impl Fixture {
         let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
         let rows: Vec<DecisionRow> = sqlx::query_as(
             "SELECT route_step, engine, model, shadow_engine, shadow_agent_id, \
-                    shadow_latency_ms, agreed \
+                    shadow_latency_ms, agreed, prompt_rev \
              FROM decision_events ORDER BY created_at",
         )
         .fetch_all(tx.conn())
@@ -149,6 +149,7 @@ struct DecisionRow {
     shadow_agent_id: Option<Uuid>,
     shadow_latency_ms: Option<i32>,
     agreed: Option<bool>,
+    prompt_rev: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -662,6 +663,12 @@ async fn an_automatic_tenant_routes_on_the_decision_model() -> TestResult {
     if let Some(row) = rows.first() {
         assert_eq!(row.route_step.as_deref(), Some("decided"));
         assert_eq!(row.engine, "decision_model");
+        // The decision-model engine stamps the router-question revs (§3 provenance).
+        let prompt_rev = row.prompt_rev.as_deref().unwrap_or_default();
+        assert!(
+            prompt_rev.contains("decision_agent_question@1"),
+            "decision-model prompt_rev missing agent question: {prompt_rev}"
+        );
         assert_eq!(row.shadow_engine, None, "compare is off by default");
         assert_eq!(row.agreed, None, "no comparison, so no agreement to record");
     }
@@ -708,6 +715,11 @@ async fn a_deployment_without_a_key_stays_on_the_language_model() -> TestResult 
         rows.first().map(|row| row.engine.as_str()),
         Some("llm"),
         "the row must name the engine that answered"
+    );
+    // The LLM engine stamps the router prompt rev (§3 provenance).
+    assert_eq!(
+        rows.first().and_then(|row| row.prompt_rev.as_deref()),
+        Some("decision_system@1")
     );
     Ok(())
 }

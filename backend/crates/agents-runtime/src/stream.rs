@@ -18,7 +18,13 @@ pub const DEFAULT_DISCONNECT_GRACE_SECS: u64 = 90;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEventKind {
-    RunStarted,
+    /// First frame of a run. The agent-test sandbox carries the composed prompt's provenance
+    /// (`id@rev` tokens, §3) here so its first event names the exact prompt revisions; ordinary
+    /// chat runs omit it (skipped on the wire, so their frames are unchanged).
+    RunStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_revs: Option<String>,
+    },
     MessageDelta {
         text: String,
     },
@@ -330,11 +336,33 @@ mod tests {
     }
 
     #[test]
+    fn run_started_carries_prompt_revs_only_when_present() {
+        let bare = serde_json::to_value(StreamEventKind::RunStarted { prompt_revs: None })
+            .unwrap_or(serde_json::Value::Null);
+        assert_eq!(bare, serde_json::json!({"kind": "run_started"}));
+        let carrying = serde_json::to_value(StreamEventKind::RunStarted {
+            prompt_revs: Some("just_chat@1".to_owned()),
+        })
+        .unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            carrying,
+            serde_json::json!({"kind": "run_started", "prompt_revs": "just_chat@1"})
+        );
+        // A pre-registry frame without the field still decodes.
+        let decoded: Result<StreamEventKind, _> =
+            serde_json::from_value(serde_json::json!({"kind": "run_started"}));
+        assert!(matches!(
+            decoded,
+            Ok(StreamEventKind::RunStarted { prompt_revs: None })
+        ));
+    }
+
+    #[test]
     fn cursor_has_run_id_and_sequence() {
         let (_, clock) = fixed_clock();
         let mut log = InMemoryStreamLog::with_clock(4, Duration::from_secs(60), clock);
         let run = RunId::new();
-        let first = log.append(run, StreamEventKind::RunStarted);
+        let first = log.append(run, StreamEventKind::RunStarted { prompt_revs: None });
         let second = log.append(run, StreamEventKind::Heartbeat);
         assert!(first.cursor.starts_with(&run.to_string()));
         assert_eq!(cursor_seq(&first.cursor), Some(0));
@@ -346,7 +374,7 @@ mod tests {
         let (tick, clock) = fixed_clock();
         let mut log = InMemoryStreamLog::with_clock(2, Duration::from_secs(60), clock);
         let run = RunId::new();
-        let first = log.append(run, StreamEventKind::RunStarted);
+        let first = log.append(run, StreamEventKind::RunStarted { prompt_revs: None });
         for _ in 0..4 {
             log.append(run, StreamEventKind::Heartbeat);
         }

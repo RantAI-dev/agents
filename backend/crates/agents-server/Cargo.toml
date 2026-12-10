@@ -24,6 +24,7 @@ agents-mcp = { path = "../agents-mcp" }
 agents-memory = { path = "../agents-memory" }
 agents-pipeline = { path = "../agents-pipeline" }
 agents-prism.workspace = true
+agents-prompts = { path = "../agents-prompts" }
 agents-runtime.workspace = true
 agents-sandbox.workspace = true
 agents-telemetry.workspace = true

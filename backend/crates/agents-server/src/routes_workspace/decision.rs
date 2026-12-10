@@ -119,6 +119,10 @@ pub(crate) struct RoutedTurn {
     pub latency_ms: Option<i32>,
     /// Primary key of the `decision_events` row this turn writes.
     pub decision_id: Option<Uuid>,
+    /// `decision_events.prompt_rev`: the router prompt provenance for the engine that
+    /// answered (`decision_system@rev`, or the decision-question revs), `None` when no
+    /// decision prompt ran (echo/refused/skipped turns, §3).
+    pub prompt_rev: Option<String>,
     /// One decision log row per turn that called the model.
     pub has_decision: bool,
     /// The other engine running beside this turn, collected after the answer is decided so it never
@@ -516,6 +520,7 @@ fn assemble(
         engine: outcome.engine.label(),
         latency_ms,
         decision_id,
+        prompt_rev: answer.and_then(|call| call.prompt_rev.clone()),
         has_decision,
         comparison: outcome.comparison,
         shadow: None,
@@ -560,6 +565,7 @@ fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard, state: &AppSt
         engine: effective_engine(state, &prepared.ai_policy.policy.routing).label(),
         latency_ms: None,
         decision_id: None,
+        prompt_rev: None,
         has_decision: false,
         comparison: None,
         shadow: None,

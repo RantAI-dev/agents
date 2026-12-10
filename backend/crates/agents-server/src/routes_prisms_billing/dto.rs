@@ -382,6 +382,11 @@ pub struct AgentDto {
     pub created_at: String,
     #[serde(default)]
     pub owned_by_me: bool,
+    /// Whether this is a seeded default agent answering with RantAI's registry persona
+    /// instead of stored text (§4): its live `systemPrompt` is empty or a legacy seed.
+    /// "Reset to default" clears the edit through the normal update (`systemPrompt: ""`).
+    #[serde(default)]
+    pub uses_default_prompt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

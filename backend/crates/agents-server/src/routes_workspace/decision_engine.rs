@@ -23,10 +23,11 @@
 use std::time::{Duration, Instant};
 
 use agents_auth::sessions::Principal;
-use agents_core::ai_policy::{AiPolicy, RouterEngine, RoutingPolicy};
+use agents_core::ai_policy::{AiPolicy, GuardMode, RouterEngine, RoutingPolicy};
 use agents_core::decision::{
     Candidate, Decision, DecisionInput, Role, RouteContext, build_decisions_request,
-    build_messages, parse_decision, parse_decisions_response, resolve_route, response_schema,
+    build_messages, parse_decision, parse_decisions_response, questions_revs, resolve_route,
+    response_schema, system_prompt_rev,
 };
 use agents_kernel::AgentId;
 use agents_llm::TokenUsage;
@@ -171,6 +172,9 @@ pub(crate) struct EngineAnswer {
     /// Whether the answer carries a usable decision. A call that reached the provider and produced
     /// `standaloneQuery` only is *not* a usable answer.
     pub answered: bool,
+    /// Router-prompt provenance for the audit row (§3): set by the runner that built the
+    /// prompt, `None` when no prompt was ever sent.
+    pub prompt_rev: Option<String>,
 }
 
 /// What the turn's decision phase produced.
@@ -201,6 +205,7 @@ impl EngineAnswer {
             },
             latency_ms: 0,
             answered: false,
+            prompt_rev: None,
         }
     }
 }
@@ -363,6 +368,7 @@ async fn run_llm(state: &AppState, input: &DecisionInput<'_>, budget: Duration) 
             provider_family: "local",
             latency_ms: elapsed_ms(started),
             answered: false,
+            prompt_rev: Some(system_prompt_rev()),
         };
     };
     let request = request.with_response_format(JsonResponseFormat::schema(
@@ -388,6 +394,7 @@ async fn run_llm(state: &AppState, input: &DecisionInput<'_>, budget: Duration) 
         provider_family,
         latency_ms,
         answered,
+        prompt_rev: Some(system_prompt_rev()),
     }
 }
 
@@ -403,6 +410,7 @@ async fn run_decision_model(state: &AppState, input: &DecisionInput<'_>) -> Engi
             provider_family: DecisionModelPlatform::family(),
             latency_ms: 0,
             answered: false,
+            prompt_rev: None,
         };
     };
     let client = platform.client_for(input.policy.routing.decision_model.as_deref());
@@ -437,6 +445,12 @@ async fn run_decision_model(state: &AppState, input: &DecisionInput<'_>) -> Engi
         provider_family: DecisionModelPlatform::family(),
         latency_ms,
         answered,
+        // The questions this turn actually asked, mirroring `build_decisions_request`.
+        prompt_rev: Some(questions_revs(
+            input.policy.topics.injection_check,
+            input.policy.topics.mode != GuardMode::Off
+                && !input.policy.topics.deny_topics.is_empty(),
+        )),
     }
 }
 

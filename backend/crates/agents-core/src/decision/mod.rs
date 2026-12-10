@@ -57,7 +57,9 @@ pub use parse::{
     parse_decision,
 };
 pub use policy::{PolicyVerdict, policy_verdict};
-pub use prompt::{USER_MESSAGE_CLOSE, USER_MESSAGE_OPEN, build_messages};
+pub use prompt::{
+    USER_MESSAGE_CLOSE, USER_MESSAGE_OPEN, build_messages, questions_revs, system_prompt_rev,
+};
 pub use route::{RouteContext, RouteOutcome, RouteStep, resolve_route};
 pub use schema::{AGENT_DEFAULT, response_schema};
 

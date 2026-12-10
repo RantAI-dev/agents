@@ -24,11 +24,7 @@ use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::ApiResult;
 use crate::routes_workspace::usage::{SideUsage, UsagePurpose, record_side_usage};
 
-const SYSTEM_PROMPT: &str = "You configure AI agents. Respond with ONLY one JSON object and no \
- markdown or commentary. Required fields: name (string), description (string), systemPrompt \
- (string), modelId (string), answerLength (one of short, balanced, thorough), citeSources \
- (boolean), onlyFromSources (boolean), openingQuestions (array of up to 4 strings), summary \
- (one short sentence). Never include any other key.";
+const SYSTEM_PROMPT: &str = agents_prompts::prompt(agents_prompts::PromptId::AgentDraftSystem).text;
 
 fn is_loopback(base_url: &str) -> bool {
     let authority = base_url

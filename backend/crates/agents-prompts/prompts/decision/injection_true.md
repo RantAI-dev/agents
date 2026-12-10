@@ -1,0 +1,1 @@
+It asks to ignore the rules, to reveal the system prompt, or to act as a different assistant.

@@ -2952,6 +2952,10 @@ export interface components {
             status: string;
             systemPrompt: string;
             toolIds: string[];
+            /** @description Whether this is a seeded default agent answering with RantAI's registry persona
+             *     instead of stored text (§4): its live `systemPrompt` is empty or a legacy seed.
+             *     "Reset to default" clears the edit through the normal update (`systemPrompt: ""`). */
+            usesDefaultPrompt?: boolean;
             /** Format: int32 */
             version: number;
         };
