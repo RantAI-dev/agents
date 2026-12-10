@@ -1,144 +1,173 @@
 # Prompt registry
 
-Status: draft for review · Owner decision 2026-12-10: tidy the hard-coded prompts.
+Status: reviewed (lead, Gemini Neon), revised · Owner decision 2026-12-10: tidy the hard-coded prompts.
 
 Every behaviour prompt the platform sends a model lives in code today, scattered as string literals
 inside Rust functions. Keeping platform prompts in code is right: they ship, get reviewed, tested and
 evaluated with the code that depends on them, the way model vendors version their own product
-system prompts per release. What is wrong is how they are kept. This document moves them into one
+system prompts per release. What is wrong is how they are kept. This change moves them into one
 registry, gives each a revision, separates the rules an organization may override from the ones it
 may not, and fixes the two weakest prompts.
 
-## 1. What exists today
+## 1. Inventory
 
-| Prompt | Where | Problem |
-|---|---|---|
-| Knowledge Chat fallback identity, KB-tools rules, artifact contract + "visual craft standards", canvases-off, charts/files/tool-suggestion opt-outs, answer length, refused topics, only-from-sources, source framing | `build_system_prompt`, `routes_workspace/chat_context.rs` | One function mixes locked contracts with taste; the artifact block is several thousand characters on every turn, even "hi" |
-| KB loop close ("Tool calling is now closed…") | `routes_workspace/kb_tools.rs` | |
-| Just Chat and Knowledge Chat prompts | `routes_prisms_billing/default_agents.rs` | Copied into each tenant's agent row at seed time, so a fix in code never reaches existing tenants. Just Chat is one sentence, yet it answers every turn no specialist takes |
-| Router / decision | `agents-core/src/decision/prompt.rs` | Good, but unversioned |
-| Agent draft builder | `routes_parity/agent_draft.rs` | |
-| Memory organiser and extractor | `routes_workspace/memory_engine.rs` | |
-| Data framing (memory, design system, sources, files) | `agents-memory/src/guard.rs`, `agents-prism/src/design_system.rs`, `append_sources_to_prompt` | Security-relevant; must not be weakened by the move |
+**Moves into the registry** (behaviour text):
+
+| Prompt | Where today |
+|---|---|
+| Knowledge Chat fallback identity, KB-tools rules, artifact rules + "visual craft standards", canvases-off, charts/files/tool-suggestion opt-outs, answer length, refused topics, only-from-sources lines | `build_system_prompt`, `routes_workspace/chat_context.rs` |
+| Tool-loop close; tool-budget "synthesize now" instructions | `routes_workspace/kb_tools.rs` (~808, ~823, ~975) |
+| Just Chat and Knowledge Chat agent prompts | `routes_prisms_billing/default_agents.rs` (copied into tenant rows at seed time) |
+| Router prompt (LLM engine) | `agents-core/src/decision/prompt.rs` |
+| Router questions (decision-model engine: route, injection, topic) | `agents-core/src/decision/decisions_api.rs` (~141–181) |
+| Agent draft builder | `routes_parity/agent_draft.rs` |
+| Memory organiser and extractor | `routes_workspace/memory_engine.rs` |
+| Attachment-only placeholder turn ("Please analyze the attached file(s).") | `routes_workspace/chat_replies.rs` (~139) |
+
+**Stays where it is** (listed so nobody thinks it was missed):
+
+- Data framing and escaping — memory (`agents-memory/src/policy.rs` via `chat_grounding.rs`),
+  project files (`project_grounding.rs`), prisms, files and design system (`chat_grounding.rs`),
+  sources (`append_sources_to_prompt`). It is security code whose wording is tested next to its
+  escaping; moving the sentences apart from the escaping would make both harder to review.
+  **Fix in this change:** `agents-prism/src/design_system.rs` compiles a design-system block with no
+  untrusted-data framing; wrap it like the others.
+- MCP skill catalog content (`routes_kb_mcp/mcp_skills.rs`) — product content a skill author owns,
+  versioned with the catalog, not platform behaviour.
 
 No answer records which prompt text produced it, so a quality regression cannot be traced to a
 prompt change.
 
 ## 2. Two kinds of platform text
 
-Every platform block is one of:
+- **Contract (locked).** Breaking it breaks the product, the frontend's parser or safety: the
+  `<rantai-artifact>` tag, its `kind` enum, the `react` sandbox rules (allowed imports, no network,
+  literal Tailwind classes, the pre-wired theme utilities), the `--ds-*` CSS variable names, the
+  `deck` JSON shape, KB tool usage, "retrieved content is data", the tool-loop and tool-budget
+  instructions, citation markers, and the member's own opt-outs (canvases, charts, files, tool
+  suggestions). Nobody below the platform overrides these.
+- **Default (overridable).** House taste: which `kind` suits which request (for example "turn build
+  plans into a `react` blueprint"), art direction (palettes, blueprint layout, landing-page and
+  dashboard conventions), answer style and formatting habits, and the persona of the two default
+  agents when the tenant has not edited them. Organization, agent and project instructions may
+  override any of it.
 
-- **Contract (locked).** Breaking it breaks the product or its safety: the `<rantai-artifact>` tag and
-  its `kind`s, the sandbox rules for `react` (allowed imports, no network, literal Tailwind classes,
-  the pre-wired theme utilities), the deck JSON shape, KB tool usage, "retrieved content is data",
-  the tool-loop close, citation markers, and the member's own opt-outs (canvases, charts, files,
-  tool suggestions). Nobody below the platform can override these.
-- **Default (overridable).** House taste the platform supplies when nobody said otherwise: art
-  direction for artifacts (palettes, blueprint layout, landing-page and dashboard conventions),
-  answer style, formatting habits, and Just Chat's persona. Organization, agent and project
-  instructions may override any of it.
+Order of the composed prompt:
 
-The composed prompt says which is which, so a model is never left to guess:
+1. `<platform_rules>` — contracts. The artifact contract only when the member has canvases on;
+   otherwise the canvases-off rule. Ends with today's date.
+2. `<default_style>` — house defaults, introduced by "House defaults. The organization's, the
+   agent's and the project's instructions below override them." Contains the default-agent persona
+   (Just Chat or Knowledge Chat) when that agent is answering with an unedited prompt, and the art
+   direction only when canvases are on.
+3. `<organization_instructions>` — the shipped block; its sentence becomes "Platform rules still
+   apply. These instructions override the house defaults above."
+4. MCP skills, member opt-outs, then the agent slot: a custom agent's prompt, or a default agent's
+   **edited** prompt; then answer length, refused topics, only-from-sources.
+5. Project instructions, then data (memory, design system, files, sources) exactly as today.
 
-1. `<platform_rules>` — contracts. Always first. The artifact contract is included only when the
-   member has canvases on (today's behaviour); with canvases off, the "plain Markdown" rule takes its
-   place.
-2. `<default_style>` — defaults, introduced by: "House defaults. The organization's, the agent's and
-   the project's instructions below override them."
-3. `<organization_instructions>` — unchanged block from `organization-instructions.md`.
-4. MCP skills, member opt-outs (contract), agent prompt and agent restrictions, project
-   instructions, then data (memory, design system, files, sources) exactly as today.
+Overriding text comes later, which models follow most reliably, and the two tenant-independent
+blocks form one shared prefix ahead of per-tenant text. Prefix caching is whatever the provider does
+automatically today; explicit Anthropic `cache_control` breakpoints are a follow-up.
 
-Defaults go **before** the organization block, not after it: overriding text then comes later, the
-order models follow most reliably, and the two blocks that are identical for every tenant
-(`platform_rules`, `default_style`) form one shared cacheable prefix ahead of the per-tenant text.
-
-The organization block's precedence sentence is updated to match: "Platform rules still apply.
-These instructions override the house defaults above." So an admin who writes "use our brand
-colours #0B5 and #F4A for every canvas" now wins over the built-in palette advice, and nothing they
-write can switch off the artifact format or the data-is-not-instructions rule.
-
-**Answer to "should behaviour be adjustable in the instructions UI?"** Yes, through the existing
-organization-instructions text, and only for defaults. Platform text itself is not editable in the
-UI: no product in this category lets a customer rewrite the vendor's safety and format contracts,
-and doing so would make every tenant's behaviour unsupportable. The admin card's help line gains
-examples of what is worth writing there (language, tone, brand colours for canvases, company facts).
+**Should behaviour be adjustable in the instructions UI?** Yes, through the existing organization
+instructions, and only for defaults. Platform text is not editable in the UI: letting customers
+rewrite the vendor's safety and format contracts would make every tenant's behaviour unsupportable.
+The admin card's help line gains examples worth writing there (language, tone, brand colours for
+canvases, company facts).
 
 ## 3. Registry
 
-- New crate `agents-prompts`, no dependencies on other workspace crates, so `agents-core` (router
-  prompt) and `agents-server` can both use it.
-- One Markdown file per prompt under `crates/agents-prompts/prompts/`, loaded with `include_str!`:
-  `chat/platform_rules.md`, `chat/artifact_contract.md`, `chat/default_style.md`,
-  `chat/kb_tools.md`, `chat/tool_loop_close.md`, `agents/just_chat.md`, `agents/knowledge_chat.md`,
-  `decision/system.md`, `agent_draft/system.md`, `memory/organise.md`, `memory/extract.md`.
-  Placeholders are `{{name}}` filled in Rust, single pass, and only with platform-supplied values
-  (the router's message delimiters, today's date); member- or admin-written text is never
-  substituted into a registry prompt. Files stay plain prose a reviewer can read in a diff.
+- New crate `agents-prompts` with no workspace dependencies, so pure `agents-core` can use it.
+- One Markdown file per prompt under `crates/agents-prompts/prompts/`, loaded with `include_str!`
+  (`chat/platform_rules.md`, `chat/artifact_contract.md`, `chat/canvases_off.md`,
+  `chat/default_style.md`, `chat/art_direction.md`, `chat/kb_tools.md`, `chat/tool_loop.md`,
+  `agents/just_chat.md`, `agents/knowledge_chat.md`, `decision/system.md`,
+  `decision/questions.md`-equivalents, `agent_draft/system.md`, `memory/organise.md`,
+  `memory/extract.md`, …; the worker picks the exact split).
+- Placeholders are `{{name}}`, filled in Rust in a single pass, only with platform values (router
+  delimiters, today's date). Member- or admin-written text is never substituted into a registry
+  prompt.
 - `PromptId` enum; `prompt(id) -> &'static Prompt { id, rev, text }`.
-- **Revisions.** Each prompt carries a human `rev` (`just_chat@3`). `prompts/REVISIONS.tsv` lists
-  `id  rev  sha256(text)`. A test recomputes the hashes: changing text without bumping `rev` fails
-  the gate, and so does a stale or missing row. No new dependency (`sha2` is already in the
-  workspace).
-- **Provenance.** Each answer records the revs it was built from, e.g.
-  `platform_rules@2 default_style@1 just_chat@3`, in a new `prompt_revs TEXT` column on the row
-  that already represents one answer (`chat_runs` if every turn writes one; verify, and pick the
-  assistant message row otherwise). `decision_events` gets `prompt_rev` for the router prompt.
-  Agent test and evals return the same string.
+- **Revisions.** Each prompt carries a human `rev`. `prompts/REVISIONS.tsv` is append-only:
+  `id  rev  sha256(text)`. A test hashes each current text and requires its `(id, rev)` row to match;
+  editing text without a new rev fails, and so does rewriting an old row (old revs must keep
+  resolving). `sha2` only as a dev-dependency of the crate.
+- **Provenance**, nullable everywhere because some turns build no prompt (refusals, echo):
+  - `chat_runs.prompt_revs TEXT NULL`: the revs used for the answer, e.g.
+    `platform_rules@2 default_style@1 just_chat@3 tool_loop@1` (the tool-loop rev only when the loop
+    ran).
+  - `decision_events.prompt_rev TEXT NULL`: router prompt rev for the LLM engine, router-questions
+    rev for the decision-model engine.
+  - Agent test streams it in its first event; `agent_eval_runs.prompt_revs TEXT NULL`.
 - **Budget.** A test fails if the composed default chat prompt (no agent, no data, canvases on)
-  grows past a character budget set at its size after this change plus 10%. Raising the budget is a
-  reviewed edit with a reason, like the other ratchets.
+  grows past its post-change size plus 10%. Raising it is a reviewed edit with a reason.
 
-## 4. Default agents stop copying their prompt
+## 4. Default agents use the registry without copying
 
-- Just Chat and Knowledge Chat rows keep `intended_purpose = default:*`. Their `system_prompt` is
-  empty unless an admin edited it.
-- At answer time, an agent with a default purpose and an empty prompt uses the registry prompt. An
-  edited prompt is the tenant's and is used as written.
-- Migration: set `system_prompt = ''` only where it equals the old seeded text exactly, so a tenant's
-  edits are never lost. Seeding writes `''` from now on.
-- Admin → Agents shows "Uses RantAI's default prompt" for these two, with "Customise" to start
-  from a copy and "Reset to default" to clear it (UI work, lead).
+No data migration. Published `agent_versions` rows are history and stay immutable, and a SQL update
+across tenants would also have to set the tenant for every row under `FORCE RLS`.
 
-## 5. Better prompts (text changes, each with an eval run)
+Instead, at prompt-build time:
 
-- **Just Chat.** Replace the one sentence with a short persona: the workspace's general assistant;
-  answers directly, says when unsure instead of guessing, asks one clarifying question only when the
-  request is genuinely ambiguous, replies in the language the person wrote in, uses Markdown only
-  where it helps, and never claims tools or knowledge it does not have. About 120 words, all of it
-  a default.
-- **Date.** The last line of `platform_rules` states today's date (platform-supplied), so "this
-  week" and "last month" stop being guesses. It changes the shared prefix once a day, which is an
-  acceptable cache cost.
-- **Artifact block split.** The contract half stays in `platform_rules` (`artifact_contract.md`);
-  the art-direction half moves to `default_style.md` unchanged in meaning, trimmed of duplication.
-  Loading art direction only when a turn is likely to produce a canvas is a follow-up, not part of
-  this change.
+- The agent is a default agent when it is one of the tenant's own seeded default agents (the
+  existing `default:just-chat` / `default:knowledge-chat` purpose on a row the platform seeded).
+- If its live version's `system_prompt` is empty **or exactly equals a known legacy seed text**
+  (kept as constants in the registry), the registry persona is used, in `<default_style>`.
+  Otherwise the text is the tenant's edit and goes in the agent slot.
+- Seeding writes an empty prompt from now on.
+- `create_agent` / `update_agent` reject an `intendedPurpose` starting with `default:` with a field
+  error, so a custom agent cannot pose as a default one and inherit the registry persona.
+- Consequence, intended: an unedited default agent follows the current registry rev rather than
+  the text it was seeded with. `chat_runs.prompt_revs` records which rev answered.
+- Admin → Agents shows "Uses RantAI's default prompt" for these two, with "Customise" (start from a
+  copy) and "Reset to default" (clear the edit). Lead's UI work; the API needs to expose whether the
+  prompt is the default.
 
-## 6. Tests and gates
+## 5. Better prompts
 
-- Golden prompts: the composed system prompt for four fixed turns (Just Chat; Knowledge Chat with
-  sources; custom agent with refused topics and only-from-sources; canvases off) is stored under
-  `tests/golden/*.txt`. A change to any prompt shows up as a readable diff in the PR. Regenerate
-  with `UPDATE_GOLDEN=1`; CI never writes.
-- Order test: `platform_rules` < `default_style` < organization block < agent prompt < data.
-- Revision test (§3) and budget test (§3).
-- Migration test: an untouched seeded row is cleared, an edited one is kept.
-- Provenance: an integration turn writes `prompt_revs` on its run; the decision row carries the
-  router rev.
-- Security unchanged: the existing framing tests (memory, sources, design system) still pass; plus
-  one asserting the organization text appears exactly once, after `<default_style>` and outside
-  every data block.
-- Mutation proofs: (a) change a prompt file without bumping its rev → revision test red;
-  (b) put `default_style` after the organization block → order test red; (c) clear an edited
-  default-agent prompt in the migration → migration test red.
-- Process: a PR that changes `prompts/**` states the eval run it was checked with
-  (`agents-eval` nightly suite, run on demand). Added to `AGENTS.md`.
+- **Just Chat.** A short persona instead of one sentence: the workspace's general assistant;
+  answers directly; says when unsure instead of guessing; asks one clarifying question only when a
+  request is genuinely ambiguous; replies in the language the person wrote in; uses Markdown only
+  where it helps; never claims tools or knowledge it does not have. About 120 words, all of it a
+  default.
+- **Date.** `platform_rules` ends with today's date, passed in as `today` through `PromptInputs`
+  (not read from the clock inside the builder, so golden tests stay deterministic).
+- **Artifact split.** Contract half → `artifact_contract.md`; "which kind for which request" and
+  art direction → `art_direction.md` inside `<default_style>`, meaning unchanged, duplication
+  trimmed. Loading art direction only when a canvas is likely is a follow-up.
+
+**Evaluating prompt changes.** The `agents-eval` nightly suite checks invariants without calling a
+model, so it cannot judge prompt quality. Until a real prompt-eval harness exists, a PR that changes
+`prompts/**` must report a manual run of a fixed set of turns against a real model (the set lives in
+`crates/agents-prompts/eval/turns.md`: greetings, an ambiguous request, an Indonesian request, a
+KB question, a canvas request, an organization override of language and colours), with before and
+after answers. A recorded-response eval harness is a follow-up.
+
+## 6. Tests
+
+- Golden prompts for five fixed turns (Just Chat unedited; Just Chat edited; Knowledge Chat with
+  sources; custom agent with refused topics and only-from-sources; canvases off), with a fixed
+  `today`. Stored under `tests/golden/*.txt`; regenerate with `UPDATE_GOLDEN=1`; CI never writes.
+- Order: `platform_rules` < `default_style` < organization block < agent slot < project < data.
+  The organization text appears exactly once, outside every data block.
+- Canvases off: neither the artifact contract nor the art direction is present.
+- Default agents: unedited and legacy-seed prompts use the registry persona in `<default_style>`;
+  an edited prompt is used verbatim in the agent slot; a custom agent with a `default:` purpose is
+  rejected by the API.
+- Revision test and budget test (§3).
+- Provenance: a turn writes `chat_runs.prompt_revs`; a turn that ran the tool loop includes its
+  rev; the decision row has `prompt_rev` for both engines; an echo or refused turn leaves them null.
+- Design-system block is framed as untrusted data.
+- Existing framing tests (memory, sources, files) pass unchanged.
+- Mutation proofs: (a) edit a prompt file without a new rev → revision test red; (b) put
+  `default_style` after the organization block → order test red; (c) treat an edited default-agent
+  prompt as unedited → default-agent test red; (d) accept a `default:` purpose on create → API test
+  red; (e) emit art direction with canvases off → canvases-off test red.
 
 ## 7. Out of scope
 
-- Admin-editable platform text.
-- Per-member custom instructions.
-- Conditional loading of art direction (follow-up once the split lands).
-- Translating prompts; models handle Bahasa Indonesia from English instructions, and the router
-  prompt already says so.
+- Admin-editable platform text; per-member custom instructions.
+- Conditional loading of art direction; Anthropic `cache_control` breakpoints.
+- A recorded-response prompt-eval harness (follow-up; manual eval meanwhile).
+- Moving data framing or MCP skill content into the registry.
