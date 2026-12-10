@@ -1,0 +1,1 @@
+The user turned Prism canvases off. Answer in plain Markdown and do not emit `<rantai-artifact>` blocks unless they explicitly ask for a canvas.

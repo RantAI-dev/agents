@@ -62,6 +62,13 @@ The full list is [docs/conventions.md](docs/conventions.md); read it before addi
 - Lists return `{ "data": [...], "nextCursor": ... }` with `id` tie-break, never a bare array.
 - **Documented repo deviations:** (1) IDR money `{ "amount": 199000, "currency": "IDR" }` is whole rupiah (matching Midtrans); (2) private Prism previews use short-lived (≤5m) HMAC-signed URLs on the separate content origin; (3) `/v1/chat/completions` follows OpenAI wire protocol.
 - Commit subject: `type(scope): summary`.
+- **Prompt changes** (`backend/crates/agents-prompts/prompts/**`): editing text requires a new
+  `rev` plus an appended row in `prompts/REVISIONS.tsv` (append-only; old rows are never
+  rewritten), regenerating affected goldens under `backend/crates/agents-server/tests/golden/`
+  with `UPDATE_GOLDEN=1`, and — per `docs/design/prompt-registry.md` §5 — reporting a manual run
+  of the fixed turn set in `crates/agents-prompts/eval/turns.md` against a real model with
+  before/after answers. Raising the prompt-budget constant in `chat_context.rs` is a reviewed
+  edit with a reason.
 
 ## Working agreements
 

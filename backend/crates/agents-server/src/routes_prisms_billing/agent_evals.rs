@@ -31,7 +31,7 @@ use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
 use crate::routes_workspace::chat_context::{
-    AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt,
+    AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt_with_revs,
 };
 use crate::routes_workspace::chat_grounding::load_user_context;
 use crate::routes_workspace::chat_replies::{build_llm_request, resolve_model_for_turn};
@@ -487,6 +487,7 @@ async fn run_agent_evals(
         let (
             draft_rev,
             base_prompt,
+            base_prompt_revs,
             model_id,
             cite_sources,
             kb_scope,
@@ -530,6 +531,7 @@ async fn run_agent_evals(
 
             let agent_cfg = AgentConfig {
                 agent_id: row.id,
+                tenant_id: principal.tenant_id.as_uuid(),
                 agent_version_id: Uuid::nil(),
                 intended_purpose: row.intended_purpose,
                 system_prompt: row.system_prompt,
@@ -581,7 +583,8 @@ async fn run_agent_evals(
             let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
                 .await
                 .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            let base_prompt = build_system_prompt(&PromptInputs {
+            let today = Utc::now().format("%Y-%m-%d").to_string();
+            let built = build_system_prompt_with_revs(&PromptInputs {
                 agent: Some(&agent_cfg),
                 org_instructions: &ai_policy.policy.instructions.text,
                 user_ctx: &user_ctx,
@@ -596,13 +599,17 @@ async fn run_agent_evals(
                 cite_sources: agent_cfg.cite_sources,
                 is_knowledge_chat: is_kc,
                 has_kb_tools,
+                today: &today,
             });
+            let base_prompt = built.text;
+            let base_prompt_revs = built.prompt_revs;
             tx.commit()
                 .await
                 .map_err(|_| ApiError::new(ErrorCode::Internal))?;
             (
                 row.draft_revision,
                 base_prompt,
+                base_prompt_revs,
                 row.model_id,
                 row.cite_sources,
                 kb_scope,
@@ -617,6 +624,7 @@ async fn run_agent_evals(
         let model = resolve_model_for_turn(&state, Some(model_id.as_str()), false);
         let mut outcomes: Vec<EvalCaseOutcomeDto> = Vec::with_capacity(cases.len());
         let mut passed_count = 0_i32;
+        let mut loop_ran = false;
 
         for case in &cases {
             let case_start = Instant::now();
@@ -660,6 +668,7 @@ async fn run_agent_evals(
                 None,
             ) {
                 Some((client, llm_request, _)) => {
+                    loop_ran = true;
                     let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(1);
                     let mut emitter = SseEmitter::new(eval_run_id, tx);
                     let loop_ctx = AgenticLoopContext {
@@ -728,12 +737,20 @@ async fn run_agent_evals(
         let _suite_elapsed_ms = i64::try_from(suite_started.elapsed().as_millis()).unwrap_or(0);
 
         // 3. Persist eval run in a short TenantTx keyed to `draft_rev`.
+        let prompt_revs = if loop_ran {
+            format!(
+                "{base_prompt_revs} {}",
+                agents_prompts::prompt(agents_prompts::PromptId::ToolLoop).provenance()
+            )
+        } else {
+            base_prompt_revs
+        };
         let mut tx = tenant_tx(&state, &principal).await?;
         let run_row: EvalRunRow = sqlx::query_as(
             "INSERT INTO agent_eval_runs \
                (id, tenant_id, agent_id, run_by, draft_revision, status, \
-                passed_cases, total_cases, results_json) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                passed_cases, total_cases, results_json, prompt_revs) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              RETURNING id, agent_id, draft_revision, status, passed_cases, total_cases, \
                        results_json, created_at",
         )
@@ -746,6 +763,7 @@ async fn run_agent_evals(
         .bind(passed_count)
         .bind(total_count)
         .bind(Jsonb(outcomes))
+        .bind(Some(prompt_revs))
         .fetch_one(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;

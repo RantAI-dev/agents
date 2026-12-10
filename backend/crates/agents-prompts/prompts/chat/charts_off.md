@@ -1,0 +1,1 @@
+Do not include Mermaid diagrams, charts, or Recharts visuals unless the user explicitly asks for one.

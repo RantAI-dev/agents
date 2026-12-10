@@ -309,7 +309,7 @@ pub(crate) async fn scenario_stream_replay() -> Result<String, String> {
     };
     let mut log = InMemoryStreamLog::with_clock(2, Duration::from_secs(60), clock);
     let run = RunId::new();
-    let first = log.append(run, StreamEventKind::RunStarted);
+    let first = log.append(run, StreamEventKind::RunStarted { prompt_revs: None });
     for _ in 0..4 {
         log.append(run, StreamEventKind::Heartbeat);
     }

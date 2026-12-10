@@ -805,7 +805,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     ),
                     payload: json!({
                         "error": "tool_budget_exhausted",
-                        "instruction": "Synthesize your final grounded answer now from the results already retrieved."
+                        "instruction": agents_prompts::prompt(agents_prompts::PromptId::ToolBudget).text,
                     }),
                     new_citations: Vec::new(),
                 }
@@ -820,7 +820,7 @@ pub(crate) async fn run_agentic_llm_loop(
                         payload: json!({
                             "error": "kb_tool_budget_exhausted",
                             "maxCalls": MAX_KB_TOOL_CALLS,
-                            "instruction": "Synthesize your final grounded answer now from the results already retrieved."
+                            "instruction": agents_prompts::prompt(agents_prompts::PromptId::ToolBudget).text,
                         }),
                         new_citations: Vec::new(),
                     }
@@ -973,7 +973,7 @@ pub(crate) async fn run_agentic_llm_loop(
             request.tools.clear();
             request.messages.push(json!({
                 "role": "system",
-                "content": "Tool calling is now closed for this turn. Write your final grounded answer in plain Markdown directly from the tool results already retrieved above. Do not emit any tool call syntax or XML tags."
+                "content": agents_prompts::prompt(agents_prompts::PromptId::ToolLoop).text,
             }));
         }
     }

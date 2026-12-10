@@ -66,6 +66,19 @@ pub(super) fn route_example_errors(field: &str, examples: &[String]) -> Vec<Fiel
     errors
 }
 
+/// Field error for an `intendedPurpose` that poses as a seeded default agent (`default:*`).
+/// Only the platform's seeded rows may carry that marker (§4); a custom agent wearing it would
+/// inherit the registry persona at prompt-build time.
+pub(super) fn default_purpose_error(purpose: &str) -> Option<FieldError> {
+    purpose.trim_start().starts_with("default:").then(|| {
+        FieldError::new(
+            "/intendedPurpose",
+            "reserved_prefix",
+            "Must not start with 'default:'.",
+        )
+    })
+}
+
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentRow {
     pub(super) id: Uuid,
@@ -98,6 +111,11 @@ pub(super) struct AgentRow {
 pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> AgentDto {
     let owned_by_me =
         row.owner_user_id == viewer_id && !default_agents::is_default_agent(tenant_id, row.id);
+    let uses_default_prompt = agents_prompts::uses_default_prompt(
+        default_agents::is_default_agent(tenant_id, row.id),
+        &row.intended_purpose,
+        &row.system_prompt,
+    );
     AgentDto {
         id: row.id,
         name: row.name,
@@ -124,6 +142,7 @@ pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> Agen
         has_unpublished_changes: row.has_unpublished_changes,
         created_at: format_iso_utc(row.created_at),
         owned_by_me,
+        uses_default_prompt,
     }
 }
 
@@ -264,6 +283,11 @@ async fn create_agent(
             "invalid_value",
             "Use short, balanced or thorough.",
         ));
+    }
+    if let Some(purpose) = body.intended_purpose.as_deref()
+        && let Some(error) = default_purpose_error(purpose)
+    {
+        field_errors.push(error);
     }
     if !field_errors.is_empty() {
         return ApiError::invalid(field_errors).into_response(&req_id);
@@ -499,6 +523,15 @@ async fn update_agent(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        // A `default:` purpose may only restate the marker a seeded default agent already
+        // carries; anything else would let a custom agent pose as a default one (§4).
+        if let Some(purpose) = body.intended_purpose.as_deref()
+            && purpose.trim_start().starts_with("default:")
+            && purpose != current.intended_purpose
+            && let Some(error) = default_purpose_error(purpose)
+        {
+            return Err(ApiError::invalid(vec![error]));
+        }
         let existing_published_id = current.published_version_id;
         let current_draft_rev = current.draft_revision;
         if let Some(expected) = body.expected_draft_revision

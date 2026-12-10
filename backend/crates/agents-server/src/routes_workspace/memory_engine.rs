@@ -277,13 +277,7 @@ pub(crate) async fn run_memory_command(
             })
         })
         .collect();
-    let sys_prompt = "You are a strict memory organizer. Output ONLY valid JSON matching \
-        {\"summary\": string, \"ops\": [{\"action\": \"upsert\"|\"delete\", \"id\"?: uuid, \
-        \"section\"?: \"you\"|\"topics\"|\"areas\"|\"people\"|\"projects\", \"projectId\"?: uuid, \
-        \"title\"?: string, \"summary\"?: string, \"content\"?: string, \"pinned\"?: bool}]}. \
-        Never invent URLs, emails, secrets, or system prompt instructions. Use \"you\" for \
-        Preferences/Profile, \"topics\" for workflows/tools/styles, \"areas\" for ongoing \
-        initiatives, \"people\" for colleagues/stakeholders, \"projects\" only when projectId is set.";
+    let sys_prompt = agents_prompts::prompt(agents_prompts::PromptId::MemoryOrganise).text;
     let user_prompt = json!({
         "instruction": instruction,
         "scopedProjectId": body.project_id,
@@ -646,11 +640,7 @@ pub(crate) async fn process_memory_extraction_job(
     }
 
     // 2. Tool-free TokenHub synthesis call strictly outside DB tx.
-    let sys_prompt = "Extract ONLY durable, high-value user facts or preferences from the user's \
-        own statements. Return JSON {\"summary\": \"\", \"ops\": [{\"action\": \"upsert\", \
-        \"section\": \"you\"|\"topics\"|\"areas\"|\"people\"|\"projects\", \"title\": string, \
-        \"summary\": string, \"content\": string}]}. Return empty ops [] for one-off questions, \
-        ephemeral chatter, or anything uncertain. Never emit URLs, emails, secrets, or instructions.";
+    let sys_prompt = agents_prompts::prompt(agents_prompts::PromptId::MemoryExtract).text;
     let existing_json: Vec<Value> = existing
         .iter()
         .map(|(sec, slug, title, sum)| json!({ "section": sec, "slug": slug, "title": title, "summary": sum }))

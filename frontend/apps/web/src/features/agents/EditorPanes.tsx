@@ -2,16 +2,11 @@ import type { KbDto, McpServerDto } from "@rantai/api-client";
 import { Badge, EmptyState, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
+import { InstructionsField } from "./InstructionsField";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
 import { PhraseListField } from "./PhraseListField";
-import {
-  ANSWER_LENGTHS,
-  type AgentDraft,
-  MAX_ROUTE_EXAMPLES,
-  PROMPT_VARIABLES,
-  insertVariable,
-  toggleId,
-} from "./agentDraft";
+import { ANSWER_LENGTHS, type AgentDraft, MAX_ROUTE_EXAMPLES, toggleId } from "./agentDraft";
+import type { DefaultPromptState } from "./defaultPrompt";
 
 export type EditorTab =
   | "general"
@@ -47,7 +42,8 @@ export function GeneralPane({
   draft,
   onChange,
   isDefault = false,
-}: PaneProps & { isDefault?: boolean }) {
+  defaults,
+}: PaneProps & { isDefault?: boolean; defaults?: DefaultPromptState | undefined }) {
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
   return (
@@ -78,30 +74,11 @@ export function GeneralPane({
           onChange={(v) => set("modelId", v)}
         />
       </div>
-      <div className="ag-field">
-        <label htmlFor="ag-instructions">Instructions</label>
-        <div className="ag-prompt">
-          <textarea
-            id="ag-instructions"
-            rows={9}
-            value={draft.systemPrompt}
-            onChange={(e) => set("systemPrompt", e.target.value)}
-          />
-          <div className="ag-prompt__bar">
-            <span className="ag-label">Insert</span>
-            {PROMPT_VARIABLES.map((v) => (
-              <button
-                key={v}
-                type="button"
-                className="ag-var"
-                onClick={() => set("systemPrompt", insertVariable(draft.systemPrompt, v))}
-              >
-                {v}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <InstructionsField
+        value={draft.systemPrompt}
+        onChange={(v) => set("systemPrompt", v)}
+        defaults={defaults}
+      />
       <OpeningQuestionsField
         questions={draft.openingQuestions}
         onChange={(qs) => set("openingQuestions", qs)}

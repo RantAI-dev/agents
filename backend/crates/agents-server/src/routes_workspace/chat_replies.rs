@@ -136,7 +136,7 @@ pub(crate) fn build_llm_request(
     }
     if vision_parts.is_empty() {
         let user_text = if content.trim().is_empty() {
-            "Please analyze the attached file(s)."
+            agents_prompts::prompt(agents_prompts::PromptId::AttachmentOnly).text
         } else {
             content
         };
@@ -145,7 +145,7 @@ pub(crate) fn build_llm_request(
             .push(json!({"role": "user", "content": user_text}));
     } else {
         let user_text = if content.trim().is_empty() {
-            "Please analyze the attached image(s)/document(s)."
+            agents_prompts::prompt(agents_prompts::PromptId::AttachmentVision).text
         } else {
             content
         };

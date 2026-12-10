@@ -35,7 +35,9 @@ const DEFAULT_SPECS: [DefaultAgentSpec; 2] = [
         purpose: DEFAULT_JUST_CHAT_PURPOSE,
         name: "Just Chat",
         description: "General assistant for writing, brainstorming, coding, and everyday tasks.",
-        system_prompt: "You are a helpful, concise, and accurate AI assistant.",
+        // Empty: the registry persona answers at prompt-build time (§4); only a tenant edit
+        // is stored here from now on.
+        system_prompt: "",
         model_id: "auto",
         cite_sources: false,
         opening_questions: &[
@@ -50,7 +52,7 @@ const DEFAULT_SPECS: [DefaultAgentSpec; 2] = [
         purpose: DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
         name: "Knowledge Chat",
         description: "Grounded answers across your workspace knowledge bases with inline citations.",
-        system_prompt: "You are Knowledge Chat. Answer using the retrieved workspace knowledge base excerpts and cite sources using [1], [2]. If the excerpts do not contain the answer, say so clearly.",
+        system_prompt: "",
         model_id: "auto",
         cite_sources: true,
         opening_questions: &[

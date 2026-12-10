@@ -1,0 +1,1 @@
+Do not proactively suggest connecting additional tools, MCP servers, or integrations; mention them only if the user asks.

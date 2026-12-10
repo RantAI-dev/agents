@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 agents-kernel.workspace = true
+# Prompt registry (leaf crate): the router prompt and decision questions live there (§3).
+agents-prompts = { path = "../agents-prompts" }
 chrono.workspace = true
 serde.workspace = true
 # The decision engine validates the model's answer as JSON, so the library needs it, not only tests.

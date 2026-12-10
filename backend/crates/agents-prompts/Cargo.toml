@@ -1,0 +1,17 @@
+[package]
+name = "agents-prompts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# No workspace dependencies: pure `agents-core` depends on this crate, so it must stay a leaf.
+[dependencies]
+
+# Hashing prompt text is a test-only concern (the revision ledger check in §3).
+[dev-dependencies]
+sha2 = "0.10"

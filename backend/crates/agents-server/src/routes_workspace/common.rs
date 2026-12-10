@@ -473,7 +473,7 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
         StreamEventKind::Citations { .. } => "citations",
         StreamEventKind::RunCompleted => "done",
         StreamEventKind::RunFailed { .. } => "failed",
-        StreamEventKind::RunStarted => "start",
+        StreamEventKind::RunStarted { .. } => "start",
         StreamEventKind::ToolCallStarted { .. } => "tool_call",
         StreamEventKind::ToolResult { .. } => "tool_result",
         StreamEventKind::Heartbeat => "heartbeat",

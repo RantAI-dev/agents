@@ -328,7 +328,7 @@ mod tests {
         };
         let run = RunId::new();
         let kinds = [
-            StreamEventKind::RunStarted,
+            StreamEventKind::RunStarted { prompt_revs: None },
             StreamEventKind::MessageDelta {
                 text: "the full answer".to_owned(),
             },
@@ -389,7 +389,7 @@ mod tests {
         };
         let run = RunId::new();
         let kinds = [
-            StreamEventKind::RunStarted,
+            StreamEventKind::RunStarted { prompt_revs: None },
             StreamEventKind::MessageDelta {
                 text: "hello".to_owned(),
             },

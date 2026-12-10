@@ -23,7 +23,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::chat_context::{
-    AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt,
+    AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt_with_revs,
 };
 use super::chat_grounding::{
     LoadedAttachmentMeta, fetch_attachment_vision_parts, load_attachment_metadata,
@@ -153,6 +153,7 @@ async fn test_agent(
         // authorized KB scope & attachment metadata, then commit BEFORE S3 / rantai-kb / LLM I/O.
         let (
             mut system_prompt,
+            prompt_revs,
             kb_scope,
             mcp_tools,
             bound_pipelines,
@@ -189,6 +190,7 @@ async fn test_agent(
             let ov = body.draft_override.as_ref();
             let agent = AgentConfig {
                 agent_id: id,
+                tenant_id: principal.tenant_id.as_uuid(),
                 agent_version_id: Uuid::nil(),
                 intended_purpose: row.intended_purpose,
                 system_prompt: ov
@@ -261,7 +263,8 @@ async fn test_agent(
             let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
                 .await
                 .map_err(|_| internal())?;
-            let prompt = build_system_prompt(&PromptInputs {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let built = build_system_prompt_with_revs(&PromptInputs {
                 agent: Some(&agent),
                 org_instructions: &ai_policy.policy.instructions.text,
                 user_ctx: &user_ctx,
@@ -276,10 +279,12 @@ async fn test_agent(
                 cite_sources,
                 is_knowledge_chat,
                 has_kb_tools,
+                today: &today,
             });
             tx.commit().await.map_err(|_| internal())?;
             (
-                prompt,
+                built.text,
+                built.prompt_revs,
                 kb_scope,
                 mcp_tools,
                 bound_pipelines,
@@ -339,7 +344,13 @@ async fn test_agent(
         let state_clone = state.clone();
         tokio::spawn(async move {
             let mut emitter = SseEmitter::new(run_id, tx);
-            emitter.emit(StreamEventKind::RunStarted).await;
+            // The composed prompt's provenance rides the first event (§3), so a test answer can
+            // be traced to the exact prompt revisions that produced it.
+            emitter
+                .emit(StreamEventKind::RunStarted {
+                    prompt_revs: Some(prompt_revs),
+                })
+                .await;
 
             let mut failed = false;
             let mut final_citations = initial_citations;

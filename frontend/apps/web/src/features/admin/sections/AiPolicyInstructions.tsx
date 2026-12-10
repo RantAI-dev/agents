@@ -16,6 +16,14 @@ const COUNT = new Intl.NumberFormat("en");
  * Save: a long text must not create a policy version per keystroke, and a draft survives someone
  * else saving first.
  */
+// Examples of what the instructions are for: language, tone, company facts, brand.
+const PLACEHOLDER = [
+  "Answer in formal Bahasa Indonesia unless the person writes in English.",
+  "We are PT Contoh, a logistics company. Our customers are shipping managers.",
+  "Keep answers short and skip greetings.",
+  "In documents and slides, use our brand colours: navy #1B2A4A and orange #F28C28.",
+].join("\n");
+
 export function InstructionsCard({ editor }: { editor: PolicyEditor }) {
   const { policy, saving, save } = editor;
   const saved = policy.instructions?.text ?? "";
@@ -41,7 +49,7 @@ export function InstructionsCard({ editor }: { editor: PolicyEditor }) {
         <textarea
           className="field__input"
           rows={7}
-          placeholder="Answer in formal Bahasa Indonesia. We are PT Contoh, a logistics company…"
+          placeholder={PLACEHOLDER}
           value={state.draft}
           aria-invalid={over}
           aria-describedby={hintId}
