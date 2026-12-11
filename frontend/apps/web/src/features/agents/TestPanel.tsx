@@ -6,15 +6,17 @@ import type {
   TestHistoryTurn,
 } from "@rantai/api-client";
 import { Button, Icon, cx } from "@rantai/ui";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { approveToolRequest, denyToolRequest } from "../tools/tools";
 import { ApprovalRequestCard } from "../workspace/ApprovalRequestCard";
 import { MarkdownBody } from "../workspace/MarkdownBody";
 import { ToolTrace } from "../workspace/ToolTrace";
 import type { ToolCallTrace } from "../workspace/toolCalls";
+import { EvalCaseForm } from "./EvalCaseForm";
 import { type AgentDraft, publishState } from "./agentDraft";
 import { runTestTurn } from "./agentsApi";
+import { MAX_EVAL_CASES, isFinishedReply, prefillFromExchange } from "./evalModel";
 import "./agentTest.css";
 
 export interface TestEntry {
@@ -35,6 +37,9 @@ export interface TestPanelProps {
   /** The editor's live settings; every turn runs these, saved or not. */
   draft: AgentDraft;
   hasUnsaved: boolean;
+  evalCaseCount?: number;
+  onEvalCaseCreated?: () => void;
+  onOpenEvals?: () => void;
 }
 
 /** What the sandbox is running: the published version only when nothing differs from it. */
@@ -55,7 +60,7 @@ export function testHistory(log: readonly TestEntry[]): TestHistoryTurn[] {
   log.forEach((m, i) => {
     const reply = log[i + 1];
     if (m.role !== "user" || reply?.role !== "agent") return;
-    if (!reply.text || reply.failed || reply.pending) return;
+    if (!reply.text || reply.failed || reply.pending || reply.stopped) return;
     out.push({ role: "user", content: m.text }, { role: "assistant", content: reply.text });
   });
   return out;
@@ -67,10 +72,20 @@ const isAbort = (err: unknown) => err instanceof Error && err.name === "AbortErr
  * An ephemeral multi-turn sandbox over `POST /v1/agents/{id}/test`, running the live draft with
  * real retrieval and citations. Nothing lands in Recents; Reset starts over.
  */
-export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
+export function TestPanel({
+  api,
+  agent,
+  draft,
+  hasUnsaved,
+  evalCaseCount = 0,
+  onEvalCaseCreated,
+  onOpenEvals,
+}: TestPanelProps) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<TestEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const [savingAt, setSavingAt] = useState<number | null>(null);
+  const [savedIds, setSavedIds] = useState<ReadonlySet<number>>(new Set());
   const abort = useRef<AbortController | null>(null);
   // A turn still streaming when Reset is pressed must not write into the new conversation.
   const generation = useRef(0);
@@ -81,6 +96,8 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
     generation.current += 1;
     setLog([]);
     setBusy(false);
+    setSavingAt(null);
+    setSavedIds(new Set());
   };
 
   const send = (raw: string) => {
@@ -175,11 +192,36 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
             ) : null}
           </li>
         ) : null}
-        {log.map((m) => (
+        {log.map((m, i) => (
           <TestMessage
             key={m.id}
             entry={m}
             disabled={busy}
+            save={
+              isFinishedReply(m) && !busy
+                ? {
+                    state: savedIds.has(m.id) ? "saved" : savingAt === m.id ? "open" : "idle",
+                    atLimit: evalCaseCount >= MAX_EVAL_CASES,
+                    onStart: () => setSavingAt(m.id),
+                    ...(onOpenEvals ? { onOpenEvals } : {}),
+                    form:
+                      savingAt === m.id ? (
+                        <SaveCaseForm
+                          api={api}
+                          agentId={agent.id}
+                          log={log}
+                          replyIndex={i}
+                          onSaved={() => {
+                            setSavingAt(null);
+                            setSavedIds((prev) => new Set(prev).add(m.id));
+                            onEvalCaseCreated?.();
+                          }}
+                          onCancel={() => setSavingAt(null)}
+                        />
+                      ) : null,
+                  }
+                : undefined
+            }
             onApproveTool={async (req) => {
               const executed = await approveToolRequest(api, req, { execute: true });
               if (!executed) {
@@ -224,14 +266,83 @@ export function TestPanel({ api, agent, draft, hasUnsaved }: TestPanelProps) {
 }
 
 /** One sandbox turn; agent replies carry inline citation pills, tool traces, and MCP approvals. */
+export interface SaveCaseAction {
+  state: "idle" | "open" | "saved";
+  atLimit: boolean;
+  onStart: () => void;
+  onOpenEvals?: () => void;
+  form: ReactNode;
+}
+
+function SaveCaseRow({ save }: { save: SaveCaseAction }) {
+  if (save.state === "open") return <>{save.form}</>;
+  if (save.state === "saved") {
+    return (
+      <span className="ag-test__saved">
+        <Icon name="check" size={13} />
+        Saved to Evals
+        {save.onOpenEvals ? (
+          <button type="button" className="ag-test__link" onClick={save.onOpenEvals}>
+            Open Evals
+          </button>
+        ) : null}
+      </span>
+    );
+  }
+  return (
+    <span className="ag-test__actions">
+      <button
+        type="button"
+        className="ag-test__link"
+        disabled={save.atLimit}
+        title={save.atLimit ? `An agent can have up to ${MAX_EVAL_CASES} test cases.` : undefined}
+        onClick={save.onStart}
+      >
+        Save as test case
+      </button>
+    </span>
+  );
+}
+
+function SaveCaseForm({
+  api,
+  agentId,
+  log,
+  replyIndex,
+  onSaved,
+  onCancel,
+}: {
+  api: RantaiApi;
+  agentId: string;
+  log: readonly TestEntry[];
+  replyIndex: number;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const prefill = prefillFromExchange(log, replyIndex);
+  if (!prefill) return null;
+  return (
+    <EvalCaseForm
+      api={api}
+      agentId={agentId}
+      mode={{ kind: "prefill", prefill }}
+      onSaved={onSaved}
+      onCancel={onCancel}
+    />
+  );
+}
+
 export function TestMessage({
   entry: m,
   disabled = false,
+  save,
   onApproveTool,
   onDenyTool,
 }: {
   entry: TestEntry;
   disabled?: boolean;
+  /** Present on finished replies that can become a test case. */
+  save?: SaveCaseAction | undefined;
   onApproveTool?: (
     req: McpApprovalRequest,
   ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>;
@@ -312,6 +423,7 @@ export function TestMessage({
           <MarkdownBody source={m.text} className="ag-md" />
         )}
         {m.stopped ? <span className="ag-muted">Stopped.</span> : null}
+        {save ? <SaveCaseRow save={save} /> : null}
       </div>
     </li>
   );

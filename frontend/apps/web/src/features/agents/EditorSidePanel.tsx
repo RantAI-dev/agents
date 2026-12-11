@@ -22,6 +22,10 @@ export interface EditorSidePanelProps {
   onDraftChange: (draft: AgentDraft) => void;
   hasUnsaved: boolean;
   initialTab?: SideTab;
+  /** Test cases the agent already has; Save as test case stops at the limit. */
+  evalCaseCount?: number;
+  onEvalCaseCreated?: () => void;
+  onOpenEvals?: () => void;
 }
 
 export function EditorSidePanel({
@@ -31,6 +35,9 @@ export function EditorSidePanel({
   onDraftChange,
   hasUnsaved,
   initialTab = "build",
+  evalCaseCount = 0,
+  onEvalCaseCreated,
+  onOpenEvals,
 }: EditorSidePanelProps) {
   const [tab, setTab] = useState<SideTab>(initialTab);
   return (
@@ -52,7 +59,15 @@ export function EditorSidePanel({
       {tab === "build" ? (
         <BuildPanel api={api} draft={draft} onDraftChange={onDraftChange} />
       ) : (
-        <TestPanel api={api} agent={agent} draft={draft} hasUnsaved={hasUnsaved} />
+        <TestPanel
+          api={api}
+          agent={agent}
+          draft={draft}
+          hasUnsaved={hasUnsaved}
+          evalCaseCount={evalCaseCount}
+          {...(onEvalCaseCreated ? { onEvalCaseCreated } : {})}
+          {...(onOpenEvals ? { onOpenEvals } : {})}
+        />
       )}
     </aside>
   );

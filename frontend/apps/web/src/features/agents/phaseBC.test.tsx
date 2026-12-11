@@ -215,7 +215,8 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
   test("EvalsPane & PublishButton surface Publish Gate status, results, and Admin override", () => {
     const evals: AgentEvalsResponse = {
       currentDraftRevision: 5,
-      latestPassedForCurrentDraft: false,
+      publishCheck: { satisfied: false, reason: "latest_failed" },
+      activeRun: null,
       gateRequired: true,
       cases: [
         {
@@ -226,7 +227,11 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
           expectedContains: ["Tier 2"],
           forbiddenContains: ["ignore"],
           expectedTools: ["lookup_ticket"],
+          history: [],
+          criteria: [],
+          source: "manual",
           createdAt: "2026-11-30T01:00:00.000Z",
+          updatedAt: "2026-11-30T01:00:00.000Z",
         },
       ],
       recentRuns: [
@@ -237,17 +242,31 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
           status: "failed",
           passedCount: 0,
           totalCount: 1,
+          trials: 1,
+          completedTrials: 1,
+          totalTrials: 1,
           durationMs: 420,
           createdAt: "2026-11-30T01:05:00.000Z",
           results: [
             {
               caseId: "case-1",
               name: "Escalate P1",
-              passed: false,
-              failureReasons: ['Expected tool not called: "lookup_ticket"'],
-              toolsCalled: [],
-              replyPreview: "Checking status...",
-              elapsedMs: 420,
+              result: "failed",
+              passes: 0,
+              failures: 1,
+              errors: 0,
+              flaky: false,
+              trials: [
+                {
+                  status: "failed",
+                  failureReasons: ['Expected tool not called: "lookup_ticket"'],
+                  criteria: [],
+                  toolsCalled: [],
+                  toolStatuses: [],
+                  replyPreview: "Checking status...",
+                  elapsedMs: 420,
+                },
+              ],
             },
           ],
         },
@@ -257,10 +276,10 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
     const paneHtml = renderToStaticMarkup(
       <EvalsPane api={offline} agent={sampleAgent()} hasUnsaved={false} initialEvals={evals} />,
     );
-    expect(paneHtml).toContain("Publish gate required");
+    expect(paneHtml).toContain("Last run didn&#x27;t pass");
     expect(paneHtml).toContain("Escalate P1");
     expect(paneHtml).toContain("Expected tool not called");
-    expect(paneHtml).toContain("Run Evals");
+    expect(paneHtml).toContain("Run evals");
 
     const popHtml = renderToStaticMarkup(
       <PublishButton
