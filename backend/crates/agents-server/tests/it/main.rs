@@ -8,6 +8,7 @@
 
 mod common;
 
+mod it_agent_evals_v2;
 mod it_agent_hardening;
 mod it_agents_phase_bc;
 mod it_ai_policy;

@@ -4,6 +4,27 @@ use std::time::Duration;
 use agents_server::{AppState, Edition, build_router_and_openapi};
 use agents_telemetry::{TelemetryConfig, TelemetryGuard};
 
+/// Resolves on SIGINT or SIGTERM (the signals container runtimes actually send).
+async fn shutdown_on_signal() {
+    #[cfg(unix)]
+    {
+        let sigterm = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut signal) => signal.recv().await,
+                Err(_) => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|a| a == "--emit-openapi") {
@@ -147,7 +168,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let federation =
         agents_server::oauth_config::FederationConfig::from_env(edition, dev_insecure_cookie)?;
 
-    let (router, _) = build_router_and_openapi(AppState {
+    let eval_judge_model = std::env::var("RANTAI_EVAL_JUDGE_MODEL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(std::sync::Arc::<str>::from);
+    let eval_max_concurrent_runs = std::env::var("RANTAI_EVAL_MAX_CONCURRENT_RUNS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(2);
+    let state = AppState {
         edition,
         db,
         csrf_policy: agents_auth::csrf::CsrfPolicy::new(allowed_origins),
@@ -158,6 +188,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         llm_base_url,
         llm_api_key,
         llm_default_model,
+        eval_judge_model,
+        eval_max_concurrent_runs,
         redis_url,
         safety_model_configured,
         guard_platform: guard_platform.map(std::sync::Arc::new),
@@ -167,18 +199,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         rantai_kb,
         federation,
         ..AppState::default()
-    });
+    };
+    let (router, _) = build_router_and_openapi(state.clone());
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %bind, "agents-server listening");
+
+    // The eval consumer runs beside the HTTP server (the agent loop and tools live here, not
+    // in agents-worker). Shutdown cancels it via the same token the signal handler trips, so
+    // in-flight runs stop and record themselves interrupted instead of being killed mid-write.
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let consumer = tokio::spawn(agents_server::routes_prisms_billing::run_consumer(
+        state,
+        shutdown.clone(),
+    ));
 
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown(async move {
+        shutdown_on_signal().await;
+        shutdown.cancel();
     })
     .await?;
+    let _ = consumer.await;
 
     telemetry.shutdown_bounded(Duration::from_secs(2)).await;
     Ok(())

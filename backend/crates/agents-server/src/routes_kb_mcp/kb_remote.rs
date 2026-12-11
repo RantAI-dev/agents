@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use agents_auth::sessions::Principal;
+use agents_auth::sessions::{ActorRef, Principal};
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
     ContentSelector, KnowledgeError, RemoteConfidenceDto, RemoteContentRange,
@@ -132,10 +132,12 @@ pub(crate) fn normalize_table_query(raw: &Value, default_columns: &[String]) -> 
 /// Guarantees ZERO outbound HTTP or DB queries when `scope.is_empty()`.
 pub(crate) async fn hybrid_kb_search(
     state: &AppState,
-    principal: &Principal,
+    actor: &ActorRef,
     scope: &AuthorizedKbScope,
     opts: &HybridSearchOptions,
 ) -> Result<HybridSearchResult, ApiError> {
+    // Helpers below take a session principal; they get the background one (no session).
+    let principal = Principal::background(*actor);
     let query = opts.query.trim();
     if scope.is_empty() || query.is_empty() {
         return Ok(HybridSearchResult {
@@ -189,7 +191,7 @@ pub(crate) async fn hybrid_kb_search(
                     resp.chunks.iter().map(|c| c.document_id.clone()).collect();
                 let mut doc_map: HashMap<String, (Uuid, Uuid, String, String)> = HashMap::new();
                 if !ext_ids.is_empty() {
-                    let mut tx = tenant_tx(state, principal).await?;
+                    let mut tx = tenant_tx(state, &principal).await?;
                     let rows: Vec<(String, Uuid, Uuid, String, String)> = sqlx::query_as(
                         "SELECT external_doc_id, id, kb_id, title, filename \
                          FROM kb_documents \
@@ -250,7 +252,7 @@ pub(crate) async fn hybrid_kb_search(
 
     if !fallback_local_ids.is_empty() && out.hits.len() < limit {
         let remaining = limit.saturating_sub(out.hits.len());
-        let mut tx = tenant_tx(state, principal).await?;
+        let mut tx = tenant_tx(state, &principal).await?;
         let local_hits = search_local_visible_kbs(
             &mut tx,
             &fallback_local_ids,
@@ -268,7 +270,7 @@ pub(crate) async fn hybrid_kb_search(
 
     // Receipts are written once, after the whole result is assembled, so the REST search route and
     // the chat tool loop both hand out verifiable citations.
-    persist_citation_evidence(state, principal, &mut out.hits).await;
+    persist_citation_evidence(state, &principal, &mut out.hits).await;
     Ok(out)
 }
 

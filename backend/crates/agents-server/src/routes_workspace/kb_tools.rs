@@ -5,21 +5,20 @@
 //! with a hard 6-call ceiling per user turn and seamless local PG18 fallback.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::time::Instant;
 
-use agents_auth::sessions::Principal;
+use agents_auth::sessions::{ActorRef, Principal};
 use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
-use agents_kernel::RunId;
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
-use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
+
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::chat_guard::OutputGuard;
-use super::common::{ChatCitationDto, envelope_for, frame};
+use agents_runtime::stream::StreamEventKind;
+
+use super::common::ChatCitationDto;
 use super::kb_tool_output::{ToolExecOutput, truncate_json_for_model};
 use super::kb_turn_result::AgenticTurnResult;
 use super::mcp_dispatch::{
@@ -36,39 +35,9 @@ use crate::routes_kb_mcp::kb_remote::{
 };
 use crate::routes_kb_mcp::pipeline_runs::run_bound_pipeline;
 use crate::routes_kb_mcp::retrieval::AuthorizedKbScope;
-use crate::routes_prisms_billing::shared::tenant_tx;
+use crate::routes_prisms_billing::shared::{tenant_tx, tenant_tx_for_actor};
 
-/// Assigns durable `{run_id}:{seq}` cursors while forwarding every SSE frame immediately.
-pub(crate) struct SseEmitter {
-    seq: u64,
-    pub frames: Vec<StreamEventEnvelope>,
-    tx: mpsc::Sender<Result<String, Infallible>>,
-    run_id: RunId,
-    open: bool,
-}
-
-impl SseEmitter {
-    pub(crate) fn new(run_id: RunId, tx: mpsc::Sender<Result<String, Infallible>>) -> Self {
-        Self {
-            seq: 0,
-            frames: Vec::new(),
-            tx,
-            run_id,
-            open: true,
-        }
-    }
-
-    pub(crate) async fn emit(&mut self, kind: StreamEventKind) {
-        let envelope = envelope_for(self.run_id, self.seq, kind);
-        self.seq = self.seq.saturating_add(1);
-        let text = frame(&envelope);
-        if self.open && self.tx.send(Ok(text)).await.is_err() {
-            // A disconnected client must not abort persistence or replay publication.
-            self.open = false;
-        }
-        self.frames.push(envelope);
-    }
-}
+pub(crate) use super::sse_emitter::SseEmitter;
 
 pub(crate) const MAX_KB_TOOL_CALLS: usize = 6;
 const MAX_TOTAL_TOOL_CALLS: usize = 8;
@@ -133,7 +102,7 @@ fn merge_citations(existing: &mut Vec<ChatCitationDto>, incoming: Vec<ChatCitati
 /// within `scope.all_local_ids()`. Returns `None` if outside scope.
 async fn resolve_scoped_doc(
     state: &AppState,
-    principal: &Principal,
+    actor: &ActorRef,
     scope: &AuthorizedKbScope,
     raw_id: &str,
 ) -> Option<(Uuid, Uuid, String, String, String, i32, Option<String>)> {
@@ -145,7 +114,7 @@ async fn resolve_scoped_doc(
     if trimmed.is_empty() {
         return None;
     }
-    let mut tx = tenant_tx(state, principal).await.ok()?;
+    let mut tx = tenant_tx_for_actor(state, actor).await.ok()?;
     let row = if let Ok(uuid) = Uuid::parse_str(trimmed) {
         sqlx::query_as::<_, (Uuid, Uuid, String, String, String, i32, Option<String>)>(
             "SELECT id, kb_id, title, filename, content_text, page_count, external_doc_id \
@@ -178,12 +147,15 @@ async fn resolve_scoped_doc(
 
 async fn execute_kb_tool(
     state: &AppState,
-    principal: &Principal,
+    actor: &ActorRef,
     scope: &AuthorizedKbScope,
     name: &str,
     args: &Value,
     citation_offset: usize,
 ) -> ToolExecOutput {
+    // Helpers below that still take a session principal get the background one (no session).
+    let background = Principal::background(*actor);
+    let principal = &background;
     if scope.is_empty() {
         return ToolExecOutput {
             ok: false,
@@ -239,7 +211,7 @@ async fn execute_kb_tool(
                 let mut resolved = Vec::new();
                 for raw in arr.iter().filter_map(Value::as_str) {
                     if let Some((_, _, _, _, _, _, Some(ext))) =
-                        resolve_scoped_doc(state, principal, scope, raw).await
+                        resolve_scoped_doc(state, actor, scope, raw).await
                     {
                         resolved.push(ext);
                     }
@@ -259,7 +231,7 @@ async fn execute_kb_tool(
 
             match hybrid_kb_search(
                 state,
-                principal,
+                actor,
                 scope,
                 &HybridSearchOptions {
                     query: query.to_owned(),
@@ -367,7 +339,7 @@ async fn execute_kb_tool(
         "kb_outline" => {
             let raw_id = args.get("documentId").and_then(Value::as_str).unwrap_or("");
             let Some((doc_id, _kb_id, title, _filename, content_text, page_count, ext_id)) =
-                resolve_scoped_doc(state, principal, scope, raw_id).await
+                resolve_scoped_doc(state, actor, scope, raw_id).await
             else {
                 return ToolExecOutput {
                     ok: false,
@@ -412,7 +384,7 @@ async fn execute_kb_tool(
         "kb_read" => {
             let raw_id = args.get("documentId").and_then(Value::as_str).unwrap_or("");
             let Some((doc_id, kb_id, title, filename, content_text, _page_count, ext_id)) =
-                resolve_scoped_doc(state, principal, scope, raw_id).await
+                resolve_scoped_doc(state, actor, scope, raw_id).await
             else {
                 return ToolExecOutput {
                     ok: false,
@@ -654,7 +626,7 @@ async fn execute_kb_tool(
 #[allow(clippy::too_many_arguments, reason = "one argument per stream input")]
 pub(crate) async fn run_agentic_llm_loop(
     state: &AppState,
-    principal: &Principal,
+    actor: &ActorRef,
     client: &LlmClient,
     mut request: LlmRequest,
     ctx: &AgenticLoopContext<'_>,
@@ -662,6 +634,10 @@ pub(crate) async fn run_agentic_llm_loop(
     emitter: &mut SseEmitter,
     mut watch: AnswerWatch<'_>,
 ) -> AgenticTurnResult {
+    // Tool dispatch and evidence helpers still take a session principal; hand them the
+    // background one (no session) built from the actor this loop was invoked with.
+    let background = Principal::background(*actor);
+    let principal = &background;
     let mut reply = String::new();
     // Every assistant delta is masked before it is emitted or accumulated (design §4.3).
     let mut guard = OutputGuard::new(ctx.policy);
@@ -829,7 +805,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     total_calls_used = total_calls_used.saturating_add(1);
                     execute_kb_tool(
                         state,
-                        principal,
+                        actor,
                         ctx.kb_scope,
                         &call.name,
                         &parsed_args,

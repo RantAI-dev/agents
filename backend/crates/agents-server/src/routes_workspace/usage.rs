@@ -21,6 +21,8 @@ pub(crate) enum UsagePurpose {
     Decision,
     /// One L2 safety-model call (`docs/design/decision-engine.md` §4.2).
     Guard,
+    /// One agent or judge call made by an eval run (`docs/design/agent-evals-v2.md`).
+    Eval,
 }
 
 impl UsagePurpose {
@@ -30,6 +32,7 @@ impl UsagePurpose {
             Self::Draft => "draft",
             Self::Decision => "decision",
             Self::Guard => "guard",
+            Self::Eval => "eval",
         }
     }
 }

@@ -7,7 +7,7 @@ import type {
   RantaiApi,
 } from "@rantai/api-client";
 import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AccessPane } from "./AccessPane";
 import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
 import { AnalyticsPane } from "./AnalyticsPane";
@@ -39,6 +39,7 @@ import {
   saveAgentDraft,
 } from "./agentsApi";
 import { agentGlyph } from "./aiDraft";
+import { isActiveRun, evalGateBlocked as isEvalGateBlocked } from "./evalModel";
 
 export interface AgentEditorViewProps {
   api: RantaiApi;
@@ -58,6 +59,8 @@ export interface AgentEditorViewProps {
   /** Starts with the draft-conflict banner shown (tests). */
   initialConflict?: boolean;
 }
+
+const EVAL_POLL_MS = 2000;
 
 export function AgentEditorView({
   api,
@@ -87,12 +90,8 @@ export function AgentEditorView({
   const dirty = isDirty(draft, agent);
   const status = publishState(agent, dirty);
   const builtIn = isBuiltInDefaultAgent(agent);
-  const evalGateBlocked = Boolean(
-    evals?.gateRequired &&
-      (dirty ||
-        !evals.latestPassedForCurrentDraft ||
-        evals.currentDraftRevision !== agent.draftRevision),
-  );
+  const evalGateBlocked = isEvalGateBlocked(evals, dirty, agent.draftRevision);
+  const runActive = isActiveRun(evals?.activeRun);
 
   useEffect(() => {
     if (initialSources) return;
@@ -105,34 +104,29 @@ export function AgentEditorView({
     };
   }, [api, initialSources]);
 
-  useEffect(() => {
-    if (initialEvals) return;
-    let active = true;
+  const reloadEvals = useCallback(() => {
     void api
       .listAgentEvals(agent.id)
-      .then((res) => {
-        if (active) setEvals(res);
-      })
+      .then(setEvals)
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [api, agent.id, initialEvals]);
+  }, [api, agent.id]);
+
+  useEffect(() => {
+    if (!initialEvals) reloadEvals();
+  }, [initialEvals, reloadEvals]);
+
+  // Lives here, not in the Evals tab, so Publish unlocks even when the run ends on another tab.
+  useEffect(() => {
+    if (!runActive) return;
+    const timer = setInterval(reloadEvals, EVAL_POLL_MS);
+    return () => clearInterval(timer);
+  }, [runActive, reloadEvals]);
 
   const adopt = (next: AgentDto) => {
     setAgent(next);
     setDraft(draftFromAgent(next));
-    setEvals((prev) => {
-      if (!prev) return prev;
-      const rev = next.draftRevision ?? prev.currentDraftRevision;
-      return {
-        ...prev,
-        currentDraftRevision: rev,
-        latestPassedForCurrentDraft: prev.recentRuns.some(
-          (r) => r.draftRevision === rev && r.status === "passed",
-        ),
-      };
-    });
+    // A save moves the draft revision, and the publish check is computed against it.
+    reloadEvals();
     onSaved(next);
   };
 
@@ -353,6 +347,9 @@ export function AgentEditorView({
           draft={draft}
           onDraftChange={setDraft}
           hasUnsaved={dirty}
+          evalCaseCount={evals?.cases.length ?? 0}
+          onEvalCaseCreated={reloadEvals}
+          onOpenEvals={() => setTab("evals")}
         />
       </div>
     </section>

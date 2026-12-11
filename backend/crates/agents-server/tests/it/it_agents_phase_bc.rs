@@ -223,14 +223,15 @@ async fn agents_phase_b_c_live_mcp_evals_analytics_and_pipelines() -> TestResult
     let (mcp_url, mcp_state) = spawn_stub_mcp().await?;
     let llm_url = spawn_stub_llm_with_mcp().await?;
 
-    let (app, _) = build_router_and_openapi(AppState {
+    let state = AppState {
         db: Some(pool.clone()),
         llm_base_url: Some(Arc::from(llm_url)),
         llm_api_key: Some(Arc::from("stub-key")),
         llm_default_model: Arc::from("hy4-flash"),
         allow_loopback_mcp_for_tests: true,
         ..AppState::default()
-    });
+    };
+    let (app, _) = build_router_and_openapi(state.clone());
 
     let tenant_id = TenantId::new();
     let owner_id = UserId::new();
@@ -633,24 +634,57 @@ async fn agents_phase_b_c_live_mcp_evals_analytics_and_pipelines() -> TestResult
     )
     .await?;
 
-    // Run evals -> passes for `rev1`.
+    // Run evals -> queued on the job queue, then executed deterministically.
     let eval_run = json_expect(
         &app,
         Method::POST,
         &format!("/v1/agents/{eval_agent_id}/evals/run"),
         &owner_tok,
         None,
-        StatusCode::OK,
+        StatusCode::ACCEPTED,
     )
     .await?;
     assert_eq!(
         eval_run.get("status").and_then(Value::as_str),
+        Some("queued")
+    );
+    assert!(
+        agents_server::routes_prisms_billing::run_next_eval_job_in_tenant(&state, Some(tenant_id))
+            .await?,
+        "eval job should be claimed"
+    );
+    let evals_after_run = json_expect(
+        &app,
+        Method::GET,
+        &format!("/v1/agents/{eval_agent_id}/evals"),
+        &owner_tok,
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let latest_run = evals_after_run
+        .get("recentRuns")
+        .and_then(Value::as_array)
+        .and_then(|runs| runs.first())
+        .ok_or("missing finished eval run")?;
+    assert_eq!(
+        latest_run.get("status").and_then(Value::as_str),
         Some("passed")
     );
-    assert_eq!(eval_run.get("passedCount").and_then(Value::as_i64), Some(1));
     assert_eq!(
-        eval_run.get("draftRevision").and_then(Value::as_i64),
+        latest_run.get("passedCount").and_then(Value::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        latest_run.get("draftRevision").and_then(Value::as_i64),
         Some(rev1)
+    );
+    assert_eq!(
+        evals_after_run
+            .get("publishCheck")
+            .and_then(|check| check.get("satisfied"))
+            .and_then(Value::as_bool),
+        Some(true)
     );
 
     // Publish now succeeds!

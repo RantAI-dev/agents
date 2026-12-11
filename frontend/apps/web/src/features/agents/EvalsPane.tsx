@@ -1,27 +1,24 @@
 import type { AgentDto, AgentEvalRunDto, AgentEvalsResponse, RantaiApi } from "@rantai/api-client";
-import { Badge, Button, EmptyState, Eyebrow, Icon, cx } from "@rantai/ui";
-import { type FormEvent, useEffect, useState } from "react";
+import { ApiRequestError } from "@rantai/api-client";
+import { Badge, Button, EmptyState, Icon, cx } from "@rantai/ui";
+import { useEffect, useState } from "react";
 import { type Resource, failureCopy, failureOf, settle } from "../../lib/resource";
-import { formatPublishedAt } from "./agentHistory";
+import { EvalCaseForm } from "./EvalCaseForm";
+import { EvalRunControl } from "./EvalRunControl";
+import { EvalRunResults } from "./EvalRunResults";
+import { MAX_EVAL_CASES, type Trials, checksSummary, resultLabel, resultTone } from "./evalModel";
 import "./agentEvals.css";
 
 export interface EvalsPaneProps {
   api: RantaiApi;
   agent: AgentDto;
   hasUnsaved: boolean;
-  /** Preloaded eval state (tests or parent cache); otherwise fetched on mount. */
+  /** The editor's eval state; the editor polls it while a run is active. Fetched here when absent. */
   initialEvals?: AgentEvalsResponse;
   onEvalsChanged?: (next: AgentEvalsResponse) => void;
 }
 
-function splitCsv(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-/** Tenant-scoped Eval Suite & revision-keyed Publish Gate controls. */
+/** Test cases, the run control, and the latest results for one agent. */
 export function EvalsPane({
   api,
   agent,
@@ -32,13 +29,10 @@ export function EvalsPane({
   const [state, setState] = useState<Resource<AgentEvalsResponse>>(
     initialEvals ? { kind: "ready", data: initialEvals } : { kind: "loading" },
   );
-  const [adding, setAdding] = useState(false);
-  const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [expected, setExpected] = useState("");
-  const [forbidden, setForbidden] = useState("");
-  const [tools, setTools] = useState("");
-  const [running, setRunning] = useState(false);
+  const [form, setForm] = useState<"new" | string | null>(null);
+  const [trials, setTrials] = useState<Trials>(3);
+  const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [busyCase, setBusyCase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +42,6 @@ export function EvalsPane({
       return;
     }
     let active = true;
-    setState({ kind: "loading" });
     void settle(() => api.listAgentEvals(agent.id)).then((res) => {
       if (!active) return;
       setState(res);
@@ -64,52 +57,21 @@ export function EvalsPane({
     onEvalsChanged?.(next);
   };
 
-  const createCase = async (e: FormEvent) => {
-    e.preventDefault();
-    if (state.kind !== "ready") return;
-    if (!name.trim() || !prompt.trim()) return;
-    setBusyCase("new");
-    setError(null);
+  // The publish check is computed on the server, so every change re-reads it.
+  const refresh = async () => {
     try {
-      const created = await api.createAgentEvalCase(agent.id, {
-        name: name.trim(),
-        prompt: prompt.trim(),
-        expectedContains: splitCsv(expected),
-        forbiddenContains: splitCsv(forbidden),
-        expectedTools: splitCsv(tools),
-      });
-      const next: AgentEvalsResponse = {
-        ...state.data,
-        cases: [...state.data.cases, created],
-        gateRequired: true,
-        latestPassedForCurrentDraft: false,
-      };
-      apply(next);
-      setName("");
-      setPrompt("");
-      setExpected("");
-      setForbidden("");
-      setTools("");
-      setAdding(false);
+      apply(await api.listAgentEvals(agent.id));
     } catch (err) {
       setError(failureOf(err).message);
-    } finally {
-      setBusyCase(null);
     }
   };
 
   const removeCase = async (caseId: string) => {
-    if (state.kind !== "ready") return;
     setBusyCase(caseId);
     setError(null);
     try {
       await api.deleteAgentEvalCase(agent.id, caseId);
-      const remaining = state.data.cases.filter((c) => c.id !== caseId);
-      apply({
-        ...state.data,
-        cases: remaining,
-        gateRequired: remaining.length > 0,
-      });
+      await refresh();
     } catch (err) {
       setError(failureOf(err).message);
     } finally {
@@ -117,31 +79,45 @@ export function EvalsPane({
     }
   };
 
-  const runSuite = async () => {
+  const run = async () => {
     if (state.kind !== "ready") return;
-    setRunning(true);
+    setStarting(true);
     setError(null);
     try {
-      const run: AgentEvalRunDto = await api.runAgentEvals(agent.id);
-      const recentRuns = [run, ...state.data.recentRuns].slice(0, 12);
-      const passed =
-        run.draftRevision === state.data.currentDraftRevision && run.status === "passed";
-      apply({
-        ...state.data,
-        recentRuns,
-        latestPassedForCurrentDraft: passed || state.data.latestPassedForCurrentDraft,
-      });
+      const started = await api.runAgentEvals(agent.id, { trials });
+      apply({ ...state.data, activeRun: started });
     } catch (err) {
-      setError(failureOf(err).message);
+      if (err instanceof ApiRequestError && err.code === "eval_run_active") {
+        setError("A run is already going for this agent.");
+        await refresh();
+      } else {
+        setError(failureOf(err).message);
+      }
     } finally {
-      setRunning(false);
+      setStarting(false);
+    }
+  };
+
+  const cancel = async (active: AgentEvalRunDto) => {
+    setCancelling(true);
+    setError(null);
+    try {
+      await api.cancelAgentEvalRun(agent.id, active.id);
+    } catch (err) {
+      // 409: it finished on its own meanwhile; the refresh below shows the result.
+      if (!(err instanceof ApiRequestError && err.status === 409)) {
+        setError(failureOf(err).message);
+      }
+    } finally {
+      await refresh();
+      setCancelling(false);
     }
   };
 
   if (state.kind === "loading") {
     return (
       <div className="ag-pane">
-        <span className="ag-muted">Loading eval suite…</span>
+        <span className="ag-muted">Loading evals…</span>
       </div>
     );
   }
@@ -158,51 +134,26 @@ export function EvalsPane({
   }
 
   const data = state.data;
-  const gatePassed = data.gateRequired && data.latestPassedForCurrentDraft && !hasUnsaved;
-  const gateBlocked = data.gateRequired && (!data.latestPassedForCurrentDraft || hasUnsaved);
-  const latestRun = data.recentRuns[0] ?? null;
+  const latest = data.recentRuns[0] ?? null;
+  const lastResult = new Map((latest?.results ?? []).map((r) => [r.caseId, r]));
+  const atLimit = data.cases.length >= MAX_EVAL_CASES;
+  const saved = () => {
+    setForm(null);
+    void refresh();
+  };
 
   return (
     <div className="ag-pane">
-      <div className={cx("ag-gate", gatePassed && "is-pass", gateBlocked && "is-block")}>
-        <div className="ag-gate__copy">
-          <Badge tone={gatePassed ? "success" : gateBlocked ? "warning" : "neutral"} dot>
-            {gatePassed
-              ? "Publish gate passed"
-              : gateBlocked
-                ? "Publish gate required"
-                : "No gate active"}
-          </Badge>
-          <span>
-            {gatePassed
-              ? `Draft rev ${data.currentDraftRevision} verified by evals.`
-              : gateBlocked
-                ? hasUnsaved
-                  ? "Save your draft edits, then run evals before publishing."
-                  : `Run evals on draft rev ${data.currentDraftRevision} before publishing.`
-                : "Add test cases to verify answers and tool calls before publishing."}
-          </span>
-        </div>
-        <div className="ag-gate__actions">
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<Icon name="plus" size={13} />}
-            onClick={() => setAdding((v) => !v)}
-          >
-            {adding ? "Close form" : "Add case"}
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={running || data.cases.length === 0}
-            icon={<Icon name="zap" size={13} />}
-            onClick={() => void runSuite()}
-          >
-            {running ? "Running evals…" : "Run Evals"}
-          </Button>
-        </div>
-      </div>
+      <EvalRunControl
+        evals={data}
+        hasUnsaved={hasUnsaved}
+        trials={trials}
+        onTrials={setTrials}
+        starting={starting}
+        cancelling={cancelling}
+        onRun={() => void run()}
+        onCancel={(r) => void cancel(r)}
+      />
 
       {error ? (
         <p className="ag-error" role="alert">
@@ -210,188 +161,99 @@ export function EvalsPane({
         </p>
       ) : null}
 
-      {adding ? (
-        <form
-          className="ag-eval-form"
-          aria-label="Add eval case"
-          onSubmit={(e) => void createCase(e)}
-        >
-          <label className="ag-field">
-            <span>Case name</span>
-            <input
-              value={name}
-              placeholder="e.g. Cites leave policy accurately"
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <label className="ag-field">
-            <span>Test prompt</span>
-            <textarea
-              rows={3}
-              value={prompt}
-              placeholder="What is the annual leave entitlement?"
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-          </label>
-          <div className="ag-eval-form__grid">
-            <label className="ag-field">
-              <span>Expected text (comma-separated)</span>
-              <input
-                value={expected}
-                placeholder="12 days, HR policy"
-                onChange={(e) => setExpected(e.target.value)}
-              />
-            </label>
-            <label className="ag-field">
-              <span>Forbidden text (comma-separated)</span>
-              <input
-                value={forbidden}
-                placeholder="I don't know, internal secret"
-                onChange={(e) => setForbidden(e.target.value)}
-              />
-            </label>
-            <label className="ag-field">
-              <span>Expected tools (comma-separated)</span>
-              <input
-                value={tools}
-                placeholder="kb_search, lookup_ticket"
-                onChange={(e) => setTools(e.target.value)}
-              />
-            </label>
-          </div>
-          <div className="ag-eval-form__actions">
-            <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              variant="primary"
-              disabled={busyCase !== null || !name.trim() || !prompt.trim()}
-            >
-              {busyCase === "new" ? "Saving…" : "Save case"}
-            </Button>
-          </div>
-        </form>
-      ) : null}
-
-      <Eyebrow count={data.cases.length}>Eval cases</Eyebrow>
-      {data.cases.length === 0 ? (
-        <EmptyState
-          icon="check"
-          title="No eval cases yet"
-          description="Add a prompt and expected substrings or tools to check every draft before publishing."
-        />
-      ) : (
-        <ul className="ag-eval-cases" aria-label="Eval cases">
-          {data.cases.map((c) => (
-            <li key={c.id} className="ag-eval-card">
-              <div className="ag-eval-card__head">
-                <span className="ag-eval-card__title">{c.name}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busyCase !== null}
-                  aria-label={`Delete eval case ${c.name}`}
-                  onClick={() => void removeCase(c.id)}
-                >
-                  Delete
-                </Button>
-              </div>
-              <p className="ag-eval-card__prompt">{c.prompt}</p>
-              <div className="ag-eval-card__chips">
-                {c.expectedContains.map((t) => (
-                  <span key={`exp-${t}`} className="ag-eval-chip ag-eval-chip--ok">
-                    + “{t}”
-                  </span>
-                ))}
-                {c.forbiddenContains.map((t) => (
-                  <span key={`forb-${t}`} className="ag-eval-chip ag-eval-chip--no">
-                    − “{t}”
-                  </span>
-                ))}
-                {c.expectedTools.map((t) => (
-                  <span key={`tool-${t}`} className="ag-eval-chip">
-                    tool:{t}
-                  </span>
-                ))}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {latestRun ? (
-        <>
-          <Eyebrow
-            count={latestRun.totalCount}
-          >{`Latest run · rev ${latestRun.draftRevision} (${latestRun.passedCount}/${latestRun.totalCount} passed)`}</Eyebrow>
-          <ul className="ag-eval-results" aria-label="Latest eval results">
-            {latestRun.results.map((r) => (
-              <li key={r.caseId} className={cx("ag-eval-card", r.passed ? "is-pass" : "is-fail")}>
-                <div className="ag-eval-card__head">
-                  <span className="ag-eval-card__title">{r.name}</span>
-                  <div className="ag-gate__actions">
-                    <span className="ag-eval-chip">{r.elapsedMs}ms</span>
-                    <Badge tone={r.passed ? "success" : "danger"} dot>
-                      {r.passed ? "Passed" : "Failed"}
-                    </Badge>
-                  </div>
-                </div>
-                {r.failureReasons.length > 0 ? (
-                  <ul className="ag-eval-reasons">
-                    {r.failureReasons.map((reason) => (
-                      <li key={reason}>{reason}</li>
-                    ))}
-                  </ul>
-                ) : null}
-                {r.toolsCalled.length > 0 ? (
-                  <div className="ag-eval-card__chips">
-                    {Array.from(new Set(r.toolsCalled)).map((t) => (
-                      <span key={t} className="ag-eval-chip">
-                        called:{t}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {r.replyPreview ? <p className="ag-eval-preview">{r.replyPreview}</p> : null}
-              </li>
-            ))}
-          </ul>
-          {data.recentRuns.length > 1 ? (
-            <div className="ag-table-wrap">
-              <table className="ag-table" aria-label="Recent eval runs">
-                <thead>
-                  <tr>
-                    <th>Draft rev</th>
-                    <th>Status</th>
-                    <th className="is-num">Score</th>
-                    <th className="is-num">Duration</th>
-                    <th>Run at</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.recentRuns.map((run) => (
-                    <tr key={run.id}>
-                      <td className="ag-mono">rev {run.draftRevision}</td>
-                      <td>
-                        <Badge tone={run.status === "passed" ? "success" : "danger"} dot>
-                          {run.status === "passed" ? "Passed" : "Failed"}
+      <section className="ag-eval-section" aria-label="Test cases">
+        <header className="ag-eval-section__head">
+          <h3>
+            Test cases <span className="ag-eval-count">{data.cases.length}</span>
+          </h3>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Icon name="plus" size={13} />}
+            disabled={atLimit || form === "new"}
+            title={atLimit ? `An agent can have up to ${MAX_EVAL_CASES} test cases.` : undefined}
+            onClick={() => setForm("new")}
+          >
+            Add test case
+          </Button>
+        </header>
+        {form === "new" ? (
+          <EvalCaseForm
+            api={api}
+            agentId={agent.id}
+            mode={{ kind: "create" }}
+            onSaved={saved}
+            onCancel={() => setForm(null)}
+          />
+        ) : null}
+        {data.cases.length === 0 && form !== "new" ? (
+          <EmptyState
+            icon="check"
+            title="No test cases yet"
+            description="Save a good exchange from the Test panel, or add one here. Each case is checked on every draft before it can go live."
+          />
+        ) : (
+          <ul className="ag-eval-cases" aria-label="Test cases">
+            {data.cases.map((c) =>
+              form === c.id ? (
+                <li key={c.id}>
+                  <EvalCaseForm
+                    api={api}
+                    agentId={agent.id}
+                    mode={{ kind: "edit", testCase: c }}
+                    onSaved={saved}
+                    onCancel={() => setForm(null)}
+                  />
+                </li>
+              ) : (
+                <li key={c.id} className="ag-eval-card">
+                  <div className="ag-eval-card__head">
+                    <span className="ag-eval-card__title">{c.name}</span>
+                    <span className="ag-eval-card__actions">
+                      {lastResult.get(c.id) ? (
+                        <Badge tone={resultTone(lastResult.get(c.id)?.result ?? "")} dot>
+                          {resultLabel(lastResult.get(c.id)?.result ?? "")}
                         </Badge>
-                      </td>
-                      <td className="is-num">
-                        {run.passedCount}/{run.totalCount}
-                      </td>
-                      <td className="is-num">{run.durationMs}ms</td>
-                      <td>{formatPublishedAt(run.createdAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </>
-      ) : null}
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busyCase !== null}
+                        aria-label={`Edit test case ${c.name}`}
+                        onClick={() => setForm(c.id)}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busyCase !== null}
+                        aria-label={`Delete test case ${c.name}`}
+                        onClick={() => void removeCase(c.id)}
+                      >
+                        {busyCase === c.id ? "Deleting…" : "Delete"}
+                      </Button>
+                    </span>
+                  </div>
+                  <p className="ag-eval-card__prompt">{c.prompt}</p>
+                  <span
+                    className={cx(
+                      "ag-eval-meta",
+                      checksSummary(c) === "No checks" && "ag-eval-meta--warn",
+                    )}
+                  >
+                    {checksSummary(c)}
+                    {c.history.length > 0 ? ` · ${c.history.length} earlier messages` : ""}
+                    {c.source === "test_panel" ? " · From Test" : ""}
+                  </span>
+                </li>
+              ),
+            )}
+          </ul>
+        )}
+      </section>
+
+      {latest ? <EvalRunResults latest={latest} recentRuns={data.recentRuns} /> : null}
     </div>
   );
 }

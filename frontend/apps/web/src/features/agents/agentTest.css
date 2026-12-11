@@ -115,3 +115,45 @@
 .ag-msg .tool-trace {
   margin: 0;
 }
+
+/* Save as test case, under a finished reply. */
+.ag-test__actions,
+.ag-test__saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--rai-text-muted);
+}
+.ag-test__saved .rai-icon {
+  color: var(--rai-success);
+}
+.ag-test__link {
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border: none;
+  border-radius: var(--rai-radius-md);
+  background: none;
+  color: var(--rai-text-secondary);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--rai-hair-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.ag-test__link:hover:not(:disabled) {
+  color: var(--rai-accent);
+  text-decoration-color: currentColor;
+}
+.ag-test__link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--rai-accent-ring);
+}
+.ag-test__link:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.ag-test__saved .ag-test__link {
+  margin-left: 2px;
+}

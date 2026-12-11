@@ -304,7 +304,7 @@ pub(super) async fn run_real_step(
             }
             match hybrid_kb_search(
                 state,
-                principal,
+                &principal.actor(),
                 &scope,
                 &HybridSearchOptions {
                     query: query.clone(),

@@ -122,6 +122,8 @@ pub(crate) async fn authenticate(
                 .ok_or_else(|| ApiError::new(ErrorCode::Unauthenticated))?;
             SessionService::authenticate_cookie(pool, token).await
         }
+        // Header transport resolution never yields Background; a job principal is not a login.
+        AuthTransport::Background => Err(AuthError::InvalidToken),
     };
     result.map_err(|err| match err {
         AuthError::SessionRevoked | AuthError::InvalidToken => {

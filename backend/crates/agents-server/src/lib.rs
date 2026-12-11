@@ -69,6 +69,11 @@ pub struct AppState {
     pub llm_api_key: Option<Arc<str>>,
     /// Default model identifier (`RANTAI_LLM_DEFAULT_MODEL`).
     pub llm_default_model: Arc<str>,
+    /// Eval rubric judge model (`RANTAI_EVAL_JUDGE_MODEL`); `None` falls back to
+    /// `llm_default_model` at grading time.
+    pub eval_judge_model: Option<Arc<str>>,
+    /// Max eval runs this replica executes at once (`RANTAI_EVAL_MAX_CONCURRENT_RUNS`).
+    pub eval_max_concurrent_runs: usize,
     /// 4-part streaming deadlines for live LLM calls.
     pub llm_deadlines: agents_llm::deadlines::StreamDeadlines,
     /// Optional Redis URL (`REDIS_URL`, e.g. `redis://127.0.0.1:56379`) for cross-pod SSE stream replay.
@@ -119,6 +124,8 @@ impl Default for AppState {
             llm_base_url: None,
             llm_api_key: None,
             llm_default_model: Arc::from("local-echo"),
+            eval_judge_model: None,
+            eval_max_concurrent_runs: 2,
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
             safety_model_configured: false,

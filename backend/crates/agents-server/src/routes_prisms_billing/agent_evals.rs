@@ -1,96 +1,130 @@
-//! Tenant-scoped Agent Eval Suite, revision-keyed publish gate runner, and privacy-preserving
-//! per-agent/per-version analytics (zero prompt or response content returned).
-
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::time::Instant;
+//! Tenant-scoped agent eval cases and async multi-trial runs. Execution lives in
+//! `agent_eval_runner`; grading and the publish check live in `agent_eval_grading`.
 
 use agents_db::rbac::AccessLevel;
-use agents_kb::KbScope;
-use agents_kernel::{ApiError, ErrorCode, RunId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::json;
 use sqlx::types::Json as Jsonb;
-use tokio::sync::mpsc;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::agent_evals_dto::{
-    AgentAnalyticsDto, AgentAnalyticsToolDto, AgentAnalyticsVersionDto, AgentEvalCaseDto,
-    AgentEvalRunDto, AgentEvalsResponse, CreateEvalCaseRequest, EvalCaseOutcomeDto,
+use super::agent_eval_grading::{
+    StoredEvalCaseOutcome, SuiteCase, clean_criteria, clean_history, clean_list,
+    load_publish_check, suite_sha256,
 };
-use super::agents_mcp::{AGENT_COLUMNS, AgentRow};
-use super::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
+use super::agent_eval_runner::{EVAL_JOB_KIND, reconcile_stale_runs};
+use super::agent_evals_dto::{
+    AgentEvalCaseDto, AgentEvalRunDto, AgentEvalsResponse, CreateEvalCaseRequest,
+    EvalHistoryTurnDto, RunAgentEvalsRequest, UpdateEvalCaseRequest,
+};
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
-use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
-use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
-use crate::routes_workspace::chat_context::{
-    AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt_with_revs,
-};
-use crate::routes_workspace::chat_grounding::load_user_context;
-use crate::routes_workspace::chat_replies::{build_llm_request, resolve_model_for_turn};
-use crate::routes_workspace::kb_tools::{
-    AgenticLoopContext, SseEmitter, kb_tool_definitions, run_agentic_llm_loop,
-};
-use crate::routes_workspace::mcp_dispatch::{
-    AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
-};
-use crate::routes_workspace::output_guard::AnswerWatch;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 
-const MAX_EVAL_CASES_PER_AGENT: i64 = 30;
+pub(crate) const MAX_EVAL_CASES_PER_AGENT: i64 = 30;
+const MAX_NAME_CHARS: usize = 200;
+const MAX_PROMPT_CHARS: usize = 4_000;
 
-#[derive(sqlx::FromRow)]
-struct EvalCaseRow {
-    id: Uuid,
-    agent_id: Uuid,
-    name: String,
-    prompt: String,
-    expected_contains: Jsonb<Vec<String>>,
-    forbidden_contains: Jsonb<Vec<String>>,
-    expected_tools: Jsonb<Vec<String>>,
-    created_at: DateTime<Utc>,
+pub(crate) const CASE_COLUMNS: &str = "id, agent_id, name, prompt, history, criteria, \
+    reference_answer, source, expected_contains, forbidden_contains, expected_tools, \
+    created_at, updated_at";
+
+#[derive(Clone, sqlx::FromRow)]
+pub(crate) struct EvalCaseRow {
+    pub id: Uuid,
+    pub agent_id: Uuid,
+    pub name: String,
+    pub prompt: String,
+    pub history: Jsonb<Vec<EvalHistoryTurnDto>>,
+    pub criteria: Jsonb<Vec<String>>,
+    pub reference_answer: Option<String>,
+    pub source: String,
+    pub expected_contains: Jsonb<Vec<String>>,
+    pub forbidden_contains: Jsonb<Vec<String>>,
+    pub expected_tools: Jsonb<Vec<String>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
-#[derive(sqlx::FromRow)]
-struct EvalRunRow {
-    id: Uuid,
-    agent_id: Uuid,
-    draft_revision: i32,
-    status: String,
-    passed_cases: i32,
-    total_cases: i32,
-    results_json: Jsonb<Vec<EvalCaseOutcomeDto>>,
-    created_at: DateTime<Utc>,
+impl EvalCaseRow {
+    pub(crate) fn suite_case(&self) -> SuiteCase<'_> {
+        SuiteCase {
+            id: self.id,
+            prompt: &self.prompt,
+            history: &self.history.0,
+            criteria: &self.criteria.0,
+            reference_answer: self.reference_answer.as_deref(),
+            expected_contains: &self.expected_contains.0,
+            forbidden_contains: &self.forbidden_contains.0,
+            expected_tools: &self.expected_tools.0,
+        }
+    }
 }
 
-fn eval_case_dto(r: EvalCaseRow) -> AgentEvalCaseDto {
+pub(crate) const RUN_COLUMNS: &str = "id, agent_id, draft_revision, status, passed_cases, \
+    total_cases, trials::integer AS trials, completed_trials, total_trials, pass_rate, \
+    judge_model, error_code, results_json, created_at, started_at, finished_at";
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct EvalRunRow {
+    pub id: Uuid,
+    pub agent_id: Uuid,
+    pub draft_revision: i32,
+    pub status: String,
+    pub passed_cases: i32,
+    pub total_cases: i32,
+    pub trials: i32,
+    pub completed_trials: i32,
+    pub total_trials: i32,
+    pub pass_rate: Option<f32>,
+    pub judge_model: Option<String>,
+    pub error_code: Option<String>,
+    pub results_json: Jsonb<Vec<StoredEvalCaseOutcome>>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+pub(crate) fn eval_case_dto(r: EvalCaseRow) -> AgentEvalCaseDto {
     AgentEvalCaseDto {
         id: r.id,
         agent_id: r.agent_id,
         name: r.name,
         prompt: r.prompt,
+        history: r.history.0,
+        criteria: r.criteria.0,
+        reference_answer: r.reference_answer,
+        source: r.source,
         expected_contains: r.expected_contains.0,
         forbidden_contains: r.forbidden_contains.0,
         expected_tools: r.expected_tools.0,
         created_at: format_iso_utc(r.created_at),
+        updated_at: format_iso_utc(r.updated_at),
     }
 }
 
-fn eval_run_dto(r: EvalRunRow) -> AgentEvalRunDto {
-    let duration_ms: i64 = r
+pub(crate) fn eval_run_dto(r: EvalRunRow) -> AgentEvalRunDto {
+    let results: Vec<super::agent_evals_dto::EvalCaseOutcomeDto> = r
         .results_json
         .0
-        .iter()
-        .map(|o| i64::try_from(o.elapsed_ms).unwrap_or(0))
-        .sum();
+        .into_iter()
+        .map(StoredEvalCaseOutcome::into_v2)
+        .collect();
+    let duration_ms = match (r.started_at, r.finished_at) {
+        (Some(started), Some(finished)) => (finished - started).num_milliseconds().max(0),
+        _ => results
+            .iter()
+            .flat_map(|case| case.trials.iter())
+            .map(|trial| i64::try_from(trial.elapsed_ms).unwrap_or(0))
+            .sum(),
+    };
     AgentEvalRunDto {
         id: r.id,
         agent_id: r.agent_id,
@@ -98,44 +132,70 @@ fn eval_run_dto(r: EvalRunRow) -> AgentEvalRunDto {
         status: r.status,
         passed_count: r.passed_cases,
         total_count: r.total_cases,
+        trials: r.trials,
+        completed_trials: r.completed_trials,
+        total_trials: r.total_trials,
+        pass_rate: r.pass_rate,
+        judge_model: r.judge_model,
+        error_code: r.error_code,
         duration_ms,
-        results: r.results_json.0,
+        results,
         created_at: format_iso_utc(r.created_at),
+        started_at: r.started_at.map(format_iso_utc),
+        finished_at: r.finished_at.map(format_iso_utc),
     }
 }
 
-fn clean_list(items: Option<Vec<String>>) -> Vec<String> {
-    items
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .take(20)
-        .collect()
+fn invalid() -> ApiError {
+    ApiError::new(ErrorCode::InvalidRequest)
 }
 
-fn grade_case(case: &EvalCaseRow, reply: &str, tools_called: &[String]) -> Vec<String> {
-    let lower_reply = reply.to_ascii_lowercase();
-    let mut failures = Vec::new();
-    for needle in &case.expected_contains.0 {
-        if !lower_reply.contains(&needle.to_ascii_lowercase()) {
-            failures.push(format!("Missing expected text: \"{needle}\""));
+fn internal() -> ApiError {
+    ApiError::new(ErrorCode::Internal)
+}
+
+fn has_any_check(
+    criteria: &[String],
+    expected_contains: &[String],
+    forbidden_contains: &[String],
+    expected_tools: &[String],
+) -> bool {
+    !criteria.is_empty()
+        || !expected_contains.is_empty()
+        || !forbidden_contains.is_empty()
+        || !expected_tools.is_empty()
+}
+
+fn parse_source(source: Option<String>) -> Result<String, ApiError> {
+    match source.as_deref() {
+        None | Some("manual") => Ok("manual".to_owned()),
+        Some("test_panel") => Ok("test_panel".to_owned()),
+        Some(_) => Err(invalid()),
+    }
+}
+
+fn clean_reference(reference: Option<String>) -> Result<Option<String>, ApiError> {
+    match reference {
+        None => Ok(None),
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.chars().count() > super::agent_eval_grading::MAX_REFERENCE_CHARS {
+                Err(invalid())
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
         }
     }
-    for banned in &case.forbidden_contains.0 {
-        if lower_reply.contains(&banned.to_ascii_lowercase()) {
-            failures.push(format!("Contains forbidden text: \"{banned}\""));
-        }
-    }
-    for req_tool in &case.expected_tools.0 {
-        let matched = tools_called
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(req_tool));
-        if !matched {
-            failures.push(format!("Expected tool not called: \"{req_tool}\""));
-        }
-    }
-    failures
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .as_deref()
+        == Some("23505")
 }
 
 #[utoipa::path(
@@ -145,7 +205,7 @@ fn grade_case(case: &EvalCaseRow, reply: &str, tools_called: &[String]) -> Vec<S
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path, description = "Agent UUID v7")),
     responses(
-        (status = 200, description = "Agent eval cases, recent runs, and publish gate state", body = AgentEvalsResponse),
+        (status = 200, description = "Agent eval cases, active and recent finished runs, and the publish check", body = AgentEvalsResponse),
         (status = 401, description = "Authentication required"),
         (status = 404, description = "Agent not found or not granted")
     )
@@ -170,51 +230,63 @@ async fn list_agent_evals(
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
 
+        // A dead run must never wedge the agent behind the one-active-run index.
+        reconcile_stale_runs(&mut tx, Some(id))
+            .await
+            .map_err(|_| internal())?;
+
         let current_draft_revision: i32 = sqlx::query_scalar(
             "SELECT draft_revision FROM agents WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(id)
         .fetch_optional(tx.conn())
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?
+        .map_err(|_| internal())?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
 
-        let case_rows: Vec<EvalCaseRow> = sqlx::query_as(
-            "SELECT id, agent_id, name, prompt, expected_contains, forbidden_contains, \
-                    expected_tools, created_at \
-             FROM agent_eval_cases WHERE agent_id = $1 ORDER BY created_at ASC LIMIT 50",
-        )
+        let case_rows: Vec<EvalCaseRow> = sqlx::query_as(&format!(
+            "SELECT {CASE_COLUMNS} FROM agent_eval_cases WHERE agent_id = $1 \
+             ORDER BY created_at ASC LIMIT 50"
+        ))
         .bind(id)
         .fetch_all(tx.conn())
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        .map_err(|_| internal())?;
 
-        let run_rows: Vec<EvalRunRow> = sqlx::query_as(
-            "SELECT id, agent_id, draft_revision, status, passed_cases, total_cases, \
-                    results_json, created_at \
-             FROM agent_eval_runs WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 12",
-        )
+        let active_row: Option<EvalRunRow> = sqlx::query_as(&format!(
+            "SELECT {RUN_COLUMNS} FROM agent_eval_runs \
+             WHERE agent_id = $1 AND status IN ('queued', 'running') \
+             ORDER BY created_at DESC, id DESC LIMIT 1"
+        ))
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+
+        let run_rows: Vec<EvalRunRow> = sqlx::query_as(&format!(
+            "SELECT {RUN_COLUMNS} FROM agent_eval_runs \
+             WHERE agent_id = $1 AND status IN ('passed', 'failed', 'error', 'cancelled') \
+             ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC LIMIT 12"
+        ))
         .bind(id)
         .fetch_all(tx.conn())
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        .map_err(|_| internal())?;
 
-        tx.commit()
+        let publish_check = load_publish_check(&mut tx, id, current_draft_revision)
             .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            .map_err(|_| internal())?;
 
+        tx.commit().await.map_err(|_| internal())?;
+
+        let gate_required = !case_rows.is_empty();
         let cases: Vec<AgentEvalCaseDto> = case_rows.into_iter().map(eval_case_dto).collect();
-        let recent_runs: Vec<AgentEvalRunDto> = run_rows.into_iter().map(eval_run_dto).collect();
-        let latest_passed_for_current_draft = recent_runs
-            .iter()
-            .any(|r| r.draft_revision == current_draft_revision && r.status == "passed");
-        let gate_required = !cases.is_empty();
-
         Ok(Json(AgentEvalsResponse {
             cases,
-            recent_runs,
+            recent_runs: run_rows.into_iter().map(eval_run_dto).collect(),
+            active_run: active_row.map(eval_run_dto),
+            publish_check,
             current_draft_revision,
-            latest_passed_for_current_draft,
             gate_required,
         })
         .into_response())
@@ -232,7 +304,7 @@ async fn list_agent_evals(
     request_body = CreateEvalCaseRequest,
     responses(
         (status = 201, description = "Eval case created", body = AgentEvalCaseDto),
-        (status = 400, description = "Invalid case payload or cap reached"),
+        (status = 400, description = "Invalid case payload, no checks, or cap reached"),
         (status = 404, description = "Agent not found or caller lacks edit access")
     )
 )]
@@ -249,15 +321,28 @@ async fn create_eval_case(
         let name = body.name.trim();
         let prompt = body.prompt.trim();
         if name.is_empty()
-            || name.chars().count() > 200
+            || name.chars().count() > MAX_NAME_CHARS
             || prompt.is_empty()
-            || prompt.chars().count() > 4000
+            || prompt.chars().count() > MAX_PROMPT_CHARS
         {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
+            return Err(invalid());
         }
+        let history =
+            clean_history(body.history.as_deref().unwrap_or_default()).map_err(|()| invalid())?;
+        let criteria = clean_criteria(body.criteria.unwrap_or_default()).map_err(|()| invalid())?;
+        let reference_answer = clean_reference(body.reference_answer)?;
+        let source = parse_source(body.source)?;
         let expected_contains = clean_list(body.expected_contains);
         let forbidden_contains = clean_list(body.forbidden_contains);
         let expected_tools = clean_list(body.expected_tools);
+        if !has_any_check(
+            &criteria,
+            &expected_contains,
+            &forbidden_contains,
+            &expected_tools,
+        ) {
+            return Err(invalid());
+        }
 
         let mut tx = tenant_tx(&state, &principal).await?;
         let req = resource_request(
@@ -275,36 +360,181 @@ async fn create_eval_case(
                 .bind(id)
                 .fetch_one(tx.conn())
                 .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                .map_err(|_| internal())?;
         if existing_count >= MAX_EVAL_CASES_PER_AGENT {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
+            return Err(invalid());
         }
 
-        let row: EvalCaseRow = sqlx::query_as(
+        let row: EvalCaseRow = sqlx::query_as(&format!(
             "INSERT INTO agent_eval_cases \
-               (id, tenant_id, agent_id, name, prompt, expected_contains, \
-                forbidden_contains, expected_tools, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-             RETURNING id, agent_id, name, prompt, expected_contains, \
-                       forbidden_contains, expected_tools, created_at",
-        )
+               (id, tenant_id, agent_id, name, prompt, history, criteria, \
+                reference_answer, source, expected_contains, forbidden_contains, \
+                expected_tools, created_by, updated_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13) \
+             RETURNING {CASE_COLUMNS}"
+        ))
         .bind(Uuid::now_v7())
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
         .bind(name)
         .bind(prompt)
+        .bind(Jsonb(history))
+        .bind(Jsonb(criteria))
+        .bind(reference_answer)
+        .bind(source)
         .bind(Jsonb(expected_contains))
         .bind(Jsonb(forbidden_contains))
         .bind(Jsonb(expected_tools))
         .bind(principal.user_id.as_uuid())
         .fetch_one(tx.conn())
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        .map_err(|_| internal())?;
 
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        tx.commit().await.map_err(|_| internal())?;
         Ok((StatusCode::CREATED, Json(eval_case_dto(row))).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/v1/agents/{id}/evals/cases/{caseId}",
+    tag = "agents",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(
+        ("id" = Uuid, Path, description = "Agent UUID v7"),
+        ("caseId" = Uuid, Path, description = "Eval case UUID v7")
+    ),
+    request_body = UpdateEvalCaseRequest,
+    responses(
+        (status = 200, description = "Eval case updated", body = AgentEvalCaseDto),
+        (status = 400, description = "Invalid case payload or the result would have no checks"),
+        (status = 404, description = "Agent or case not found")
+    )
+)]
+async fn update_eval_case(
+    State(state): State<AppState>,
+    Path((id, case_id)): Path<(Uuid, Uuid)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<UpdateEvalCaseRequest>,
+) -> Response {
+    let result: Result<Response, ApiError> = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = resource_request(
+            principal.user_id,
+            "agents",
+            "agent",
+            id,
+            "edit",
+            AccessLevel::Edit,
+        );
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+
+        let current: EvalCaseRow = sqlx::query_as(&format!(
+            "SELECT {CASE_COLUMNS} FROM agent_eval_cases WHERE agent_id = $1 AND id = $2"
+        ))
+        .bind(id)
+        .bind(case_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+
+        let name = match &body.name {
+            None => current.name.clone(),
+            Some(None) => return Err(invalid()),
+            Some(Some(value)) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_CHARS {
+                    return Err(invalid());
+                }
+                trimmed.to_owned()
+            }
+        };
+        let prompt = match &body.prompt {
+            None => current.prompt.clone(),
+            Some(None) => return Err(invalid()),
+            Some(Some(value)) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > MAX_PROMPT_CHARS {
+                    return Err(invalid());
+                }
+                trimmed.to_owned()
+            }
+        };
+        let history = match &body.history {
+            None => current.history.0.clone(),
+            Some(None) => Vec::new(),
+            Some(Some(turns)) => clean_history(turns).map_err(|()| invalid())?,
+        };
+        let criteria = match body.criteria.clone() {
+            None => current.criteria.0.clone(),
+            Some(None) => Vec::new(),
+            Some(Some(items)) => clean_criteria(items).map_err(|()| invalid())?,
+        };
+        let reference_answer = match &body.reference_answer {
+            None => current.reference_answer.clone(),
+            Some(None) => None,
+            Some(Some(value)) => clean_reference(Some(value.clone()))?,
+        };
+        let source = match &body.source {
+            None => current.source.clone(),
+            Some(None) => return Err(invalid()),
+            Some(Some(value)) => parse_source(Some(value.clone()))?,
+        };
+        let expected_contains = match &body.expected_contains {
+            None => current.expected_contains.0.clone(),
+            Some(None) => Vec::new(),
+            Some(Some(items)) => clean_list(Some(items.clone())),
+        };
+        let forbidden_contains = match &body.forbidden_contains {
+            None => current.forbidden_contains.0.clone(),
+            Some(None) => Vec::new(),
+            Some(Some(items)) => clean_list(Some(items.clone())),
+        };
+        let expected_tools = match &body.expected_tools {
+            None => current.expected_tools.0.clone(),
+            Some(None) => Vec::new(),
+            Some(Some(items)) => clean_list(Some(items.clone())),
+        };
+        if !has_any_check(
+            &criteria,
+            &expected_contains,
+            &forbidden_contains,
+            &expected_tools,
+        ) {
+            return Err(invalid());
+        }
+
+        let row: EvalCaseRow = sqlx::query_as(&format!(
+            "UPDATE agent_eval_cases SET name = $3, prompt = $4, history = $5, \
+               criteria = $6, reference_answer = $7, source = $8, \
+               expected_contains = $9, forbidden_contains = $10, expected_tools = $11, \
+               updated_by = $12, updated_at = now() \
+             WHERE agent_id = $1 AND id = $2 RETURNING {CASE_COLUMNS}"
+        ))
+        .bind(id)
+        .bind(case_id)
+        .bind(name)
+        .bind(prompt)
+        .bind(Jsonb(history))
+        .bind(Jsonb(criteria))
+        .bind(reference_answer)
+        .bind(source)
+        .bind(Jsonb(expected_contains))
+        .bind(Jsonb(forbidden_contains))
+        .bind(Jsonb(expected_tools))
+        .bind(principal.user_id.as_uuid())
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(eval_case_dto(row)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -349,13 +579,11 @@ async fn delete_eval_case(
             .bind(case_id)
             .execute(tx.conn())
             .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            .map_err(|_| internal())?;
         if deleted.rows_affected() == 0 {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
@@ -368,10 +596,12 @@ async fn delete_eval_case(
     tag = "agents",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path, description = "Agent UUID v7")),
+    request_body = RunAgentEvalsRequest,
     responses(
-        (status = 200, description = "Eval suite run completed and persisted for current draft revision", body = AgentEvalRunDto),
-        (status = 400, description = "No eval cases configured for this agent"),
-        (status = 404, description = "Agent not found or caller lacks edit access")
+        (status = 202, description = "Eval run queued", body = AgentEvalRunDto),
+        (status = 400, description = "Invalid trials value or no eval cases configured"),
+        (status = 404, description = "Agent not found or caller lacks edit access"),
+        (status = 409, description = "An eval run is already active for this agent")
     )
 )]
 async fn run_agent_evals(
@@ -380,326 +610,134 @@ async fn run_agent_evals(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let suite_started = Instant::now();
-
-        // 1. Short TenantTx: authorize Edit, load agent draft, eval cases, and authorized scopes.
-        let (
-            draft_rev,
-            base_prompt,
-            base_prompt_revs,
-            model_id,
-            cite_sources,
-            kb_scope,
-            mcp_tools,
-            bound_pipelines,
-            tools,
-            cases,
-        ) = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            let req = resource_request(
-                principal.user_id,
-                "agents",
-                "agent",
-                id,
-                "edit",
-                AccessLevel::Edit,
-            );
-            authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-
-            let row: AgentRow = sqlx::query_as(&format!(
-                "SELECT {AGENT_COLUMNS} FROM agents WHERE id = $1 AND deleted_at IS NULL",
-            ))
-            .bind(id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?
-            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-
-            let cases: Vec<EvalCaseRow> = sqlx::query_as(
-                "SELECT id, agent_id, name, prompt, expected_contains, forbidden_contains, \
-                        expected_tools, created_at \
-                 FROM agent_eval_cases WHERE agent_id = $1 ORDER BY created_at ASC LIMIT 30",
-            )
-            .bind(id)
-            .fetch_all(tx.conn())
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            if cases.is_empty() {
-                return Err(ApiError::new(ErrorCode::InvalidRequest));
-            }
-
-            let agent_cfg = AgentConfig {
-                agent_id: row.id,
-                tenant_id: principal.tenant_id.as_uuid(),
-                agent_version_id: Uuid::nil(),
-                intended_purpose: row.intended_purpose,
-                system_prompt: row.system_prompt,
-                model_id: row.model_id.clone(),
-                kb_ids: row.kb_ids,
-                tool_ids: row.tool_ids,
-                pipeline_ids: row.pipeline_ids,
-                cite_sources: row.cite_sources,
-                only_from_sources: row.only_from_sources,
-                memory_enabled: false,
-                answer_length: row.answer_length,
-                refused_topics: row.refused_topics,
-            };
-            let is_kc = agent_cfg.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
-            let kb_req = KbScope::narrow(&agent_cfg.kb_ids, None, is_kc);
-            let kb_scope = resolve_authorized_kb_scope(&mut tx, principal.user_id, &kb_req).await?;
-            let user_ctx =
-                load_user_context(&mut tx, principal.user_id, None, true, true, false, false)
-                    .await?;
-            let mcp_runtime = load_mcp_runtime(
-                &mut tx,
-                principal.user_id,
-                Some(agent_cfg.agent_id),
-                &agent_cfg.tool_ids,
-            )
-            .await?;
-            let mcp_tools = mcp_runtime.tools;
-            let mcp_skills = render_mcp_skills_block(&mcp_runtime.skills);
-            let bound_pipelines = load_authorized_bound_pipelines(
-                &mut tx,
-                principal.user_id,
-                &agent_cfg.pipeline_ids,
-            )
-            .await?;
-
-            let mut tools: Vec<Value> = mcp_tools
-                .iter()
-                .map(AuthorizedMcpTool::to_openai_tool)
-                .collect();
-            tools.extend(
-                bound_pipelines
-                    .iter()
-                    .map(AuthorizedBoundPipeline::to_openai_tool),
-            );
-            let has_kb_tools = !kb_scope.is_empty();
-            if has_kb_tools {
-                tools.extend(kb_tool_definitions());
-            }
-            let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            let today = Utc::now().format("%Y-%m-%d").to_string();
-            let built = build_system_prompt_with_revs(&PromptInputs {
-                agent: Some(&agent_cfg),
-                org_instructions: &ai_policy.policy.instructions.text,
-                org_canvas_style: ai_policy
-                    .policy
-                    .defaults
-                    .art_direction
-                    .as_ref()
-                    .map(|override_| override_.text.as_str()),
-                user_ctx: &user_ctx,
-                project_name: "",
-                instructions: "",
-                project_files: None,
-                design_system: None,
-                attached_prisms: None,
-                attached_files: None,
-                mcp_skills: mcp_skills.as_deref(),
-                sources: &[],
-                cite_sources: agent_cfg.cite_sources,
-                is_knowledge_chat: is_kc,
-                has_kb_tools,
-                today: &today,
-            });
-            let base_prompt = built.text;
-            let base_prompt_revs = built.prompt_revs;
-            tx.commit()
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            (
-                row.draft_revision,
-                base_prompt,
-                base_prompt_revs,
-                row.model_id,
-                row.cite_sources,
-                kb_scope,
-                mcp_tools,
-                bound_pipelines,
-                tools,
-                cases,
-            )
+        // The body is optional: no bytes at all means the default trial count. (An
+        // `Option<Json<_>>` extractor rejects an empty JSON body instead of yielding None.)
+        let trials = if body.is_empty() {
+            3
+        } else {
+            serde_json::from_slice::<RunAgentEvalsRequest>(&body)
+                .map_err(|_| invalid())?
+                .trials
+                .unwrap_or(3)
         };
-
-        // 2. Run every eval case strictly OUTSIDE TenantTx (ephemeral: zero chat/memory writes).
-        let model = resolve_model_for_turn(&state, Some(model_id.as_str()), false);
-        let mut outcomes: Vec<EvalCaseOutcomeDto> = Vec::with_capacity(cases.len());
-        let mut passed_count = 0_i32;
-        let mut loop_ran = false;
-
-        for case in &cases {
-            let case_start = Instant::now();
-            let mut prompt_for_case = base_prompt.clone();
-            let initial_citations = if !kb_scope.is_empty() {
-                let query: String = case.prompt.trim().chars().take(1000).collect();
-                if let Ok(search) = hybrid_kb_search(
-                    &state,
-                    &principal,
-                    &kb_scope,
-                    &HybridSearchOptions {
-                        query,
-                        limit: 5,
-                        ..HybridSearchOptions::default()
-                    },
-                )
-                .await
-                {
-                    append_sources_to_prompt(&mut prompt_for_case, &search.hits, cite_sources);
-                    if cite_sources {
-                        search.hits
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
-
-            let eval_run_id = RunId::new();
-            let (reply, tools_called, failed) = match build_llm_request(
-                &state,
-                &case.prompt,
-                &model,
-                &prompt_for_case,
-                &[],
-                &tools,
-                &[],
-                None,
-            ) {
-                Some((client, llm_request, _)) => {
-                    loop_ran = true;
-                    let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(1);
-                    let mut emitter = SseEmitter::new(eval_run_id, tx);
-                    let loop_ctx = AgenticLoopContext {
-                        kb_scope: &kb_scope,
-                        mcp_tools: &mcp_tools,
-                        bound_pipelines: &bound_pipelines,
-                        memory_policy: None,
-                        session_id: None,
-                        cite_sources,
-                        record_telemetry: false,
-                        agent_id: Some(id),
-                        agent_version_id: None,
-                        run_id: eval_run_id.as_uuid(),
-                        policy: None,
-                    };
-                    let turn = run_agentic_llm_loop(
-                        &state,
-                        &principal,
-                        &client,
-                        llm_request,
-                        &loop_ctx,
-                        initial_citations,
-                        &mut emitter,
-                        AnswerWatch::off(),
-                    )
-                    .await;
-                    (turn.reply, turn.tools_called, turn.failed)
-                }
-                None => {
-                    let marker = if initial_citations.is_empty() {
-                        ""
-                    } else {
-                        " [1]"
-                    };
-                    (format!("Echo: {}{marker}", case.prompt), Vec::new(), false)
-                }
-            };
-
-            let mut failure_reasons = grade_case(case, &reply, &tools_called);
-            if failed {
-                failure_reasons.push("Model stream returned an error".to_owned());
-            }
-            let passed = failure_reasons.is_empty();
-            if passed {
-                passed_count = passed_count.saturating_add(1);
-            }
-            let reply_preview: String = reply.chars().take(280).collect();
-            let elapsed_ms = u64::try_from(case_start.elapsed().as_millis()).unwrap_or(0);
-            outcomes.push(EvalCaseOutcomeDto {
-                case_id: case.id,
-                name: case.name.clone(),
-                passed,
-                failure_reasons,
-                tools_called,
-                reply_preview,
-                elapsed_ms,
-            });
+        if !matches!(trials, 1 | 3 | 5) {
+            return Err(invalid());
         }
 
-        let total_count = i32::try_from(outcomes.len()).unwrap_or(0);
-        let status = if passed_count == total_count && total_count > 0 {
-            "passed"
-        } else {
-            "failed"
-        };
-        let _suite_elapsed_ms = i64::try_from(suite_started.elapsed().as_millis()).unwrap_or(0);
-
-        // 3. Persist eval run in a short TenantTx keyed to `draft_rev`.
-        let prompt_revs = if loop_ran {
-            format!(
-                "{base_prompt_revs} {}",
-                agents_prompts::prompt(agents_prompts::PromptId::ToolLoop).provenance()
-            )
-        } else {
-            base_prompt_revs
-        };
         let mut tx = tenant_tx(&state, &principal).await?;
-        let run_row: EvalRunRow = sqlx::query_as(
-            "INSERT INTO agent_eval_runs \
-               (id, tenant_id, agent_id, run_by, draft_revision, status, \
-                passed_cases, total_cases, results_json, prompt_revs) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             RETURNING id, agent_id, draft_revision, status, passed_cases, total_cases, \
-                       results_json, created_at",
+        let req = resource_request(
+            principal.user_id,
+            "agents",
+            "agent",
+            id,
+            "edit",
+            AccessLevel::Edit,
+        );
+        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
+        reconcile_stale_runs(&mut tx, Some(id))
+            .await
+            .map_err(|_| internal())?;
+
+        let draft_revision: i32 = sqlx::query_scalar(
+            "SELECT draft_revision FROM agents WHERE id = $1 AND deleted_at IS NULL",
         )
-        .bind(Uuid::now_v7())
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+
+        let case_rows: Vec<EvalCaseRow> = sqlx::query_as(&format!(
+            "SELECT {CASE_COLUMNS} FROM agent_eval_cases WHERE agent_id = $1 \
+             ORDER BY created_at ASC LIMIT 30"
+        ))
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if case_rows.is_empty() {
+            return Err(invalid());
+        }
+        let suite_cases: Vec<SuiteCase<'_>> =
+            case_rows.iter().map(EvalCaseRow::suite_case).collect();
+        let hash = suite_sha256(&suite_cases);
+        let total_cases = i32::try_from(case_rows.len()).unwrap_or(0);
+        let total_trials = total_cases.saturating_mul(trials);
+
+        let run_id = Uuid::now_v7();
+        let row: EvalRunRow = sqlx::query_as(&format!(
+            "INSERT INTO agent_eval_runs \
+               (id, tenant_id, agent_id, run_by, draft_revision, status, trials, \
+                total_cases, total_trials, suite_sha256, results_json) \
+             VALUES ($1, $2, $3, $4, $5, 'queued', $6, $7, $8, $9, '[]'::jsonb) \
+             RETURNING {RUN_COLUMNS}"
+        ))
+        .bind(run_id)
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
         .bind(principal.user_id.as_uuid())
-        .bind(draft_rev)
-        .bind(status)
-        .bind(passed_count)
-        .bind(total_count)
-        .bind(Jsonb(outcomes))
-        .bind(Some(prompt_revs))
+        .bind(draft_revision)
+        .bind(trials)
+        .bind(total_cases)
+        .bind(total_trials)
+        .bind(hash)
         .fetch_one(tx.conn())
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        .map_err(|error| {
+            if is_unique_violation(&error) {
+                ApiError::new(ErrorCode::EvalRunActive)
+            } else {
+                internal()
+            }
+        })?;
 
-        Ok(Json(eval_run_dto(run_row)).into_response())
+        // Run row and job commit together: a failed enqueue leaves no queued run behind.
+        let job_id = agents_worker::queue::enqueue_job_in_tx(
+            &mut tx,
+            principal.tenant_id,
+            principal.user_id,
+            EVAL_JOB_KIND,
+            json!({ "runId": run_id, "agentId": id }),
+        )
+        .await
+        .map_err(|_| internal())?;
+        sqlx::query("UPDATE agent_eval_runs SET job_id = $1 WHERE id = $2")
+            .bind(job_id)
+            .bind(run_id)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+
+        tx.commit().await.map_err(|_| internal())?;
+        Ok((StatusCode::ACCEPTED, Json(eval_run_dto(row))).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
 #[utoipa::path(
-    get,
-    path = "/v1/agents/{id}/analytics",
+    post,
+    path = "/v1/agents/{id}/evals/runs/{runId}/cancel",
     tag = "agents",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path, description = "Agent UUID v7")),
+    params(
+        ("id" = Uuid, Path, description = "Agent UUID v7"),
+        ("runId" = Uuid, Path, description = "Eval run UUID v7")
+    ),
     responses(
-        (status = 200, description = "Privacy-preserving per-agent/per-version analytics (zero prompt text)", body = AgentAnalyticsDto),
-        (status = 401, description = "Authentication required"),
-        (status = 404, description = "Agent not found or not granted")
+        (status = 200, description = "Eval run cancelled", body = AgentEvalRunDto),
+        (status = 404, description = "Agent or run not found"),
+        (status = 409, description = "The run has already finished")
     )
 )]
-async fn get_agent_analytics(
+async fn cancel_agent_eval_run(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path((id, run_id)): Path<(Uuid, Uuid)>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -712,182 +750,38 @@ async fn get_agent_analytics(
             "agents",
             "agent",
             id,
-            "view",
-            AccessLevel::View,
+            "edit",
+            AccessLevel::Edit,
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
 
+        let row: Option<EvalRunRow> = sqlx::query_as(&format!(
+            "UPDATE agent_eval_runs SET status = 'cancelled', finished_at = now() \
+             WHERE agent_id = $1 AND id = $2 AND status IN ('queued', 'running') \
+             RETURNING {RUN_COLUMNS}"
+        ))
+        .bind(id)
+        .bind(run_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if let Some(row) = row {
+            tx.commit().await.map_err(|_| internal())?;
+            return Ok(Json(eval_run_dto(row)).into_response());
+        }
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agents WHERE id = $1 AND deleted_at IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM agent_eval_runs WHERE agent_id = $1 AND id = $2)",
         )
         .bind(id)
+        .bind(run_id)
         .fetch_one(tx.conn())
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if !exists {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-
-        // Map version UUID -> integer version number for clean reporting.
-        let version_rows: Vec<(Uuid, i32)> =
-            sqlx::query_as("SELECT id, version FROM agent_versions WHERE agent_id = $1")
-                .bind(id)
-                .fetch_all(tx.conn())
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let version_numbers: BTreeMap<Uuid, i32> = version_rows.into_iter().collect();
-
-        let run_aggs: Vec<(Option<Uuid>, i64, i64)> = sqlx::query_as(
-            "SELECT agent_version_id, count(*)::bigint, \
-                    count(*) FILTER (WHERE status = 'failed')::bigint \
-             FROM chat_runs WHERE agent_id = $1 \
-             GROUP BY agent_version_id",
-        )
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        let usage_aggs: Vec<(Option<Uuid>, i64, i64)> = sqlx::query_as(
-            "SELECT agent_version_id, \
-                    COALESCE(SUM(input_tokens), 0)::bigint, \
-                    COALESCE(SUM(output_tokens), 0)::bigint \
-             FROM usage_events WHERE agent_id = $1 \
-             GROUP BY agent_version_id",
-        )
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        let tool_ver_aggs: Vec<(Option<Uuid>, i64)> = sqlx::query_as(
-            "SELECT agent_version_id, count(*)::bigint \
-             FROM agent_tool_events WHERE agent_id = $1 \
-             GROUP BY agent_version_id",
-        )
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        let tool_rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT tool_kind, tool_name, count(*)::bigint, \
-                    count(*) FILTER (WHERE NOT ok)::bigint, \
-                    count(*) FILTER (WHERE approval_required)::bigint, \
-                    COALESCE(AVG(elapsed_ms), 0)::bigint \
-             FROM agent_tool_events WHERE agent_id = $1 \
-             GROUP BY tool_kind, tool_name \
-             ORDER BY count(*) DESC LIMIT 30",
-        )
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        let (total_tool_calls, failed_tool_calls, avg_tool_latency_ms): (i64, i64, i64) =
-            sqlx::query_as(
-                "SELECT count(*)::bigint, \
-                        count(*) FILTER (WHERE NOT ok)::bigint, \
-                        COALESCE(AVG(elapsed_ms), 0)::bigint \
-                 FROM agent_tool_events WHERE agent_id = $1",
-            )
-            .bind(id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        let mut by_ver_map: BTreeMap<Option<Uuid>, AgentAnalyticsVersionDto> = BTreeMap::new();
-        for (ver_id, runs, failed_runs) in run_aggs {
-            let entry = by_ver_map
-                .entry(ver_id)
-                .or_insert_with(|| AgentAnalyticsVersionDto {
-                    agent_version_id: ver_id,
-                    version: ver_id.and_then(|vid| version_numbers.get(&vid).copied()),
-                    runs: 0,
-                    failed_runs: 0,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    tool_calls: 0,
-                });
-            entry.runs = runs;
-            entry.failed_runs = failed_runs;
-        }
-        for (ver_id, in_tok, out_tok) in usage_aggs {
-            let entry = by_ver_map
-                .entry(ver_id)
-                .or_insert_with(|| AgentAnalyticsVersionDto {
-                    agent_version_id: ver_id,
-                    version: ver_id.and_then(|vid| version_numbers.get(&vid).copied()),
-                    runs: 0,
-                    failed_runs: 0,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    tool_calls: 0,
-                });
-            entry.input_tokens = in_tok;
-            entry.output_tokens = out_tok;
-        }
-        for (ver_id, calls) in tool_ver_aggs {
-            let entry = by_ver_map
-                .entry(ver_id)
-                .or_insert_with(|| AgentAnalyticsVersionDto {
-                    agent_version_id: ver_id,
-                    version: ver_id.and_then(|vid| version_numbers.get(&vid).copied()),
-                    runs: 0,
-                    failed_runs: 0,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    tool_calls: 0,
-                });
-            entry.tool_calls = calls;
-        }
-
-        let mut by_version: Vec<AgentAnalyticsVersionDto> = by_ver_map.into_values().collect();
-        by_version.sort_by_key(|a| std::cmp::Reverse(a.version));
-
-        let total_runs: i64 = by_version.iter().map(|v| v.runs).sum();
-        let failed_runs: i64 = by_version.iter().map(|v| v.failed_runs).sum();
-        let input_tokens: i64 = by_version.iter().map(|v| v.input_tokens).sum();
-        let output_tokens: i64 = by_version.iter().map(|v| v.output_tokens).sum();
-        let failure_rate = if total_runs > 0 {
-            (failed_runs as f64) / (total_runs as f64)
+        .map_err(|_| internal())?;
+        if exists {
+            Err(ApiError::new(ErrorCode::Conflict))
         } else {
-            0.0
-        };
-
-        let by_tool = tool_rows
-            .into_iter()
-            .map(
-                |(tool_kind, tool_name, calls, failed_calls, approval_requests, avg_latency_ms)| {
-                    AgentAnalyticsToolDto {
-                        tool_kind,
-                        tool_name,
-                        calls,
-                        failed_calls,
-                        approval_requests,
-                        avg_latency_ms,
-                    }
-                },
-            )
-            .collect();
-
-        Ok(Json(AgentAnalyticsDto {
-            total_runs,
-            failed_runs,
-            failure_rate,
-            input_tokens,
-            output_tokens,
-            total_tool_calls,
-            failed_tool_calls,
-            avg_tool_latency_ms,
-            by_version,
-            by_tool,
-        })
-        .into_response())
+            Err(ApiError::new(ErrorCode::NotFound))
+        }
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -897,7 +791,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_agent_evals))
         .routes(routes!(create_eval_case))
+        .routes(routes!(update_eval_case))
         .routes(routes!(delete_eval_case))
         .routes(routes!(run_agent_evals))
-        .routes(routes!(get_agent_analytics))
+        .routes(routes!(cancel_agent_eval_run))
 }

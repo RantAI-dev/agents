@@ -1,6 +1,6 @@
 //! Narrow helpers shared by the P2-C vertical routes.
 
-use agents_auth::sessions::Principal;
+use agents_auth::sessions::{ActorRef, Principal};
 use agents_core::authz::AuthzDecision;
 use agents_db::TenantTx;
 use agents_db::rbac::{AuthzRequest, RbacStore};
@@ -22,10 +22,19 @@ pub(crate) async fn tenant_tx<'a>(
     state: &'a AppState,
     principal: &Principal,
 ) -> Result<TenantTx<'a>, ApiError> {
+    tenant_tx_for_actor(state, &principal.actor()).await
+}
+
+/// Opens a tenant transaction for a background actor (a claimed job's tenant + user). The job
+/// handler re-checks membership and authorization inside it before doing any work.
+pub(crate) async fn tenant_tx_for_actor<'a>(
+    state: &'a AppState,
+    actor: &ActorRef,
+) -> Result<TenantTx<'a>, ApiError> {
     let Some(pool) = &state.db else {
         return Err(ApiError::new(ErrorCode::Unavailable));
     };
-    pool.begin_tenant(principal.tenant_id, Some(principal.user_id))
+    pool.begin_tenant(actor.tenant_id, Some(actor.user_id))
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))
 }
