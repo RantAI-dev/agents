@@ -311,7 +311,7 @@ async fn test_agent(
             let query: String = body.content.trim().chars().take(1000).collect();
             let search = hybrid_kb_search(
                 &state,
-                &principal,
+                &principal.actor(),
                 &kb_scope,
                 &HybridSearchOptions {
                     query,
@@ -386,7 +386,7 @@ async fn test_agent(
                     };
                     let turn = run_agentic_llm_loop(
                         &state_clone,
-                        &principal,
+                        &principal.actor(),
                         &client,
                         llm_request,
                         &loop_ctx,

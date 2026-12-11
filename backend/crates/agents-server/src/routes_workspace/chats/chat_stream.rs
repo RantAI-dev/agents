@@ -160,7 +160,7 @@ pub(super) async fn run(request: RunRequest) {
                 };
                 let turn = run_agentic_llm_loop(
                     &state,
-                    &principal,
+                    &principal.actor(),
                     &client,
                     llm_request,
                     &loop_ctx,

@@ -24,6 +24,7 @@ pub enum ErrorCode {
     ApprovalRequired,
     GuardNotConfigured,
     GuardUnavailable,
+    EvalRunActive,
 }
 
 #[rustfmt::skip]
@@ -49,6 +50,7 @@ impl ErrorCode {
         ErrorCode::ApprovalRequired,
         ErrorCode::GuardNotConfigured,
         ErrorCode::GuardUnavailable,
+        ErrorCode::EvalRunActive,
     ];
 
     /// The string sent to clients.
@@ -74,6 +76,7 @@ impl ErrorCode {
             Self::ApprovalRequired => "approval_required",
             Self::GuardNotConfigured => "guard_not_configured",
             Self::GuardUnavailable => "guard_unavailable",
+            Self::EvalRunActive => "eval_run_active",
         }
     }
 
@@ -101,6 +104,7 @@ impl ErrorCode {
             Self::ApprovalRequired => 409,
             Self::GuardNotConfigured => 503,
             Self::GuardUnavailable => 502,
+            Self::EvalRunActive => 409,
         }
     }
 
@@ -128,6 +132,7 @@ impl ErrorCode {
             Self::ApprovalRequired => "This action requires explicit approval before it can run.",
             Self::GuardNotConfigured => "No safety model is installed for this workspace.",
             Self::GuardUnavailable => "The safety model could not be reached.",
+            Self::EvalRunActive => "An eval run is already active for this agent.",
         }
     }
 }

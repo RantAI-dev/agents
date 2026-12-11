@@ -242,7 +242,7 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
         let claimed = Arc::clone(&claimed);
         workers.spawn(async move {
             loop {
-                match dequeue_next_fair(&pool, 60).await? {
+                match dequeue_next_fair(&pool, 60, &["concurrency"]).await? {
                     Some(job) => {
                         if let Ok(mut ids) = claimed.lock() {
                             ids.push(job.id);
@@ -285,15 +285,16 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     .execute(pool.raw_pool())
     .await?;
 
-    let claimed = match dequeue_next_fair(&pool, 60).await? {
+    let claimed = match dequeue_next_fair(&pool, 60, &["fair-a", "fair-a-running", "fair-b"]).await? {
         Some(job) => job,
         None => return Err("fair dequeue found no due job".into()),
     };
     assert_eq!(claimed.tenant_id, tenant_b, "noisy tenant starved tenant B");
     assert_eq!(claimed.id, b_queued);
     assert_eq!(claimed.attempts, 1);
-    assert!(complete_job(&pool, b_queued).await?);
-    assert!(fail_job(&pool, a_running).await?);
+    assert!(complete_job(&pool, b_queued, claimed.attempts).await?);
+    // a_running was flipped to running by hand, so its attempts counter is still 0.
+    assert!(fail_job(&pool, a_running, 0).await?);
     assert_eq!(job_status(&pool, a_queued).await?, "queued");
 
     // 3. Dead leases fail cleanly; live leases are untouched.
@@ -445,6 +446,39 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
         chat_run_status(&pool, tenant_a, user_a, live_run).await?,
         "running"
     );
+
+    // 4. Kinds filter: each consumer claims only its own kinds, in candidates and counts.
+    reset_queue(&pool).await?;
+    let eval_job = enqueue_job(&pool, tenant_a, user_a, "agent_eval_run", json!({})).await?;
+    let other_job = enqueue_job(&pool, tenant_b, user_b, "tenant.erasure", json!({})).await?;
+    assert!(
+        dequeue_next_fair(&pool, 60, &["agent_eval_run"])
+            .await?
+            .is_some_and(|job| job.id == eval_job),
+        "eval consumer must claim the eval job"
+    );
+    assert!(
+        dequeue_next_fair(&pool, 60, &["agent_eval_run"]).await?.is_none(),
+        "eval consumer claimed another kind of job"
+    );
+    assert!(
+        dequeue_next_fair(&pool, 60, &["tenant.erasure"])
+            .await?
+            .is_some_and(|job| job.id == other_job),
+        "worker consumer must claim its own kind"
+    );
+    assert!(
+        dequeue_next_fair(&pool, 60, &["tenant.erasure"]).await?.is_none(),
+        "worker consumer claimed an eval job"
+    );
+
+    // 5. Attempts fence: a stale holder cannot complete under a newer attempt.
+    assert!(
+        !complete_job(&pool, eval_job, 0).await?,
+        "complete with a stale attempts fence succeeded"
+    );
+    assert_eq!(job_status(&pool, eval_job).await?, "running");
+    assert!(complete_job(&pool, eval_job, 1).await?);
 
     Ok(())
 }

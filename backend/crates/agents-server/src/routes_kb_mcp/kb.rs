@@ -851,7 +851,7 @@ async fn search_kbs(
         };
         let res = hybrid_kb_search(
             &state,
-            &principal,
+            &principal.actor(),
             &authorized,
             &HybridSearchOptions {
                 query: body.query.trim().to_owned(),

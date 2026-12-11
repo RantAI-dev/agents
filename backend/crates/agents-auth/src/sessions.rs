@@ -51,6 +51,51 @@ pub struct Principal {
     pub transport: AuthTransport,
 }
 
+impl Principal {
+    /// The narrower identity background work needs: tenant and user, nothing session-shaped.
+    /// A job builds this from its `(tenant_id, principal_id)` row — never from a request.
+    #[must_use]
+    pub const fn actor(&self) -> ActorRef {
+        ActorRef {
+            tenant_id: self.tenant_id,
+            user_id: self.user_id,
+        }
+    }
+
+    /// The background principal for a claimed job: no session exists, so the session id is the
+    /// nil sentinel every no-session path already uses, and the transport says so. Only job
+    /// handlers build this, from the job row's tenant and principal.
+    #[must_use]
+    pub fn background(actor: ActorRef) -> Self {
+        Self {
+            tenant_id: actor.tenant_id,
+            user_id: actor.user_id,
+            session_id: SessionId::from_uuid(Uuid::nil()),
+            transport: AuthTransport::Background,
+        }
+    }
+}
+
+/// Tenant + user without a session: the identity a claimed job carries. Functions that run
+/// inside a job (retrieval, the agentic loop) take this instead of [`Principal`], so their
+/// callers cannot smuggle in a live session the job never had; handlers re-check membership and
+/// authorization inside a fresh tenant transaction before using it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorRef {
+    pub tenant_id: TenantId,
+    pub user_id: UserId,
+}
+
+impl ActorRef {
+    #[must_use]
+    pub const fn new(tenant_id: TenantId, user_id: UserId) -> Self {
+        Self {
+            tenant_id,
+            user_id,
+        }
+    }
+}
+
 /// The short-lived access token plus the rotating refresh token returned to a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

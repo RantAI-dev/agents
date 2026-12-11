@@ -16,6 +16,8 @@ use utoipa::ToSchema;
 pub enum AuthTransport {
     Cookie,
     Bearer,
+    /// A claimed background job: identity comes from the job row, never from a session.
+    Background,
 }
 
 impl AuthTransport {
@@ -25,6 +27,7 @@ impl AuthTransport {
         match self {
             Self::Cookie => "cookie",
             Self::Bearer => "bearer",
+            Self::Background => "background",
         }
     }
 }

@@ -59,6 +59,7 @@ pub enum PromptId {
     MemoryExtract,
     AttachmentOnly,
     AttachmentVision,
+    EvalJudge,
 }
 
 impl PromptId {
@@ -95,6 +96,7 @@ impl PromptId {
             Self::MemoryExtract => "memory_extract",
             Self::AttachmentOnly => "attachment_only",
             Self::AttachmentVision => "attachment_vision",
+            Self::EvalJudge => "eval_judge",
         }
     }
 
@@ -132,6 +134,7 @@ impl PromptId {
             Self::MemoryExtract,
             Self::AttachmentOnly,
             Self::AttachmentVision,
+            Self::EvalJudge,
         ]
     }
 }
@@ -286,6 +289,11 @@ const ATTACHMENT_VISION: Prompt = Prompt {
     rev: 1,
     text: include_str!("../prompts/chat/attachment_vision.md"),
 };
+const EVAL_JUDGE: Prompt = Prompt {
+    id: PromptId::EvalJudge,
+    rev: 1,
+    text: include_str!("../prompts/eval/judge.md"),
+};
 
 /// The prompt registered under `id`, with its current revision.
 #[must_use]
@@ -321,6 +329,7 @@ pub const fn prompt(id: PromptId) -> &'static Prompt {
         PromptId::MemoryExtract => &MEMORY_EXTRACT,
         PromptId::AttachmentOnly => &ATTACHMENT_ONLY,
         PromptId::AttachmentVision => &ATTACHMENT_VISION,
+        PromptId::EvalJudge => &EVAL_JUDGE,
     }
 }
 

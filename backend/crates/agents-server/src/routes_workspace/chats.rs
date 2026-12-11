@@ -510,7 +510,7 @@ async fn post_chat_message(
             let query: String = body.content.trim().chars().take(1000).collect();
             let search = hybrid_kb_search(
                 &state,
-                &principal,
+                &principal.actor(),
                 &chat.kb_scope,
                 &HybridSearchOptions {
                     query,

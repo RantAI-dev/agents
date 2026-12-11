@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use agents_auth::sessions::Principal;
+use agents_auth::sessions::{ActorRef, Principal};
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
     ContentSelector, KnowledgeError, RemoteConfidenceDto, RemoteContentRange,
@@ -132,10 +132,14 @@ pub(crate) fn normalize_table_query(raw: &Value, default_columns: &[String]) -> 
 /// Guarantees ZERO outbound HTTP or DB queries when `scope.is_empty()`.
 pub(crate) async fn hybrid_kb_search(
     state: &AppState,
-    principal: &Principal,
+    actor: &ActorRef,
     scope: &AuthorizedKbScope,
     opts: &HybridSearchOptions,
 ) -> Result<HybridSearchResult, ApiError> {
+    // Internal helpers still take a session principal; the background one built here carries no
+    // session, so a job caller can never lend retrieval a live session it does not have.
+    let background = Principal::background(*actor);
+    let principal = &background;
     let query = opts.query.trim();
     if scope.is_empty() || query.is_empty() {
         return Ok(HybridSearchResult {

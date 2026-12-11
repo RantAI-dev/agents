@@ -2,9 +2,11 @@
 //!
 //! `FOR UPDATE SKIP LOCKED` lets many worker replicas claim distinct rows concurrently. The
 //! ordering by the number of already-running jobs per tenant prevents a noisy tenant from
-//! starving every other tenant.
+//! starving every other tenant. Consumers claim only their own job `kinds` (in both the
+//! candidate rows and the fairness counts), so the server's eval consumer and the worker can
+//! never take each other's work.
 
-use agents_db::DbPool;
+use agents_db::{DbPool, TenantTx};
 use agents_kernel::{TenantId, UserId};
 use serde_json::Value;
 use tracing::instrument;
@@ -35,8 +37,26 @@ pub async fn enqueue_job(
     kind: &str,
     payload: Value,
 ) -> Result<Uuid, WorkerError> {
-    let id = Uuid::now_v7();
     let mut tx = pool.begin_tenant(tenant_id, Some(principal_id)).await?;
+    let id = enqueue_job_in_tx(&mut tx, tenant_id, principal_id, kind, payload).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Inserts a job inside the caller's tenant transaction, so the caller's own rows and the job
+/// commit (or roll back) together: a failed insert leaves no half-enqueued state behind.
+///
+/// # Errors
+/// Returns a database error if the insert fails.
+#[instrument(skip_all, fields(tenant_id = %tenant_id))]
+pub async fn enqueue_job_in_tx(
+    tx: &mut TenantTx<'_>,
+    tenant_id: TenantId,
+    principal_id: UserId,
+    kind: &str,
+    payload: Value,
+) -> Result<Uuid, WorkerError> {
+    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO jobs (id, tenant_id, principal_id, kind, payload) VALUES ($1, $2, $3, $4, $5)",
     )
@@ -47,11 +67,11 @@ pub async fn enqueue_job(
     .bind(payload)
     .execute(tx.conn())
     .await?;
-    tx.commit().await?;
     Ok(id)
 }
 
-/// Claims one due job, preferring the tenant with the fewest running jobs.
+/// Claims one due job of one of `kinds`, preferring the tenant with the fewest running jobs of
+/// those kinds.
 ///
 /// A `None` result means there is no claimable job right now, not that the queue is empty forever.
 ///
@@ -62,10 +82,12 @@ pub async fn enqueue_job(
 pub async fn dequeue_next_fair(
     pool: &DbPool,
     lease_duration_secs: i64,
+    kinds: &[&str],
 ) -> Result<Option<QueuedJob>, WorkerError> {
     if lease_duration_secs <= 0 {
         return Err(WorkerError::InvalidLeaseDuration);
     }
+    let kinds: Vec<&str> = kinds.to_vec();
 
     // `jobs` has no RLS: the global claim happens first, then the handler re-authorizes per tenant.
     let mut tx = pool.raw_pool().begin().await?;
@@ -73,13 +95,13 @@ pub async fn dequeue_next_fair(
         "WITH running_counts AS (
             SELECT tenant_id, COUNT(*) AS running_count
             FROM jobs
-            WHERE status = 'running'
+            WHERE status = 'running' AND kind = ANY($2)
             GROUP BY tenant_id
         ), candidates AS (
             SELECT j.id
             FROM jobs j
             LEFT JOIN running_counts rc ON rc.tenant_id = j.tenant_id
-            WHERE j.status = 'queued' AND j.run_after <= now()
+            WHERE j.status = 'queued' AND j.run_after <= now() AND j.kind = ANY($2)
             ORDER BY COALESCE(rc.running_count, 0) ASC, j.run_after ASC, j.id ASC
             FOR UPDATE OF j SKIP LOCKED
             LIMIT 1
@@ -93,6 +115,7 @@ pub async fn dequeue_next_fair(
         RETURNING j.id, j.tenant_id, j.principal_id, j.kind, j.payload, j.attempts",
     )
     .bind(lease_duration_secs)
+    .bind(&kinds)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -109,34 +132,70 @@ pub async fn dequeue_next_fair(
     ))
 }
 
-/// Marks a running job as successfully completed. Returns `false` if the lease was already lost.
+/// Extends a running job's lease. Fenced on `attempts`: returns `false` when the lease was lost
+/// to a newer attempt, which is how the caller learns it must stop.
 ///
 /// # Errors
 /// Returns a database error on failure.
 #[instrument(skip_all, fields(job_id = %job_id))]
-pub async fn complete_job(pool: &DbPool, job_id: Uuid) -> Result<bool, WorkerError> {
+pub async fn renew_job_lease(
+    pool: &DbPool,
+    job_id: Uuid,
+    attempts: i32,
+    lease_duration_secs: i64,
+) -> Result<bool, WorkerError> {
+    if lease_duration_secs <= 0 {
+        return Err(WorkerError::InvalidLeaseDuration);
+    }
     let affected = sqlx::query(
-        "UPDATE jobs SET status = 'succeeded', lease_until = NULL \
-         WHERE id = $1 AND status = 'running'",
+        "UPDATE jobs SET lease_until = now() + ($3::double precision * INTERVAL '1 second') \
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
     )
     .bind(job_id)
+    .bind(attempts)
+    .bind(lease_duration_secs)
     .execute(pool.raw_pool())
     .await?
     .rows_affected();
     Ok(affected > 0)
 }
 
-/// Marks a running job as failed. Returns `false` if the lease was already lost.
+/// Marks a running job as successfully completed. Fenced on `attempts`: returns `false` if the
+/// lease was already lost to a newer attempt, so a slow holder cannot overwrite it.
 ///
 /// # Errors
 /// Returns a database error on failure.
 #[instrument(skip_all, fields(job_id = %job_id))]
-pub async fn fail_job(pool: &DbPool, job_id: Uuid) -> Result<bool, WorkerError> {
+pub async fn complete_job(
+    pool: &DbPool,
+    job_id: Uuid,
+    attempts: i32,
+) -> Result<bool, WorkerError> {
     let affected = sqlx::query(
-        "UPDATE jobs SET status = 'failed', lease_until = NULL \
-         WHERE id = $1 AND status = 'running'",
+        "UPDATE jobs SET status = 'succeeded', lease_until = NULL \
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
     )
     .bind(job_id)
+    .bind(attempts)
+    .execute(pool.raw_pool())
+    .await?
+    .rows_affected();
+    Ok(affected > 0)
+}
+
+/// Marks a running job as failed. Fenced on `attempts`, like [`complete_job`]: returns `false`
+/// if the lease was already lost to a newer attempt.
+///
+/// # Errors
+/// Returns a database error on failure.
+#[instrument(skip_all, fields(job_id = %job_id))]
+pub async fn fail_job(pool: &DbPool, job_id: Uuid, attempts: i32) -> Result<bool, WorkerError> {
+    let affected = sqlx::query(
+        "UPDATE jobs SET status = 'failed', lease_until = NULL \
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
+    )
+    .bind(job_id)
+    .bind(attempts)
     .execute(pool.raw_pool())
     .await?
     .rows_affected();
