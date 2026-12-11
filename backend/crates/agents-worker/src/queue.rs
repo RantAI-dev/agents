@@ -166,11 +166,7 @@ pub async fn renew_job_lease(
 /// # Errors
 /// Returns a database error on failure.
 #[instrument(skip_all, fields(job_id = %job_id))]
-pub async fn complete_job(
-    pool: &DbPool,
-    job_id: Uuid,
-    attempts: i32,
-) -> Result<bool, WorkerError> {
+pub async fn complete_job(pool: &DbPool, job_id: Uuid, attempts: i32) -> Result<bool, WorkerError> {
     let affected = sqlx::query(
         "UPDATE jobs SET status = 'succeeded', lease_until = NULL \
          WHERE id = $1 AND status = 'running' AND attempts = $2",

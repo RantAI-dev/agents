@@ -89,10 +89,7 @@ pub struct ActorRef {
 impl ActorRef {
     #[must_use]
     pub const fn new(tenant_id: TenantId, user_id: UserId) -> Self {
-        Self {
-            tenant_id,
-            user_id,
-        }
+        Self { tenant_id, user_id }
     }
 }
 

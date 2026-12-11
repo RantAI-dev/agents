@@ -36,6 +36,7 @@ mod project_knowledge;
 mod projects;
 pub(crate) mod retention;
 pub mod safety_guard;
+pub(crate) mod sse_emitter;
 mod stream_store;
 pub(crate) mod usage;
 

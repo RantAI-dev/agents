@@ -4,8 +4,15 @@
 //! privileged app role deliberately cannot touch (`prism_public_links`, `payment_orders`,
 //! `payment_events`) are reached through the narrow `rantai_maintenance` pool instead.
 
+pub(crate) mod agent_analytics;
+pub(crate) mod agent_eval_grading;
+pub(crate) mod agent_eval_judge;
+pub mod agent_eval_runner;
+pub(crate) mod agent_eval_trial;
 pub(crate) mod agent_evals;
 pub(crate) mod agent_evals_dto;
+
+pub use agent_eval_runner::{run_consumer, run_next_eval_job};
 pub(crate) mod agent_mcp_profiles;
 mod agent_versions;
 mod agents_mcp;
@@ -32,6 +39,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(agents_mcp::router())
         .merge(agent_versions::router())
         .merge(agent_evals::router())
+        .merge(agent_analytics::router())
         .merge(agent_mcp_profiles::router())
         .merge(billing::router())
         .merge(erasure::router())

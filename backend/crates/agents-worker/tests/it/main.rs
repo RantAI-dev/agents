@@ -285,10 +285,11 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     .execute(pool.raw_pool())
     .await?;
 
-    let claimed = match dequeue_next_fair(&pool, 60, &["fair-a", "fair-a-running", "fair-b"]).await? {
-        Some(job) => job,
-        None => return Err("fair dequeue found no due job".into()),
-    };
+    let claimed =
+        match dequeue_next_fair(&pool, 60, &["fair-a", "fair-a-running", "fair-b"]).await? {
+            Some(job) => job,
+            None => return Err("fair dequeue found no due job".into()),
+        };
     assert_eq!(claimed.tenant_id, tenant_b, "noisy tenant starved tenant B");
     assert_eq!(claimed.id, b_queued);
     assert_eq!(claimed.attempts, 1);
@@ -458,7 +459,9 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
         "eval consumer must claim the eval job"
     );
     assert!(
-        dequeue_next_fair(&pool, 60, &["agent_eval_run"]).await?.is_none(),
+        dequeue_next_fair(&pool, 60, &["agent_eval_run"])
+            .await?
+            .is_none(),
         "eval consumer claimed another kind of job"
     );
     assert!(
@@ -468,7 +471,9 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
         "worker consumer must claim its own kind"
     );
     assert!(
-        dequeue_next_fair(&pool, 60, &["tenant.erasure"]).await?.is_none(),
+        dequeue_next_fair(&pool, 60, &["tenant.erasure"])
+            .await?
+            .is_none(),
         "worker consumer claimed an eval job"
     );
 

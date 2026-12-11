@@ -13,6 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::agent_eval_grading::load_publish_check;
 use super::agent_versions::insert_version_snapshot;
 use super::default_agents;
 use super::dto::{
@@ -599,18 +600,13 @@ async fn update_agent(
                     if behavioral_changed {
                         return Err(ApiError::new(ErrorCode::Conflict));
                     }
-                    let passed_for_draft: bool = sqlx::query_scalar(
-                        "SELECT EXISTS( \
-                           SELECT 1 FROM agent_eval_runs \
-                           WHERE agent_id = $1 AND draft_revision = $2 AND status = 'passed' \
-                         )",
-                    )
-                    .bind(id)
-                    .bind(current_draft_rev)
-                    .fetch_one(tx.conn())
-                    .await
-                    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-                    if !passed_for_draft {
+                    // Shared with the evals list: only the latest finished run for this draft,
+                    // with a suite hash matching the current cases, satisfies the gate.
+                    let publish_check =
+                        load_publish_check(&mut tx, id, current_draft_rev)
+                            .await
+                            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                    if !publish_check.satisfied {
                         return Err(ApiError::new(ErrorCode::Conflict));
                     }
                 }

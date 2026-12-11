@@ -5,21 +5,20 @@
 //! with a hard 6-call ceiling per user turn and seamless local PG18 fallback.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::time::Instant;
 
 use agents_auth::sessions::{ActorRef, Principal};
 use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
-use agents_kernel::RunId;
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
-use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
+
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::chat_guard::OutputGuard;
-use super::common::{ChatCitationDto, envelope_for, frame};
+use agents_runtime::stream::StreamEventKind;
+
+use super::common::ChatCitationDto;
 use super::kb_tool_output::{ToolExecOutput, truncate_json_for_model};
 use super::kb_turn_result::AgenticTurnResult;
 use super::mcp_dispatch::{
@@ -36,39 +35,9 @@ use crate::routes_kb_mcp::kb_remote::{
 };
 use crate::routes_kb_mcp::pipeline_runs::run_bound_pipeline;
 use crate::routes_kb_mcp::retrieval::AuthorizedKbScope;
-use crate::routes_prisms_billing::shared::{tenant_tx_for_actor, tenant_tx};
+use crate::routes_prisms_billing::shared::{tenant_tx, tenant_tx_for_actor};
 
-/// Assigns durable `{run_id}:{seq}` cursors while forwarding every SSE frame immediately.
-pub(crate) struct SseEmitter {
-    seq: u64,
-    pub frames: Vec<StreamEventEnvelope>,
-    tx: mpsc::Sender<Result<String, Infallible>>,
-    run_id: RunId,
-    open: bool,
-}
-
-impl SseEmitter {
-    pub(crate) fn new(run_id: RunId, tx: mpsc::Sender<Result<String, Infallible>>) -> Self {
-        Self {
-            seq: 0,
-            frames: Vec::new(),
-            tx,
-            run_id,
-            open: true,
-        }
-    }
-
-    pub(crate) async fn emit(&mut self, kind: StreamEventKind) {
-        let envelope = envelope_for(self.run_id, self.seq, kind);
-        self.seq = self.seq.saturating_add(1);
-        let text = frame(&envelope);
-        if self.open && self.tx.send(Ok(text)).await.is_err() {
-            // A disconnected client must not abort persistence or replay publication.
-            self.open = false;
-        }
-        self.frames.push(envelope);
-    }
-}
+pub(crate) use super::sse_emitter::SseEmitter;
 
 pub(crate) const MAX_KB_TOOL_CALLS: usize = 6;
 const MAX_TOTAL_TOOL_CALLS: usize = 8;
