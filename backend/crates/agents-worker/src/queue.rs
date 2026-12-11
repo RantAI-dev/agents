@@ -83,6 +83,7 @@ pub async fn dequeue_next_fair(
     pool: &DbPool,
     lease_duration_secs: i64,
     kinds: &[&str],
+    tenant_id: Option<TenantId>,
 ) -> Result<Option<QueuedJob>, WorkerError> {
     if lease_duration_secs <= 0 {
         return Err(WorkerError::InvalidLeaseDuration);
@@ -102,6 +103,7 @@ pub async fn dequeue_next_fair(
             FROM jobs j
             LEFT JOIN running_counts rc ON rc.tenant_id = j.tenant_id
             WHERE j.status = 'queued' AND j.run_after <= now() AND j.kind = ANY($2)
+              AND ($3::uuid IS NULL OR j.tenant_id = $3)
             ORDER BY COALESCE(rc.running_count, 0) ASC, j.run_after ASC, j.id ASC
             FOR UPDATE OF j SKIP LOCKED
             LIMIT 1
@@ -116,6 +118,7 @@ pub async fn dequeue_next_fair(
     )
     .bind(lease_duration_secs)
     .bind(&kinds)
+    .bind(tenant_id.map(|tenant| tenant.as_uuid()))
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;

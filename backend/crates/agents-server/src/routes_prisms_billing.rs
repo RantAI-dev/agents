@@ -12,7 +12,7 @@ pub(crate) mod agent_eval_trial;
 pub(crate) mod agent_evals;
 pub(crate) mod agent_evals_dto;
 
-pub use agent_eval_runner::{run_consumer, run_next_eval_job};
+pub use agent_eval_runner::{run_consumer, run_next_eval_job, run_next_eval_job_in_tenant};
 pub(crate) mod agent_mcp_profiles;
 mod agent_versions;
 mod agents_mcp;

@@ -111,11 +111,21 @@ async fn reconcile_all_tenants(state: &AppState) {
 /// Processes one claimed eval job deterministically. This is the test hook: integration tests
 /// build the router without `main.rs`, so they call this instead of running the consumer loop.
 pub async fn run_next_eval_job(state: &AppState) -> Result<bool, agents_worker::WorkerError> {
+    run_next_eval_job_in_tenant(state, None).await
+}
+
+/// [`run_next_eval_job`] restricted to one tenant's jobs. Integration suites run in parallel
+/// processes against one shared queue, so each claims only its own tenant's work; production
+/// claiming stays unfiltered ([`run_next_eval_job`] / the consumer loop).
+pub async fn run_next_eval_job_in_tenant(
+    state: &AppState,
+    tenant_id: Option<agents_kernel::TenantId>,
+) -> Result<bool, agents_worker::WorkerError> {
     let Some(pool) = &state.db else {
         warn!("eval consumer has no database pool");
         return Ok(false);
     };
-    let Some(job) = dequeue_next_fair(pool, LEASE_SECS, &[EVAL_JOB_KIND]).await? else {
+    let Some(job) = dequeue_next_fair(pool, LEASE_SECS, &[EVAL_JOB_KIND], tenant_id).await? else {
         return Ok(false);
     };
     execute_job(state, job, CancellationToken::new()).await;
@@ -135,7 +145,7 @@ pub async fn run_consumer(state: AppState, token: CancellationToken) {
     let mut last_reconcile = Instant::now() - IDLE_RECONCILE_EVERY;
     while !token.is_cancelled() {
         while in_flight.len() < cap && !token.is_cancelled() {
-            match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND]).await {
+            match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND], None).await {
                 Ok(Some(job)) => {
                     let state = state.clone();
                     let token = token.clone();
@@ -203,7 +213,7 @@ async fn finish_run_error(
     let updated = sqlx::query(
         "UPDATE agent_eval_runs \
          SET status = 'error', error_code = $1, finished_at = now(), heartbeat_at = now() \
-         WHERE id = $2 AND status = 'running' AND job_id = $3",
+         WHERE id = $2 AND status IN ('queued', 'running') AND job_id = $3",
     )
     .bind(error_code)
     .bind(run_id)
@@ -256,7 +266,7 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
             return;
         };
         let run_row: Option<(Uuid, String, Option<Uuid>, i32)> = sqlx::query_as(
-            "SELECT agent_id, status, job_id, trials FROM agent_eval_runs WHERE id = $1",
+            "SELECT agent_id, status, job_id, trials::integer FROM agent_eval_runs WHERE id = $1",
         )
         .bind(run_id)
         .fetch_optional(tx.conn())
@@ -273,7 +283,7 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
         } else {
             3
         };
-        if run_status != "running" || run_job_id != Some(job.id) {
+        if !matches!(run_status.as_str(), "queued" | "running") || run_job_id != Some(job.id) {
             let _ = tx.commit().await;
             complete_job_if_pool(state, &job).await;
             return;
@@ -397,7 +407,7 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
                 if let Err(error) = sqlx::query(
                     "UPDATE agent_eval_runs \
                      SET completed_trials = $1, heartbeat_at = now() \
-                     WHERE id = $2 AND status = 'running' AND job_id = $3",
+                     WHERE id = $2 AND status IN ('queued', 'running') AND job_id = $3",
                 )
                 .bind(completed.load(Ordering::Relaxed))
                 .bind(run_id)
@@ -630,7 +640,7 @@ async fn load_prepared(
         let _ = sqlx::query(
             "UPDATE agent_eval_runs \
              SET status = 'error', error_code = 'no_cases', finished_at = now(), heartbeat_at = now() \
-             WHERE id = $1 AND status = 'running' AND job_id = $2",
+             WHERE id = $1 AND status IN ('queued', 'running') AND job_id = $2",
         )
         .bind(run_id)
         .bind(job.id)
@@ -649,9 +659,9 @@ async fn load_prepared(
     let total_cases = i32::try_from(cases.len()).unwrap_or(0);
     let claimed = sqlx::query(
         "UPDATE agent_eval_runs \
-         SET draft_revision = $1, suite_sha256 = $2, judge_model = $3, \
+         SET status = 'running', draft_revision = $1, suite_sha256 = $2, judge_model = $3, \
              started_at = COALESCE(started_at, now()), heartbeat_at = now(), total_cases = $4 \
-         WHERE id = $5 AND status = 'running' AND job_id = $6",
+         WHERE id = $5 AND status IN ('queued', 'running') AND job_id = $6",
     )
     .bind(row.draft_revision)
     .bind(&hash)

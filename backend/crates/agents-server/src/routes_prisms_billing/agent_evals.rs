@@ -69,8 +69,8 @@ impl EvalCaseRow {
 }
 
 pub(crate) const RUN_COLUMNS: &str = "id, agent_id, draft_revision, status, passed_cases, \
-    total_cases, trials, completed_trials, total_trials, pass_rate, judge_model, error_code, \
-    results_json, created_at, started_at, finished_at";
+    total_cases, trials::integer AS trials, completed_trials, total_trials, pass_rate, \
+    judge_model, error_code, results_json, created_at, started_at, finished_at";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct EvalRunRow {
@@ -610,11 +610,20 @@ async fn run_agent_evals(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    body: Option<Json<RunAgentEvalsRequest>>,
+    body: axum::body::Bytes,
 ) -> Response {
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let trials = body.and_then(|Json(request)| request.trials).unwrap_or(3);
+        // The body is optional: no bytes at all means the default trial count. (An
+        // `Option<Json<_>>` extractor rejects an empty JSON body instead of yielding None.)
+        let trials = if body.is_empty() {
+            3
+        } else {
+            serde_json::from_slice::<RunAgentEvalsRequest>(&body)
+                .map_err(|_| invalid())?
+                .trials
+                .unwrap_or(3)
+        };
         if !matches!(trials, 1 | 3 | 5) {
             return Err(invalid());
         }

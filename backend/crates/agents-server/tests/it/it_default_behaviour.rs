@@ -145,6 +145,7 @@ struct Fixture {
     owner_b: String,
     stub: Stub,
     app: Router,
+    state: AppState,
 }
 
 async fn make_user(
@@ -217,12 +218,13 @@ async fn fixture() -> TestResult<Option<Fixture>> {
     let (_, member_a) = make_user(&pool, tenant_a, "db-member-a", "member", &[]).await?;
     let (_, owner_b) = make_user(&pool, tenant_b, "db-owner-b", "admin", &["*"]).await?;
     let stub = Stub::spawn().await?;
-    let (app, _) = build_router_and_openapi(AppState {
+    let state = AppState {
         db: Some(pool.clone()),
         llm_base_url: Some(Arc::from(stub.base_url.as_str())),
         llm_default_model: Arc::from("stub-model"),
         ..AppState::default()
-    });
+    };
+    let (app, _) = build_router_and_openapi(state.clone());
     Ok(Some(Fixture {
         pool,
         tenant_a,
@@ -234,6 +236,7 @@ async fn fixture() -> TestResult<Option<Fixture>> {
         owner_b,
         stub,
         app,
+        state,
     }))
 }
 
@@ -988,8 +991,17 @@ async fn canvas_override_reaches_answer_paths_but_never_the_router() -> TestResu
         None,
     )
     .await?;
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
     let _ = String::from_utf8(res.into_body().collect().await?.to_bytes().to_vec())?;
+    // The run executes on the job queue now; process it deterministically.
+    assert!(
+        agents_server::routes_prisms_billing::run_next_eval_job_in_tenant(
+            &f.state,
+            Some(f.tenant_a)
+        )
+        .await?,
+        "eval job should be claimed"
+    );
     let eval_reqs = f.stub.chat_since(before)?;
     assert!(
         eval_reqs.iter().any(|r| r.contains(MARKER_A)),
