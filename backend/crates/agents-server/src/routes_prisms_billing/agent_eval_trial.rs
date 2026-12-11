@@ -180,7 +180,10 @@ pub(crate) async fn run_trial(
     ) {
         Some((client, llm_request, provider_family)) => {
             loop_ran.store(true, Ordering::Relaxed);
-            let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(1);
+            // Nobody reads an eval's stream. Dropping the receiver closes the channel, so the
+            // emitter stops forwarding instead of blocking on the second frame forever.
+            let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(1);
+            drop(rx);
             let mut emitter = SseEmitter::new(eval_run_id, tx);
             let loop_ctx = AgenticLoopContext {
                 kb_scope: &prepared.kb_scope,

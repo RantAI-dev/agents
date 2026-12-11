@@ -9,6 +9,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 use agents_db::DbPool;
 use agents_db::rbac::RbacStore;
@@ -112,11 +113,21 @@ async fn spawn_stub() -> TestResult<Stub> {
                 } else {
                     "stub answer".to_owned()
                 };
-                let delta = json!({ "choices": [{ "delta": { "content": content } }] });
-                let sse = format!(
-                    "data: {delta}\n\n\
-                     data: {{\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5}}}}\n\n\
-                     data: [DONE]\n\n"
+                // The agent reply streams in several frames, like a real provider: a trial that
+                // blocks on its own event stream hangs here instead of passing.
+                let chunks: Vec<String> = if payload.get("response_format").is_some() {
+                    vec![content]
+                } else {
+                    content.split_inclusive(' ').map(str::to_owned).collect()
+                };
+                let mut sse = String::new();
+                for chunk in chunks {
+                    let delta = json!({ "choices": [{ "delta": { "content": chunk } }] });
+                    sse.push_str(&format!("data: {delta}\n\n"));
+                }
+                sse.push_str(
+                    "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n\
+                     data: [DONE]\n\n",
                 );
                 ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
             }
@@ -334,7 +345,13 @@ impl Fixture {
     async fn execute_one(&self) -> TestResult<bool> {
         let mut processed = false;
         for _ in 0..16 {
-            if run_next_eval_job_in_tenant(&self.state, Some(self.tenant)).await? {
+            let next = tokio::time::timeout(
+                Duration::from_secs(30),
+                run_next_eval_job_in_tenant(&self.state, Some(self.tenant)),
+            )
+            .await
+            .map_err(|_| "eval job did not finish within 30s (a trial is stuck)")??;
+            if next {
                 processed = true;
             } else {
                 break;
