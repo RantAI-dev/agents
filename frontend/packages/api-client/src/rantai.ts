@@ -60,8 +60,15 @@ export type AgentVersionDto = Schemas["AgentVersionDto"];
 export type AgentVersionsResponse = Schemas["AgentVersionsResponse"];
 export type AgentEvalCaseDto = Schemas["AgentEvalCaseDto"];
 export type CreateEvalCaseRequest = Schemas["CreateEvalCaseRequest"];
+export type UpdateEvalCaseRequest = Schemas["UpdateEvalCaseRequest"];
+export type RunAgentEvalsRequest = Schemas["RunAgentEvalsRequest"];
+export type EvalHistoryTurnDto = Schemas["EvalHistoryTurnDto"];
 export type EvalCaseOutcomeDto = Schemas["EvalCaseOutcomeDto"];
+export type EvalTrialOutcomeDto = Schemas["EvalTrialOutcomeDto"];
+export type EvalCriterionOutcomeDto = Schemas["EvalCriterionOutcomeDto"];
+export type EvalToolStatusDto = Schemas["EvalToolStatusDto"];
 export type AgentEvalRunDto = Schemas["AgentEvalRunDto"];
+export type PublishCheckDto = Schemas["PublishCheckDto"];
 export type AgentEvalsResponse = Schemas["AgentEvalsResponse"];
 export type AgentAnalyticsDto = Schemas["AgentAnalyticsDto"];
 export type AgentAnalyticsVersionDto = Schemas["AgentAnalyticsVersionDto"];
@@ -320,14 +327,32 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.GET("/v1/agents/{id}/evals", { params: { path: { id } } })),
     createAgentEvalCase: (id: string, body: CreateEvalCaseRequest) =>
       unwrap(client.POST("/v1/agents/{id}/evals/cases", { params: { path: { id } }, body })),
+    updateAgentEvalCase: (id: string, caseId: string, body: UpdateEvalCaseRequest) =>
+      unwrap(
+        client.PATCH("/v1/agents/{id}/evals/cases/{caseId}", {
+          params: { path: { id, caseId } },
+          body,
+        }),
+      ),
     deleteAgentEvalCase: (id: string, caseId: string) =>
       unwrapEmpty(
         client.DELETE("/v1/agents/{id}/evals/cases/{caseId}", {
           params: { path: { id, caseId } },
         }),
       ),
-    runAgentEvals: (id: string) =>
-      unwrap(client.POST("/v1/agents/{id}/evals/run", { params: { path: { id } } })),
+    runAgentEvals: (id: string, body?: { trials?: 1 | 3 | 5 }) =>
+      unwrap(
+        client.POST("/v1/agents/{id}/evals/run", {
+          params: { path: { id } },
+          body: body ?? {},
+        }),
+      ),
+    cancelAgentEvalRun: (id: string, runId: string) =>
+      unwrap(
+        client.POST("/v1/agents/{id}/evals/runs/{runId}/cancel", {
+          params: { path: { id, runId } },
+        }),
+      ),
     getAgentAnalytics: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
     testAgentStream: (

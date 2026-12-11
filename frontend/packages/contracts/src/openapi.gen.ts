@@ -445,7 +445,7 @@ export interface paths {
         delete: operations["delete_eval_case"];
         options?: never;
         head?: never;
-        patch?: never;
+        patch: operations["update_eval_case"];
         trace?: never;
     };
     "/v1/agents/{id}/evals/run": {
@@ -458,6 +458,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["run_agent_evals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/evals/runs/{runId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_agent_eval_run"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2995,37 +3011,55 @@ export interface components {
             /** Format: uuid */
             agentId: string;
             createdAt: string;
+            criteria: string[];
             expectedContains: string[];
             expectedTools: string[];
             forbiddenContains: string[];
+            history: components["schemas"]["EvalHistoryTurnDto"][];
             /** Format: uuid */
             id: string;
             name: string;
             prompt: string;
+            referenceAnswer?: string | null;
+            source: string;
+            updatedAt: string;
         };
         AgentEvalRunDto: {
             /** Format: uuid */
             agentId: string;
+            /** Format: int32 */
+            completedTrials: number;
             createdAt: string;
             /** Format: int32 */
             draftRevision: number;
             /** Format: int64 */
             durationMs: number;
+            errorCode?: string | null;
+            finishedAt?: string | null;
             /** Format: uuid */
             id: string;
+            judgeModel?: string | null;
+            /** Format: float */
+            passRate?: number | null;
             /** Format: int32 */
             passedCount: number;
             results: components["schemas"]["EvalCaseOutcomeDto"][];
+            startedAt?: string | null;
             status: string;
             /** Format: int32 */
             totalCount: number;
+            /** Format: int32 */
+            totalTrials: number;
+            /** Format: int32 */
+            trials: number;
         };
         AgentEvalsResponse: {
+            activeRun?: null | components["schemas"]["AgentEvalRunDto"];
             cases: components["schemas"]["AgentEvalCaseDto"][];
             /** Format: int32 */
             currentDraftRevision: number;
             gateRequired: boolean;
-            latestPassedForCurrentDraft: boolean;
+            publishCheck: components["schemas"]["PublishCheckDto"];
             recentRuns: components["schemas"]["AgentEvalRunDto"][];
         };
         AgentGrantDto: {
@@ -3231,7 +3265,7 @@ export interface components {
             social: string[];
         };
         /** @enum {string} */
-        AuthTransport: "cookie" | "bearer";
+        AuthTransport: "cookie" | "bearer" | "background";
         BillingPlanDto: {
             allowedModels: components["schemas"]["ModelFamily"][];
             /** Format: int64 */
@@ -3483,11 +3517,15 @@ export interface components {
             tokensJson: unknown;
         };
         CreateEvalCaseRequest: {
+            criteria?: string[] | null;
             expectedContains?: string[] | null;
             expectedTools?: string[] | null;
             forbiddenContains?: string[] | null;
+            history?: components["schemas"]["EvalHistoryTurnDto"][] | null;
             name: string;
             prompt: string;
+            referenceAnswer?: string | null;
+            source?: string | null;
         };
         CreateIdentityProviderRequest: {
             clientId: string;
@@ -3770,15 +3808,43 @@ export interface components {
             requestedAt: string;
             state: string;
         };
+        /** @description One case's result in a v2 run. `result` is `passed`, `failed`, or `error`. */
         EvalCaseOutcomeDto: {
             /** Format: uuid */
             caseId: string;
+            /** Format: int32 */
+            errors: number;
+            /** Format: int32 */
+            failures: number;
+            flaky: boolean;
+            name: string;
+            /** Format: int32 */
+            passes: number;
+            result: string;
+            trials: components["schemas"]["EvalTrialOutcomeDto"][];
+        };
+        EvalCriterionOutcomeDto: {
+            /** Format: int32 */
+            index: number;
+            met: boolean;
+            reason: string;
+        };
+        EvalHistoryTurnDto: {
+            content: string;
+            role: string;
+        };
+        EvalToolStatusDto: {
+            name: string;
+            status: string;
+        };
+        EvalTrialOutcomeDto: {
+            criteria: components["schemas"]["EvalCriterionOutcomeDto"][];
             /** Format: int64 */
             elapsedMs: number;
             failureReasons: string[];
-            name: string;
-            passed: boolean;
             replyPreview: string;
+            status: string;
+            toolStatuses: components["schemas"]["EvalToolStatusDto"][];
             toolsCalled: string[];
         };
         /** @description One citation receipt plus the context needed to verify it without trusting the cache.
@@ -5049,6 +5115,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description The publish gate's verdict. `reason` is one of `no_cases`, `no_run`, `latest_failed`,
+         *     `suite_changed`, `unsaved`, or `ok`. */
+        PublishCheckDto: {
+            reason: string;
+            satisfied: boolean;
+        };
         RefreshTokenRequest: {
             refreshToken: string;
         };
@@ -5244,6 +5316,10 @@ export interface components {
              * @description Top-two confidence gap at or below which the turn counts as a tie.
              */
             tieMargin: number;
+        };
+        RunAgentEvalsRequest: {
+            /** Format: int32 */
+            trials?: number | null;
         };
         RunPipelineRequest: {
             approvedStepIndices?: number[] | null;
@@ -5502,6 +5578,19 @@ export interface components {
         };
         UpdateChatRequest: {
             title: string;
+        };
+        /** @description Tri-state patch: absent keeps the stored value, `null` clears it (where clearing is
+         *     allowed), a value sets it. `name` and `prompt` cannot be cleared. */
+        UpdateEvalCaseRequest: {
+            criteria?: string[] | null;
+            expectedContains?: string[] | null;
+            expectedTools?: string[] | null;
+            forbiddenContains?: string[] | null;
+            history?: components["schemas"]["EvalHistoryTurnDto"][] | null;
+            name?: string | null;
+            prompt?: string | null;
+            referenceAnswer?: string | null;
+            source?: string | null;
         };
         UpdateGovernanceRequest: {
             allowModelTrainingOptIn?: boolean | null;
@@ -7138,7 +7227,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Agent eval cases, recent runs, and publish gate state */
+            /** @description Agent eval cases, active and recent finished runs, and the publish check */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7188,7 +7277,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentEvalCaseDto"];
                 };
             };
-            /** @description Invalid case payload or cap reached */
+            /** @description Invalid case payload, no checks, or cap reached */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7234,6 +7323,49 @@ export interface operations {
             };
         };
     };
+    update_eval_case: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+                /** @description Eval case UUID v7 */
+                caseId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEvalCaseRequest"];
+            };
+        };
+        responses: {
+            /** @description Eval case updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalCaseDto"];
+                };
+            };
+            /** @description Invalid case payload or the result would have no checks */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent or case not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     run_agent_evals: {
         parameters: {
             query?: never;
@@ -7244,10 +7376,14 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunAgentEvalsRequest"];
+            };
+        };
         responses: {
-            /** @description Eval suite run completed and persisted for current draft revision */
-            200: {
+            /** @description Eval run queued */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7255,7 +7391,7 @@ export interface operations {
                     "application/json": components["schemas"]["AgentEvalRunDto"];
                 };
             };
-            /** @description No eval cases configured for this agent */
+            /** @description Invalid trials value or no eval cases configured */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7264,6 +7400,52 @@ export interface operations {
             };
             /** @description Agent not found or caller lacks edit access */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description An eval run is already active for this agent */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_agent_eval_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+                /** @description Eval run UUID v7 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Eval run cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalRunDto"];
+                };
+            };
+            /** @description Agent or run not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The run has already finished */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1529,7 +1529,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Agent eval cases, recent runs, and publish gate state",
+            "description": "Agent eval cases, active and recent finished runs, and the publish check",
             "content": {
               "application/json": {
                 "schema": {
@@ -1595,7 +1595,7 @@
             }
           },
           "400": {
-            "description": "Invalid case payload or cap reached"
+            "description": "Invalid case payload, no checks, or cap reached"
           },
           "404": {
             "description": "Agent not found or caller lacks edit access"
@@ -1655,6 +1655,70 @@
             "bearerAuth": []
           }
         ]
+      },
+      "patch": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "update_eval_case",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "caseId",
+            "in": "path",
+            "description": "Eval case UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEvalCaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Eval case updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvalCaseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid case payload or the result would have no checks"
+          },
+          "404": {
+            "description": "Agent or case not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/agents/{id}/evals/run": {
@@ -1675,9 +1739,19 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunAgentEvalsRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
-            "description": "Eval suite run completed and persisted for current draft revision",
+          "202": {
+            "description": "Eval run queued",
             "content": {
               "application/json": {
                 "schema": {
@@ -1687,10 +1761,69 @@
             }
           },
           "400": {
-            "description": "No eval cases configured for this agent"
+            "description": "Invalid trials value or no eval cases configured"
           },
           "404": {
             "description": "Agent not found or caller lacks edit access"
+          },
+          "409": {
+            "description": "An eval run is already active for this agent"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/evals/runs/{runId}/cancel": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "cancel_agent_eval_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "description": "Eval run UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Eval run cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvalRunDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Agent or run not found"
+          },
+          "409": {
+            "description": "The run has already finished"
           }
         },
         "security": [
@@ -11184,10 +11317,14 @@
           "agentId",
           "name",
           "prompt",
+          "history",
+          "criteria",
+          "source",
           "expectedContains",
           "forbiddenContains",
           "expectedTools",
-          "createdAt"
+          "createdAt",
+          "updatedAt"
         ],
         "properties": {
           "agentId": {
@@ -11196,6 +11333,12 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "expectedContains": {
             "type": "array",
@@ -11215,6 +11358,12 @@
               "type": "string"
             }
           },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvalHistoryTurnDto"
+            }
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -11223,6 +11372,18 @@
             "type": "string"
           },
           "prompt": {
+            "type": "string"
+          },
+          "referenceAnswer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "updatedAt": {
             "type": "string"
           }
         },
@@ -11237,6 +11398,9 @@
           "status",
           "passedCount",
           "totalCount",
+          "trials",
+          "completedTrials",
+          "totalTrials",
           "durationMs",
           "results",
           "createdAt"
@@ -11245,6 +11409,10 @@
           "agentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "completedTrials": {
+            "type": "integer",
+            "format": "int32"
           },
           "createdAt": {
             "type": "string"
@@ -11257,9 +11425,34 @@
             "type": "integer",
             "format": "int64"
           },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "judgeModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "passRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
           },
           "passedCount": {
             "type": "integer",
@@ -11271,10 +11464,24 @@
               "$ref": "#/components/schemas/EvalCaseOutcomeDto"
             }
           },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "status": {
             "type": "string"
           },
           "totalCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalTrials": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "trials": {
             "type": "integer",
             "format": "int32"
           }
@@ -11286,11 +11493,21 @@
         "required": [
           "cases",
           "recentRuns",
+          "publishCheck",
           "currentDraftRevision",
-          "latestPassedForCurrentDraft",
           "gateRequired"
         ],
         "properties": {
+          "activeRun": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentEvalRunDto"
+              }
+            ]
+          },
           "cases": {
             "type": "array",
             "items": {
@@ -11304,8 +11521,8 @@
           "gateRequired": {
             "type": "boolean"
           },
-          "latestPassedForCurrentDraft": {
-            "type": "boolean"
+          "publishCheck": {
+            "$ref": "#/components/schemas/PublishCheckDto"
           },
           "recentRuns": {
             "type": "array",
@@ -12071,7 +12288,8 @@
         "type": "string",
         "enum": [
           "cookie",
-          "bearer"
+          "bearer",
+          "background"
         ]
       },
       "BillingPlanDto": {
@@ -12993,6 +13211,15 @@
           "prompt"
         ],
         "properties": {
+          "criteria": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "expectedContains": {
             "type": [
               "array",
@@ -13020,11 +13247,32 @@
               "type": "string"
             }
           },
+          "history": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/EvalHistoryTurnDto"
+            }
+          },
           "name": {
             "type": "string"
           },
           "prompt": {
             "type": "string"
+          },
+          "referenceAnswer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -14122,19 +14370,122 @@
       },
       "EvalCaseOutcomeDto": {
         "type": "object",
+        "description": "One case's result in a v2 run. `result` is `passed`, `failed`, or `error`.",
         "required": [
           "caseId",
           "name",
-          "passed",
-          "failureReasons",
-          "toolsCalled",
-          "replyPreview",
-          "elapsedMs"
+          "result",
+          "passes",
+          "failures",
+          "errors",
+          "flaky",
+          "trials"
         ],
         "properties": {
           "caseId": {
             "type": "string",
             "format": "uuid"
+          },
+          "errors": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failures": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "flaky": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "passes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "result": {
+            "type": "string"
+          },
+          "trials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvalTrialOutcomeDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "EvalCriterionOutcomeDto": {
+        "type": "object",
+        "required": [
+          "index",
+          "met",
+          "reason"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "met": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EvalHistoryTurnDto": {
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EvalToolStatusDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EvalTrialOutcomeDto": {
+        "type": "object",
+        "required": [
+          "status",
+          "failureReasons",
+          "criteria",
+          "toolsCalled",
+          "toolStatuses",
+          "replyPreview",
+          "elapsedMs"
+        ],
+        "properties": {
+          "criteria": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvalCriterionOutcomeDto"
+            }
           },
           "elapsedMs": {
             "type": "integer",
@@ -14147,14 +14498,17 @@
               "type": "string"
             }
           },
-          "name": {
-            "type": "string"
-          },
-          "passed": {
-            "type": "boolean"
-          },
           "replyPreview": {
             "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "toolStatuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvalToolStatusDto"
+            }
           },
           "toolsCalled": {
             "type": "array",
@@ -18863,6 +19217,23 @@
         },
         "additionalProperties": false
       },
+      "PublishCheckDto": {
+        "type": "object",
+        "description": "The publish gate's verdict. `reason` is one of `no_cases`, `no_run`, `latest_failed`,\n`suite_changed`, `unsaved`, or `ok`.",
+        "required": [
+          "satisfied",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "satisfied": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "RefreshTokenRequest": {
         "type": "object",
         "required": [
@@ -19541,6 +19912,19 @@
             "type": "number",
             "format": "double",
             "description": "Top-two confidence gap at or below which the turn counts as a tie."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RunAgentEvalsRequest": {
+        "type": "object",
+        "properties": {
+          "trials": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -20531,6 +20915,82 @@
         "properties": {
           "title": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateEvalCaseRequest": {
+        "type": "object",
+        "description": "Tri-state patch: absent keeps the stored value, `null` clears it (where clearing is\nallowed), a value sets it. `name` and `prompt` cannot be cleared.",
+        "properties": {
+          "criteria": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "expectedContains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "expectedTools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "forbiddenContains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "history": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/EvalHistoryTurnDto"
+            }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referenceAnswer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
