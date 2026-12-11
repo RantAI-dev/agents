@@ -1,7 +1,7 @@
 # Agent Evals v2: test cases from the Test panel, rubric checks, pass rates
 
-Status: revised after review (Gemini Neon: 5 blockers, 6 should-fixes, 7 nits, all folded in;
-see "Review log" at the end). Two owner decisions remain open. Builds on the existing Evals tab
+Status: accepted. Revised after review (Gemini Neon: 5 blockers, 6 should-fixes, 7 nits, all
+folded in; see "Review log" at the end) and after the owner's answers to the open questions. Builds on the existing Evals tab
 (`EvalsPane.tsx`, `routes_prisms_billing/agent_evals.rs`, migration `0014`) and on
 `prompt-registry.md`.
 
@@ -37,6 +37,11 @@ after a later failing run or after new cases were added.
 4. The case shape should map onto the future standalone eval platform (Kaji): prompt, history,
    criteria list, deterministic assertions, trials, and the linked agent revision. No Kaji
    dependency now.
+5. Eval runs are charged like chat. See Usage and cost.
+6. A Quick (1-trial) run can satisfy the Publish check. The pass rate shows that the evidence is
+   thinner.
+7. The judge defaults to the platform default model. `RANTAI_EVAL_JUDGE_MODEL` can override it per
+   deployment.
 
 ## Case model
 
@@ -158,8 +163,8 @@ The current check is replaced, and the same SQL function is shared by `agents_mc
      catches a delete followed by a re-add.
    - Legacy runs have no hash and never satisfy the check once v2 ships. Owners re-run once.
 
-The owner/admin override in `PublishControls` is unchanged. Whether a 1-trial run counts is **open
-question 2**.
+Any trial count can satisfy it (decision 6). The owner/admin override in `PublishControls` is
+unchanged.
 
 ## Execution: async runs on the job queue
 
@@ -262,10 +267,21 @@ Verified in code: eval runs record no usage today. `record_telemetry: false` onl
 `agent_tool_events` (`kb_tools.rs:926`), and no `usage_events` rows are written, although the
 `purpose` constraint already allows `'eval'` (`0031_usage_event_purpose.sql:9`).
 
-v2 records usage for every agent and judge call with `UsagePurpose::Eval` through
-`record_side_usage`, so the spend is visible. Whether evals also consume credits or need a quota is
-**open question 1**. Until then, runs are limited by one active run per agent, the per-replica cap,
-and the 30-case and 5-trial ceiling.
+Owner decision: eval runs are **charged like chat**. Verified while revising: nothing in v2
+debits credits at run time for any purpose, chat included.
+
+- `BillingPort::reserve_attempt` has no caller.
+- No code updates `credit_grants.remaining_credits`.
+- The `agents-billing` reservation and settlement logic is pure and not wired to the runtime.
+
+So charging means using the chat path, and that path today is a usage record. v2 does this:
+
+- Every agent and judge call is recorded with `UsagePurpose::Eval` through `record_side_usage`,
+  with provider-reported cost where available. Agent calls use the agent's `agent_id`.
+- When credit debiting is wired for chat, `eval` usage is debited by the same code. This change adds
+  no eval-only billing path.
+- Until then, runs are limited by one active run per agent, the per-replica cap, and the 30-case
+  and 5-trial ceiling.
 
 The run form shows the call count before running ("≈ 90 agent replies + 90 judge checks").
 
@@ -478,13 +494,10 @@ Each security or concurrency property is seen failing first.
 6. SSE progress instead of polling.
 7. Moving runs onto Kaji when it exists.
 
-## Open questions for the owner
+## Follow-ups outside this change
 
-1. **Credits and quotas for evals.** Usage will be recorded as `eval` either way. Should eval runs
-   also consume tenant credits (agent and judge calls), and do we want a per-tenant daily cap?
-   Related: which model should `RANTAI_EVAL_JUDGE_MODEL` default to in our deployments?
-2. **Does a Quick (1-trial) run satisfy the Publish check, or only 3+?** The proposal is that it
-   counts, because the owner chose it and the pass rate shows the weaker evidence.
+- Wire runtime credit debiting (reserve and settle) for chat. `eval` usage then follows
+  automatically. This is billing work and has its own design.
 
 ## Review log
 
