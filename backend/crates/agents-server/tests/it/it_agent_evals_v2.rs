@@ -528,8 +528,7 @@ async fn concurrent_posts_and_consumers_race() -> TestResult {
     );
     let conflict_body = [first, second]
         .into_iter()
-        .find(|res| res.status() == StatusCode::CONFLICT)
-        .map(|res| res);
+        .find(|res| res.status() == StatusCode::CONFLICT);
     if let Some(res) = conflict_body {
         let text = String::from_utf8(res.into_body().collect().await?.to_bytes().to_vec())?;
         assert!(text.contains("eval_run_active"), "409 body: {text}");
