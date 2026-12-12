@@ -1,5 +1,14 @@
 import type { AgentDto } from "@rantai/api-client";
-import { Badge, Button, EmptyState, Icon, PixelAgentTile, SelectMenu } from "@rantai/ui";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Icon,
+  PixelAgentTile,
+  SelectMenu,
+  Switch,
+  cx,
+} from "@rantai/ui";
 import { type ReactNode, useState } from "react";
 import {
   OWNERSHIP_SCOPES,
@@ -7,8 +16,9 @@ import {
   filterByOwnership,
 } from "../../components/OwnershipTabs";
 import { type Resource, failureCopy } from "../../lib/resource";
-import { listSections, searchAgents } from "./agentDraft";
+import { DEFAULT_JUST_CHAT_PURPOSE, listSections, searchAgents } from "./agentDraft";
 import { agentGlyph } from "./aiDraft";
+import type { OffAgents } from "./useOffAgents";
 import "./agentsList.css";
 
 const SCOPE_OPTIONS = OWNERSHIP_SCOPES.map((s) => ({
@@ -22,6 +32,8 @@ export interface AgentsListProps {
   onCreate: () => void;
   onChat: (agent: AgentDto) => void;
   onEdit: (agent: AgentDto) => void;
+  /** The person's own on/off choices; without them (Admin) rows have no switch. */
+  off?: OffAgents | null | undefined;
   initialQuery?: string;
   initialScope?: OwnershipScope;
   /** `embedded` replaces the title row with `head`, so the host page owns the heading. */
@@ -35,6 +47,7 @@ export function AgentsList({
   onCreate,
   onChat,
   onEdit,
+  off,
   initialQuery = "",
   initialScope = "all",
   chrome = "standalone",
@@ -44,6 +57,7 @@ export function AgentsList({
   const [query, setQuery] = useState(initialQuery);
   const all = agents.kind === "ready" ? agents.data : [];
   const { live, drafts } = listSections(searchAgents(filterByOwnership(all, scope), query));
+  const unsaved = live.find((a) => a.id === off?.failedId);
   const showAll = () => {
     setScope("all");
     setQuery("");
@@ -81,6 +95,12 @@ export function AgentsList({
           ariaLabel="Show agents"
         />
       </div>
+
+      {unsaved ? (
+        <p className="ag-error" role="alert">
+          {unsaved.name} wasn't changed. Try again.
+        </p>
+      ) : null}
 
       {agents.kind === "loading" ? (
         <ul className="ag-rows" aria-busy="true" aria-label="Loading agents">
@@ -127,28 +147,56 @@ export function AgentsList({
       ) : (
         <>
           {live.length > 0 ? (
-            <ul className="ag-rows" aria-label="Published agents">
-              {live.map((agent) => (
-                <AgentRow key={agent.id} agent={agent} onOpen={() => onEdit(agent)}>
-                  <Button
-                    className="ag-row__edit"
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`Edit ${agent.name}`}
-                    onClick={() => onEdit(agent)}
+            <div>
+              {off ? (
+                <p className="ag-mine" aria-hidden="true">
+                  On for me
+                </p>
+              ) : null}
+              <ul className={cx("ag-rows", off && "ag-rows--mine")} aria-label="Published agents">
+                {live.map((agent) => (
+                  <AgentRow
+                    key={agent.id}
+                    agent={agent}
+                    off={off?.isOff(agent.id)}
+                    onOpen={() => onEdit(agent)}
                   >
-                    Edit
-                  </Button>
-                  <Button
-                    size="sm"
-                    aria-label={`Chat with ${agent.name}`}
-                    onClick={() => onChat(agent)}
-                  >
-                    Chat
-                  </Button>
-                </AgentRow>
-              ))}
-            </ul>
+                    <Button
+                      className="ag-row__edit"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Edit ${agent.name}`}
+                      onClick={() => onEdit(agent)}
+                    >
+                      Edit
+                    </Button>
+                    {off?.isOff(agent.id) ? null : (
+                      <Button
+                        className="ag-row__chat"
+                        size="sm"
+                        aria-label={`Chat with ${agent.name}`}
+                        onClick={() => onChat(agent)}
+                      >
+                        Chat
+                      </Button>
+                    )}
+                    {off ? (
+                      <span className="ag-row__mine">
+                        {agent.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE ? (
+                          "Always on"
+                        ) : (
+                          <Switch
+                            checked={!off.isOff(agent.id)}
+                            label={`${agent.name} on for me`}
+                            onCheckedChange={(on) => off.set(agent.id, !on)}
+                          />
+                        )}
+                      </span>
+                    ) : null}
+                  </AgentRow>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {drafts.length > 0 ? (
             <section className="ag-drafts" aria-labelledby="ag-drafts">
@@ -183,16 +231,18 @@ export function AgentsList({
 function AgentRow({
   agent,
   heading: Heading = "h2",
+  off = false,
   onOpen,
   children,
 }: {
   agent: AgentDto;
   heading?: "h2" | "h3";
+  off?: boolean | undefined;
   onOpen: () => void;
   children: ReactNode;
 }) {
   return (
-    <li className="ag-row" data-agent-id={agent.id}>
+    <li className={cx("ag-row", off && "ag-row--off")} data-agent-id={agent.id}>
       <PixelAgentTile glyph={agentGlyph(agent)} src={agent.avatarUrl} />
       <div className="ag-row__text">
         <Heading className="ag-row__name">

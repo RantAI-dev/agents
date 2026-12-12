@@ -59,6 +59,8 @@ export interface ComposerProps {
   agents?: readonly AgentDto[];
   selectedAgentId?: string | null;
   onSelectAgent?: (id: string | null) => void;
+  isAgentOff?: ((agentId: string) => boolean) | undefined;
+  onManageAgents?: (() => void) | undefined;
   projects?: readonly ProjectDto[];
   selectedProjectId?: string | null;
   onSelectProject?: (id: string | null) => void;
@@ -147,6 +149,8 @@ export function Composer({
   agents = [],
   selectedAgentId = null,
   onSelectAgent,
+  isAgentOff,
+  onManageAgents,
   projects = [],
   selectedProjectId = null,
   onSelectProject,
@@ -313,6 +317,8 @@ export function Composer({
                 onSelectAgent?.(id);
                 setOpenMenu(null);
               }}
+              isOff={isAgentOff}
+              onManage={onManageAgents}
             />
 
             {copy.note ? (

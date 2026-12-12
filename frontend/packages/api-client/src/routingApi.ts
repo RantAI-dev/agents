@@ -10,7 +10,10 @@ interface FetchResult<T> {
   response: Response;
 }
 
-/** The router admin surface: try, saved tests, runs, and examples with their previews. */
+/**
+ * The router admin surface (try, saved tests, runs, and examples with their previews), and the
+ * agents a person turned off so that Auto skips them.
+ */
 export function createRoutingMethods(
   client: OpenApiClient,
   unwrap: <T>(call: Promise<FetchResult<T>>) => Promise<T>,
@@ -18,6 +21,11 @@ export function createRoutingMethods(
   pageQuery: (cursor?: string) => { cursor?: string },
 ) {
   return {
+    listOffAgents: () => unwrap(client.GET("/v1/me/off-agents")),
+    turnAgentOff: (id: string) =>
+      unwrapEmpty(client.PUT("/v1/me/off-agents/{id}", { params: { path: { id } } })),
+    turnAgentOn: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/me/off-agents/{id}", { params: { path: { id } } })),
     tryRouting: (body: AdminTypes.TryRoutingRequest) =>
       unwrap(client.POST("/v1/admin/routing/try", { body })),
     listRoutingTests: (cursor?: string) =>

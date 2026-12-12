@@ -75,7 +75,7 @@ describe("routed answers", () => {
     );
     expect(html).toContain("HR policy helper");
     expect(html).not.toContain("Just Chat");
-    expect(html).toContain(">switch</button>");
+    expect(html).toContain('class="by-name"');
   });
 
   test("an agent the person named themselves offers no switch", () => {
@@ -83,6 +83,6 @@ describe("routed answers", () => {
       <ChatThreadView thread={routed("named")} onSwitchAgent={() => undefined} />,
     );
     expect(html).toContain("HR policy helper");
-    expect(html).not.toContain(">switch</button>");
+    expect(html).not.toContain('class="by-name"');
   });
 });
