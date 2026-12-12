@@ -790,6 +790,127 @@
         ]
       }
     },
+    "/v1/admin/routing/examples": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "list_routing_examples",
+        "responses": {
+          "200": {
+            "description": "Workspace routing examples, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingExamplesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "create_routing_example",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRoutingExampleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created routing example",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingExampleDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid text, duplicate, agent not usable, or the 8-example cap is reached"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/examples/{id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_routing_example",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing example UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Routing example deleted"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Example not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/routing/runs": {
       "get": {
         "tags": [
@@ -14268,6 +14389,23 @@
         },
         "additionalProperties": false
       },
+      "CreateRoutingExampleRequest": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "text"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateRoutingTestsRequest": {
         "type": "object",
         "required": [
@@ -20336,6 +20474,61 @@
           "llm",
           "decision_model"
         ]
+      },
+      "RoutingExampleDto": {
+        "type": "object",
+        "description": "One workspace routing example on an agent (`GET/POST /v1/admin/routing/examples`).",
+        "required": [
+          "id",
+          "agentId",
+          "text",
+          "createdAt"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingExamplesPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingExampleDto"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "RoutingPolicy": {
         "type": "object",

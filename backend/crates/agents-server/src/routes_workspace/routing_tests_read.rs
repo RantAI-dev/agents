@@ -18,7 +18,7 @@ use super::routing_tests_dto::{
 use crate::routes_kb_mcp::visible_resource_ids;
 
 /// Agent names for agents the reader may use; anything else stays absent (rendered `null`).
-async fn resolve_names(
+pub(super) async fn resolve_names(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     ids: &[Uuid],

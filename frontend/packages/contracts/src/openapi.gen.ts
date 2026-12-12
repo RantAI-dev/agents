@@ -224,6 +224,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/routing/examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_routing_examples"];
+        put?: never;
+        post: operations["create_routing_example"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/examples/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_routing_example"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/routing/runs": {
         parameters: {
             query?: never;
@@ -3755,6 +3787,11 @@ export interface components {
             permissions: string[];
             slug: string;
         };
+        CreateRoutingExampleRequest: {
+            /** Format: uuid */
+            agentId: string;
+            text: string;
+        };
         CreateRoutingTestsRequest: {
             expected: components["schemas"]["ExpectedDto"];
             messages: string[];
@@ -5401,6 +5438,21 @@ export interface components {
          * @enum {string}
          */
         RouterEngine: "llm" | "decision_model";
+        /** @description One workspace routing example on an agent (`GET/POST /v1/admin/routing/examples`). */
+        RoutingExampleDto: {
+            /** Format: uuid */
+            agentId: string;
+            agentName?: string | null;
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            /** Format: uuid */
+            id: string;
+            text: string;
+        };
+        RoutingExamplesPage: {
+            data: components["schemas"]["RoutingExampleDto"][];
+        };
         RoutingPolicy: {
             autoEnabled: boolean;
             /** @description Run the other backend beside the tenant's own and record what it would have said (§5.1).
@@ -6796,6 +6848,121 @@ export interface operations {
             };
             /** @description Role slug already exists in this tenant */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_routing_examples: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace routing examples, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingExamplesPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_routing_example: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRoutingExampleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created routing example */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingExampleDto"];
+                };
+            };
+            /** @description Invalid text, duplicate, agent not usable, or the 8-example cap is reached */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_routing_example: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing example UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing example deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Example not found for this caller */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

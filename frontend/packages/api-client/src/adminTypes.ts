@@ -67,4 +67,7 @@ export type TryRoutingRequest = Schemas["TryRoutingRequest"];
 export type CreateRoutingTestsRequest = Schemas["CreateRoutingTestsRequest"];
 export type UpdateRoutingTestRequest = Schemas["UpdateRoutingTestRequest"];
 export type StartRoutingRunRequest = Schemas["StartRoutingRunRequest"];
+export type RoutingExample = Schemas["RoutingExampleDto"];
+export type RoutingExamplesPage = Schemas["RoutingExamplesPage"];
+export type CreateRoutingExampleRequest = Schemas["CreateRoutingExampleRequest"];
 export type RecognizerValidator = Schemas["Validator"];
