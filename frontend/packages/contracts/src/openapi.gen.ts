@@ -275,6 +275,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/routing/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_routing_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/previews/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_routing_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/previews/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_routing_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/routing/runs": {
         parameters: {
             query?: never;
@@ -5534,6 +5582,65 @@ export interface components {
              */
             tieMargin: number;
         };
+        /** @description One test whose verdict changed and repeated: `fixed` (wrong, then right) or `broken`. */
+        RoutingPreviewChangeDto: {
+            after: components["schemas"]["RoutingResultDto"];
+            before: components["schemas"]["RoutingResultDto"];
+            /** Format: uuid */
+            caseId: string;
+            kind: string;
+        };
+        RoutingPreviewDto: {
+            /** Format: uuid */
+            agentId: string;
+            agentName?: string | null;
+            /** @description The engine and model behind every answer, null when mixed or nothing answered. */
+            answeredEngine?: string | null;
+            answeredModel?: string | null;
+            changes: components["schemas"]["RoutingPreviewChangeDto"][];
+            /** Format: int32 */
+            completedCases: number;
+            createdAt: string;
+            /** @description The engine the caller asked for; `null` means the workspace's configured engine. */
+            engine?: string | null;
+            errorCode?: string | null;
+            finishedAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            source?: null | components["schemas"]["RoutingPreviewSourceDto"];
+            status: string;
+            summary?: null | components["schemas"]["RoutingPreviewSummaryDto"];
+            text: string;
+            /** Format: int32 */
+            totalCases: number;
+        };
+        /** @description The source test judged with today's pool (`before`) and with the proposal (`after`). */
+        RoutingPreviewSourceDto: {
+            after: components["schemas"]["RoutingResultDto"];
+            before: components["schemas"]["RoutingResultDto"];
+        };
+        /** @description The paired totals of a finished preview. The source test (and any test whose message equals
+         *     the proposal) is in none of these counts; it is reported in `source` instead. */
+        RoutingPreviewSummaryDto: {
+            /** Format: int32 */
+            broken: number;
+            /**
+             * Format: int32
+             * @description Tests where both sides answered.
+             */
+            checked: number;
+            /** Format: int32 */
+            fixed: number;
+            /**
+             * Format: int32
+             * @description A side gave no answer, so nothing can be said about the change.
+             */
+            silent: number;
+            /** Format: int32 */
+            stillWrong: number;
+            /** Format: int32 */
+            unavailable: number;
+        };
         /** @description One evaluated message's result, as shown for a try, a case's latest result, or a run detail. */
         RoutingResultDto: {
             /** @description L0, the topic policy or the safety model refused the message. */
@@ -5775,6 +5882,14 @@ export interface components {
              *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`. */
             reasonCode?: string | null;
             state?: string | null;
+        };
+        StartRoutingPreviewRequest: {
+            /** Format: uuid */
+            agentId: string;
+            engine?: null | components["schemas"]["RouterEngine"];
+            /** Format: uuid */
+            sourceCaseId?: string | null;
+            text: string;
         };
         StartRoutingRunRequest: {
             engine?: null | components["schemas"]["RouterEngine"];
@@ -7051,6 +7166,147 @@ export interface operations {
             };
             /** @description Example not found for this caller */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_routing_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRoutingPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Routing preview queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingPreviewDto"];
+                };
+            };
+            /** @description Invalid text, duplicate, agent not usable, the 8-example cap, or an unknown source case */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A routing test run or preview is already active for this tenant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_routing_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing preview UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingPreviewDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_routing_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing preview UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing preview cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingPreviewDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The preview has already finished */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

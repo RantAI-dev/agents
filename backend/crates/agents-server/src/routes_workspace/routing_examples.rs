@@ -106,10 +106,10 @@ pub(super) async fn lock_examples_for_tenant(
 /// The proposal target rule shared by adds and previews: the agent must be in the caller's
 /// unfiltered pool and must not be the default agent. Returns its pool card (published examples
 /// plus the workspace examples already merged in).
-pub(super) fn proposal_card<'a>(
-    context: &'a RoutingEvalContext,
+pub(super) fn proposal_card(
+    context: &RoutingEvalContext,
     agent_id: Uuid,
-) -> Result<&'a Candidate, ApiError> {
+) -> Result<&Candidate, ApiError> {
     if agent_id == context.default_agent_id {
         return Err(invalid_field(
             "/agentId",

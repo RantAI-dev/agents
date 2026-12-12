@@ -946,6 +946,157 @@
         ]
       }
     },
+    "/v1/admin/routing/previews": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "start_routing_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRoutingPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Routing preview queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingPreviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid text, duplicate, agent not usable, the 8-example cap, or an unknown source case"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "409": {
+            "description": "A routing test run or preview is already active for this tenant"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/previews/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_routing_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing preview UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Routing preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingPreviewDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Preview not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/previews/{id}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "cancel_routing_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing preview UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Routing preview cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingPreviewDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Preview not found for this caller"
+          },
+          "409": {
+            "description": "The preview has already finished"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/routing/runs": {
       "get": {
         "tags": [
@@ -20743,6 +20894,197 @@
         },
         "additionalProperties": false
       },
+      "RoutingPreviewChangeDto": {
+        "type": "object",
+        "description": "One test whose verdict changed and repeated: `fixed` (wrong, then right) or `broken`.",
+        "required": [
+          "caseId",
+          "kind",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/RoutingResultDto"
+          },
+          "before": {
+            "$ref": "#/components/schemas/RoutingResultDto"
+          },
+          "caseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingPreviewDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "agentId",
+          "text",
+          "totalCases",
+          "completedCases",
+          "changes",
+          "createdAt"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answeredEngine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The engine and model behind every answer, null when mixed or nothing answered."
+          },
+          "answeredModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingPreviewChangeDto"
+            }
+          },
+          "completedCases": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The engine the caller asked for; `null` means the workspace's configured engine."
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoutingPreviewSourceDto",
+                "description": "The source test's before/after pair, or `null` when no source case was named."
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoutingPreviewSummaryDto",
+                "description": "`null` until the preview finishes."
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "totalCases": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingPreviewSourceDto": {
+        "type": "object",
+        "description": "The source test judged with today's pool (`before`) and with the proposal (`after`).",
+        "required": [
+          "before",
+          "after"
+        ],
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/RoutingResultDto"
+          },
+          "before": {
+            "$ref": "#/components/schemas/RoutingResultDto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingPreviewSummaryDto": {
+        "type": "object",
+        "description": "The paired totals of a finished preview. The source test (and any test whose message equals\nthe proposal) is in none of these counts; it is reported in `source` instead.",
+        "required": [
+          "checked",
+          "fixed",
+          "broken",
+          "stillWrong",
+          "silent",
+          "unavailable"
+        ],
+        "properties": {
+          "broken": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "checked": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tests where both sides answered."
+          },
+          "fixed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "silent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A side gave no answer, so nothing can be said about the change."
+          },
+          "stillWrong": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unavailable": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "RoutingResultDto": {
         "type": "object",
         "description": "One evaluated message's result, as shown for a try, a case's latest result, or a run detail.",
@@ -21611,6 +21953,40 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "StartRoutingPreviewRequest": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "text"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "engine": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterEngine"
+              }
+            ]
+          },
+          "sourceCaseId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
           }
         },
         "additionalProperties": false

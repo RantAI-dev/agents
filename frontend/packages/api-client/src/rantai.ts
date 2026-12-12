@@ -378,6 +378,12 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.POST("/v1/admin/routing/examples", { body })),
     deleteRoutingExample: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/admin/routing/examples/{id}", { params: { path: { id } } })),
+    startRoutingPreview: (body: AdminTypes.StartRoutingPreviewRequest) =>
+      unwrap(client.POST("/v1/admin/routing/previews", { body })),
+    getRoutingPreview: (id: string) =>
+      unwrap(client.GET("/v1/admin/routing/previews/{id}", { params: { path: { id } } })),
+    cancelRoutingPreview: (id: string) =>
+      unwrap(client.POST("/v1/admin/routing/previews/{id}/cancel", { params: { path: { id } } })),
     getAgentAnalytics: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
     testAgentStream: (

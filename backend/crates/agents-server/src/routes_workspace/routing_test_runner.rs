@@ -37,7 +37,22 @@ const CASES_IN_FLIGHT: usize = 4;
 // A run takes seconds, not minutes, and the heartbeat is also what moves the progress bar.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
-fn principal_for_job(job: &QueuedJob) -> Principal {
+async fn is_preview_run(state: &AppState, actor: &ActorRef, run_id: Uuid) -> bool {
+    let Ok(mut tx) = tenant_tx_for_actor(state, actor).await else {
+        return false;
+    };
+    let flag: Option<bool> = sqlx::query_scalar(
+        "SELECT proposal_agent_id IS NOT NULL FROM routing_test_runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(tx.conn())
+    .await
+    .unwrap_or(None);
+    let _ = tx.commit().await;
+    flag.unwrap_or(false)
+}
+
+pub(super) fn principal_for_job(job: &QueuedJob) -> Principal {
     Principal {
         tenant_id: job.tenant_id,
         user_id: job.principal_id,
@@ -46,16 +61,33 @@ fn principal_for_job(job: &QueuedJob) -> Principal {
     }
 }
 
-/// Keeps only the newest 20 finished runs per tenant (`routing-tests.md` data rules).
+/// Keeps only the newest 20 finished runs and newest 5 finished previews per tenant
+/// (`routing-tests.md` and `routing-examples.md` data rules; the two retentions are separate).
 pub(crate) async fn prune_finished_runs(tx: &mut TenantTx<'_>) -> Result<u64, sqlx::Error> {
     let deleted = sqlx::query(
         "DELETE FROM routing_test_runs \
-         WHERE tenant_id = $1 AND status IN ('passed', 'failed', 'error', 'cancelled') \
+         WHERE tenant_id = $1 AND proposal_agent_id IS NULL \
+           AND status IN ('passed', 'failed', 'error', 'cancelled') \
            AND id NOT IN ( \
              SELECT id FROM routing_test_runs \
-             WHERE tenant_id = $1 AND status IN ('passed', 'failed', 'error', 'cancelled') \
+             WHERE tenant_id = $1 AND proposal_agent_id IS NULL \
+               AND status IN ('passed', 'failed', 'error', 'cancelled') \
              ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC \
              LIMIT 20)",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "DELETE FROM routing_test_runs \
+         WHERE tenant_id = $1 AND proposal_agent_id IS NOT NULL \
+           AND status IN ('passed', 'failed', 'error', 'cancelled') \
+           AND id NOT IN ( \
+             SELECT id FROM routing_test_runs \
+             WHERE tenant_id = $1 AND proposal_agent_id IS NOT NULL \
+               AND status IN ('passed', 'failed', 'error', 'cancelled') \
+             ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC \
+             LIMIT 5)",
     )
     .bind(tx.tenant_id().as_uuid())
     .execute(tx.conn())
@@ -100,7 +132,7 @@ pub async fn run_next_routing_job_in_tenant(
     Ok(true)
 }
 
-async fn complete_job_if_pool(state: &AppState, job: &QueuedJob) {
+pub(super) async fn complete_job_if_pool(state: &AppState, job: &QueuedJob) {
     let Some(pool) = &state.db else {
         return;
     };
@@ -109,7 +141,7 @@ async fn complete_job_if_pool(state: &AppState, job: &QueuedJob) {
     }
 }
 
-async fn finish_run_error(
+pub(super) async fn finish_run_error(
     state: &AppState,
     actor: &ActorRef,
     run_id: Uuid,
@@ -162,6 +194,12 @@ pub(crate) async fn execute_routing_job(
         complete_job_if_pool(state, &job).await;
         return;
     };
+
+    // A preview shares this job kind: dispatch by the run row's proposal, never by payload.
+    if is_preview_run(state, &actor, run_id).await {
+        super::routing_preview_runner::execute_preview_job(state, job, run_id, token).await;
+        return;
+    }
 
     // 1. Identity from the job row: the run must be this job's, the actor still a member with
     //    the AI-policy permission, read in the job tenant's transaction.
@@ -329,7 +367,7 @@ pub(crate) async fn execute_routing_job(
     finish_run_success(state, &actor, run_id, &job, results).await;
 }
 
-fn unavailable_result(
+pub(super) fn unavailable_result(
     case: &RoutingCaseRow,
     state: &AppState,
     context: &RoutingEvalContext,
@@ -353,7 +391,7 @@ fn unavailable_result(
     }
 }
 
-fn shortlisted_for(context: &RoutingEvalContext, case: &RoutingCaseRow) -> Option<bool> {
+pub(super) fn shortlisted_for(context: &RoutingEvalContext, case: &RoutingCaseRow) -> Option<bool> {
     let expected = if case.expected_kind == "default" {
         Some(context.default_agent_id)
     } else {
@@ -366,7 +404,7 @@ fn shortlisted_for(context: &RoutingEvalContext, case: &RoutingCaseRow) -> Optio
     })
 }
 
-fn classify_case(
+pub(super) fn classify_case(
     case: &RoutingCaseRow,
     evaluation: &super::decision::TurnEvaluation,
     context: &RoutingEvalContext,
@@ -473,10 +511,12 @@ async fn finish_run_success(
                 // Only the newest 20 finished runs are kept.
                 sqlx::query(
                     "DELETE FROM routing_test_runs \
-                     WHERE tenant_id = $1 AND status IN ('passed', 'failed', 'error', 'cancelled') \
+                     WHERE tenant_id = $1 AND proposal_agent_id IS NULL \
+                       AND status IN ('passed', 'failed', 'error', 'cancelled') \
                        AND id NOT IN ( \
                          SELECT id FROM routing_test_runs \
-                         WHERE tenant_id = $1 AND status IN ('passed', 'failed', 'error', 'cancelled') \
+                         WHERE tenant_id = $1 AND proposal_agent_id IS NULL \
+                           AND status IN ('passed', 'failed', 'error', 'cancelled') \
                          ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC \
                          LIMIT 20)",
                 )
@@ -493,7 +533,7 @@ async fn finish_run_success(
     }
 }
 
-async fn current_run_status(
+pub(super) async fn current_run_status(
     state: &AppState,
     actor: &ActorRef,
     run_id: Uuid,
@@ -600,7 +640,7 @@ async fn load_prepared(
     }))
 }
 
-fn parse_engine(text: Option<&str>) -> Option<RouterEngine> {
+pub(super) fn parse_engine(text: Option<&str>) -> Option<RouterEngine> {
     match text {
         Some("decision_model") => Some(RouterEngine::DecisionModel),
         Some("llm") => Some(RouterEngine::Llm),
