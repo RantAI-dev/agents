@@ -5,7 +5,7 @@ import { useResource } from "../../lib/resource";
 import { AgentEditorView } from "./AgentEditorView";
 import { AgentsList } from "./AgentsList";
 import { CreateAgentView } from "./CreateAgentView";
-import { type AgentDraft, type StarterTemplate, draftFromTemplate } from "./agentDraft";
+import { type AgentDraft, emptyDraft } from "./agentDraft";
 import { createAgentFromDraft, loadAgents } from "./agentsApi";
 
 export type AgentsScreen =
@@ -48,8 +48,7 @@ export function AgentsView({
     if (agent) setScreen({ kind: "edit", agent });
   }, [openAgentId, opened, agents]);
 
-  const openCreate = (template: StarterTemplate | null) =>
-    setScreen({ kind: "create", draft: draftFromTemplate(template) });
+  const openCreate = () => setScreen({ kind: "create", draft: emptyDraft() });
 
   const create = async (draft: AgentDraft, publish: boolean, photo: string | null) => {
     let agent = await createAgentFromDraft(api, draft, publish);
@@ -103,13 +102,12 @@ export function AgentsView({
   return (
     <AgentsList
       chrome={chrome}
-      head={renderHead?.(() => openCreate(null))}
+      head={renderHead?.(openCreate)}
       agents={agents}
       onRetry={reload}
       onCreate={openCreate}
       onChat={onStartChatWithAgent}
       onEdit={(agent) => setScreen({ kind: "edit", agent })}
-      onDelete={remove}
     />
   );
 }

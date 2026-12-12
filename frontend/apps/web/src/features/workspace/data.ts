@@ -95,9 +95,9 @@ export const DEFAULT_CHAT_MODELS: readonly (ModelOption & { id: ChatMode })[] = 
 
 /** Underlying LLM models selectable per turn in ModelPicker (independent of Chat Mode / Agent). */
 export const MODEL_OPTIONS: readonly ModelOption[] = [
-  { id: "nano", label: "RantAI Nano", hint: "Everyday fast · Hy4 Flash" },
-  { id: "swift", label: "RantAI Swift", hint: "Balanced reasoning · DeepSeek-V4.1 Flash" },
-  { id: "prime", label: "RantAI Prime", hint: "Flagship multimodal · Hy4" },
+  { id: "nano", label: "RantAI Nano", hint: "Everyday fast" },
+  { id: "swift", label: "RantAI Swift", hint: "Balanced reasoning" },
+  { id: "prime", label: "RantAI Prime", hint: "Flagship multimodal" },
   { id: "mimo-v2.6-pro", label: "MiMo-V2.6 Pro", hint: "Omni-modal flagship · 1M context" },
   { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", hint: "Frontier reasoning & coding · 1M context" },
   { id: "glm-5.3", label: "GLM-5.3", hint: "Deep reasoning & agent workflows" },

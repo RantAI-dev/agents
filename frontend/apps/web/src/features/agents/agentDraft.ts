@@ -197,32 +197,21 @@ export function insertVariable(prompt: string, variable: string): string {
 
 // ---- List ----
 
-export type AgentFilter = "all" | "published" | "drafts";
-
-export function filterAgents(
-  agents: readonly AgentDto[],
-  filter: AgentFilter,
-  query: string,
-): AgentDto[] {
+export function searchAgents(agents: readonly AgentDto[], query: string): AgentDto[] {
   const q = query.trim().toLowerCase();
-  return agents.filter((a) => {
-    if (filter === "published" && a.status !== "published") return false;
-    if (filter === "drafts" && a.status !== "draft") return false;
-    if (!q) return true;
-    return `${a.name} ${a.description}`.toLowerCase().includes(q);
-  });
+  return agents.filter((a) => `${a.name} ${a.description}`.toLowerCase().includes(q));
 }
 
-/** Quiet card metadata; counts only when they say something. */
-export function agentMeta(agent: AgentDto): string[] {
-  const kb = agent.kbIds.length;
-  const tools = agent.toolIds.length;
-  return [
-    normalizeModelId(agent.modelId),
-    `v${agent.version}`,
-    `${kb} ${kb === 1 ? "KB" : "KBs"}`,
-    `${tools} ${tools === 1 ? "tool" : "tools"}`,
-  ];
+/** Agents people can chat with, the workspace defaults first, apart from those never published. */
+export function listSections(agents: readonly AgentDto[]): {
+  live: AgentDto[];
+  drafts: AgentDto[];
+} {
+  const live = agents.filter((a) => a.publishedVersionId);
+  return {
+    live: [...live.filter(isBuiltInDefaultAgent), ...live.filter((a) => !isBuiltInDefaultAgent(a))],
+    drafts: agents.filter((a) => !a.publishedVersionId),
+  };
 }
 
 // ---- Starter templates ----

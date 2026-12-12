@@ -1,7 +1,7 @@
 import { Button, Icon } from "@rantai/ui";
 import { type FormEvent, useState } from "react";
 import { ChangeList } from "./EditorSidePanel";
-import { BUILDER_STEPS } from "./agentDraft";
+import { BUILDER_STEPS, STARTER_TEMPLATES, type StarterTemplate } from "./agentDraft";
 import type { DraftChange } from "./buildRequest";
 
 export interface BuilderLine {
@@ -24,10 +24,18 @@ export interface BuilderStudioProps {
   thinking: boolean;
   onPick: (chip: string) => void;
   onAsk: (text: string) => void;
+  onTemplate: (template: StarterTemplate) => void;
 }
 
 /** The "Build with AI" workspace: guided progress, the conversation and a composer dock. */
-export function BuilderStudio({ lines, step, thinking, onPick, onAsk }: BuilderStudioProps) {
+export function BuilderStudio({
+  lines,
+  step,
+  thinking,
+  onPick,
+  onAsk,
+  onTemplate,
+}: BuilderStudioProps) {
   const [input, setInput] = useState("");
   const current = BUILDER_STEPS[step];
   const total = BUILDER_STEPS.length;
@@ -119,6 +127,23 @@ export function BuilderStudio({ lines, step, thinking, onPick, onAsk }: BuilderS
                 onClick={() => onPick(c)}
               >
                 {c}
+              </button>
+            ))}
+          </fieldset>
+        ) : null}
+        {step === 0 ? (
+          <fieldset className="acr-quick">
+            <legend className="acr-quick__legend">Or start from a template</legend>
+            {STARTER_TEMPLATES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className="acr-quick__chip"
+                title={t.hint}
+                disabled={thinking}
+                onClick={() => onTemplate(t)}
+              >
+                {t.label}
               </button>
             ))}
           </fieldset>

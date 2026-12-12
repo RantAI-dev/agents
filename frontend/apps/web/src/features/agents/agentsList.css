@@ -1,0 +1,197 @@
+/* Agents list: one row per agent, drafts below. */
+
+.ag-page--list {
+  gap: 24px;
+  max-width: 980px;
+}
+
+.ag-find {
+  display: flex;
+  gap: 10px;
+}
+.ag-find__search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--rai-hair-strong);
+  border-radius: var(--rai-radius-md);
+  color: var(--rai-text-muted);
+  transition: border-color 120ms var(--rai-ease), box-shadow 120ms var(--rai-ease);
+}
+.ag-find__search:focus-within {
+  border-color: var(--rai-accent);
+  box-shadow: 0 0 0 3px var(--rai-accent-subtle);
+}
+.ag-find__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rai-text-primary);
+  font-size: 14px;
+  outline: none;
+}
+.ag-find__search input::placeholder {
+  color: var(--rai-text-muted);
+}
+.ag-find__scope {
+  flex: none;
+  width: 168px;
+}
+.ag-find__scope .rai-select__trigger {
+  height: 40px;
+}
+
+.ag-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-bottom: 1px solid var(--rai-hair);
+}
+.ag-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 76px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rai-hair);
+}
+.ag-row__text {
+  flex: 1;
+  min-width: 0;
+}
+.ag-row__name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ag-row__open {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+/* The name's hit area is the row; the buttons sit above it. */
+.ag-row__open::after {
+  content: "";
+  position: absolute;
+  inset: 0 -10px;
+  border-radius: var(--rai-radius-md);
+}
+.ag-row__open:focus-visible {
+  outline: none;
+}
+.ag-row__open:focus-visible::after {
+  outline: 2px solid var(--rai-accent);
+  outline-offset: -2px;
+}
+.ag-row:hover .ag-row__open {
+  text-decoration: underline;
+  text-decoration-color: var(--rai-text-muted);
+  text-underline-offset: 3px;
+}
+.ag-row__desc {
+  margin: 2px 0 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--rai-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-row__actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.ag-row__chevron {
+  display: none;
+  color: var(--rai-text-muted);
+  pointer-events: none;
+}
+
+.ag-drafts {
+  margin-top: 12px;
+}
+.ag-drafts__title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ag-skel {
+  display: block;
+  width: 60%;
+  height: 10px;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-surface);
+  animation: ag-pulse 1.4s var(--rai-ease) infinite;
+}
+.ag-skel--tile {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--rai-radius-md);
+}
+.ag-skel--title {
+  width: 30%;
+  height: 13px;
+  margin-bottom: 9px;
+}
+@keyframes ag-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-skel {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The whole row opens the agent, so the text buttons that do the same give way to the name. */
+  .ag-row__edit {
+    display: none;
+  }
+  .ag-row__chevron {
+    display: block;
+  }
+  .ag-row__desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+  }
+  .ag-row__name {
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+  .ag-find {
+    gap: 8px;
+  }
+  .ag-find__search {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .ag-find__scope {
+    width: 122px;
+  }
+}

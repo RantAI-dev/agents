@@ -332,6 +332,12 @@
   padding: 0;
   border: 0;
 }
+.acr-quick__legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--rai-text-muted);
+}
 .acr-quick__chip {
   height: 34px;
   padding: 0 15px;

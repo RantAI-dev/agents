@@ -5,7 +5,13 @@ import { MODEL_OPTIONS } from "../workspace/data";
 import { AgentPreviewCard } from "./AgentPreviewCard";
 import { type BuilderLine, BuilderStudio } from "./BuilderStudio";
 import { CreateManualForm } from "./CreateManualForm";
-import { type AgentDraft, BUILDER_STEPS, applyBuilderAnswer } from "./agentDraft";
+import {
+  type AgentDraft,
+  BUILDER_STEPS,
+  type StarterTemplate,
+  applyBuilderAnswer,
+  draftFromTemplate,
+} from "./agentDraft";
 import { type EditorSources, loadEditorSources } from "./agentsApi";
 import { agentGlyph, diffDrafts, draftWithAi, mergeDraft } from "./aiDraft";
 import type { DraftChange } from "./buildRequest";
@@ -95,6 +101,12 @@ export function CreateAgentView({
     setDraft(next);
     say(chip, nextPrompt(step + 1), diffDrafts(draft, next));
     setStep((s) => s + 1);
+  };
+
+  const startFrom = (template: StarterTemplate) => {
+    const next = draftFromTemplate(template);
+    setDraft(next);
+    setLines(opening(next));
   };
 
   /** Typed text goes to the drafting model; offline, the step's own rule answers instead. */
@@ -210,6 +222,7 @@ export function CreateAgentView({
               thinking={thinking}
               onPick={pick}
               onAsk={ask}
+              onTemplate={startFrom}
             />
           )}
         </div>
