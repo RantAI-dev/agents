@@ -23,7 +23,8 @@ use super::chat_guard::{compiled_policy, scan_input};
 use super::common::{ApiResult, internal};
 use super::routing_eval::{RoutingEvalContext, load_context};
 use super::routing_examples_dto::{
-    CreateRoutingExampleRequest, RoutingExampleDto, RoutingExamplesPage,
+    AgentRoutingExampleDto, AgentRoutingExamplesPage, CreateRoutingExampleRequest,
+    RoutingExampleDto, RoutingExamplesPage,
 };
 use super::routing_tests_read::resolve_names;
 use crate::AppState;
@@ -366,8 +367,63 @@ async fn delete_routing_example(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+/// The examples on one agent, for whoever may edit that agent (not the AI-policy permission),
+/// so owners can see what was added. Denial follows the agent routes' convention (404).
+#[utoipa::path(
+    get, path = "/v1/agents/{id}/routing-examples", tag = "agents",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    params(("id" = Uuid, Path, description = "Agent UUID v7")),
+    responses(
+        (status = 200, description = "Workspace routing examples on this agent, oldest first", body = AgentRoutingExamplesPage),
+        (status = 401),
+        (status = 404, description = "Agent not found, or the caller may not edit it")
+    )
+)]
+async fn list_agent_routing_examples(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let req = crate::routes_prisms_billing::shared::resource_request(
+            principal.user_id,
+            "agents",
+            "agent",
+            id,
+            "edit",
+            agents_db::rbac::AccessLevel::Edit,
+        );
+        crate::routes_prisms_billing::shared::authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let rows: Vec<ExampleRow> = sqlx::query_as(&format!(
+            "SELECT {EXAMPLE_COLUMNS} FROM routing_examples WHERE agent_id = $1 \
+             ORDER BY created_at ASC, id ASC"
+        ))
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        let data: Vec<AgentRoutingExampleDto> = rows
+            .into_iter()
+            .map(|row| AgentRoutingExampleDto {
+                id: row.id,
+                text: row.text,
+                created_at: format_iso_utc(row.created_at),
+            })
+            .collect();
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(AgentRoutingExamplesPage { data }).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_routing_examples, create_routing_example))
         .routes(routes!(delete_routing_example))
+        .routes(routes!(list_agent_routing_examples))
 }

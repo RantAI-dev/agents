@@ -31,3 +31,18 @@ pub(crate) struct CreateRoutingExampleRequest {
     pub agent_id: Uuid,
     pub text: String,
 }
+
+/// One row of `GET /v1/agents/{id}/routing-examples`, for the agent's editors.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AgentRoutingExampleDto {
+    pub id: Uuid,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AgentRoutingExamplesPage {
+    pub data: Vec<AgentRoutingExampleDto>,
+}

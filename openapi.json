@@ -175,6 +175,41 @@
         ]
       }
     },
+    "/v1/admin/ai-policy/default-agents": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The agents the policy save would accept as the default agent: published and granted to the\nwhole tenant, exactly the rule [`is_tenant_published_agent`] enforces on save, so the picker\nnever offers an agent the save would reject (`routing-examples.md`).",
+        "operationId": "list_default_agents",
+        "responses": {
+          "200": {
+            "description": "Agents acceptable as the routing default agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultAgentChoicesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/ai-policy/prompt-preview": {
       "post": {
         "tags": [
@@ -2695,6 +2730,53 @@
           },
           "404": {
             "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/routing-examples": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The examples on one agent, for whoever may edit that agent (not the AI-policy permission),\nso owners can see what was added. Denial follows the agent routes' convention (404).",
+        "operationId": "list_agent_routing_examples",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace routing examples on this agent, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRoutingExamplesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": "Agent not found, or the caller may not edit it"
           }
         },
         "security": [
@@ -12240,6 +12322,43 @@
         },
         "additionalProperties": false
       },
+      "AgentRoutingExampleDto": {
+        "type": "object",
+        "description": "One row of `GET /v1/agents/{id}/routing-examples`, for the agent's editors.",
+        "required": [
+          "id",
+          "text",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AgentRoutingExamplesPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentRoutingExampleDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "AgentVersionDto": {
         "type": "object",
         "required": [
@@ -14727,6 +14846,39 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefaultAgentChoiceDto": {
+        "type": "object",
+        "description": "One agent the policy save would accept as the default agent (`routing-examples.md`).",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DefaultAgentChoicesPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DefaultAgentChoiceDto"
+            }
           }
         },
         "additionalProperties": false

@@ -553,6 +553,9 @@ export function createRantaiApi(config: ApiClientConfig) {
     offboardAdminUser: (userId: string) =>
       unwrap(client.POST("/v1/admin/users/{id}/offboard", { params: { path: { id: userId } } })),
     listAdminRoles: () => unwrap(client.GET("/v1/admin/roles")),
+    listDefaultAgentChoices: () => unwrap(client.GET("/v1/admin/ai-policy/default-agents")),
+    listAgentRoutingExamples: (agentId: string) =>
+      unwrap(client.GET("/v1/agents/{id}/routing-examples", { params: { path: { id: agentId } } })),
     getAdminAiPolicy: () => unwrap(client.GET("/v1/admin/ai-policy")),
     updateAdminAiPolicy: (body: AdminTypes.UpdateAiPolicyRequest) =>
       unwrap(client.PATCH("/v1/admin/ai-policy", { body })),

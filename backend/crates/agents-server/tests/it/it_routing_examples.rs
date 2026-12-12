@@ -787,3 +787,201 @@ async fn two_simultaneous_adds_at_seven_of_eight_admit_exactly_one() -> TestResu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn default_agent_choices_match_what_the_policy_save_accepts() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    let owner = fixture.member("owner", true).await?;
+    let plain = fixture.member("plain", false).await?;
+    let app = &fixture.app;
+    let hr = create_agent(
+        app,
+        &owner.token,
+        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
+    )
+    .await?;
+    // Any pool read resolves (and seeds) the default agents.
+    let (status, _) = add_example(app, &owner.token, hr.id, "Bon taksi diganti?").await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let just_chat = fixture.default_agent_id().await?;
+
+    let (status, page) = call_status(
+        app,
+        Method::GET,
+        "/v1/admin/ai-policy/default-agents",
+        &owner.token,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let ids: Vec<String> = page
+        .pointer("/data")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.pointer("/id").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        ids.iter().any(|id| id == &just_chat.to_string()),
+        "the seeded default agent is missing: {page}"
+    );
+    assert!(
+        !ids.iter().any(|id| id == &hr.id.to_string()),
+        "a user-granted agent the save would reject is offered: {page}"
+    );
+
+    // Granted to the whole tenant, the same agent becomes acceptable and appears.
+    {
+        let mut tx = fixture
+            .pool
+            .begin_tenant(fixture.tenant, Some(owner.user_id))
+            .await?;
+        RbacStore::upsert_resource_grant(
+            &mut tx,
+            "agent",
+            hr.id,
+            agents_db::rbac::PrincipalKind::Tenant,
+            fixture.tenant.as_uuid(),
+            agents_db::rbac::AccessLevel::View,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    let (status, page) = call_status(
+        app,
+        Method::GET,
+        "/v1/admin/ai-policy/default-agents",
+        &owner.token,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(
+        page.pointer("/data")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows
+                .iter()
+                .any(|row| row.pointer("/id").and_then(Value::as_str)
+                    == Some(hr.id.to_string().as_str()))),
+        "the tenant-wide agent is missing: {page}"
+    );
+
+    // Permission and tenancy.
+    let (status, body) = call_status(
+        app,
+        Method::GET,
+        "/v1/admin/ai-policy/default-agents",
+        &plain.token,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let other_stub = Stub::spawn().await?;
+    let other = Fixture::new(&migrator_url, &app_url, &other_stub).await?;
+    let other_owner = other.member("other", true).await?;
+    let (status, page) = call_status(
+        &other.app,
+        Method::GET,
+        "/v1/admin/ai-policy/default-agents",
+        &other_owner.token,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let leaked = page
+        .pointer("/data")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                matches!(
+                    row.pointer("/id").and_then(Value::as_str),
+                    Some(id) if id == hr.id.to_string().as_str() || id == just_chat.to_string().as_str()
+                )
+            })
+        });
+    assert!(!leaked, "another tenant's default choices leaked: {page}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_an_agent_editor_can_read_its_routing_examples() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    let owner = fixture.member("owner", true).await?;
+    let outsider = fixture.member("outsider", true).await?;
+    let plain = fixture.member("plain", false).await?;
+    let app = &fixture.app;
+    let hr = create_agent(
+        app,
+        &owner.token,
+        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
+    )
+    .await?;
+    let (status, created) = add_example(app, &owner.token, hr.id, "Bon taksi diganti?").await?;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let example_id = created
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let path = format!("/v1/agents/{}/routing-examples", hr.id);
+
+    // Positive control: the agent's owner (its editor) sees what was added.
+    let (status, page) = call_status(app, Method::GET, &path, &owner.token, None).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page.pointer("/data/0/text").and_then(Value::as_str),
+        Some("Bon taksi diganti?")
+    );
+    assert_eq!(
+        page.pointer("/data/0/id").and_then(Value::as_str),
+        Some(example_id.as_str())
+    );
+
+    // An admin who cannot edit this agent, a plain member, and another tenant's owner cannot.
+    for (label, token, router) in [
+        ("outsider admin", outsider.token.as_str(), app),
+        ("plain member", plain.token.as_str(), app),
+    ] {
+        let (status, body) = call_status(router, Method::GET, &path, token, None).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
+    }
+    let other_stub = Stub::spawn().await?;
+    let other = Fixture::new(&migrator_url, &app_url, &other_stub).await?;
+    let other_owner = other.member("other", true).await?;
+    let (status, body) =
+        call_status(&other.app, Method::GET, &path, &other_owner.token, None).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant: {body}");
+
+    // After removal the editor sees an empty list.
+    let (status, _) = call_status(
+        app,
+        Method::DELETE,
+        &format!("/v1/admin/routing/examples/{example_id}"),
+        &owner.token,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, page) = call_status(app, Method::GET, &path, &owner.token, None).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page.pointer("/data")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0)
+    );
+    Ok(())
+}
