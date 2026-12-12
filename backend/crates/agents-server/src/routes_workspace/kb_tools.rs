@@ -22,7 +22,8 @@ use agents_runtime::stream::StreamEventKind;
 use super::common::ChatCitationDto;
 use super::kb_tool_output::{ToolExecOutput, truncate_json_for_model};
 use super::kb_turn_result::AgenticTurnResult;
-use super::mcp_dispatch::{AuthorizedBoundPipeline, AuthorizedMcpTool, record_tool_event};
+use super::mcp_dispatch::{AuthorizedBoundPipeline, AuthorizedMcpTool};
+use super::memory_stage::StagedMemory;
 use super::memory_tools::is_memory_tool;
 use super::output_guard::AnswerWatch;
 use super::tool_call_masking::{mask_search_args, transcript_arguments};
@@ -622,10 +623,6 @@ pub(crate) async fn run_agentic_llm_loop(
     emitter: &mut SseEmitter,
     mut watch: AnswerWatch<'_>,
 ) -> AgenticTurnResult {
-    // Tool dispatch and evidence helpers still take a session principal; hand them the
-    // background one (no session) built from the actor this loop was invoked with.
-    let background = Principal::background(*actor);
-    let principal = &background;
     let mut reply = String::new();
     // Every assistant delta is masked before it is emitted or accumulated (design §4.3).
     let mut guard = OutputGuard::new(ctx.policy);
@@ -638,6 +635,7 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut total_input_tokens = 0_u64;
     let mut total_output_tokens = 0_u64;
     let mut budget = ToolBudget::default();
+    let mut memory = StagedMemory::default();
     let mut failed = false;
     // A provider refusal withdraws the answer; it is not a run failure.
     let mut model_refused = false;
@@ -770,10 +768,8 @@ pub(crate) async fn run_agentic_llm_loop(
             }
             let ToolRun {
                 exec,
-                kind: tool_kind,
                 canonical_name,
                 approval_request,
-                approval_required,
             } = run_tool_call(
                 state,
                 actor,
@@ -781,28 +777,14 @@ pub(crate) async fn run_agentic_llm_loop(
                 &call.name,
                 &parsed_args,
                 &mut budget,
+                &mut memory,
                 citations.len(),
                 &watch.stop,
             )
             .await;
 
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-            tools_called.push(canonical_name.clone());
-            if ctx.record_telemetry {
-                record_tool_event(
-                    state,
-                    principal,
-                    ctx.agent_id,
-                    ctx.agent_version_id,
-                    ctx.run_id,
-                    tool_kind,
-                    &canonical_name,
-                    exec.ok,
-                    approval_required,
-                    elapsed_ms,
-                )
-                .await;
-            }
+            tools_called.push(canonical_name);
             if ctx.cite_sources && !exec.new_citations.is_empty() {
                 merge_citations(&mut citations, exec.new_citations);
             }
@@ -858,6 +840,7 @@ pub(crate) async fn run_agentic_llm_loop(
         failed,
         answer,
         pii_output,
+        memory,
     }
 }
 

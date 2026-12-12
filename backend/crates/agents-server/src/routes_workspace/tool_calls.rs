@@ -3,23 +3,22 @@
 //!
 //! A read or a database write is simply dropped when the person stops the turn. A call that leaves
 //! for an MCP server or a pipeline may already have had its effect, so it keeps running on a task of
-//! its own and writes its own audit rows; only the turn stops waiting for it.
+//! its own (see [`super::tool_detached`]); only the turn stops waiting for it.
 
 use std::future::Future;
 
 use agents_auth::sessions::{ActorRef, Principal};
-use agents_kernel::ApiError;
 use agents_llm::client::Cancel;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::kb_tool_output::ToolExecOutput;
 use super::kb_tools::{AgenticLoopContext, MAX_KB_TOOL_CALLS, execute_kb_tool, is_kb_tool};
-use super::mcp_dispatch::{McpDispatchOutcome, dispatch_mcp_tool};
+use super::memory_stage::StagedMemory;
 use super::memory_tools::{execute_memory_tool, is_memory_tool};
 use super::tool_call_masking::mask_input_json;
+use super::tool_detached::{ToolAudit, mcp_call, pipeline_call, run_detached};
 use crate::AppState;
-use crate::routes_kb_mcp::pipeline_runs::run_bound_pipeline;
 
 pub(super) const MAX_TOTAL_TOOL_CALLS: usize = 8;
 
@@ -30,13 +29,12 @@ pub(super) struct ToolBudget {
     pub total: usize,
 }
 
-/// What one call produced, and how telemetry and the client should name it.
+/// What one call produced, and how the client should name it. Its telemetry row is already written,
+/// or will be by the task the call still runs on.
 pub(super) struct ToolRun {
     pub exec: ToolExecOutput,
-    pub kind: &'static str,
     pub canonical_name: String,
     pub approval_request: Option<Value>,
-    pub approval_required: bool,
 }
 
 /// A failed tool result with no citations; keeps every error branch one line.
@@ -77,14 +75,6 @@ async fn unless_stopped<T>(stop: &Cancel, call: impl Future<Output = T>) -> Opti
     }
 }
 
-/// Like [`unless_stopped`], for a call with outside effects: it is left to finish by itself.
-async fn unless_stopped_detached<T: Send + 'static>(
-    stop: &Cancel,
-    call: impl Future<Output = T> + Send + 'static,
-) -> Option<Result<T, tokio::task::JoinError>> {
-    unless_stopped(stop, tokio::spawn(call)).await
-}
-
 #[allow(clippy::too_many_arguments, reason = "one argument per loop input")]
 pub(super) async fn run_tool_call(
     state: &AppState,
@@ -93,25 +83,26 @@ pub(super) async fn run_tool_call(
     name: &str,
     args: &Value,
     budget: &mut ToolBudget,
+    memory: &mut StagedMemory,
     citation_offset: usize,
     stop: &Cancel,
 ) -> ToolRun {
     // Tool dispatch takes a session principal; a turn's tools run as the background one.
     let principal = Principal::background(*actor);
+    let audit = ToolAudit::start(state, principal, ctx);
     let mut run = ToolRun {
         exec: tool_error("Unknown tool", "unknown_tool"),
-        kind: "other",
         canonical_name: name.to_owned(),
         approval_request: None,
-        approval_required: false,
     };
+    let mut kind = "other";
     if budget.total >= MAX_TOTAL_TOOL_CALLS {
         run.exec = budget_exhausted(
             format!("Tool budget exhausted ({MAX_TOTAL_TOOL_CALLS}/{MAX_TOTAL_TOOL_CALLS})"),
             json!({ "error": "tool_budget_exhausted" }),
         );
     } else if is_kb_tool(name) {
-        run.kind = "kb";
+        kind = "kb";
         if budget.kb >= MAX_KB_TOOL_CALLS {
             run.exec = budget_exhausted(
                 format!("KB tool budget exhausted ({MAX_KB_TOOL_CALLS}/{MAX_KB_TOOL_CALLS})"),
@@ -126,10 +117,10 @@ pub(super) async fn run_tool_call(
     } else if is_memory_tool(name)
         && let Some(policy) = ctx.memory_policy
     {
-        run.kind = "memory";
+        kind = "memory";
         budget.total = budget.total.saturating_add(1);
         let session = ctx.session_id.unwrap_or_else(Uuid::nil);
-        let call = execute_memory_tool(state, &principal, policy, session, name, args);
+        let call = execute_memory_tool(state, &principal, policy, session, memory, name, args);
         run.exec = match unless_stopped(stop, call).await {
             Some(mut out) => {
                 // Cards and past chats keep what was typed; the model gets the masked copy.
@@ -146,72 +137,25 @@ pub(super) async fn run_tool_call(
             None => stopped(),
         };
     } else if let Some(tool) = ctx.mcp_tools.iter().find(|tool| tool.alias_name == name) {
-        run.kind = "mcp";
         run.canonical_name = tool.tool_name.clone();
         budget.total = budget.total.saturating_add(1);
-        let (state, tool, args) = (state.clone(), tool.clone(), args.clone());
-        let call = async move { dispatch_mcp_tool(&state, &principal, &tool, &args).await };
-        match unless_stopped_detached(stop, call).await {
-            Some(Ok(McpDispatchOutcome::Executed {
-                ok,
-                summary,
-                payload,
-            })) => {
-                run.exec = ToolExecOutput {
-                    ok,
-                    summary,
-                    payload,
-                    new_citations: Vec::new(),
-                };
-            }
-            Some(Ok(McpDispatchOutcome::ApprovalRequired {
-                summary,
-                approval_request,
-                payload,
-            })) => {
-                run.approval_required = true;
-                run.approval_request = Some(approval_request);
-                run.exec = ToolExecOutput {
-                    ok: false,
-                    summary,
-                    payload,
-                    new_citations: Vec::new(),
-                };
-            }
-            Some(Err(_)) => run.exec = tool_error("Tool call failed", "mcp_call_failed"),
-            None => run.exec = stopped(),
-        }
+        let call = mcp_call(state.clone(), principal, tool.clone(), args.clone());
+        let end = run_detached(stop, audit, "mcp", run.canonical_name.clone(), call).await;
+        (run.exec, run.approval_request) =
+            end.map_or_else(|| (stopped(), None), |end| (end.exec, end.approval_request));
+        return run;
     } else if let Some(pipeline) = ctx.bound_pipelines.iter().find(|p| p.alias_name == name) {
-        run.kind = "pipeline";
         run.canonical_name = pipeline.name.clone();
         budget.total = budget.total.saturating_add(1);
-        let (state, scope) = (state.clone(), ctx.kb_scope.clone());
-        let pipeline_id = pipeline.pipeline_id;
         let input = args.get("input").and_then(Value::as_str).map(str::to_owned);
-        let call = async move {
-            let outcome: Result<(bool, String, Value), ApiError> = run_bound_pipeline(
-                &state,
-                &principal,
-                pipeline_id,
-                input.as_deref(),
-                Some(&scope),
-            )
-            .await;
-            outcome
-        };
-        run.exec = match unless_stopped_detached(stop, call).await {
-            Some(Ok(Ok((ok, summary, payload)))) => ToolExecOutput {
-                ok,
-                summary,
-                payload,
-                new_citations: Vec::new(),
-            },
-            Some(_) => tool_error(
-                &format!("Pipeline '{}' failed", pipeline.name),
-                "pipeline_execution_failed",
-            ),
-            None => stopped(),
-        };
+        let scope = ctx.kb_scope.clone();
+        let call = pipeline_call(state.clone(), principal, pipeline.clone(), scope, input);
+        let end = run_detached(stop, audit, "pipeline", run.canonical_name.clone(), call).await;
+        run.exec = end.map_or_else(stopped, |end| end.exec);
+        return run;
     }
+    audit
+        .record(kind, &run.canonical_name, run.exec.ok, false)
+        .await;
     run
 }

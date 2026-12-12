@@ -114,6 +114,7 @@ pub(crate) enum McpDispatchOutcome {
         payload: Value,
     },
     ApprovalRequired {
+        invocation_id: Uuid,
         summary: String,
         approval_request: Value,
         payload: Value,
@@ -620,6 +621,7 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
             "capabilityClassification": live.capability_classification,
         });
         return McpDispatchOutcome::ApprovalRequired {
+            invocation_id,
             summary: format!("Approval required for {}", tool.tool_name),
             payload: approval_payload_for_model(&approval_request),
             approval_request,
