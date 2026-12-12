@@ -308,7 +308,7 @@ async fn update_chat(
         }
         let mut tx = tenant_tx(&state, &principal).await?;
         let row = sqlx::query_as::<_, ChatRow>(
-            "UPDATE chat_sessions SET title = $3, updated_at = now() \
+            "UPDATE chat_sessions SET title = $3, renamed_at = now(), updated_at = now() \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
                AND (expires_at IS NULL OR expires_at > now()) \
              RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \

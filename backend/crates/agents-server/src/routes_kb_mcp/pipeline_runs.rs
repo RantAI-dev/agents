@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::dto::PipelineStepStateDto;
+use super::mcp_invocations::{AbandonedRequest, withdraw_pending};
 use super::pipeline_execution::{
     RealStepResult, StepRunInput, active_epoch, definitions, is_mcp_step, run_real_step, validate,
 };
@@ -474,6 +475,27 @@ pub(super) async fn cancel(
     Ok(pipeline_store::run_dto(row))
 }
 
+/// Ends a run that waits for an approval nobody will be asked for, together with that approval.
+pub(crate) async fn abandon_bound_run(
+    state: &AppState,
+    principal: &Principal,
+    run_id: Uuid,
+) -> Result<(), ApiError> {
+    let cancelled = cancel(state, principal, run_id).await;
+    // Also when the run could not be cancelled: an approval left over could still start its tool.
+    withdraw_pending(state, principal, AbandonedRequest::PipelineRun(run_id)).await?;
+    cancelled.map(|_| ())
+}
+
+/// How a pipeline run called from a chat stands when the call returns.
+pub(crate) struct BoundPipelineRun {
+    pub run_id: Uuid,
+    pub ok: bool,
+    pub awaiting_approval: bool,
+    pub summary: String,
+    pub payload: Value,
+}
+
 /// Runs an authorized pipeline bound to an agent from inside the agentic tool loop.
 pub(crate) async fn run_bound_pipeline(
     state: &AppState,
@@ -481,7 +503,7 @@ pub(crate) async fn run_bound_pipeline(
     pipeline_id: Uuid,
     input: Option<&str>,
     caller_kb_scope: Option<&AuthorizedKbScope>,
-) -> Result<(bool, String, Value), ApiError> {
+) -> Result<BoundPipelineRun, ApiError> {
     // The agent's KB scope is persisted on the run (not just handed to this call) so a step that
     // runs after a pause cannot silently widen back to every KB the runner can see.
     let caller_kb_ids = caller_kb_scope.map(AuthorizedKbScope::all_local_ids);
@@ -507,7 +529,13 @@ pub(crate) async fn run_bound_pipeline(
         "status": run.status,
         "stepStates": run.step_states,
     });
-    Ok((ok, summary, payload))
+    Ok(BoundPipelineRun {
+        run_id: run.id,
+        ok,
+        awaiting_approval: run.status == pipeline_store::AWAITING_APPROVAL,
+        summary,
+        payload,
+    })
 }
 
 fn permission_denied() -> ApiError {

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::memory::{MemoryRow, row_to_dto};
 use super::memory_engine::TITLE_FINDABLE;
+use super::memory_stage::{StagedCard, StagedMemory};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -22,6 +23,9 @@ pub(crate) const MEMORY_TOOL_RECALL: &str = "recall_memory";
 pub(crate) const MEMORY_TOOL_SAVE: &str = "memory_save";
 pub(crate) const MEMORY_TOOL_FORGET: &str = "memory_forget";
 pub(crate) const MEMORY_TOOL_SEARCH_CHATS: &str = "search_past_chats";
+
+/// Tells the model what a save or a delete means before the turn has ended.
+const STAGED_NOTICE: &str = "This change counts for the rest of this turn and is stored when the answer is complete. If the answer is stopped or withdrawn, it is dropped.";
 
 #[must_use]
 pub(crate) fn is_memory_tool(name: &str) -> bool {
@@ -114,18 +118,23 @@ pub(crate) struct MemoryToolOutcome {
 
 /// Executes a memory tool strictly within the server-owned `policy` and `principal`.
 /// The model can never widen scope, override incognito, or access another user/tenant.
-pub(crate) async fn execute_memory_tool(
+///
+/// A save or a delete is only added to `staged`; the turn applies it when it completes.
+pub(super) async fn execute_memory_tool(
     state: &AppState,
     principal: &Principal,
     policy: MemoryPolicyDecision,
     session_id: Uuid,
+    staged: &mut StagedMemory,
     name: &str,
     args: &Value,
 ) -> MemoryToolOutcome {
     match name {
-        MEMORY_TOOL_RECALL => exec_recall_memory(state, principal, policy, args).await,
-        MEMORY_TOOL_SAVE => exec_save_memory(state, principal, policy, session_id, args).await,
-        MEMORY_TOOL_FORGET => exec_forget_memory(state, principal, policy, args).await,
+        MEMORY_TOOL_RECALL => exec_recall_memory(state, principal, policy, staged, args).await,
+        MEMORY_TOOL_SAVE => {
+            exec_save_memory(state, principal, policy, session_id, staged, args).await
+        }
+        MEMORY_TOOL_FORGET => exec_forget_memory(state, principal, policy, staged, args).await,
         MEMORY_TOOL_SEARCH_CHATS => {
             exec_search_past_chats(state, principal, policy, session_id, args).await
         }
@@ -148,6 +157,7 @@ async fn exec_recall_memory(
     state: &AppState,
     principal: &Principal,
     policy: MemoryPolicyDecision,
+    staged: &StagedMemory,
     args: &Value,
 ) -> MemoryToolOutcome {
     let Some(scope) = policy.active_scope.filter(|_| policy.read_facts) else {
@@ -173,7 +183,7 @@ async fn exec_recall_memory(
         .and_then(MemorySection::parse)
         .map(|s| s.as_str().to_owned());
 
-    let Ok(mut tx) = tenant_tx(state, principal).await else {
+    let Ok(mut tx) = staged.preview(state, principal).await else {
         return MemoryToolOutcome {
             ok: false,
             summary: "Database unavailable".to_owned(),
@@ -211,7 +221,7 @@ async fn exec_recall_memory(
     .fetch_all(tx.conn())
     .await
     .unwrap_or_default();
-    let _ = tx.commit().await;
+    let _ = tx.rollback().await;
 
     let cards: Vec<Value> = rows
         .into_iter()
@@ -246,6 +256,7 @@ async fn exec_save_memory(
     principal: &Principal,
     policy: MemoryPolicyDecision,
     session_id: Uuid,
+    staged: &mut StagedMemory,
     args: &Value,
 ) -> MemoryToolOutcome {
     let Some(scope) = policy.active_scope.filter(|_| policy.write_explicit) else {
@@ -287,7 +298,7 @@ async fn exec_save_memory(
         }
     };
 
-    let Ok(mut tx) = tenant_tx(state, principal).await else {
+    let Ok(mut tx) = staged.preview(state, principal).await else {
         return MemoryToolOutcome {
             ok: false,
             summary: "Database unavailable".to_owned(),
@@ -303,41 +314,15 @@ async fn exec_save_memory(
         };
     }
 
-    let id = Uuid::now_v7();
-    let saved = sqlx::query_as::<_, MemoryRow>(
-        "INSERT INTO memory_entries \
-           (id, tenant_id, user_id, project_id, section, slug, title, summary, source, \
-            content, pinned, is_sensitive, source_chat_id, valid_from, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual', $9, $10, $11, $12, now(), now()) \
-         ON CONFLICT (tenant_id, user_id, \
-           COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid), section, slug) \
-         WHERE superseded_at IS NULL AND slug <> '' \
-         DO UPDATE SET \
-           title = EXCLUDED.title, \
-           summary = EXCLUDED.summary, \
-           content = EXCLUDED.content, \
-           source = 'manual', \
-           is_sensitive = EXCLUDED.is_sensitive, \
-           source_chat_id = EXCLUDED.source_chat_id, \
-           updated_at = now() \
-         RETURNING id, project_id, NULL::text AS project_name, section, slug, title, summary, \
-                   source, content, pinned, is_sensitive, source_chat_id, created_at, updated_at",
-    )
-    .bind(id)
-    .bind(principal.tenant_id.as_uuid())
-    .bind(principal.user_id.as_uuid())
-    .bind(pid)
-    .bind(validated.section.as_str())
-    .bind(&validated.slug)
-    .bind(&validated.title)
-    .bind(&validated.summary)
-    .bind(&validated.content)
-    .bind(validated.section == MemorySection::You)
-    .bind(validated.is_sensitive)
-    .bind(session_id)
-    .fetch_one(tx.conn())
-    .await;
-
+    let mut card = StagedCard {
+        shown_id: Uuid::nil(),
+        insert_id: Uuid::now_v7(),
+        project_id: pid,
+        session_id,
+        card: validated,
+    };
+    let saved = card.write(&mut tx, principal).await;
+    let _ = tx.rollback().await;
     let Ok(row) = saved else {
         return MemoryToolOutcome {
             ok: false,
@@ -345,18 +330,14 @@ async fn exec_save_memory(
             payload: json!({ "error": "persist_failed" }),
         };
     };
-    if tx.commit().await.is_err() {
-        return MemoryToolOutcome {
-            ok: false,
-            summary: "Failed to commit memory".to_owned(),
-            payload: json!({ "error": "commit_failed" }),
-        };
-    }
+    card.shown_id = row.id;
+    staged.save(card);
     let dto = row_to_dto(row);
     MemoryToolOutcome {
         ok: true,
         summary: format!("Memory updated: {} ({})", dto.title, dto.section.as_str()),
         payload: json!({
+            "notice": STAGED_NOTICE,
             "memory_updated": {
                 "action": "saved",
                 "id": dto.id,
@@ -372,6 +353,7 @@ async fn exec_forget_memory(
     state: &AppState,
     principal: &Principal,
     policy: MemoryPolicyDecision,
+    staged: &mut StagedMemory,
     args: &Value,
 ) -> MemoryToolOutcome {
     let Some(scope) = policy.active_scope.filter(|_| policy.write_explicit) else {
@@ -393,7 +375,7 @@ async fn exec_forget_memory(
             payload: json!({ "error": "empty_query" }),
         };
     }
-    let Ok(mut tx) = tenant_tx(state, principal).await else {
+    let Ok(mut tx) = staged.preview(state, principal).await else {
         return MemoryToolOutcome {
             ok: false,
             summary: "Database unavailable".to_owned(),
@@ -438,23 +420,14 @@ async fn exec_forget_memory(
         };
     }
 
-    let del = sqlx::query("DELETE FROM memory_entries WHERE id = $1 AND user_id = $2")
-        .bind(target_id)
-        .bind(principal.user_id.as_uuid())
-        .execute(tx.conn())
-        .await;
-    if del.is_err() || tx.commit().await.is_err() {
-        return MemoryToolOutcome {
-            ok: false,
-            summary: "Failed to forget memory".to_owned(),
-            payload: json!({ "error": "delete_failed" }),
-        };
-    }
+    let _ = tx.rollback().await;
+    staged.forget(target_id);
     MemoryToolOutcome {
         ok: true,
         summary: format!("Forgot memory: {target_title} ({target_section})"),
         payload: json!({
             "deleted": true,
+            "notice": STAGED_NOTICE,
             "memory_updated": {
                 "action": "deleted",
                 "id": target_id,
@@ -508,6 +481,7 @@ async fn exec_search_past_chats(
 
     // Searches ONLY non-incognito, non-deleted sessions owned by caller in the active scope, and only
     // those with something to remember: a chat whose every message is excluded is not a hit at all.
+    // The stored index may hold a title that no longer counts, so a match in it is checked again.
     let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
         "SELECT s.id, t.title, \
                 COALESCE(NULLIF(s.summary_text, ''), ( \
@@ -529,7 +503,9 @@ async fn exec_search_past_chats(
              WHERE m.session_id = s.id AND m.role = 'user' AND m.status = 'active' \
                AND NOT m.exclude_from_memory) \
            AND ( \
-             (s.summary_tsv IS NOT NULL AND s.summary_tsv @@ websearch_to_tsquery('simple', $5)) \
+             (s.summary_tsv @@ websearch_to_tsquery('simple', $5) \
+              AND to_tsvector('simple', t.title || ' ' || COALESCE(s.summary_text, '')) \
+                  @@ websearch_to_tsquery('simple', $5)) \
              OR t.title ILIKE $4 \
              OR EXISTS ( \
                SELECT 1 FROM chat_messages m \

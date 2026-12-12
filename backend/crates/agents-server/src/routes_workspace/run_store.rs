@@ -148,18 +148,24 @@ pub(crate) struct RunState {
     pub status: RunStatus,
     /// A process still holds the lease, so more frames may come.
     pub alive: bool,
+    /// The turn's messages are in the chat.
+    pub stored: bool,
 }
 
-/// The run's state, or `None` when this person has no such run in this chat.
+/// The run's state, or `None` when this person has no such run in this chat, or no such chat any
+/// more: a deleted or expired chat takes its runs with it.
 pub(crate) async fn state_of(
     state: &AppState,
     principal: &Principal,
     key: RunKey,
 ) -> Result<Option<RunState>, ApiError> {
     let mut tx = tenant_tx(state, principal).await?;
-    let row: Option<(String, bool)> = sqlx::query_as(
-        "SELECT status, COALESCE(lease_until > now(), false) FROM chat_runs \
-         WHERE id = $1 AND session_id = $2 AND user_id = $3",
+    let row: Option<(String, bool, bool)> = sqlx::query_as(
+        "SELECT r.status, COALESCE(r.lease_until > now(), false), r.last_seq > 0 \
+         FROM chat_runs r \
+         JOIN chat_sessions s ON s.tenant_id = r.tenant_id AND s.id = r.session_id \
+         WHERE r.id = $1 AND r.session_id = $2 AND r.user_id = $3 AND s.user_id = $3 \
+           AND s.deleted_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())",
     )
     .bind(key.run_id.as_uuid())
     .bind(key.session_id)
@@ -168,9 +174,10 @@ pub(crate) async fn state_of(
     .await
     .map_err(|_| internal())?;
     tx.commit().await.map_err(|_| internal())?;
-    Ok(row.map(|(status, alive)| RunState {
+    Ok(row.map(|(status, alive, stored)| RunState {
         status: RunStatus::parse(&status),
         alive,
+        stored,
     }))
 }
 

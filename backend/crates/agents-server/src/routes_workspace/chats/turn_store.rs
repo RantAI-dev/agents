@@ -10,6 +10,7 @@ use super::super::answer_outcome::RunAnswer;
 use super::super::chat_context::ChatContext;
 use super::super::decision::RoutedTurn;
 use super::super::memory_engine::{enqueue_memory_extraction, update_session_summary_index};
+use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
@@ -21,6 +22,8 @@ pub(super) struct TurnRecord<'a> {
     pub masked_prompt: &'a str,
     pub reply: &'a str,
     pub answer: &'a RunAnswer,
+    /// What the memory tools saved or deleted during the turn.
+    pub memory: &'a StagedMemory,
     pub chat: &'a ChatContext,
     pub route: &'a RoutedTurn,
     /// Whether the topic and safety checks of the question had answered.
@@ -248,6 +251,14 @@ pub(super) async fn store_turn(
     )
     .await
     .map_err(|_| ())?;
+    // The model was told that these changes wait for the end. A failed turn has no answer to show for
+    // them, so it keeps none either.
+    if status == RunStatus::Completed && !withheld {
+        turn.memory
+            .apply(&mut tx, principal)
+            .await
+            .map_err(|_| ())?;
+    }
     // Nor may a background extraction call read it.
     let extraction_job = if withheld {
         None

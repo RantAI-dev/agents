@@ -20,8 +20,13 @@
 //! | frames are stored late, or the reader repeats one | `a_reconnect_mid_answer_on_another_process_reads_the_same_frames` |
 //! | the in-memory reader skips a frame | `a_reconnect_mid_answer_without_redis_reads_the_same_frames` |
 //! | the lease is ignored | `a_run_whose_process_died_ends_the_reconnect` |
+//! | a lost replay keeps the old reason, or a failed or unstored run says `replay_lost` | `a_replay_whose_frames_are_gone_says_so_only_when_the_turn_is_stored` |
+//! | a hole in the log goes unnoticed | `a_reconnect_mid_answer_on_another_process_reads_the_same_frames` |
 //! | nothing ends a run that failed early | `an_error_before_the_first_frame_keeps_its_status_and_ends_the_run` |
 use crate::common::*;
+
+/// What a turn that was stopped, or lost its chat, leaves behind.
+mod leftovers;
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -40,6 +45,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -61,8 +67,14 @@ const HALF: &str = "Half an answer, and then a good many more words that say not
 #[derive(Clone)]
 enum Say {
     Text(String),
-    Search,
+    Call(&'static str, Value),
     Wait(Duration),
+    /// The model hangs up without finishing.
+    Break,
+}
+
+fn search() -> Say {
+    Say::Call("kb_search", json!({"query": "revenue"}))
 }
 
 fn text(value: &str) -> Say {
@@ -122,10 +134,11 @@ fn answer_stream(script: Vec<Say>, count: Arc<AtomicUsize>) -> Response {
                     }
                 }
                 Say::Text(text) => json!({"content": text}),
-                Say::Search => json!({"tool_calls": [{
+                Say::Call(name, arguments) => json!({"tool_calls": [{
                     "index": 0, "id": "c1", "type": "function",
-                    "function": {"name": "kb_search", "arguments": "{\"query\":\"revenue\"}"}
+                    "function": {"name": name, "arguments": arguments.to_string()}
                 }]}),
+                Say::Break => return,
             };
             let chunk = json!({"choices": [{"index": 0, "delta": delta}]});
             if tx
@@ -313,6 +326,23 @@ impl Fx {
         Ok(row)
     }
 
+    /// Sets when the run's lease ends, instead of waiting for it.
+    async fn lease(&self, run: Uuid, seconds: i32) -> TestResult {
+        let mut tx = self
+            .pool
+            .begin_tenant(self.me.tenant, Some(self.me.user))
+            .await?;
+        sqlx::query(
+            "UPDATE chat_runs SET lease_until = now() + make_interval(secs => $2) WHERE id = $1",
+        )
+        .bind(run)
+        .bind(seconds)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn count(&self, sql: &str, run: Uuid) -> TestResult<i64> {
         let mut tx = self
             .pool
@@ -339,6 +369,7 @@ fn server(pool: DbPool, stub: Option<&Stub>, redis_url: Option<&str>) -> TestRes
         llm_base_url: stub.map(|stub| Arc::from(format!("{}/v1", stub.url))),
         llm_default_model: Arc::from("stub-model"),
         rantai_kb,
+        allow_loopback_mcp_for_tests: true,
         redis_url: redis_url.map(Arc::from),
         ..AppState::default()
     })
@@ -526,6 +557,11 @@ fn terminals(frames: &[Frame]) -> Vec<&str> {
 
 fn has(frames: &[Frame], event: &str) -> bool {
     frames.iter().any(|frame| frame.event == event)
+}
+
+/// Why the last frame says the run failed.
+fn reason(frames: &[Frame]) -> TestResult<&str> {
+    str_at(&frames.last().ok_or("no frames")?.data, "/reason")
 }
 
 fn redis() -> Option<String> {
@@ -806,7 +842,7 @@ async fn a_stop_from_another_process_ends_the_model_stream_and_starts_no_tool() 
             text(HALF),
             Say::Wait(pause),
             text(" and the rest"),
-            Say::Search,
+            search(),
         ]
     };
     // Control: left alone, the same answer goes on to its tool and to a second model call.
@@ -910,7 +946,7 @@ async fn a_stop_during_a_tool_call_ends_the_turn_without_another_model_call() ->
     // The first search is the one before the answer; the second is the model's own.
     let stub = stub(
         Duration::ZERO,
-        vec![vec![text(HALF), Say::Search]],
+        vec![vec![text(HALF), search()]],
         vec![Duration::ZERO, LONG],
     )
     .await?;
@@ -1088,6 +1124,20 @@ async fn a_stop_racing_the_natural_end_gives_one_end() -> TestResult {
 // Reconnect
 // ---------------------------------------------------------------------------
 
+/// Takes one frame out of the shared log.
+async fn forget_frame(url: &str, chat: Uuid, run: Uuid, seq: u64) -> TestResult {
+    let address = url.trim_start_matches("redis://").trim_end_matches('/');
+    let mut redis = tokio::net::TcpStream::connect(address).await?;
+    let entry = seq.saturating_add(1);
+    redis
+        .write_all(format!("XDEL rantai:stream:{chat}:{run} {entry}-0\r\n").as_bytes())
+        .await?;
+    let mut reply = [0_u8; 4];
+    redis.read_exact(&mut reply).await?;
+    assert_eq!(&reply, b":1\r\n", "the frame was there");
+    Ok(())
+}
+
 async fn rejoins_mid_answer(redis_url: Option<&str>) -> TestResult {
     let Some(fx) = Fx::new().await? else {
         return Ok(());
@@ -1146,6 +1196,14 @@ async fn rejoins_mid_answer(redis_url: Option<&str>) -> TestResult {
     // After the end there is nothing left to follow, and the stream says so by ending.
     let (again, _) = rejoin(None).await?;
     assert_eq!(again, all);
+    if let Some(url) = redis_url {
+        // A hole in the log: the frames around it are no use without it.
+        forget_frame(url, chat, run, 5).await?;
+        let (holed, _) = rejoin(None).await?;
+        assert_eq!(terminals(&holed), ["failed"]);
+        assert_eq!(reason(&holed)?, "replay_lost");
+        assert!(holed.len() < all.len());
+    }
     assert_eq!(active_run(&app, &fx.me.token, chat).await?, Value::Null);
     Ok(())
 }
@@ -1161,6 +1219,79 @@ async fn a_reconnect_mid_answer_on_another_process_reads_the_same_frames() -> Te
 #[tokio::test]
 async fn a_reconnect_mid_answer_without_redis_reads_the_same_frames() -> TestResult {
     rejoins_mid_answer(None).await
+}
+
+/// Frames that are gone say nothing about the run, so the reader asks the row how it ended.
+#[tokio::test]
+async fn a_replay_whose_frames_are_gone_says_so_only_when_the_turn_is_stored() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let halted = || vec![text(HALF), Say::Wait(LONG)];
+    let stub = stub(
+        Duration::ZERO,
+        vec![
+            vec![text("The answer.")],
+            halted(),
+            vec![text(HALF), Say::Break],
+        ],
+        Vec::new(),
+    )
+    .await?;
+    // Without Redis the second process has none of the frames.
+    let app = fx.server(Some(&stub), None)?;
+    let elsewhere = fx.server(Some(&stub), None)?;
+    let token = &fx.me.token;
+    let lost = async |chat: Uuid, run: Uuid| {
+        fx.lease(run, 1).await?;
+        let frames = Frames::rejoin(&elsewhere, token, chat, run, None)
+            .await?
+            .rest()
+            .await?;
+        assert_eq!(terminals(&frames), ["failed"]);
+        TestResult::Ok(reason(&frames)?.to_owned())
+    };
+
+    let (chat, run) = (fx.chat(&app).await?, Uuid::now_v7());
+    let body = json!({"content": "Question", "runId": run});
+    let frames = Frames::of(ask(&app, token, chat, body).await?)
+        .rest()
+        .await?;
+    assert_eq!(terminals(&frames), ["done"]);
+    assert_eq!(lost(chat, run).await?, "replay_lost", "completed");
+
+    let (chat, run) = (fx.chat(&app).await?, Uuid::now_v7());
+    let body = json!({"content": "Question", "runId": run});
+    let mut live = Frames::of(ask(&app, token, chat, body).await?);
+    live.until("Half").await?;
+    stop(&app, token, chat, run).await?;
+    assert_eq!(terminals(&live.rest().await?), ["cancelled"]);
+    assert_eq!(lost(chat, run).await?, "replay_lost", "cancelled");
+
+    // Controls: a run that failed half-way, one that failed at once, and one that was stopped but
+    // never came to store its turn.
+    let (chat, run) = (fx.chat(&app).await?, Uuid::now_v7());
+    let body = json!({"content": "Question", "runId": run});
+    let frames = Frames::of(ask(&app, token, chat, body).await?)
+        .rest()
+        .await?;
+    assert_eq!(terminals(&frames), ["failed"]);
+    assert_eq!(lost(chat, run).await?, "the run stopped responding");
+
+    let (chat, run) = (fx.chat(&app).await?, Uuid::now_v7());
+    let body = json!({"content": "Question", "runId": run, "agentId": Uuid::now_v7()});
+    let refused = ask(&app, token, chat, body).await?;
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    let deadline = Instant::now() + SOON;
+    while fx.run_row(run).await?.0 == "running" && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(lost(chat, run).await?, "the run stopped responding");
+
+    let (chat, run) = (fx.chat(&app).await?, Uuid::now_v7());
+    stop(&app, token, chat, run).await?;
+    assert_eq!(lost(chat, run).await?, "the run stopped responding");
+    Ok(())
 }
 
 /// The process is a runtime of its own, shut down in the middle of the answer.
@@ -1199,14 +1330,7 @@ fn a_run_whose_process_died_ends_the_reconnect() -> TestResult {
     survivor.block_on(async {
         let app = fx.server(Some(&stub), Some(&url))?;
         // What the lease would say after its 30 seconds, without the wait.
-        let mut tx = fx.pool.begin_tenant(fx.me.tenant, Some(fx.me.user)).await?;
-        sqlx::query(
-            "UPDATE chat_runs SET lease_until = now() + interval '3 seconds' WHERE id = $1",
-        )
-        .bind(run)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
+        fx.lease(run, 3).await?;
         let began = Instant::now();
         let frames = Frames::rejoin(&app, &fx.me.token, chat, run, None)
             .await?
@@ -1218,6 +1342,7 @@ fn a_run_whose_process_died_ends_the_reconnect() -> TestResult {
         );
         assert!(began.elapsed() < Duration::from_secs(10));
         assert_eq!(terminals(&frames), ["failed"]);
+        assert_eq!(reason(&frames)?, "the run stopped responding");
         assert!(
             format!("{frames:?}").contains("Half an answer"),
             "{frames:?}"

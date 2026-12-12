@@ -28,6 +28,7 @@ pub(crate) mod mcp_dispatch;
 pub(crate) mod mcp_execute;
 mod memory;
 pub(crate) mod memory_engine;
+mod memory_stage;
 pub(crate) mod memory_tools;
 pub(crate) mod output_guard;
 pub(crate) mod project_access;
@@ -56,6 +57,7 @@ pub(crate) mod sse_emitter;
 mod stream_store;
 pub(crate) mod tool_call_masking;
 mod tool_calls;
+mod tool_detached;
 pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;

@@ -19,6 +19,7 @@ use super::super::decision::RoutedTurn;
 use super::super::decision_engine::{collect_comparison, comparison_budget};
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use super::super::memory_engine::{process_memory_extraction_job, should_spawn_memory_synthesis};
+use super::super::memory_stage::StagedMemory;
 use super::super::output_guard::{AnswerGuard, AnswerWatch, OutputVerdict};
 use super::super::run_control::RunControl;
 use super::super::run_log::RunOutput;
@@ -95,6 +96,7 @@ pub(super) async fn run(request: RunRequest) {
     let mut failed = false;
     let mut record_usage = true;
     let mut output_tally = PiiTally::default();
+    let mut memory = StagedMemory::default();
     // A refused turn is the only path that starts withdrawn; the model path takes its verdict.
     let mut answer: RunAnswer;
     // Started only when the answer model runs: an echo or a refused turn has nothing to check.
@@ -176,6 +178,7 @@ pub(super) async fn run(request: RunRequest) {
                 failed = turn.failed;
                 output_tally = turn.pii_output;
                 answer = turn.answer;
+                memory = turn.memory;
                 let tool_loop_rev =
                     agents_prompts::prompt(agents_prompts::PromptId::ToolLoop).provenance();
                 prompt_revs = Some(match &chat.prompt_revs {
@@ -268,6 +271,7 @@ pub(super) async fn run(request: RunRequest) {
             masked_prompt: &input.masked,
             reply: &reply,
             answer: &answer,
+            memory: &memory,
             chat: &chat,
             route: &route,
             checked,

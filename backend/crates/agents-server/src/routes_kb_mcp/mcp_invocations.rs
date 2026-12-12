@@ -413,6 +413,41 @@ pub(crate) async fn finish_invocation(
     let _ = tx.commit().await;
 }
 
+/// A consent nobody will be asked for any more.
+#[derive(Clone, Copy)]
+pub(crate) enum AbandonedRequest {
+    Invocation(Uuid),
+    /// Every step of this pipeline run; its steps use `{run_id}:{step_index}` as their origin.
+    PipelineRun(Uuid),
+}
+
+/// Takes back a consent that is still waiting. One the person has decided on stands.
+pub(crate) async fn withdraw_pending(
+    state: &AppState,
+    principal: &agents_auth::sessions::Principal,
+    request: AbandonedRequest,
+) -> Result<(), ApiError> {
+    let (invocation, pipeline_run) = match request {
+        AbandonedRequest::Invocation(id) => (Some(id), None),
+        AbandonedRequest::PipelineRun(id) => (None, Some(id.to_string())),
+    };
+    let mut tx = tenant_tx(state, principal).await?;
+    sqlx::query(
+        "UPDATE mcp_invocations \
+         SET decision = 'expired', execution_state = 'denied', decided_at = now() \
+         WHERE actor_user_id = $1 AND decision = 'pending' \
+           AND (id = $2 \
+                OR (origin_kind = 'pipeline' AND split_part(origin_call_id, ':', 1) = $3))",
+    )
+    .bind(principal.user_id.as_uuid())
+    .bind(invocation)
+    .bind(pipeline_run)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    tx.commit().await.map_err(|_| internal())
+}
+
 async fn load_invocation(
     tx: &mut TenantTx<'_>,
     id: Uuid,

@@ -437,10 +437,17 @@ pub(crate) async fn run_memory_command(
 
 /// SQL condition on `chat_sessions s`: may past-chat search use this chat's title?
 ///
-/// The client names a chat after its first message, so a title is only as findable as that message.
-pub(super) const TITLE_FINDABLE: &str = "COALESCE(( \
-     SELECT f.status = 'active' AND NOT f.exclude_from_memory FROM chat_messages f \
-     WHERE f.session_id = s.id AND f.role = 'user' ORDER BY f.seq LIMIT 1), false)";
+/// The client names a new chat after a question it has yet to send, and that question may never
+/// arrive, or be refused or stopped. So a title counts only when the person renamed the chat, or when
+/// a question that may be remembered says the same: its text, or the name of a file sent with it.
+/// Clients shorten a long title and end it with an ellipsis.
+pub(super) const TITLE_FINDABLE: &str = "(s.renamed_at IS NOT NULL OR EXISTS ( \
+     SELECT 1 FROM chat_messages f \
+     WHERE f.session_id = s.id AND f.role = 'user' AND f.status = 'active' \
+       AND NOT f.exclude_from_memory \
+       AND (strpos(f.content #>> '{}'::text[], rtrim(s.title, '…')) > 0 \
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(f.attachments) a \
+                       WHERE strpos(a ->> 'filename', rtrim(s.title, '…')) > 0))))";
 
 /// Updates `chat_sessions.summary_text` and `summary_tsv` inside the persist transaction for
 /// non-incognito sessions so `search_past_chats` works immediately.

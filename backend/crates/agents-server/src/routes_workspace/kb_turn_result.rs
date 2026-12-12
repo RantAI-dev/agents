@@ -3,6 +3,7 @@
 use super::answer_outcome::RunAnswer;
 use super::chat_guard::PiiTally;
 use super::common::ChatCitationDto;
+use super::memory_stage::StagedMemory;
 
 #[derive(Debug)]
 pub(crate) struct AgenticTurnResult {
@@ -16,4 +17,6 @@ pub(crate) struct AgenticTurnResult {
     pub answer: RunAnswer,
     /// L0 output findings by entity and action, for the turn's tracing event.
     pub pii_output: PiiTally,
+    /// What the memory tools want kept. Stored only with a completed turn.
+    pub memory: StagedMemory,
 }

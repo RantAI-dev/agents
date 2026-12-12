@@ -18,3 +18,7 @@ ALTER TABLE chat_messages
   ADD COLUMN stopped TEXT CHECK (stopped IN ('checked', 'unchecked'));
 COMMENT ON COLUMN chat_messages.stopped IS
   'Set on the last message of a turn its author stopped. unchecked: stopped before the topic and safety checks of the question had answered, so no later model call may read it.';
+
+ALTER TABLE chat_sessions ADD COLUMN renamed_at TIMESTAMPTZ;
+COMMENT ON COLUMN chat_sessions.renamed_at IS
+  'When the person last named the chat. NULL means the title is the one the client sent when it created the chat, which may repeat a question that was never sent or may not be remembered.';
