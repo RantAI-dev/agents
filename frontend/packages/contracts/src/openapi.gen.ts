@@ -3365,7 +3365,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             role: string;
-            /** @description Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`. */
+            /** @description Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`. */
             routeStep?: string | null;
             /**
              * Format: uuid
@@ -5520,7 +5520,7 @@ export interface components {
             role: string;
         };
         /** @enum {string} */
-        TieAction: "both" | "default_agent" | "higher_confidence";
+        TieAction: "default_agent" | "higher_confidence";
         /** @description The short-lived access token plus the rotating refresh token returned to a client. */
         TokenPair: {
             accessToken: string;

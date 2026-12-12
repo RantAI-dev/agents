@@ -81,9 +81,10 @@ pub enum Validator {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TieAction {
-    /// The top two agents answer in parallel and the user picks (only when neither can write).
-    Both,
     DefaultAgent,
+    /// The top choice answers. `both` (side-by-side) was never built; it stays readable as an alias
+    /// of this variant so stored policies and older clients keep loading, and is never written back.
+    #[serde(alias = "both")]
     HigherConfidence,
 }
 
@@ -401,7 +402,7 @@ impl Default for AiPolicy {
                 auto_enabled: true,
                 switch_threshold: 0.75,
                 default_agent_id: None,
-                on_tie: TieAction::Both,
+                on_tie: TieAction::HigherConfidence,
                 tie_margin: 0.10,
                 engine: None,
                 compare: false,
@@ -913,6 +914,30 @@ mod tests {
             routing.insert("engine".into(), serde_json::json!("quantum"));
         }
         assert!(serde_json::from_value::<AiPolicy>(bad).is_err());
+    }
+
+    #[test]
+    fn a_stored_on_tie_both_loads_as_higher_confidence_and_is_never_written_back() {
+        // F1: `both` stays readable so stored policies keep loading, but the document a client
+        // reads back names the behaviour that actually runs.
+        let mut json = serde_json::to_value(AiPolicy::default()).unwrap_or_default();
+        if let Some(routing) = json
+            .pointer_mut("/routing")
+            .and_then(|value| value.as_object_mut())
+        {
+            routing.insert("onTie".into(), serde_json::json!("both"));
+        }
+        let loaded: AiPolicy = serde_json::from_value(json).unwrap_or_default();
+        assert_eq!(loaded.routing.on_tie, TieAction::HigherConfidence);
+        let written = serde_json::to_value(&loaded).unwrap_or_default();
+        assert_eq!(
+            written.pointer("/routing/onTie"),
+            Some(&serde_json::json!("higher_confidence"))
+        );
+        assert_eq!(
+            AiPolicy::default().routing.on_tie,
+            TieAction::HigherConfidence
+        );
     }
 
     #[test]

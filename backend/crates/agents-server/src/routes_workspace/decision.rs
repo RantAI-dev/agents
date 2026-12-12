@@ -68,8 +68,6 @@ pub(crate) const STEP_STICKY: &str = "sticky";
 pub(crate) const STEP_DECIDED: &str = "decided";
 /// No usable decision: the current agent, or the tenant default (§3.1 step 5).
 pub(crate) const STEP_FALLBACK: &str = "fallback";
-/// Two agents were within the tie margin; the primary answers alone in this slice (§3.5).
-pub(crate) const STEP_TIE: &str = "tie";
 
 /// Turns the decision call sees. The same bound `agents-core` enforces.
 const DECISION_HISTORY_TURNS: usize = 4;
@@ -627,16 +625,12 @@ fn from_outcome(outcome: RouteOutcome) -> Chosen {
         RouteStep::Fallback => STEP_FALLBACK,
         RouteStep::Sticky => STEP_STICKY,
         RouteStep::Decided => STEP_DECIDED,
-        RouteStep::Tie { .. } => STEP_TIE,
-    };
-    let alternate = match outcome.step {
-        RouteStep::Tie { second, .. } => Some(second),
-        _ => None,
     };
     Chosen {
         primary: outcome.primary,
         step,
-        alternate,
+        // F1: one agent answers a tie, so the frame's `alternate_agent_id` stays null.
+        alternate: None,
         confidence: outcome.confidence,
         answering: outcome.answering_agents(),
     }

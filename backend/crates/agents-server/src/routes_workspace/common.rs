@@ -175,7 +175,7 @@ pub struct ChatMessageDto {
     /// what the chat is bound to (§3.4). `null` for user rows and for answers with no agent.
     #[serde(default)]
     pub routed_agent_id: Option<Uuid>,
-    /// Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`.
+    /// Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`.
     #[serde(default)]
     pub route_step: Option<String>,
     pub created_at: String,

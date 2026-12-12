@@ -12641,7 +12641,7 @@
               "string",
               "null"
             ],
-            "description": "Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`."
+            "description": "Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`."
           },
           "routedAgentId": {
             "type": [
@@ -20645,7 +20645,6 @@
       "TieAction": {
         "type": "string",
         "enum": [
-          "both",
           "default_agent",
           "higher_confidence"
         ]

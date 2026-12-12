@@ -270,12 +270,26 @@ impl Stub {
                 if delay_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 }
-                // The client drains a stream and concatenates text deltas, so a decision answer
-                // arrives as one delta containing the whole JSON object.
-                let envelope = json!({
-                    "choices": [{"index": 0, "delta": {"content": payload}}]
-                });
-                let frame = format!("data: {envelope}\n\ndata: [DONE]\n\n");
+                // The client drains a stream and concatenates text deltas. Split the payload over
+                // several frames like a real provider: a single-frame stub hid a real hang once.
+                let mut frame = String::new();
+                let chars: Vec<char> = payload.chars().collect();
+                let pieces: Vec<String> = if chars.is_empty() {
+                    vec![String::new()]
+                } else {
+                    let third = chars.len().div_ceil(3);
+                    chars
+                        .chunks(third)
+                        .map(|chunk| chunk.iter().collect::<String>())
+                        .collect()
+                };
+                for piece in &pieces {
+                    let envelope = json!({
+                        "choices": [{"index": 0, "delta": {"content": piece}}]
+                    });
+                    frame.push_str(&format!("data: {envelope}\n\n"));
+                }
+                frame.push_str("data: [DONE]\n\n");
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     frame.len(),
@@ -582,7 +596,7 @@ async fn a_weak_second_choice_keeps_the_agent_that_understood_the_chat() -> Test
 }
 
 #[tokio::test]
-async fn a_tie_answers_with_the_primary_and_reports_the_alternate() -> TestResult {
+async fn a_tie_answers_with_the_higher_confidence_agent_only() -> TestResult {
     let Some((migrator_url, app_url)) = pg_urls() else {
         assert!(std::env::var("CI").is_err(), "database URLs required in CI");
         return Ok(());
@@ -605,9 +619,30 @@ async fn a_tie_answers_with_the_primary_and_reports_the_alternate() -> TestResul
     )
     .await?;
 
+    // A policy stored before F1, with `onTie: "both"`: it must load and run as higher-confidence.
+    {
+        let mut document = serde_json::to_value(AiPolicy::default())?;
+        if let Some(routing) = document
+            .pointer_mut("/routing")
+            .and_then(|value| value.as_object_mut())
+        {
+            routing.insert("onTie".into(), json!("both"));
+        }
+        let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
+        sqlx::query(
+            "INSERT INTO tenant_ai_policies (tenant_id, policy, version) VALUES ($1, $2, 1) \
+             ON CONFLICT (tenant_id) DO UPDATE SET policy = EXCLUDED.policy, version = 1",
+        )
+        .bind(fixture.tenant.as_uuid())
+        .bind(document)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
     let chat = create_chat(&app, &owner.token, json!({"title": "Tie"})).await?;
-    // Both clear the floor and sit inside the 0.10 margin. Neither can write, so this is a tie;
-    // this slice answers with the primary and reports the other on the frame.
+    // Both clear the floor and sit inside the 0.10 margin: a tie. F1: exactly one agent answers —
+    // the higher-confidence one — and the frame's alternate stays null.
     stub.enqueue_decision(
         &json!({
             "standaloneQuery": "standalone",
@@ -631,20 +666,32 @@ async fn a_tie_answers_with_the_primary_and_reports_the_alternate() -> TestResul
     .await?;
 
     assert!(
-        sse.contains("\"step\":\"tie\""),
-        "no tie on the frame: {sse}"
+        sse.contains("\"step\":\"decided\""),
+        "the tie did not decide on the frame: {sse}"
     );
     assert!(
         sse.contains(&format!("\"agent_id\":\"{}\"", second.id)),
         "the primary did not answer: {sse}"
     );
     assert!(
-        sse.contains(&format!("\"alternate_agent_id\":\"{}\"", first.id)),
-        "the frame lost the alternate: {sse}"
+        sse.contains("\"alternate_agent_id\":null"),
+        "a second answering agent was recorded: {sse}"
     );
     let last = stub.chat_requests().pop().ok_or("no chat call")?;
     assert!(last.contains("You are SPECIALIST-C."), "{last}");
     assert!(!last.contains("You are SPECIALIST-B."), "{last}");
+
+    // Exactly one agent is recorded as answering the tied turn.
+    let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
+    let recorded: Vec<Uuid> = sqlx::query_scalar("SELECT unnest(agent_ids) FROM decision_events")
+        .fetch_all(tx.conn())
+        .await?;
+    tx.commit().await?;
+    assert_eq!(
+        recorded,
+        vec![second.id],
+        "a tie recorded two answering agents"
+    );
     Ok(())
 }
 
