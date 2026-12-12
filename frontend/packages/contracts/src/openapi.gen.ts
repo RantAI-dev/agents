@@ -8421,8 +8421,22 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The Agents page is off for members */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Agent not found or not editable by the caller */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request body over the upload limit */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8453,6 +8467,13 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Agents page is off for members */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12788,6 +12809,20 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Caller is no longer an active member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request body over the upload limit */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

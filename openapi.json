@@ -2297,8 +2297,14 @@
           "401": {
             "description": "Authentication required"
           },
+          "403": {
+            "description": "The Agents page is off for members"
+          },
           "404": {
             "description": "Agent not found or not editable by the caller"
+          },
+          "413": {
+            "description": "Request body over the upload limit"
           }
         },
         "security": [
@@ -2340,6 +2346,9 @@
           },
           "401": {
             "description": "Authentication required"
+          },
+          "403": {
+            "description": "The Agents page is off for members"
           },
           "404": {
             "description": "Agent not found or not editable by the caller"
@@ -8083,6 +8092,12 @@
           },
           "401": {
             "description": "Authentication required"
+          },
+          "404": {
+            "description": "Caller is no longer an active member"
+          },
+          "413": {
+            "description": "Request body over the upload limit"
           }
         },
         "security": [

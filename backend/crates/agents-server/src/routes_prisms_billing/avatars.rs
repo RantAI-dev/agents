@@ -304,6 +304,8 @@ async fn lock_agent_for_edit(
 ) -> Result<AgentRow, ApiError> {
     let tenant_id = tx.tenant_id().as_uuid();
     lock_membership(tx, tenant_id, user_id.as_uuid()).await?;
+    // Before the lookup so a switched-off page answers alike for real and unknown ids; again after
+    // the lock because the page can be switched off during the wait.
     require_member_feature(tx, user_id, WorkspaceFeature::Agents).await?;
     let row: AgentRow = sqlx::query_as(&format!(
         "SELECT {AGENT_COLUMNS} FROM agents \
@@ -314,6 +316,7 @@ async fn lock_agent_for_edit(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?
     .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    require_member_feature(tx, user_id, WorkspaceFeature::Agents).await?;
     for (action, level) in [("view", AccessLevel::View), ("edit", AccessLevel::Edit)] {
         let req = resource_request(user_id, "agents", "agent", agent_id, action, level);
         authorize(tx, &req, ErrorCode::NotFound).await?;
@@ -430,7 +433,9 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     responses(
         (status = 200, description = "Updated caller profile with the new avatar", body = MeProfileDto),
         (status = 400, description = "Invalid base64, unsupported or oversized image"),
-        (status = 401, description = "Authentication required")
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Caller is no longer an active member"),
+        (status = 413, description = "Request body over the upload limit")
     )
 )]
 async fn put_me_avatar(
@@ -539,7 +544,9 @@ async fn delete_me_avatar(
         (status = 200, description = "Updated agent with the new avatar", body = AgentDto),
         (status = 400, description = "Invalid base64, unsupported or oversized image"),
         (status = 401, description = "Authentication required"),
-        (status = 404, description = "Agent not found or not editable by the caller")
+        (status = 403, description = "The Agents page is off for members"),
+        (status = 404, description = "Agent not found or not editable by the caller"),
+        (status = 413, description = "Request body over the upload limit")
     )
 )]
 async fn put_agent_avatar(
@@ -622,6 +629,7 @@ async fn put_agent_avatar(
     responses(
         (status = 200, description = "Updated agent without an avatar", body = AgentDto),
         (status = 401, description = "Authentication required"),
+        (status = 403, description = "The Agents page is off for members"),
         (status = 404, description = "Agent not found or not editable by the caller")
     )
 )]
@@ -738,9 +746,10 @@ async fn get_avatar(
         // is revoked. The id names the content, so a matching tag needs no read from the store.
         let etag = format!("\"{avatar_id}\"");
         let cached = headers
-            .get(header::IF_NONE_MATCH)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.contains(&etag));
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.trim() == "*" || value.contains(&etag));
         let mut response = if cached {
             StatusCode::NOT_MODIFIED.into_response()
         } else {

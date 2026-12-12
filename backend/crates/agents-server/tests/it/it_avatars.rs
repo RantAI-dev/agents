@@ -1194,3 +1194,101 @@ async fn oversized_request_body_is_refused_before_decoding() -> TestResult {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     Ok(())
 }
+
+#[tokio::test]
+async fn agents_page_turned_off_while_waiting_for_the_lock_refuses_the_write() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let agent = fx.create_agent("Policy Race Agent").await?;
+    let agent_id = id(&agent)?;
+    fx.grant_agent(agent_id, fx.editor.user_id, AccessLevel::Edit)
+        .await?;
+    let uri = format!("/v1/agents/{agent_id}/avatar");
+    let status = send(
+        fx.app.clone(),
+        Method::PUT,
+        fx.editor.token.clone(),
+        uri.clone(),
+        Some(upload_body(&png(3, 3, TINY_PNG.len()))),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut tx = fx.pool.begin_tenant(fx.tenant, None).await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx.conn())
+        .await?;
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent_id)
+        .execute(tx.conn())
+        .await?;
+    let request = tokio::spawn(send(
+        fx.app.clone(),
+        Method::DELETE,
+        fx.editor.token.clone(),
+        uri,
+        None,
+    ));
+    wait_until_blocking(&fx.pool, pid).await?;
+    sqlx::query(
+        "INSERT INTO tenant_feature_policies (tenant_id, allow_member_agents_page) \
+         VALUES ($1, false) \
+         ON CONFLICT (tenant_id) DO UPDATE SET allow_member_agents_page = false",
+    )
+    .bind(fx.tenant.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(request.await??, StatusCode::FORBIDDEN);
+    assert_eq!(fx.avatar_count(Some(agent_id), None).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cached_agent_photo_is_refused_once_the_grant_is_gone() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let agent = fx.create_agent("Cached Agent").await?;
+    let agent_id = id(&agent)?;
+    fx.grant_agent(agent_id, fx.viewer.user_id, AccessLevel::View)
+        .await?;
+    let updated = json_expect(
+        &fx.app,
+        Method::PUT,
+        &format!("/v1/agents/{agent_id}/avatar"),
+        &fx.owner.token,
+        Some(upload_body(&png(3, 3, TINY_PNG.len()))),
+        StatusCode::OK,
+    )
+    .await?;
+    let url = avatar_url_of(&updated)?.ok_or("missing avatarUrl")?;
+    let etag = format!("\"{}\"", url.trim_start_matches("/v1/avatars/"));
+    let conditional = |tag: String| {
+        axum::http::Request::builder()
+            .uri(&url)
+            .header(header::AUTHORIZATION, format!("Bearer {}", fx.viewer.token))
+            .header(header::IF_NONE_MATCH, tag)
+            .body(axum::body::Body::empty())
+    };
+    for (tag, expected) in [
+        (etag.clone(), StatusCode::NOT_MODIFIED),
+        ("*".to_owned(), StatusCode::NOT_MODIFIED),
+        ("\"other\"".to_owned(), StatusCode::OK),
+    ] {
+        let res = fx.app.clone().oneshot(conditional(tag)?).await?;
+        assert_eq!(res.status(), expected);
+    }
+
+    let mut tx = fx.pool.begin_tenant(fx.tenant, None).await?;
+    sqlx::query("DELETE FROM resource_grants WHERE resource_id = $1 AND principal_id = $2")
+        .bind(agent_id)
+        .bind(fx.viewer.user_id.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let res = fx.app.clone().oneshot(conditional(etag)?).await?;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
