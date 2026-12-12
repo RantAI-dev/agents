@@ -46,7 +46,8 @@ impl RunControl {
             let mut renewed = Instant::now();
             loop {
                 ticks.tick().await;
-                // A database that does not answer is not a Stop; the next tick asks again.
+                // A run whose chat was deleted or has expired is over too. A database that does not
+                // answer is not a Stop; the next tick asks again.
                 if let Ok(run) = state_of(&state, &principal, key).await
                     && run.is_none_or(|run| run.status != RunStatus::Running)
                 {
