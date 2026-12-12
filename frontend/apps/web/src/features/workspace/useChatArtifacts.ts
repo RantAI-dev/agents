@@ -154,7 +154,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       }
       if (!live.current.has(m.id) || handled.current.has(m.id)) continue;
       handled.current.add(m.id);
-      // An answer that broke off was never cleared by the server; the person can still open it.
+      // An answer that broke off was never cleared by the server; it can be read, not stored.
       if (incognito || !chatId || m.status !== "done") {
         setTarget((t) => (t?.type === "draft" ? null : t));
         continue;
@@ -187,7 +187,9 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
       return;
     }
-    if (artifact.streaming) {
+    // Until the server has cleared the answer, its text is shown but never stored.
+    const owner = messages.find((m) => m.id === messageId);
+    if (artifact.streaming || owner?.status !== "done") {
       dismissed.current.delete(messageId);
       setTarget({ type: "draft", artifact });
       return;

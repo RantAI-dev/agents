@@ -350,7 +350,9 @@ export function ChatThreadView({
                               ? () => onRetry?.(prompt ?? "", asked?.attachments)
                               : undefined
                           }
-                          onSaveAsPrism={thread.incognito ? undefined : onSaveAsPrism}
+                          onSaveAsPrism={
+                            thread.incognito || m.status !== "done" ? undefined : onSaveAsPrism
+                          }
                         />
                       ) : null}
                     </div>

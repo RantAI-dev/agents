@@ -303,6 +303,38 @@ describe("Stop", () => {
       await runChatTurn(api, { ...TURN, chatId: null }, t.dispatch, leave.signal);
       expect(seen.filter(isAsk)).toHaveLength(asks);
     }
+    // Leaving first and signing out a moment later sends nothing either.
+    const leave = new AbortController();
+    const session = new AbortController();
+    const { api, seen } = mockApi(() => {
+      leave.abort(LEFT_CHAT);
+      session.abort(SIGNED_OUT);
+      return json(detail([]).session);
+    });
+    const asked = { ...TURN, chatId: null };
+    await runChatTurn(api, asked, () => undefined, leave.signal, undefined, session.signal);
+    expect(seen.filter(isAsk)).toEqual([]);
+  });
+
+  test("an answer that can't be stopped and falls silent is read from the stored chat", async () => {
+    const stored = detail([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "Half of it" },
+    ]);
+    const r = running(() => refused("not_found", 404), stored);
+    r.stream.push(delta(1, "hi") + delta(2, "Half"));
+    await until(() => r.t.lines().at(-1) === "assistant: Half");
+    const real = globalThis.setTimeout;
+    const soon = (run: () => void, ms?: number) => real(run, ms === 15_000 ? 20 : ms);
+    globalThis.setTimeout = soon as typeof setTimeout;
+    try {
+      r.stop.abort();
+      await r.turn;
+    } finally {
+      globalThis.setTimeout = real;
+    }
+    expect(r.t.lines()).toEqual(["user: hi", "assistant: Half of it"]);
+    expect(r.t.current()).toMatchObject({ streaming: false, stopping: false });
   });
 
   test("frames that are gone send the reader to the stored chat", async () => {

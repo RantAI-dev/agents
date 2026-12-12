@@ -109,7 +109,10 @@ async function reloadChat(
   }
 }
 
-/** How long a stopped run may take to end: its safety checks alone can take ten seconds. */
+/**
+ * How long a stopped run may take to end: its safety checks alone can take ten seconds. When the
+ * server could not be told to stop, this is how long the answer may be silent.
+ */
 const STOP_WAIT_MS = 15_000;
 
 interface WatchedRun {
@@ -134,12 +137,26 @@ async function watchRun(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
   let heard = false;
+  let unstoppable = false;
   let replayLost = false;
+  let over = false;
+
+  let giveUp: (end: RunEnd) => void = () => undefined;
+  const gaveUp = new Promise<RunEnd>((resolve) => {
+    giveUp = resolve;
+  });
+  const giveUpLater = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      wire.abort();
+      giveUp("gone");
+    }, STOP_WAIT_MS);
+  };
 
   const follow = async (): Promise<RunEnd> => {
-    let end: RunEnd;
-    try {
-      end = await followRun({
+    const end = await Promise.race([
+      gaveUp,
+      followRun({
         api,
         chatId,
         runId,
@@ -150,16 +167,15 @@ async function watchRun(
         onEvent: (event) => {
           if (wire.signal.aborted) return;
           heard = true;
+          if (unstoppable) giveUpLater();
           replayLost = event.type === "failed" && event.reason === REPLAY_LOST;
           if (!replayLost) dispatch({ type: "stream-event", turn, event });
         },
-      });
-    } catch (err) {
-      if (!stopping || !wire.signal.aborted) throw err;
-      end = "gone";
-    } finally {
+      }),
+    ]).finally(() => {
+      over = true;
       clearTimeout(timer);
-    }
+    });
     if (replayLost) return "gone";
     if (end !== "gone" || !stopping || heard) return end;
     // Stopped before the server had the question: the chat holds nothing to read back.
@@ -175,11 +191,11 @@ async function watchRun(
       }
       stopping = true;
       dispatch({ type: "stopping", turn });
-      timer = setTimeout(() => wire.abort(), STOP_WAIT_MS);
+      giveUpLater();
       void cancelRun(api, chatId, runId).then((status) => {
-        if (status !== null || wire.signal.aborted) return;
-        // An answer that is arriving goes on, so it is followed to its own end.
-        if (heard) clearTimeout(timer);
+        if (status !== null || wire.signal.aborted || over) return;
+        // An answer that is arriving goes on, so it is followed for as long as it does.
+        unstoppable = true;
         dispatch({ type: "notice", turn, message: STOP_FAILED });
       });
     };
@@ -200,6 +216,8 @@ export async function runChatTurn(
   signal?: AbortSignal,
   /** Called as soon as a new chat exists, before its answer streams, so the URL can follow. */
   onChatCreated?: (chat: ChatSessionDto, left: boolean) => void,
+  /** Aborted at sign-out, also when the person had left this chat before. */
+  session?: AbortSignal,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
   dispatch({ type: "user-sent", turn, text: input.text, attachments: input.attachments });
@@ -232,7 +250,7 @@ export async function runChatTurn(
       dispatch({ type: "chat-created", turn, chat: created });
       onChatCreated?.(created, left);
       chatId = created.id;
-      if (signal?.reason === LEFT_CHAT) {
+      if (signal?.reason === LEFT_CHAT && !session?.aborted) {
         // Leaving before the chat existed must not lose the question: it is still asked, unwatched.
         await api.sendChatMessageStream(chatId, question, () => undefined);
         return created;
