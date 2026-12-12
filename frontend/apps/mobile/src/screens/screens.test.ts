@@ -369,6 +369,26 @@ describe("ChatThreadController", () => {
     expect(view.state.messages.map((m) => m.key)).toEqual(["m1", "m2"]);
   });
 
+  test("reloading during the second answer shows the first turn once", async () => {
+    const { view, cloud, id, streams } = await thread();
+    void view.send("count");
+    await until(() => streams.length === 1, "first stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one" });
+    streams[0]?.frame(null, "done");
+    streams[0]?.end();
+    await until(() => view.state.streaming === "idle", "the first end");
+    void view.send("more");
+    await until(() => streams.length === 2, "second stream");
+    cloud.server.storedMessages = [
+      { id: "m1", seq: 1, role: "user", content: "count" },
+      { id: "m2", seq: 2, role: "assistant", content: "one" },
+    ];
+    await view.load();
+    expect(view.state.messages.map((m) => m.text)).toEqual(["count", "one", "more", ""]);
+    view.dispose();
+  });
+
   test("coming back after a long pause to a finished answer frees the composer", async () => {
     let clock = 0;
     const { view, cloud, id, streams } = await thread(() => clock);

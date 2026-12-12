@@ -151,11 +151,9 @@ export interface ChatThreadConfig {
   readonly graceWindowMs?: number;
 }
 
-/** Starts the key of a row that has no stored message yet. */
-const LOCAL = "local-";
-
+/** The keys of a turn's two rows while they have no stored message yet. */
 function rowKeys(seq: number) {
-  return { userKey: `${LOCAL}user-${seq}`, replyKey: `${LOCAL}reply-${seq}` };
+  return { userKey: `local-user-${seq}`, replyKey: `local-reply-${seq}` };
 }
 
 function toRole(role: string): MessageRole {
@@ -204,13 +202,15 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
       const detail = await requireApi(this.config.source).getChat(this.config.chatId);
       if (this.disposed) return;
       if (!this.isBusy()) return this.show(detail);
-      // An answer is on its way here already; only what came before it is new.
+      // An answer is on its way here already; only what came before it is new. Earlier turns asked
+      // from here are stored by now, so of the local rows only this turn's are kept.
+      const { userKey, replyKey } = rowKeys(this.localSeq);
       this.patch({
         status: "ready",
         session: detail.session,
         messages: [
           ...detail.messages.map(toMessageItem),
-          ...this.state.messages.filter((m) => m.key.startsWith(LOCAL)),
+          ...this.state.messages.filter((m) => m.key === userKey || m.key === replyKey),
         ],
       });
     } catch (err) {
