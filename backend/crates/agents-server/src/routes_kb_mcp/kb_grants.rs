@@ -164,7 +164,7 @@ pub(crate) async fn evaluate_kb_access(
         "SELECT access_level FROM resource_grants \
          WHERE tenant_id = $1 AND resource_kind = 'kb' AND resource_id = $2 \
            AND ((principal_kind = 'user' AND principal_id = $3) \
-                OR principal_kind = 'tenant' \
+                OR (principal_kind = 'tenant' AND principal_id = tenant_id) \
                 OR (principal_kind = 'org_unit' AND principal_id = ANY($4)))",
     )
     .bind(tenant_uuid)
@@ -230,7 +230,10 @@ pub(crate) async fn kb_visibility_summary(
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
-    if rows.iter().any(|(k, _)| k == "tenant") {
+    if rows
+        .iter()
+        .any(|(k, pid)| k == "tenant" && *pid == tx.tenant_id().as_uuid())
+    {
         return Ok("workspace".to_owned());
     }
     let has_other = rows.iter().any(|(k, pid)| {

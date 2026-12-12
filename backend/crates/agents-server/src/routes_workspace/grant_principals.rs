@@ -175,6 +175,7 @@ pub(crate) async fn list_resource_grants(
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
+    let tenant = tx.tenant_id().as_uuid();
     let people: Vec<Uuid> = rows
         .iter()
         .filter(|(kind, ..)| kind == "user")
@@ -193,9 +194,14 @@ pub(crate) async fn list_resource_grants(
                     label: unit_name.unwrap_or_else(|| "Group".to_owned()),
                     email: None,
                 },
+                // A tenant grant that names another tenant gives nobody access.
                 _ => GrantPrincipal {
                     id,
-                    label: EVERYONE.to_owned(),
+                    label: if id == tenant {
+                        EVERYONE.to_owned()
+                    } else {
+                        id.to_string()
+                    },
                     email: None,
                 },
             };

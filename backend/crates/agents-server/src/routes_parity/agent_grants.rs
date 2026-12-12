@@ -46,6 +46,17 @@ fn request(user: UserId, id: Uuid, permission: &str, level: AccessLevel) -> Auth
     }
 }
 
+async fn agent_owner(
+    tx: &mut agents_db::TenantTx<'_>,
+    agent_id: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar("SELECT owner_user_id FROM agents WHERE id = $1")
+        .bind(agent_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())
+}
+
 /// A stored grant may name someone who left or who never belonged here; only their id is shown.
 async fn grant_label(
     tx: &mut agents_db::TenantTx<'_>,
@@ -145,6 +156,12 @@ async fn upsert_grant(
         let target = describe_principal(&mut tx, kind, body.principal_id)
             .await?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        if kind == PrincipalKind::User
+            && level != AccessLevel::Admin
+            && agent_owner(&mut tx, id).await? == Some(body.principal_id)
+        {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
         RbacStore::upsert_resource_grant(&mut tx, "agent", id, kind, body.principal_id, level)
             .await
             .map_err(|_| internal())?;
@@ -183,13 +200,7 @@ async fn delete_grant(
             ErrorCode::NotFound,
         )
         .await?;
-        let owner: Option<Uuid> =
-            sqlx::query_scalar("SELECT owner_user_id FROM agents WHERE id = $1")
-                .bind(id)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| internal())?;
-        if owner == Some(principal_id) {
+        if agent_owner(&mut tx, id).await? == Some(principal_id) {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let deleted = sqlx::query(

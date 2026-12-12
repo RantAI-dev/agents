@@ -145,7 +145,7 @@ pub(crate) async fn evaluate_mcp_access(
         "SELECT access_level FROM resource_grants \
          WHERE tenant_id = $1 AND resource_kind = 'mcp_server' AND resource_id = $2 \
            AND ((principal_kind = 'user' AND principal_id = $3) \
-                OR principal_kind = 'tenant' \
+                OR (principal_kind = 'tenant' AND principal_id = tenant_id) \
                 OR (principal_kind = 'org_unit' AND principal_id = ANY($4)))",
     )
     .bind(tenant_uuid)
@@ -270,32 +270,35 @@ async fn visible_servers(
     let units = OrgUnitStore::user_org_unit_ancestors(tx, user_id)
         .await
         .map_err(|_| internal())?;
-    let granted: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT s.id FROM mcp_servers s \
-         WHERE ($4::uuid[] IS NULL OR s.id = ANY($4)) \
-           AND (s.owner_user_id = $2 \
-            OR s.is_global \
-            OR EXISTS (SELECT 1 FROM resource_grants g \
-                       WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
-                         AND g.resource_id = s.id \
-                         AND (g.principal_kind = 'tenant' \
-                              OR (g.principal_kind = 'user' AND g.principal_id = $2) \
-                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3))))) \
-         ORDER BY s.id DESC LIMIT 500",
-    )
-    .bind(tenant_uuid)
-    .bind(user_id.as_uuid())
-    .bind(&units)
-    .bind(only)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| internal())?;
     let has_role_assignments: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM role_assignments WHERE tenant_id = $1 AND user_id = $2)",
     )
     .bind(tenant_uuid)
     .bind(user_id.as_uuid())
     .fetch_one(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    // Same rules as `evaluate_mcp_access`: for a member with a role a grant is not enough on its own.
+    let granted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM mcp_servers s \
+         WHERE ($4::uuid[] IS NULL OR s.id = ANY($4)) \
+           AND (s.owner_user_id = $2 \
+            OR (EXISTS (SELECT 1 FROM tenant_memberships tm \
+                        WHERE tm.tenant_id = $1 AND tm.user_id = $2 AND tm.status = 'active') \
+                AND (s.is_global OR (NOT $5 AND EXISTS (SELECT 1 FROM resource_grants g \
+                       WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
+                         AND g.resource_id = s.id \
+                         AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
+                              OR (g.principal_kind = 'user' AND g.principal_id = $2) \
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))))))) \
+         ORDER BY s.id DESC LIMIT 500",
+    )
+    .bind(tenant_uuid)
+    .bind(user_id.as_uuid())
+    .bind(&units)
+    .bind(only)
+    .bind(has_role_assignments)
+    .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
     if !has_role_assignments {

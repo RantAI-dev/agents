@@ -78,7 +78,7 @@ pub(super) async fn visible_kbs(
                AND g.resource_id = k.id \
                AND ((g.principal_kind = 'user' AND g.principal_id = $2) \
                     OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)) \
-                    OR g.principal_kind = 'tenant'))) \
+                    OR (g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id)))) \
          ORDER BY k.id DESC",
     )
     .bind(ids)
