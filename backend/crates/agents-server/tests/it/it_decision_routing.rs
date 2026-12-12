@@ -35,6 +35,7 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 struct Member {
     token: String,
+    user_id: UserId,
 }
 
 struct Fixture {
@@ -89,7 +90,10 @@ impl Fixture {
         )
         .await?
         .access_token;
-        Ok(Member { token })
+        Ok(Member {
+            token,
+            user_id: user,
+        })
     }
 
     /// The tenant policy a test wants, written as the admin route would write it.
@@ -691,6 +695,85 @@ async fn a_tie_answers_with_the_higher_confidence_agent_only() -> TestResult {
         recorded,
         vec![second.id],
         "a tie recorded two answering agents"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_knowledge_base_the_caller_cannot_read_is_never_named_on_the_card() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let app = app_for(&fixture, &stub);
+
+    // A second user owns the secret base; the chatting owner has no grant on it.
+    let other = UserId::new();
+    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'KB owner')")
+        .bind(other.as_uuid())
+        .bind(format!("kb-owner-{other}@example.test"))
+        .execute(fixture.pool.raw_pool())
+        .await?;
+    let hr_kb = Uuid::now_v7();
+    let secret_kb = Uuid::now_v7();
+    {
+        let mut tx = fixture
+            .pool
+            .begin_tenant(fixture.tenant, Some(owner.user_id))
+            .await?;
+        sqlx::query(
+            "INSERT INTO knowledge_base_refs (id, tenant_id, external_kb_id, name, owner_user_id) \
+             VALUES ($1, $2, $3, 'HR Policies', $4), ($5, $2, $6, 'Secret Payroll', $7)",
+        )
+        .bind(hr_kb)
+        .bind(fixture.tenant.as_uuid())
+        .bind(format!("hr-{hr_kb}"))
+        .bind(owner.user_id.as_uuid())
+        .bind(secret_kb)
+        .bind(format!("secret-{secret_kb}"))
+        .bind(other.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    let specialist = create_agent(
+        &app,
+        &owner.token,
+        json!({
+            "name": "People desk",
+            "systemPrompt": "You are SPECIALIST-P.",
+            "kbIds": [hr_kb, secret_kb],
+        }),
+    )
+    .await?;
+    let chat = create_chat(&app, &owner.token, json!({"title": "KB card"})).await?;
+    stub.enqueue_decision(&allow_naming(specialist.id, 0.95), 0);
+    let _sse = post_message(
+        &app,
+        &owner.token,
+        chat.id,
+        json!({"content": "halo", "routing": "auto"}),
+    )
+    .await?;
+
+    let decision_requests = stub.decision_requests();
+    assert_eq!(decision_requests.len(), 1, "expected one decision call");
+    let sent = decision_requests.first().cloned().unwrap_or_default();
+    assert!(
+        sent.contains("HR Policies"),
+        "the readable base was not named on the card: {sent}"
+    );
+    assert!(
+        !sent.contains("Secret Payroll"),
+        "an unreadable base was named on the card: {sent}"
+    );
+    assert!(
+        sent.contains("(+1 more)"),
+        "the unnamed base was not counted: {sent}"
     );
     Ok(())
 }

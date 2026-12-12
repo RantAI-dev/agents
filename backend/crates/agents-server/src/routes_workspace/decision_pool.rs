@@ -15,6 +15,7 @@ use agents_runtime::routing::{AgentCard, RouteDecision as LexicalRoute, RoutingC
 use uuid::Uuid;
 
 use super::common::internal;
+use crate::routes_kb_mcp::kb_grants::evaluate_kb_access;
 use crate::routes_kb_mcp::visible_resource_ids;
 
 /// A pool larger than this is narrowed by the lexical prefilter before the decision call (§3.3).
@@ -62,6 +63,16 @@ pub(super) async fn candidate_pool(
     }
 
     let agent_ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+    // F4: a card may name only knowledge bases the chatting person may read; the rest count only.
+    let kb_names = readable_kb_names(
+        tx,
+        principal.user_id,
+        &rows
+            .iter()
+            .flat_map(|row| row.4.iter().copied())
+            .collect::<Vec<_>>(),
+    )
+    .await?;
     let legacy_tool_ids: Vec<Uuid> = rows.iter().flat_map(|row| row.5.iter().copied()).collect();
     let legacy = tool_classifications(tx, &legacy_tool_ids).await?;
     let profile_tools = profile_tool_classifications(tx, &agent_ids).await?;
@@ -87,12 +98,22 @@ pub(super) async fn candidate_pool(
         }
         // A pipeline is a workflow tool: it can act on the world, so two of them must never tie.
         writes |= !pipeline_ids.is_empty();
+        let visible_kb_names: Vec<String> = kb_ids
+            .iter()
+            .filter_map(|kb_id| kb_names.get(kb_id).cloned())
+            .collect();
         cards.push(Candidate {
             agent_id: AgentId::from_uuid(agent_id),
             name,
             description,
             examples,
-            capabilities: capabilities_line(kb_ids.len(), &tool_names, pipeline_ids.len(), writes),
+            capabilities: capabilities_line(
+                kb_ids.len(),
+                &visible_kb_names,
+                &tool_names,
+                pipeline_ids.len(),
+                writes,
+            ),
             can_write: writes,
             is_default: agent_id == default_agent_id,
         });
@@ -182,19 +203,80 @@ fn can_write_class(class: &str) -> bool {
     matches!(class, "write" | "destructive" | "unknown")
 }
 
+/// The names of the given knowledge bases the user may read, keyed by KB id (F4). A base the
+/// caller cannot read is absent here, so its name can never reach a card; it is only counted.
+async fn readable_kb_names(
+    tx: &mut TenantTx<'_>,
+    user: agents_kernel::UserId,
+    kb_ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    let mut unique: Vec<Uuid> = kb_ids.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM knowledge_base_refs WHERE id = ANY($1)")
+            .bind(&unique)
+            .fetch_all(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+    let mut readable = HashMap::new();
+    for (kb_id, name) in rows {
+        let can_view = evaluate_kb_access(tx, user, kb_id)
+            .await?
+            .is_some_and(|access| access.can_view);
+        if can_view {
+            readable.insert(kb_id, name);
+        }
+    }
+    Ok(readable)
+}
+
+/// One KB name as the card may show it: folded to a single line and cut to 60 characters (F4).
+fn fold_kb_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect()
+}
+
 /// One line describing what an agent can use, so the router can tell "answers from documents" from
-/// "sends mail".
+/// "sends mail". Knowledge bases the caller may read are named (up to three, sorted); every other
+/// base the agent has is only counted in the `(+N more)` tail (F4).
 fn capabilities_line(
     kb_count: usize,
+    visible_kb_names: &[String],
     tool_names: &[String],
     pipeline_count: usize,
     writes: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
-    match kb_count {
-        0 => {}
-        1 => parts.push("1 knowledge base".to_owned()),
-        n => parts.push(format!("{n} knowledge bases")),
+    let mut folded: Vec<String> = visible_kb_names
+        .iter()
+        .map(|name| fold_kb_name(name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    folded.sort_unstable();
+    folded.dedup();
+    if kb_count > 0 && folded.is_empty() {
+        // Nothing the caller may read is named: the bases are only counted, as before F4.
+        if kb_count == 1 {
+            parts.push("1 knowledge base".to_owned());
+        } else {
+            parts.push(format!("{kb_count} knowledge bases"));
+        }
+    } else if !folded.is_empty() {
+        let shown = folded.len().min(3);
+        let mut part = format!("knowledge: {}", folded[..shown].join(", "));
+        let unnamed = kb_count.saturating_sub(shown);
+        if unnamed > 0 {
+            part.push_str(&format!(" (+{unnamed} more)"));
+        }
+        parts.push(part);
     }
     if pipeline_count > 0 {
         parts.push(format!("{pipeline_count} workflows"));
@@ -312,16 +394,45 @@ mod tests {
     #[test]
     fn the_capability_line_says_what_the_agent_can_use() {
         assert_eq!(
-            capabilities_line(2, &["send_email".to_owned()], 0, true),
+            capabilities_line(2, &[], &["send_email".to_owned()], 0, true),
             "2 knowledge bases · tools: send_email · can act"
         );
         assert_eq!(
-            capabilities_line(0, &[], 0, false),
+            capabilities_line(0, &[], &[], 0, false),
             "no knowledge bases or tools"
         );
         assert_eq!(
-            capabilities_line(1, &[], 1, true),
+            capabilities_line(1, &[], &[], 1, true),
             "1 knowledge base · 1 workflows · can act"
         );
+    }
+
+    #[test]
+    fn readable_knowledge_bases_are_named_sorted_and_the_rest_counted() {
+        // F4: names the caller may read, folded to one line, sorted, at most three shown; bases
+        // beyond those (unreadable or unnamed) surface only as the (+N more) count.
+        assert_eq!(
+            capabilities_line(
+                4,
+                &[
+                    "  Travel\nPolicy ".to_owned(),
+                    "HR Policies".to_owned(),
+                    "Payroll".to_owned(),
+                    "Benefits".to_owned(),
+                ],
+                &[],
+                0,
+                false,
+            ),
+            "knowledge: Benefits, HR Policies, Payroll (+1 more)"
+        );
+        // One readable base plus one the caller cannot read: named once, counted once.
+        assert_eq!(
+            capabilities_line(2, &["HR Policies".to_owned()], &[], 0, false),
+            "knowledge: HR Policies (+1 more)"
+        );
+        let long = "a".repeat(70);
+        let line = capabilities_line(1, &[long], &[], 0, false);
+        assert_eq!(line, format!("knowledge: {}", "a".repeat(60)));
     }
 }
