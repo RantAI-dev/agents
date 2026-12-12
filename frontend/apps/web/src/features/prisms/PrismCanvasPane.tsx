@@ -11,7 +11,8 @@ import type { FixRequest } from "./prismRuntime";
 /** What the chat's split pane shows: a saved Prism version, or an artifact still streaming. */
 export type CanvasTarget =
   | { type: "prism"; prismId: string; version: number | null }
-  | { type: "draft"; artifact: ParsedArtifact };
+  /** `unsaved`: its answer broke off, so it can be read but will not become a Prism. */
+  | { type: "draft"; artifact: ParsedArtifact; unsaved?: boolean };
 
 export interface PrismCanvasPaneProps {
   api: RantaiApi;
@@ -33,7 +34,7 @@ export function PrismCanvasPane(props: PrismCanvasPaneProps) {
   return (
     <aside className="pc-pane" aria-label="Artifact canvas">
       {target.type === "draft" ? (
-        <DraftCanvas artifact={target.artifact} onClose={props.onClose} />
+        <DraftCanvas artifact={target.artifact} unsaved={target.unsaved} onClose={props.onClose} />
       ) : (
         <LiveCanvas {...props} prismId={target.prismId} version={target.version} />
       )}
@@ -126,9 +127,11 @@ function LiveCanvas({
 /** The artifact as it streams in, before it is saved as a Prism. */
 export function DraftCanvas({
   artifact,
+  unsaved = false,
   onClose,
 }: {
   artifact: ParsedArtifact;
+  unsaved?: boolean | undefined;
   onClose: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
@@ -149,10 +152,14 @@ export function DraftCanvas({
               {artifactSubtitle(artifact.kind, artifact.language)}
             </span>
           </div>
-          <output className="pc-writing">
-            <span className="pc-writing__dot" aria-hidden="true" />
-            {artifact.streaming ? "Writing…" : "Saving…"}
-          </output>
+          {unsaved ? (
+            <span className="pc-bar__kind">Not saved</span>
+          ) : (
+            <output className="pc-writing">
+              <span className="pc-writing__dot" aria-hidden="true" />
+              {artifact.streaming ? "Writing…" : "Saving…"}
+            </output>
+          )}
         </div>
         <span className="pc-grow" />
         <Button

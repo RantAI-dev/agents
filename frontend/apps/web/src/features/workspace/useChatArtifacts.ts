@@ -191,7 +191,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     const owner = messages.find((m) => m.id === messageId);
     if (artifact.streaming || owner?.status !== "done") {
       dismissed.current.delete(messageId);
-      setTarget({ type: "draft", artifact });
+      const unsaved = owner?.status !== "streaming";
+      setTarget({ type: "draft", artifact, ...(unsaved ? { unsaved } : {}) });
       return;
     }
     if (incognito || !chatRef.current) return;

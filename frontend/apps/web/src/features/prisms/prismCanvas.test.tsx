@@ -584,3 +584,29 @@ describe("Prism comments & AI-fix loop", () => {
     expect(viewerHtml).not.toContain("Fix all");
   });
 });
+
+describe("draft canvas", () => {
+  const artifact = {
+    slug: "plan",
+    origin: "tag" as const,
+    title: "Plan",
+    kind: "markdown" as const,
+    language: null,
+    body: "# Plan",
+    streaming: false,
+  };
+  const pane = (unsaved: boolean) =>
+    renderToStaticMarkup(
+      <PrismCanvasPane
+        api={offline}
+        target={{ type: "draft", artifact, unsaved }}
+        onClose={() => undefined}
+      />,
+    );
+
+  test("says Saving only when a save is coming", () => {
+    expect(pane(false)).toContain("Saving…");
+    expect(pane(true)).toContain("Not saved");
+    expect(pane(true)).not.toContain("Saving…");
+  });
+});

@@ -90,6 +90,9 @@ export const SIGNED_OUT = new DOMException("The person signed out.", "AbortError
 const isLeaving = (signal: AbortSignal | undefined) =>
   signal?.reason === LEFT_CHAT || signal?.reason === SIGNED_OUT;
 
+/** How long the stored chat may take to arrive before the answer is called lost. */
+const RELOAD_WAIT_MS = 15_000;
+
 /** Asks for the chat once more and shows it in place of the turn. */
 async function reloadChat(
   api: RantaiApi,
@@ -97,8 +100,12 @@ async function reloadChat(
   turn: Turn,
   dispatch: (action: ThreadAction) => void,
 ): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The stored chat did not arrive.")), RELOAD_WAIT_MS);
+  });
   try {
-    const detail = await api.getChat(chatId);
+    const detail = await Promise.race([api.getChat(chatId), tooLate]);
     dispatch(
       detail.activeRunId
         ? { type: "lost", turn }
@@ -106,6 +113,8 @@ async function reloadChat(
     );
   } catch {
     dispatch({ type: "lost", turn });
+  } finally {
+    clearTimeout(timer);
   }
 }
 

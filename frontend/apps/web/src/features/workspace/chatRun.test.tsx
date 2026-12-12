@@ -90,6 +90,18 @@ async function until(check: () => boolean) {
   expect(check()).toBe(true);
 }
 
+/** Runs `act` with the fifteen-second waits cut to a moment. */
+async function withShortWaits(act: () => Promise<void>) {
+  const real = globalThis.setTimeout;
+  const soon = (run: () => void, ms?: number) => real(run, ms === 15_000 ? 20 : ms);
+  globalThis.setTimeout = soon as typeof setTimeout;
+  try {
+    await act();
+  } finally {
+    globalThis.setTimeout = real;
+  }
+}
+
 const isAsk = (r: SeenRequest) => r.path.endsWith("/messages");
 const isCancel = (r: SeenRequest) => r.path.endsWith("/cancel");
 const isStream = (r: SeenRequest) => r.path.endsWith("/stream");
@@ -219,12 +231,12 @@ describe("following a run", () => {
 });
 
 describe("Stop", () => {
-  function running(cancelAnswer: () => Response, stored: ChatDetailDto = detail([])) {
+  function running(cancelAnswer: () => Response, stored: ChatDetailDto | "silent" = detail([])) {
     const stream = handFed();
     const server = mockApi((req) => {
       if (isAsk(req)) return stream.response();
       if (isCancel(req)) return cancelAnswer();
-      return json(stored);
+      return stored === "silent" ? new Promise<Response>(() => undefined) : json(stored);
     });
     const t = thread();
     const stop = new AbortController();
@@ -324,17 +336,25 @@ describe("Stop", () => {
     const r = running(() => refused("not_found", 404), stored);
     r.stream.push(delta(1, "hi") + delta(2, "Half"));
     await until(() => r.t.lines().at(-1) === "assistant: Half");
-    const real = globalThis.setTimeout;
-    const soon = (run: () => void, ms?: number) => real(run, ms === 15_000 ? 20 : ms);
-    globalThis.setTimeout = soon as typeof setTimeout;
-    try {
+    await withShortWaits(async () => {
       r.stop.abort();
       await r.turn;
-    } finally {
-      globalThis.setTimeout = real;
-    }
+    });
     expect(r.t.lines()).toEqual(["user: hi", "assistant: Half of it"]);
     expect(r.t.current()).toMatchObject({ streaming: false, stopping: false });
+  });
+
+  test("when the stored chat stays silent too, the composer is still freed", async () => {
+    const r = running(() => refused("not_found", 404), "silent");
+    r.stream.push(delta(1, "hi") + delta(2, "Half"));
+    await until(() => r.t.lines().at(-1) === "assistant: Half");
+    await withShortWaits(async () => {
+      r.stop.abort();
+      await r.turn;
+    });
+    expect(r.t.lines()).toEqual(["user: hi", "assistant: Half"]);
+    expect(r.t.current()).toMatchObject({ streaming: false, stopping: false });
+    expect(r.t.current().messages.at(-1)?.status).toBe("failed");
   });
 
   test("frames that are gone send the reader to the stored chat", async () => {
