@@ -1,4 +1,4 @@
-import type { AgentDto } from "@rantai/api-client";
+import type { AgentDto, ChatSessionDto } from "@rantai/api-client";
 import { useState } from "react";
 import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import type { OffAgents } from "../agents/useOffAgents";
@@ -7,6 +7,11 @@ import { type ChatMode, DEFAULT_MODEL_ID, normalizeModelId } from "./data";
 /** The model a chat with this agent runs on: the published one, never an unpublished draft's. */
 export function agentModel(agent: AgentDto | null): string {
   return agent ? normalizeModelId(agent.publishedModelId ?? agent.modelId) : DEFAULT_MODEL_ID;
+}
+
+/** The mode a saved chat goes on in; one fixed without an agent of its own is on Just Chat. */
+export function savedChatMode(session: Pick<ChatSessionDto, "routingMode">): ChatMode {
+  return session.routingMode === "fixed" ? "just-chat" : "auto";
 }
 
 /**
@@ -43,7 +48,9 @@ export function useAgentModel(agents: readonly AgentDto[], off: OffAgents | null
     isOff,
     /** A new chat does not start on an agent the person turned off; a running one keeps it. */
     leaveOffAgent: () => {
-      if (!activeAgent || !isOff(activeAgent.id)) return;
+      // The picked id itself, too: the agent may lie past the first page of `agents`.
+      const ids = [selectedAgentId, activeAgent?.id];
+      if (!ids.some((id) => id && isOff(id))) return;
       setSelectedAgentId(null);
       setChatMode("auto");
     },
@@ -52,9 +59,10 @@ export function useAgentModel(agents: readonly AgentDto[], off: OffAgents | null
     modelChosen: chosenModel !== null,
     chooseModel: (id: string) => setChosenModel(id),
     selectedAgentId,
-    /** Opening a saved chat: its own agent, and none of the last chat's model pick. */
-    restoreAgent: (id: string | null) => {
-      setSelectedAgentId(id);
+    /** Opening a saved chat: its own agent or Auto, nothing the last chat was set to. */
+    restoreAgent: (session: Pick<ChatSessionDto, "agentId" | "routingMode">) => {
+      setSelectedAgentId(session.agentId ?? null);
+      setChatMode(savedChatMode(session));
       setChosenModel(null);
     },
     selectAgent,

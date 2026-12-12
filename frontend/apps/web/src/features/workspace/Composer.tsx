@@ -60,6 +60,7 @@ export interface ComposerProps {
   selectedAgentId?: string | null;
   onSelectAgent?: (id: string | null) => void;
   isAgentOff?: ((agentId: string) => boolean) | undefined;
+  onTurnAgentOn?: ((agentId: string) => void) | undefined;
   onManageAgents?: (() => void) | undefined;
   projects?: readonly ProjectDto[];
   selectedProjectId?: string | null;
@@ -150,6 +151,7 @@ export function Composer({
   selectedAgentId = null,
   onSelectAgent,
   isAgentOff,
+  onTurnAgentOn,
   onManageAgents,
   projects = [],
   selectedProjectId = null,
@@ -318,6 +320,7 @@ export function Composer({
                 setOpenMenu(null);
               }}
               isOff={isAgentOff}
+              onTurnOn={onTurnAgentOn}
               onManage={onManageAgents}
             />
 

@@ -1623,6 +1623,9 @@ async fn an_agent_turned_off_is_skipped_by_auto_for_that_person_only() -> TestRe
         json!({"name": "Leave desk", "systemPrompt": "You are SPECIALIST-B."}),
     )
     .await?;
+    // Someone who cannot use the agent is not told it exists; sharing it makes the same call work.
+    let unseen = set_off(&app, &colleague.token, Method::PUT, desk.id).await?;
+    assert_eq!(unseen, StatusCode::NOT_FOUND);
     let grant = request_json(
         Method::POST,
         &format!("/v1/agents/{}/grants", desk.id),
@@ -1631,6 +1634,16 @@ async fn an_agent_turned_off_is_skipped_by_auto_for_that_person_only() -> TestRe
     )?;
     let granted = app.clone().oneshot(grant).await?.status();
     assert!(granted.is_success(), "sharing the agent failed: {granted}");
+    for method in [Method::PUT, Method::DELETE] {
+        let seen = set_off(&app, &colleague.token, method, desk.id).await?;
+        assert_eq!(seen, StatusCode::NO_CONTENT);
+    }
+    let pinned = create_chat(
+        &app,
+        &owner.token,
+        json!({"title": "Pinned", "agentId": desk.id}),
+    )
+    .await?;
 
     // Whatever the pool holds, the router names the desk; an agent outside the pool cannot win.
     let answered_by = async |token: &str, chat: Uuid, body: Value| -> TestResult<Option<Uuid>> {
@@ -1669,17 +1682,19 @@ async fn an_agent_turned_off_is_skipped_by_auto_for_that_person_only() -> TestRe
     let last = asked.last().ok_or("no decision call")?;
     assert!(!last.contains("Leave desk"), "the card was offered: {last}");
 
-    // It is not a permission: the person can still start a chat on it by name.
+    // It is not a permission: a chat already on it goes on, and one can be started by name.
     let named = create_chat(
         &app,
         &owner.token,
         json!({"title": "Named", "agentId": desk.id}),
     )
     .await?;
-    post_message(&app, &owner.token, named.id, json!({"content": "halo"})).await?;
-    let chats = stub.chat_requests();
-    let answer = chats.last().ok_or("no chat call")?;
-    assert!(answer.contains("You are SPECIALIST-B."), "{answer}");
+    for chat in [pinned.id, named.id] {
+        post_message(&app, &owner.token, chat, json!({"content": "halo"})).await?;
+        let chats = stub.chat_requests();
+        let answer = chats.last().ok_or("no chat call")?;
+        assert!(answer.contains("You are SPECIALIST-B."), "{answer}");
+    }
 
     // Nobody else is affected, and one person cannot undo another's choice.
     assert_eq!(
@@ -1745,5 +1760,35 @@ async fn turning_off_the_workspace_default_falls_back_to_just_chat_which_stays_o
     assert_eq!(foreign, StatusCode::NOT_FOUND);
     let missing = set_off(&app, &owner.token, Method::PUT, Uuid::now_v7()).await?;
     assert_eq!(missing, StatusCode::NOT_FOUND);
+
+    // The table itself keeps workspaces apart, whatever a query forgets to filter on.
+    for (pool, tenant, rows) in [
+        (&fixture.pool, fixture.tenant, 1_i64),
+        (&elsewhere.pool, elsewhere.tenant, 0),
+    ] {
+        let mut tx = pool.begin_tenant(tenant, None).await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM user_off_agents WHERE agent_id = $1")
+                .bind(desk.id)
+                .fetch_one(tx.conn())
+                .await?;
+        assert_eq!(count, rows);
+    }
+    let mut tx = elsewhere.pool.begin_tenant(elsewhere.tenant, None).await?;
+    let planted = sqlx::query(
+        "INSERT INTO user_off_agents (tenant_id, user_id, agent_id) VALUES ($1, $2, $3)",
+    )
+    .bind(fixture.tenant.as_uuid())
+    .bind(owner.user_id.as_uuid())
+    .bind(just_chat)
+    .execute(tx.conn())
+    .await;
+    let refusal = planted
+        .err()
+        .ok_or("a row for another workspace was kept")?;
+    assert!(
+        refusal.to_string().contains("row-level security"),
+        "{refusal}"
+    );
     Ok(())
 }

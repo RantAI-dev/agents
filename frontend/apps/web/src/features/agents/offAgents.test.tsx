@@ -5,7 +5,8 @@ import { mockApi } from "../../lib/testing";
 import { AnsweredBy } from "../workspace/AnsweredBy";
 import { ModePicker } from "../workspace/ComposerContext";
 import { AgentsList } from "./AgentsList";
-import { type OffAgents, changed, offSwitchFor } from "./useOffAgents";
+import { changed } from "./offAgentsStore";
+import { type OffAgents, offSwitchFor } from "./useOffAgents";
 
 const noop = () => undefined;
 
@@ -117,6 +118,24 @@ describe("agents a person turned off", () => {
     expect(html).toContain("Manage my agents");
   });
 
+  test("someone who cannot open the Agents page turns them on again from the menu", () => {
+    const html = renderToStaticMarkup(
+      <ModePicker
+        agents={AGENTS}
+        selectedAgentId={null}
+        chatMode="auto"
+        open
+        onOpenChange={noop}
+        onPickMode={noop}
+        onPickAgent={noop}
+        isOff={offAgents([DESK.id]).isOff}
+        onTurnOn={noop}
+      />,
+    );
+    expect(html).toMatch(/Support desk<\/span><small>Off for you. Turn on/);
+    expect(html.match(/Off for you/g)).toHaveLength(1);
+  });
+
   test("a chat that already runs on one still names it", () => {
     expect(picker(DESK.id, true)).toContain("Support desk");
   });
@@ -125,6 +144,8 @@ describe("agents a person turned off", () => {
     const off = offAgents([DESK.id]);
     expect(offSwitchFor(off, JUST.id, JUST.id)).toEqual({});
     expect(offSwitchFor(null, DESK.id, JUST.id)).toEqual({});
+    // Before the agents are loaded, Just Chat cannot be told apart.
+    expect(offSwitchFor(off, JUST.id, undefined)).toEqual({});
     const html = renderToStaticMarkup(
       <AnsweredBy name="Support desk" glyph="mascot" {...offSwitchFor(off, DESK.id, JUST.id)} />,
     );

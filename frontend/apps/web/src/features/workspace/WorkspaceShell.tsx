@@ -167,7 +167,7 @@ export function WorkspaceShell({
     // Back can land on a saved chat while Incognito is still on.
     if (incognito) dispatch({ type: "new-chat" });
     setSelectedProjectId(detail.session.projectId ?? null);
-    restoreAgent(detail.session.agentId ?? null);
+    restoreAgent(detail.session);
     threadDispatch({ type: "load", thread: threadFromDetail(detail) });
     if (detail.activeRunId) {
       const run = { chatId: detail.session.id, runId: detail.activeRunId };
@@ -395,6 +395,7 @@ export function WorkspaceShell({
       selectedAgentId={selectedAgentId}
       onSelectAgent={selectAgent}
       isAgentOff={isOff}
+      onTurnAgentOn={(id) => off?.set(id, false)}
       onManageAgents={
         isWorkspaceViewBlocked("agents", liveExtras.features)
           ? undefined

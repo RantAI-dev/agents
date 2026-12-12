@@ -274,6 +274,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ctx-pick__opt--off .rai-tile {
+  opacity: 0.5;
+}
+.ctx-pick__opt--off .ctx-pick__opt-text > span {
+  color: var(--rai-text-muted);
+}
 .ctx-pick__manage {
   position: sticky;
   bottom: -5px;

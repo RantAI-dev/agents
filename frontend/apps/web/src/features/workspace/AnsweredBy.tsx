@@ -1,6 +1,6 @@
 import { Icon, PixelAgentTile, type PixelGlyph } from "@rantai/ui";
 import { useRef, useState } from "react";
-import { useDismiss } from "./ComposerContext";
+import { focusOpener, useDismiss } from "./ComposerContext";
 import "./answeredBy.css";
 
 export interface AnsweredByProps {
@@ -32,6 +32,7 @@ export function AnsweredBy({
   const offers = onSwitch !== undefined || (off !== undefined && onSetOff !== undefined);
   const act = (run: () => void) => () => {
     setOpen(false);
+    focusOpener(rootRef.current);
     run();
   };
 

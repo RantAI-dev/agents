@@ -1,5 +1,8 @@
 import type { RantaiApi } from "@rantai/api-client";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { OffAgentsStore } from "./offAgentsStore";
+
+const RETRY_MS = [1_000, 4_000, 15_000];
 
 /** The agents a person turned off for themselves, and the switch for it. */
 export interface OffAgents {
@@ -10,48 +13,48 @@ export interface OffAgents {
   failedId: string | null;
 }
 
-export function changed(ids: ReadonlySet<string>, id: string, off: boolean): ReadonlySet<string> {
-  const next = new Set(ids);
-  if (off) next.add(id);
-  else next.delete(id);
-  return next;
-}
-
 /** `null` until the choices are known: a switch drawn before that could show the wrong side. */
 export function useOffAgents(api: RantaiApi): OffAgents | null {
-  const [ids, setIds] = useState<ReadonlySet<string> | null>(null);
-  const [failedId, setFailedId] = useState<string | null>(null);
+  const store = useMemo(() => new OffAgentsStore(api), [api]);
+  const { ids, failedId } = useSyncExternalStore(store.subscribe, store.get, store.get);
 
   useEffect(() => {
-    let active = true;
-    api.listOffAgents().then(
-      (r) => active && setIds(new Set(r.agentIds)),
-      () => undefined,
-    );
-    return () => {
-      active = false;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async (attempt: number) => {
+      clearTimeout(timer);
+      const read = await store.load();
+      const wait = RETRY_MS[attempt];
+      clearTimeout(timer);
+      if (!read && wait !== undefined && !stopped) {
+        timer = setTimeout(() => void load(attempt + 1), wait);
+      }
     };
-  }, [api]);
+    void load(0);
+    // Another tab or device may have changed them.
+    const onFocus = () => void load(0);
+    globalThis.addEventListener("focus", onFocus);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      globalThis.removeEventListener("focus", onFocus);
+    };
+  }, [store]);
 
-  const set = useCallback(
-    (id: string, off: boolean) => {
-      const show = (value: boolean) => setIds((now) => now && changed(now, id, value));
-      show(off);
-      setFailedId(null);
-      (off ? api.turnAgentOff(id) : api.turnAgentOn(id)).catch(() => {
-        show(!off);
-        setFailedId(id);
-      });
-    },
-    [api],
+  return useMemo(
+    () => (ids ? { isOff: (id) => ids.has(id), set: store.set, failedId } : null),
+    [ids, failedId, store],
   );
-
-  return ids ? { isOff: (id) => ids.has(id), set, failedId } : null;
 }
 
 /** The switch for the agent that gave an answer; none for Just Chat, which is always on. */
-export function offSwitchFor(off: OffAgents | null, agentId: string, justChatId?: string) {
-  if (!off || agentId === justChatId) return {};
+export function offSwitchFor(
+  off: OffAgents | null,
+  agentId: string,
+  justChatId: string | undefined,
+) {
+  // Until the agents are loaded nobody knows which one is Just Chat.
+  if (!off || !justChatId || agentId === justChatId) return {};
   return {
     off: off.isOff(agentId),
     offFailed: off.failedId === agentId,
