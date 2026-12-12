@@ -1,7 +1,7 @@
 //! Agent CRUD and authenticated H8-hardened MCP approval verification.
 
 use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
-use agents_kernel::{ApiError, ErrorCode, FieldError, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, FieldError};
 use agents_mcp::verify_approval_binding;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -14,6 +14,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::agent_eval_grading::load_publish_check;
+use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::agent_versions::insert_version_snapshot;
 use super::default_agents;
 use super::dto::{
@@ -26,12 +27,6 @@ use crate::http::request_id;
 use crate::routes_kb_mcp::mcp_grants::evaluate_mcp_access;
 use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
-
-pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
-    risk_tier, system_prompt, model_id, opening_questions, route_examples, routable, cite_sources, \
-    only_from_sources, memory_enabled, answer_length, refused_topics, status, kb_ids, tool_ids, \
-    pipeline_ids, version, published_version_id, draft_revision, has_unpublished_changes, \
-    created_at";
 
 /// The router's card budget (`docs/design/decision-engine.md` §3.2: 3–8 example prompts).
 pub(super) const MAX_ROUTE_EXAMPLES: usize = 8;
@@ -78,79 +73,6 @@ pub(super) fn default_purpose_error(purpose: &str) -> Option<FieldError> {
             "Must not start with 'default:'.",
         )
     })
-}
-
-#[derive(sqlx::FromRow)]
-pub(super) struct AgentRow {
-    pub(super) id: Uuid,
-    pub(super) owner_user_id: Uuid,
-    pub(super) name: String,
-    pub(super) description: String,
-    pub(super) intended_purpose: String,
-    pub(super) risk_tier: String,
-    pub(super) system_prompt: String,
-    pub(super) model_id: String,
-    pub(super) opening_questions: Jsonb<Vec<String>>,
-    pub(super) route_examples: Vec<String>,
-    pub(super) routable: bool,
-    pub(super) cite_sources: bool,
-    pub(super) only_from_sources: bool,
-    pub(super) memory_enabled: bool,
-    pub(super) answer_length: String,
-    pub(super) refused_topics: String,
-    pub(super) status: String,
-    pub(super) kb_ids: Vec<Uuid>,
-    pub(super) tool_ids: Vec<Uuid>,
-    pub(super) pipeline_ids: Vec<Uuid>,
-    pub(super) version: i32,
-    pub(super) published_version_id: Option<Uuid>,
-    pub(super) draft_revision: i32,
-    pub(super) has_unpublished_changes: bool,
-    pub(super) created_at: DateTime<Utc>,
-}
-
-pub(super) fn agent_dto(
-    row: AgentRow,
-    tenant_id: Uuid,
-    viewer_id: Uuid,
-    avatar_url: Option<String>,
-) -> AgentDto {
-    let owned_by_me =
-        row.owner_user_id == viewer_id && !default_agents::is_default_agent(tenant_id, row.id);
-    let uses_default_prompt = agents_prompts::uses_default_prompt(
-        default_agents::is_default_agent(tenant_id, row.id),
-        &row.intended_purpose,
-        &row.system_prompt,
-    );
-    AgentDto {
-        id: row.id,
-        name: row.name,
-        description: row.description,
-        intended_purpose: row.intended_purpose,
-        risk_tier: row.risk_tier,
-        system_prompt: row.system_prompt,
-        model_id: row.model_id,
-        opening_questions: row.opening_questions.0,
-        route_examples: row.route_examples,
-        routable: row.routable,
-        cite_sources: row.cite_sources,
-        only_from_sources: row.only_from_sources,
-        memory_enabled: row.memory_enabled,
-        answer_length: row.answer_length,
-        refused_topics: row.refused_topics,
-        status: row.status,
-        kb_ids: row.kb_ids,
-        tool_ids: row.tool_ids,
-        pipeline_ids: row.pipeline_ids,
-        version: row.version,
-        published_version_id: row.published_version_id,
-        draft_revision: row.draft_revision,
-        has_unpublished_changes: row.has_unpublished_changes,
-        created_at: format_iso_utc(row.created_at),
-        owned_by_me,
-        uses_default_prompt,
-        avatar_url,
-    }
 }
 
 fn valid_agent_config(answer_length: Option<&str>, status: Option<&str>) -> bool {
@@ -389,7 +311,7 @@ async fn create_agent(
         {
             return ApiError::new(ErrorCode::Internal).into_response(&req_id);
         }
-        row.published_version_id = Some(ver_id);
+        row.mark_published(ver_id);
     }
     if RbacStore::upsert_resource_grant(
         &mut tx,
@@ -711,7 +633,7 @@ async fn update_agent(
                 .execute(tx.conn())
                 .await
                 .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            row.published_version_id = Some(new_ver_id);
+            row.mark_published(new_ver_id);
         }
         let avatar_url = super::avatars::agent_avatar_url(
             &mut tx,

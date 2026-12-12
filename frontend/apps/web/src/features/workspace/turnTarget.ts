@@ -17,12 +17,13 @@ export function turnTarget(opts: {
   defaultJustChatId: string | null;
   defaultKnowledgeId: string | null;
   model: string;
-  /** The person picked a model themselves; otherwise a routed agent keeps its own. */
+  /** The person picked a model themselves; otherwise the answering agent keeps its own. */
   modelChosen: boolean;
 }): TurnTarget {
-  const { selectedAgentId, chatMode, model, modelChosen } = opts;
+  const { selectedAgentId, chatMode } = opts;
+  const model = opts.modelChosen ? opts.model : null;
   if (!selectedAgentId && chatMode === "auto") {
-    return { agentId: null, mode: null, routing: "auto", model: modelChosen ? model : null };
+    return { agentId: null, mode: null, routing: "auto", model };
   }
   const agentId =
     selectedAgentId ??

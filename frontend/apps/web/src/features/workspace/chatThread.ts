@@ -57,7 +57,7 @@ export type ThreadAction =
       text: string;
       attachments?: readonly ChatAttachmentDto[] | undefined;
     }
-  | { type: "chat-created"; chat: ChatSessionDto }
+  | { type: "chat-created"; turn: Turn; chat: ChatSessionDto }
   | { type: "stream-event"; turn: Turn; event: ChatStreamEvent }
   | { type: "stream-ended"; turn: Turn; result: ChatStreamResult }
   | { type: "turn-failed"; turn: Turn; message: string }
@@ -197,7 +197,15 @@ function finish(state: ChatThread, turn: Turn, lastEventId: string | null): Chat
   };
 }
 
+/** A turn reports back after the person may have moved on; it only speaks for its own thread. */
+function isStale(state: ChatThread, action: ThreadAction): boolean {
+  if (action.type === "user-sent" || !("turn" in action)) return false;
+  const { userId, assistantId } = action.turn;
+  return !state.messages.some((m) => m.id === userId || m.id === assistantId);
+}
+
 export function threadReducer(state: ChatThread, action: ThreadAction): ChatThread {
+  if (isStale(state, action)) return state;
   switch (action.type) {
     case "reset":
       return emptyThread(action.incognito);
@@ -334,6 +342,9 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
   };
 }
 
+/** Abort reason for opening another chat, as opposed to pressing Stop. */
+export const LEFT_CHAT = new DOMException("The person opened another chat.", "AbortError");
+
 /**
  * Sends one user turn: creates the chat on first send, then streams the run into `dispatch`.
  * Resolves with the chat it created (if any) so callers can add it to Recents.
@@ -344,7 +355,7 @@ export async function runChatTurn(
   dispatch: (action: ThreadAction) => void,
   signal?: AbortSignal,
   /** Called as soon as a new chat exists, before its answer streams, so the URL can follow. */
-  onChatCreated?: (chat: ChatSessionDto) => void,
+  onChatCreated?: (chat: ChatSessionDto, left: boolean) => void,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
   dispatch({ type: "user-sent", turn, text: input.text, attachments: input.attachments });
@@ -352,6 +363,7 @@ export async function runChatTurn(
   const onAbort = () => dispatch({ type: "stopped", turn });
   signal?.addEventListener("abort", onAbort, { once: true });
   let created: ChatSessionDto | null = null;
+  let left = false;
   try {
     let chatId = input.chatId;
     if (!chatId) {
@@ -361,9 +373,12 @@ export async function runChatTurn(
         ...(input.projectId ? { projectId: input.projectId } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
       });
-      dispatch({ type: "chat-created", chat: created });
-      onChatCreated?.(created);
+      left = signal?.reason === LEFT_CHAT;
+      dispatch({ type: "chat-created", turn, chat: created });
+      onChatCreated?.(created, left);
       chatId = created.id;
+      // Stopped before the question went out; `onAbort` has already settled the thread.
+      if (signal?.aborted && !left) return created;
     }
     const result = await api.sendChatMessageStream(
       chatId,
@@ -378,7 +393,8 @@ export async function runChatTurn(
       (event) => {
         if (!signal?.aborted) dispatch({ type: "stream-event", turn, event });
       },
-      signal,
+      // Leaving before the chat existed must not lose the question: it is still asked, unwatched.
+      left ? undefined : signal,
     );
     // An abort can surface as a cut-short stream rather than a thrown AbortError.
     dispatch(signal?.aborted ? { type: "stopped", turn } : { type: "stream-ended", turn, result });
@@ -408,6 +424,15 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         status: "done",
         // The server stores a withdrawn answer as an empty tombstone; show it as withdrawn.
         ...(m.status === "retracted" ? { retracted: { reasonCode: "policy" } } : {}),
+        ...(m.routedAgentId && m.routedAgentName
+          ? {
+              answeredBy: {
+                agentId: m.routedAgentId,
+                agentName: m.routedAgentName,
+                step: m.routeStep ?? "named",
+              },
+            }
+          : {}),
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       })),

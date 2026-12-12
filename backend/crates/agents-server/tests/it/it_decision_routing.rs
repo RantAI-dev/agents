@@ -155,6 +155,7 @@ struct ChatMessage {
     content: String,
     status: String,
     routed_agent_id: Option<Uuid>,
+    routed_agent_name: Option<String>,
     route_step: Option<String>,
 }
 
@@ -1244,6 +1245,7 @@ async fn a_fixed_chat_with_topics_off_never_calls_the_router() -> TestResult {
         .find(|message| message.role == "assistant")
         .ok_or("no answer")?;
     assert_eq!(answer.routed_agent_id, Some(agent.id));
+    assert_eq!(answer.routed_agent_name.as_deref(), Some("Leave desk"));
     assert_eq!(answer.route_step.as_deref(), Some("named"));
     Ok(())
 }

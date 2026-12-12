@@ -13,7 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::agents_mcp::{AGENT_COLUMNS, AgentRow, agent_dto};
+use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::{AgentDto, AgentVersionDto, AgentVersionsResponse};
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
@@ -309,7 +309,7 @@ async fn rollback_agent_version(
             .execute(tx.conn())
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        row.published_version_id = Some(new_ver_id);
+        row.mark_published(new_ver_id);
 
         let avatar_url =
             super::avatars::agent_avatar_url(&mut tx, principal.tenant_id.as_uuid(), id).await?;

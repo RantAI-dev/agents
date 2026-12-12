@@ -26,6 +26,7 @@ import { WorkspaceHeader } from "./WorkspaceHeader";
 import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
+  LEFT_CHAT,
   type TurnInput,
   emptyThread,
   loadSidebar,
@@ -48,6 +49,7 @@ import { useRecentEdits } from "./recentEdits";
 import { turnTarget } from "./turnTarget";
 import { useAgentModel } from "./useAgentModel";
 import { useChatArtifacts } from "./useChatArtifacts";
+import { ChatOpening, pendingChatId, useRouteChat } from "./useRouteChat";
 import {
   AdminManagedNotice,
   EMPTY_EXTRAS,
@@ -112,11 +114,12 @@ export function WorkspaceShell({
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
   const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
   const {
-    model,
+    modelFor,
     modelChosen,
     chooseModel,
     selectedAgentId,
-    setSelectedAgentId,
+    selectedAgent,
+    restoreAgent,
     selectAgent,
     chooseAgent,
   } = useAgentModel(liveExtras.agents);
@@ -124,58 +127,54 @@ export function WorkspaceShell({
     liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
   const defaultKnowledge =
     liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
+  const modeAgent = chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat;
+  const model = modelFor(selectedAgent ?? (chatMode === "auto" ? null : modeAgent));
   const projects = projectsOverride ?? live.projects;
   const recents = recentEdits.apply([
     ...created,
     ...live.recents.filter((r) => !created.some((c) => c.id === r.id)),
   ]);
 
+  /** Drops the stream on screen; unlike Stop, a question still being set up is asked anyway. */
+  const leaveStream = () => {
+    streamRef.current?.abort(LEFT_CHAT);
+    streamRef.current = null;
+  };
+
   // Sync browser Back/Forward and direct URL loads (`/agents`, `/tools`, `/chat/:id`).
   useEffect(() => {
     if (!routeView) return;
     if (routeView !== view) {
-      streamRef.current?.abort();
+      streamRef.current?.abort(LEFT_CHAT);
       streamRef.current = null;
       dispatch({ type: "navigate", view: routeView });
     }
   }, [routeView, view]);
 
   useEffect(() => {
-    if (activeView !== "chat") return;
-    if (!routeChatId) {
-      if (thread.chatId && !thread.incognito && !thread.streaming) {
-        threadDispatch({ type: "reset", incognito: false });
-      }
-      return;
+    if (activeView !== "chat" || routeChatId) return;
+    if (thread.chatId && !thread.incognito && !thread.streaming) {
+      threadDispatch({ type: "reset", incognito: false });
     }
-    if (thread.chatId === routeChatId) return;
-    let cancelled = false;
-    void api.getChat(routeChatId).then(
-      (detail) => {
-        if (cancelled) return;
-        setSelectedProjectId(detail.session.projectId ?? null);
-        setSelectedAgentId(detail.session.agentId ?? null);
-        threadDispatch({ type: "load", thread: threadFromDetail(detail) });
-      },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activeView,
-    api,
+  }, [activeView, routeChatId, thread.chatId, thread.incognito, thread.streaming]);
+
+  const pendingChat = pendingChatId({
+    onChatView: activeView === "chat",
     routeChatId,
-    thread.chatId,
-    thread.incognito,
-    thread.streaming,
-    setSelectedAgentId,
-  ]);
+    threadChatId: thread.chatId,
+  });
+  const opening = useRouteChat(api, pendingChat, (detail) => {
+    leaveStream();
+    // Back can land on a saved chat while Incognito is still on.
+    if (incognito) dispatch({ type: "new-chat" });
+    setSelectedProjectId(detail.session.projectId ?? null);
+    restoreAgent(detail.session.agentId ?? null);
+    threadDispatch({ type: "load", thread: threadFromDetail(detail) });
+  });
 
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
   const go = (action: WorkspaceAction) => {
-    streamRef.current?.abort();
-    streamRef.current = null;
+    leaveStream();
     const next = workspaceReducer({ incognito, view: activeView }, action);
     if (next.incognito || action.type === "new-chat") {
       setSelectedProjectId(null);
@@ -205,13 +204,13 @@ export function WorkspaceShell({
 
   /** The URL follows the chat as soon as it exists, so a Stop can't strand a URL-less thread. */
   const startTurn = (input: TurnInput, signal: AbortSignal) =>
-    void runChatTurn(api, input, threadDispatch, signal, (chat) => {
+    void runChatTurn(api, input, threadDispatch, signal, (chat, left) => {
       setCreated((list) => withCreatedChat(list, chat));
-      if (!chat.isIncognito) onNavigatePath?.(pathForChat(chat.id), true);
+      if (!chat.isIncognito && !left) onNavigatePath?.(pathForChat(chat.id), true);
     });
 
   const send = (text: string, extras: SendExtras = { prismIds: [] }) => {
-    if (thread.streaming) return;
+    if (thread.streaming || pendingChat) return;
     const controller = new AbortController();
     streamRef.current = controller;
     const input = {
@@ -231,18 +230,10 @@ export function WorkspaceShell({
   };
 
   const openRecent = (id: string) => {
-    streamRef.current?.abort();
-    streamRef.current = null;
+    if (activeView === "chat" && thread.chatId === id) return;
+    leaveStream();
     dispatch({ type: "new-chat" });
     onNavigatePath?.(pathForChat(id));
-    void api.getChat(id).then(
-      (detail) => {
-        setSelectedProjectId(detail.session.projectId ?? null);
-        setSelectedAgentId(detail.session.agentId ?? null);
-        threadDispatch({ type: "load", thread: threadFromDetail(detail) });
-      },
-      () => undefined,
-    );
   };
 
   const startChatWithAgent = (agent: AgentDto) => {
@@ -279,7 +270,7 @@ export function WorkspaceShell({
 
   const askKnowledge = (kb: KbDto) => {
     go({ type: "new-chat" });
-    setSelectedAgentId(defaultKnowledge?.id ?? null);
+    selectAgent(defaultKnowledge?.id ?? null);
     setChatMode("knowledge-chat");
     setActiveKbs((prev) => (prev.some((x) => x.id === kb.id) ? prev : [...prev, kb]));
   };
@@ -375,10 +366,7 @@ export function WorkspaceShell({
     send(fixPrompt(req, artifacts.slugFor(req.prismId)), { prismIds: [req.prismId] });
 
   const hasThread = thread.messages.length > 0;
-  const activeAgent =
-    liveExtras.agents.find((a) => a.id === selectedAgentId) ??
-    (chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat) ??
-    null;
+  const activeAgent = selectedAgent ?? modeAgent;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const activeModeName =
     activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
@@ -487,6 +475,15 @@ export function WorkspaceShell({
       case "knowledge":
         return <KnowledgeView api={api} onAskKnowledge={askKnowledge} />;
       case "chat":
+        if (pendingChat) {
+          return (
+            <ChatOpening
+              failure={opening.failure}
+              onRetry={opening.retry}
+              onNewChat={() => go({ type: "new-chat" })}
+            />
+          );
+        }
         return hasThread ? (
           <ChatThreadView
             thread={thread}
@@ -555,7 +552,7 @@ export function WorkspaceShell({
         onOpenUsage={() => openSettingsAt("usage")}
         creditsRemaining={edition === "cloud" ? liveExtras.credits : null}
         onOpenRecent={openRecent}
-        activeChatId={thread.incognito ? null : thread.chatId}
+        activeChatId={pendingChat ?? (thread.incognito ? null : thread.chatId)}
         onSignOut={() => void signOut()}
         onRenameChat={recentEdits.rename}
         onDeleteChat={deleteChat}
@@ -565,7 +562,7 @@ export function WorkspaceShell({
           incognito={incognito}
           onToggleIncognito={() => go({ type: "toggle-incognito" })}
           firstName={user.name}
-          showIncognitoToggle={offersIncognito(activeView, hasThread)}
+          showIncognitoToggle={offersIncognito(activeView, hasThread || pendingChat !== null)}
         />
         <ViewStage key={activeView} view={activeView}>
           {renderMain()}

@@ -15,6 +15,7 @@ pub(crate) mod eval_finish;
 
 pub use agent_eval_runner::{run_consumer, run_next_eval_job, run_next_eval_job_in_tenant};
 pub(crate) mod agent_mcp_profiles;
+mod agent_row;
 mod agent_versions;
 mod agents_mcp;
 pub(crate) mod avatars;

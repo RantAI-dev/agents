@@ -375,6 +375,9 @@ pub struct AgentDto {
     pub version: i32,
     #[serde(default)]
     pub published_version_id: Option<Uuid>,
+    /// The model live chats run on; `modelId` is the draft's. `null` until first published.
+    #[serde(default)]
+    pub published_model_id: Option<String>,
     #[serde(default)]
     pub draft_revision: i32,
     #[serde(default)]

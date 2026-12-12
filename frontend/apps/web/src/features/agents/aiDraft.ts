@@ -43,6 +43,17 @@ const onOff = (v: boolean) => (v ? "on" : "off");
 const clip = (s: string) => (s.length > 60 ? `${s.slice(0, 57)}…` : s);
 
 /** Field-by-field difference, in the same shape the rules-based Build panel shows. */
+/**
+ * Applies what the model changed between `asked` and `answer` to the draft as it is now. A field
+ * the person edited while the model was thinking keeps their version.
+ */
+export function mergeDraft(asked: AgentDraft, answer: AgentDraft, now: AgentDraft): AgentDraft {
+  const untouched = (Object.keys(answer) as (keyof AgentDraft)[]).filter(
+    (key) => now[key] === asked[key],
+  );
+  return { ...now, ...Object.fromEntries(untouched.map((key) => [key, answer[key]])) };
+}
+
 export function diffDrafts(before: AgentDraft, after: AgentDraft): DraftChange[] {
   const out: DraftChange[] = [];
   const text = (label: string, a: string, b: string) => {

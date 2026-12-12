@@ -230,13 +230,17 @@ async fn get_chat(
             String,
             Option<Uuid>,
             Option<String>,
+            Option<String>,
         );
         let rows = sqlx::query_as::<_, MessageRow>(
             "SELECT id, seq, role, \
                     CASE WHEN status = 'retracted' THEN '\"\"'::jsonb ELSE content END, \
                     exclude_from_memory, created_at, \
                     CASE WHEN $2 THEN '[]'::jsonb ELSE citations END, \
-                    attachments, status, routed_agent_id, route_step \
+                    attachments, status, routed_agent_id, route_step, \
+                    (SELECT COALESCE(v.name, a.name) FROM agents a \
+                     LEFT JOIN agent_versions v ON v.id = a.published_version_id \
+                     WHERE a.id = chat_messages.routed_agent_id) \
              FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
         )
         .bind(id)
@@ -257,6 +261,7 @@ async fn get_chat(
                 attachments: row.7.0,
                 status: row.8,
                 routed_agent_id: row.9,
+                routed_agent_name: row.11,
                 route_step: row.10,
             })
             .collect();

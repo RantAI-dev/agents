@@ -507,3 +507,47 @@
   justify-content: flex-end;
   margin-top: 12px;
 }
+
+/* Opening a saved chat */
+.chat-open {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 72px 32px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* Most chats open faster than this; showing the placeholder for them would only flicker. */
+  animation: chat-open-in 160ms var(--rai-ease) 180ms backwards;
+}
+.chat-open--failed {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding-top: 0;
+}
+.chat-open__line {
+  height: 12px;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-bg-surface);
+}
+.chat-open__line--ask {
+  align-self: flex-end;
+  width: 42%;
+  height: 34px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+}
+.chat-open__line--short {
+  width: 56%;
+}
+@keyframes chat-open-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (max-width: 760px) {
+  .chat-open {
+    padding-inline: 16px;
+  }
+}

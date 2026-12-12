@@ -33,7 +33,7 @@ use super::agent_eval_judge::judge_model;
 use super::agent_eval_trial::run_trial;
 use super::agent_evals::{CASE_COLUMNS, EvalCaseRow};
 use super::agent_evals_dto::{EvalCaseOutcomeDto, EvalTrialOutcomeDto};
-use super::agents_mcp::{AGENT_COLUMNS, AgentRow};
+use super::agent_row::{AGENT_COLUMNS, AgentRow};
 use super::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
 use super::shared::{authorize, resource_request, tenant_tx_for_actor};
 use crate::AppState;
