@@ -3,9 +3,10 @@
 use agents_auth::sessions::{ActorRef, Principal};
 use agents_core::authz::AuthzDecision;
 use agents_db::TenantTx;
-use agents_db::rbac::{AuthzRequest, RbacStore};
-use agents_kernel::{ApiError, ErrorCode};
+use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
+use agents_kernel::{ApiError, ErrorCode, UserId};
 use axum::http::{HeaderMap, Method, Uri};
+use uuid::Uuid;
 
 use crate::AppState;
 
@@ -53,6 +54,20 @@ pub(crate) async fn authorize(
         }
         Err(_) => Err(ApiError::new(ErrorCode::Internal)),
     }
+}
+
+/// For agent writes that answer with the agent's content. Editing and viewing are separate
+/// permissions, so a role may hold edit alone; such a write would hand it what it may not read.
+pub(crate) async fn authorize_agent_write(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    agent_id: Uuid,
+) -> Result<(), ApiError> {
+    for (action, level) in [("view", AccessLevel::View), ("edit", AccessLevel::Edit)] {
+        let req = resource_request(user_id, "agents", "agent", agent_id, action, level);
+        authorize(tx, &req, ErrorCode::NotFound).await?;
+    }
+    Ok(())
 }
 
 /// Decodes lowercase or uppercase hex into raw bytes for `BYTEA` bind parameters.

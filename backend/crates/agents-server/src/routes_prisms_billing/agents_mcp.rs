@@ -21,7 +21,7 @@ use super::dto::{
     AgentDto, AgentsPage, ApprovalDto, CreateAgentRequest, CreateApprovalRequest, ListQuery,
     RiskTier, UpdateAgentRequest, VerifyApprovalRequest, VerifyApprovalResponse,
 };
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::mcp_grants::evaluate_mcp_access;
@@ -456,8 +456,7 @@ async fn update_agent(
         }
         let mut tx = tenant_tx(&state, &principal).await?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
-        let req = resource_request(principal.user_id, "agents", "agent", id, "edit", AccessLevel::Edit);
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         // Lock row to serialize concurrent draft saves/publishes and enforce optimistic concurrency.
         let current: AgentRow = sqlx::query_as(&format!(

@@ -53,6 +53,7 @@ function run(over: Partial<AgentEvalRunDto> = {}): AgentEvalRunDto {
     agentId: AGENT_ID,
     draftRevision: 4,
     status: "failed",
+    detailsHidden: false,
     passedCount: 0,
     totalCount: 1,
     trials: 3,

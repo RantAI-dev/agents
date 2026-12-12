@@ -150,6 +150,9 @@ pub struct AgentEvalRunDto {
     pub error_code: Option<String>,
     pub duration_ms: i64,
     pub results: Vec<EvalCaseOutcomeDto>,
+    /// True when someone else ran this: reply previews, failure reasons, tool details and judge
+    /// notes are empty because they come from what the runner could reach.
+    pub details_hidden: bool,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,

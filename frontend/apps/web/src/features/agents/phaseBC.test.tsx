@@ -240,6 +240,7 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
           agentId: AGENT_ID,
           draftRevision: 5,
           status: "failed",
+          detailsHidden: false,
           passedCount: 0,
           totalCount: 1,
           trials: 1,

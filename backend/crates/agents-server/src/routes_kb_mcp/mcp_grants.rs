@@ -247,25 +247,45 @@ pub(crate) async fn visible_mcp_server_ids(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
 ) -> Result<Vec<Uuid>, ApiError> {
+    visible_servers(tx, user_id, None).await
+}
+
+/// The servers among `server_ids` the caller can view. Bounded by the input, so the page limit on
+/// the full list cannot drop one of them.
+pub(crate) async fn visible_among(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    server_ids: &[Uuid],
+) -> Result<Vec<Uuid>, ApiError> {
+    visible_servers(tx, user_id, Some(server_ids)).await
+}
+
+async fn visible_servers(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    only: Option<&[Uuid]>,
+) -> Result<Vec<Uuid>, ApiError> {
     let tenant_uuid = tx.tenant_id().as_uuid();
     let units = OrgUnitStore::user_org_unit_ancestors(tx, user_id)
         .await
         .map_err(|_| internal())?;
     let granted: Vec<Uuid> = sqlx::query_scalar(
         "SELECT s.id FROM mcp_servers s \
-         WHERE s.owner_user_id = $2 \
+         WHERE ($4::uuid[] IS NULL OR s.id = ANY($4)) \
+           AND (s.owner_user_id = $2 \
             OR s.is_global \
             OR EXISTS (SELECT 1 FROM resource_grants g \
                        WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
                          AND g.resource_id = s.id \
                          AND (g.principal_kind = 'tenant' \
                               OR (g.principal_kind = 'user' AND g.principal_id = $2) \
-                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))) \
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3))))) \
          ORDER BY s.id DESC LIMIT 500",
     )
     .bind(tenant_uuid)
     .bind(user_id.as_uuid())
     .bind(&units)
+    .bind(only)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -281,9 +301,11 @@ pub(crate) async fn visible_mcp_server_ids(
         return Ok(granted);
     }
     let remaining: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM mcp_servers WHERE NOT (id = ANY($1)) ORDER BY id DESC LIMIT 500",
+        "SELECT id FROM mcp_servers WHERE NOT (id = ANY($1)) \
+           AND ($2::uuid[] IS NULL OR id = ANY($2)) ORDER BY id DESC LIMIT 500",
     )
     .bind(&granted)
+    .bind(only)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;

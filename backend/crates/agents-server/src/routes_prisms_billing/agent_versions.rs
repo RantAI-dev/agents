@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::{AgentDto, AgentVersionDto, AgentVersionsResponse};
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
@@ -223,15 +223,7 @@ async fn rollback_agent_version(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         // Lock agent row before creating the new rollback revision so concurrent publishes serialize.
         let locked: Option<i32> = sqlx::query_scalar(

@@ -1092,3 +1092,324 @@ async fn the_summary_repair_reaches_every_tenant_as_the_migrator() -> TestResult
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// C. What sharing an agent shows
+// ---------------------------------------------------------------------------
+
+/// Every place a run hides or shows text that came out of the answer.
+fn run_details(run: &Value) -> TestResult<Value> {
+    let trial = at(run, "/results/0/trials/0")?;
+    Ok(json!({
+        "reply": at(trial, "/replyPreview")?,
+        "reasons": at(trial, "/failureReasons")?,
+        "tools": at(trial, "/toolsCalled")?,
+        "toolStatuses": at(trial, "/toolStatuses")?,
+        "note": trial.pointer("/criteria/0/reason"),
+    }))
+}
+
+#[tokio::test]
+async fn only_the_runner_sees_what_an_eval_run_answered() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let kb = f.knowledge_base().await?;
+    let agent = f
+        .agent(json!({"name": "Desk", "systemPrompt": "Be brief.", "kbIds": [kb]}))
+        .await?;
+    let editor = f.member("editor", &["agent.view", "agent.edit"]).await?;
+    let viewer = f.member("viewer", &["agent.view"]).await?;
+    f.grant_agent(agent, &editor, AccessLevel::Edit).await?;
+    f.grant_agent(agent, &viewer, AccessLevel::View).await?;
+    f.call(
+        &f.owner,
+        Method::POST,
+        &format!("/v1/agents/{agent}/evals/cases"),
+        Some(json!({"name": "greets", "prompt": "hi", "criteria": ["is polite"]})),
+        StatusCode::CREATED,
+    )
+    .await?;
+    f.llm.set_reply("RUNNER_ONLY answer");
+
+    let hidden = json!({"reply": "", "reasons": [], "tools": [], "toolStatuses": [], "note": ""});
+    // The agent's owner is not the runner here: access to the agent is not access to the answers.
+    let own = f.eval_run(&editor, agent).await?;
+    assert_eq!(at(&own, "/detailsHidden")?, false);
+    assert_eq!(
+        run_details(&own)?,
+        json!({
+            "reply": "RUNNER_ONLY answer", "reasons": [], "tools": [], "toolStatuses": [],
+            "note": "JUDGE_NOTE"
+        })
+    );
+    for other in [&f.owner, &viewer] {
+        let run = f.latest_run(other, agent).await?;
+        assert_eq!(at(&run, "/detailsHidden")?, true);
+        assert_eq!(run_details(&run)?, hidden);
+        assert!(!run.to_string().contains("RUNNER_ONLY"), "{run}");
+        assert!(!run.to_string().contains("JUDGE_NOTE"), "{run}");
+        for outcome in [
+            "/id",
+            "/status",
+            "/passedCount",
+            "/totalCount",
+            "/passRate",
+            "/durationMs",
+            "/results/0/name",
+            "/results/0/result",
+            "/results/0/passes",
+            "/results/0/trials/0/status",
+            "/results/0/trials/0/elapsedMs",
+            "/results/0/trials/0/criteria/0/met",
+        ] {
+            assert_eq!(at(&run, outcome)?, at(&own, outcome)?, "{outcome}");
+        }
+    }
+
+    // A failed check and a tool call are derived from the answer as well.
+    f.call(
+        &f.owner,
+        Method::POST,
+        &format!("/v1/agents/{agent}/evals/cases"),
+        Some(json!({"name": "fails", "prompt": "hi", "expectedContains": ["absent"]})),
+        StatusCode::CREATED,
+    )
+    .await?;
+    f.llm
+        .call_tool_once("kb_search", &json!({"query": "harvest"}));
+    let own = f.eval_run(&f.owner, agent).await?.to_string();
+    assert!(own.contains("kb_search") && own.contains("absent"), "{own}");
+    let theirs = f.latest_run(&editor, agent).await?.to_string();
+    assert!(
+        !theirs.contains("kb_search") && !theirs.contains("absent"),
+        "{theirs}"
+    );
+
+    // The routes that return the run itself: start and cancel.
+    let run_path = format!("/v1/agents/{agent}/evals/run");
+    let started = f
+        .call(&editor, Method::POST, &run_path, None, StatusCode::ACCEPTED)
+        .await?;
+    assert_eq!(at(&started, "/detailsHidden")?, false);
+    let active = f
+        .call(
+            &viewer,
+            Method::GET,
+            &format!("/v1/agents/{agent}/evals"),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(at(&active, "/activeRun/detailsHidden")?, true);
+    let cancelled = f
+        .call(
+            &f.owner,
+            Method::POST,
+            &format!("/v1/agents/{agent}/evals/runs/{}/cancel", id(&started)?),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(at(&cancelled, "/detailsHidden")?, true);
+    Ok(())
+}
+
+impl Fixture {
+    /// An MCP server owned by `owner`, with one tool, as the create route leaves it.
+    async fn mcp_server(&self, owner: &Member, name: &str) -> TestResult<Uuid> {
+        let server = Uuid::now_v7();
+        let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
+        sqlx::query(
+            "INSERT INTO mcp_servers \
+               (id, tenant_id, name, endpoint_url, credential_mode, owner_user_id, skill_md) \
+             VALUES ($1, $2, $3, $4, 'shared_individual', $5, $6)",
+        )
+        .bind(server)
+        .bind(self.tenant.as_uuid())
+        .bind(name)
+        .bind(format!("https://{name}.example.test/mcp"))
+        .bind(owner.id.as_uuid())
+        .bind(format!("{name} instructions"))
+        .execute(tx.conn())
+        .await?;
+        sqlx::query(
+            "INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, schema_sha256, \
+               approved_schema_sha256, observed_schema_sha256) \
+             VALUES ($1, $2, $3, $4, 'x', 'x', 'x')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.tenant.as_uuid())
+        .bind(server)
+        .bind(format!("{name}_tool"))
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(server)
+    }
+
+    async fn plant_grant(&self, kind: &str, resource: Uuid, principal: (&str, Uuid)) -> TestResult {
+        let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
+        sqlx::query(
+            "INSERT INTO resource_grants \
+               (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, access_level) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'view')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.tenant.as_uuid())
+        .bind(kind)
+        .bind(resource)
+        .bind(principal.0)
+        .bind(principal.1)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_agent_viewer_sees_only_the_mcp_servers_they_may_view() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    // One viewer is judged by the batch query, the other (with a role) by the permission check.
+    let by_grant = f.member("by-grant", &["agent.view"]).await?;
+    let by_role = f
+        .member("by-role", &["agent.view", "mcp_server.view"])
+        .await?;
+    let agent = f
+        .agent(json!({"name": "Desk", "systemPrompt": "Be brief."}))
+        .await?;
+    let private = f.mcp_server(&f.owner, "payroll").await?;
+    let shared = f.mcp_server(&f.owner, "calendar").await?;
+    for viewer in [&by_grant, &by_role] {
+        f.grant_agent(agent, viewer, AccessLevel::View).await?;
+        f.plant_grant("mcp_server", shared, ("user", viewer.id.as_uuid()))
+            .await?;
+    }
+    let path = format!("/v1/agents/{agent}/mcp-profiles");
+    for server in [private, shared] {
+        f.call(
+            &f.owner,
+            Method::PUT,
+            &format!("{path}/{server}"),
+            Some(json!({})),
+            StatusCode::OK,
+        )
+        .await?;
+    }
+
+    let own = f
+        .call(&f.owner, Method::GET, &path, None, StatusCode::OK)
+        .await?;
+    assert_eq!(arr(&own, "data")?.len(), 2);
+    assert_eq!(at(&own, "/hiddenCount")?, 0);
+    assert!(own.to_string().contains("payroll_tool"));
+
+    for viewer in [&by_grant, &by_role] {
+        let seen = f
+            .call(viewer, Method::GET, &path, None, StatusCode::OK)
+            .await?;
+        assert_eq!(arr(&seen, "data")?.len(), 1, "{seen}");
+        assert_eq!(at(&seen, "/data/0/serverId")?, &json!(shared));
+        assert!(seen.to_string().contains("calendar_tool"));
+        assert_eq!(at(&seen, "/hiddenCount")?, 1);
+        assert!(!seen.to_string().contains("payroll"), "{seen}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn writing_to_an_agent_needs_view_as_well_as_edit() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let editor = f
+        .member("editor", &["agent.view", "agent.edit", "mcp_server.view"])
+        .await?;
+    // "view" passes the edit check's own view gate, but reading an agent wants "agent.view".
+    let blind = f
+        .member("blind", &["view", "agent.edit", "mcp_server.view"])
+        .await?;
+    let agent = f
+        .agent(json!({
+            "name": "Desk", "systemPrompt": "PROMPT_TEXT", "status": "published"
+        }))
+        .await?;
+    let server = f.mcp_server(&f.owner, "calendar").await?;
+    for who in [&editor, &blind] {
+        f.grant_agent(agent, who, AccessLevel::Edit).await?;
+        f.plant_grant("mcp_server", server, ("user", who.id.as_uuid()))
+            .await?;
+    }
+    let versions = f
+        .call(
+            &f.owner,
+            Method::GET,
+            &format!("/v1/agents/{agent}/versions"),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    let version = id(at(&versions, "/data/0")?)?;
+    let case = f
+        .call(
+            &f.owner,
+            Method::POST,
+            &format!("/v1/agents/{agent}/evals/cases"),
+            Some(json!({"name": "a", "prompt": "CASE_TEXT", "forbiddenContains": ["zzz"]})),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let case = id(&case)?;
+
+    let routes = [
+        (
+            Method::PATCH,
+            format!("/v1/agents/{agent}"),
+            json!({"description": "new"}),
+        ),
+        (
+            Method::POST,
+            format!("/v1/agents/{agent}/versions/{version}/rollback"),
+            json!({}),
+        ),
+        (
+            Method::PUT,
+            format!("/v1/agents/{agent}/mcp-profiles/{server}"),
+            json!({}),
+        ),
+        (
+            Method::PATCH,
+            format!("/v1/agents/{agent}/evals/cases/{case}"),
+            json!({"name": "b"}),
+        ),
+    ];
+    for (method, path, body) in routes {
+        let denied = f
+            .call(
+                &blind,
+                method.clone(),
+                &path,
+                Some(body.clone()),
+                StatusCode::NOT_FOUND,
+            )
+            .await?;
+        assert_eq!(at(&denied, "/error/code")?, "not_found", "{path}");
+        f.call(&editor, method, &path, Some(body), StatusCode::OK)
+            .await?;
+    }
+    let run_path = format!("/v1/agents/{agent}/evals/run");
+    f.call(&blind, Method::POST, &run_path, None, StatusCode::NOT_FOUND)
+        .await?;
+    let run = f
+        .call(&editor, Method::POST, &run_path, None, StatusCode::ACCEPTED)
+        .await?;
+    let cancel = format!("/v1/agents/{agent}/evals/runs/{}/cancel", id(&run)?);
+    f.call(&blind, Method::POST, &cancel, None, StatusCode::NOT_FOUND)
+        .await?;
+    f.call(&editor, Method::POST, &cancel, None, StatusCode::OK)
+        .await?;
+    Ok(())
+}
