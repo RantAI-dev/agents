@@ -801,3 +801,294 @@ async fn agent_evals_follow_the_organization_rules() -> TestResult {
     assert!(!run.to_string().contains(NIK), "{run}");
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// B. Memory off and refused turns
+// ---------------------------------------------------------------------------
+
+impl Fixture {
+    /// What the past-chat search tool hands the model for `query`, asked from a fresh chat.
+    async fn search_past_chats(&self, query: &str) -> TestResult<String> {
+        let chat = self.chat("searching").await?;
+        self.llm.clear();
+        self.llm
+            .call_tool_once("search_past_chats", &json!({"query": query}));
+        self.turn(chat, json!({"content": "cari di obrolan lama"}))
+            .await?;
+        let sent = self
+            .llm
+            .bodies
+            .lock()
+            .map_err(|_| "stub lock poisoned")?
+            .clone();
+        sent.iter()
+            .filter(|body| is_chat_call(body))
+            .filter_map(|body| body.get("messages").and_then(Value::as_array))
+            .flatten()
+            .find(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+            .map(Value::to_string)
+            .ok_or_else(|| "the search tool never ran".into())
+    }
+
+    async fn summary(
+        &self,
+        chat: Uuid,
+    ) -> TestResult<(
+        Option<String>,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+    )> {
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant, Some(self.owner.id))
+            .await?;
+        let row = sqlx::query_as(
+            "SELECT summary_text, summary_tsv::text, updated_at FROM chat_sessions WHERE id = $1",
+        )
+        .bind(chat)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    async fn pause_memory(&self, paused: bool) -> TestResult {
+        self.call(
+            &self.owner,
+            Method::PATCH,
+            "/v1/me/personalization",
+            Some(json!({"memoryPaused": paused, "referencePastChatsEnabled": true})),
+            StatusCode::OK,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn memory_off_and_refused_turns_are_not_findable() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    f.set_policy(&topic_policy()).await?;
+
+    // Positive control: an ordinary chat is found by its text and by its title.
+    let open = f.chat("mangosteen plan").await?;
+    f.turn(open, json!({"content": "mangosteen plan for the harvest"}))
+        .await?;
+    assert!(f.search_past_chats("harvest").await?.contains("mangosteen"));
+    assert!(
+        f.search_past_chats("mangosteen plan")
+            .await?
+            .contains(&open.to_string())
+    );
+
+    // Memory off: the text, and the title the client took from it, are not findable.
+    f.pause_memory(true).await?;
+    let hidden = f.chat("durian budget").await?;
+    let (_, _, before) = f.summary(hidden).await?;
+    f.turn(hidden, json!({"content": "durian budget is confidential"}))
+        .await?;
+    let (text, tsv, after) = f.summary(hidden).await?;
+    assert_eq!((text, tsv), (None, None));
+    assert!(after > before, "the chat must still move up in Recents");
+    f.pause_memory(false).await?;
+    for query in ["confidential", "durian budget"] {
+        let found = f.search_past_chats(query).await?;
+        assert!(!found.contains("durian"), "{query}: {found}");
+    }
+
+    // The same chat after memory is back on: the new text is findable, the old text is not, and
+    // neither is the title that repeats it.
+    f.turn(hidden, json!({"content": "rambutan is fine to remember"}))
+        .await?;
+    let (text, tsv, _) = f.summary(hidden).await?;
+    assert_eq!(text.as_deref(), Some("rambutan is fine to remember"));
+    assert!(!tsv.unwrap_or_default().contains("durian"));
+    let found = f.search_past_chats("rambutan").await?;
+    assert!(
+        found.contains("rambutan") && !found.contains("durian"),
+        "{found}"
+    );
+    assert!(!f.search_past_chats("durian").await?.contains("rambutan"));
+
+    // A refused turn, by either refusal.
+    for (title, text, topic) in [
+        (
+            "salak pricing",
+            "salak pricing of competitors".to_owned(),
+            true,
+        ),
+        ("langsat key", format!("langsat key {SECRET}"), false),
+    ] {
+        let chat = f.chat(title).await?;
+        if topic {
+            f.llm.refuse_next_topic();
+        }
+        let stream = f.turn(chat, json!({"content": text})).await?;
+        assert!(stream.contains("event: retract"), "{stream}");
+        assert_eq!(f.summary(chat).await?.0, None, "{title}");
+        let found = f.search_past_chats(title).await?;
+        assert!(!found.contains(&chat.to_string()), "{title}: {found}");
+    }
+
+    // Replacing the only message leaves nothing to remember, whatever the summary still holds.
+    let mut tx = f.pool.begin_tenant(f.tenant, Some(f.owner.id)).await?;
+    sqlx::query("UPDATE chat_messages SET status = 'superseded' WHERE session_id = $1")
+        .bind(open)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let found = f.search_past_chats("mangosteen plan").await?;
+    assert!(!found.contains(&open.to_string()), "{found}");
+    Ok(())
+}
+
+/// Migration 0042 repairs rows written before the fix. `rantai_migrator` owns the tables, but FORCE
+/// RLS binds it and no policy admits it, so a plain UPDATE matches nothing and looks successful.
+#[tokio::test]
+async fn the_summary_repair_reaches_every_tenant_as_the_migrator() -> TestResult {
+    const REPAIR: &str =
+        include_str!("../../../agents-db/migrations/0042_repair_excluded_chat_summaries.sql");
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let other_tenant = new_tenant(&f.pool, "exposure-b").await?;
+    let other = member(&f.pool, other_tenant, "other", &["*"]).await?;
+
+    /// One legacy session: `(text, excluded)` per user message, with a summary of all of them.
+    async fn legacy(
+        pool: &DbPool,
+        tenant: TenantId,
+        user: UserId,
+        title: &str,
+        messages: &[(&str, bool)],
+    ) -> TestResult<Uuid> {
+        let chat = Uuid::now_v7();
+        let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
+        sqlx::query(
+            "INSERT INTO chat_sessions (id, tenant_id, user_id, title) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(chat)
+        .bind(tenant.as_uuid())
+        .bind(user.as_uuid())
+        .bind(title)
+        .execute(tx.conn())
+        .await?;
+        for (seq, (text, excluded)) in (1_i64..).step_by(2).zip(messages) {
+            sqlx::query(
+                "INSERT INTO chat_messages \
+                   (id, tenant_id, session_id, seq, role, content, exclude_from_memory) \
+                 VALUES ($1, $2, $3, $4, 'user', to_jsonb($5::text), $6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(tenant.as_uuid())
+            .bind(chat)
+            .bind(seq)
+            .bind(text)
+            .bind(excluded)
+            .execute(tx.conn())
+            .await?;
+        }
+        let all: Vec<&str> = messages.iter().map(|(text, _)| *text).collect();
+        sqlx::query(
+            "UPDATE chat_sessions SET summary_text = $2, \
+               summary_tsv = to_tsvector('simple', title || ' ' || $2), \
+               updated_at = now() - interval '3 days' \
+             WHERE id = $1",
+        )
+        .bind(chat)
+        .bind(all.join(" | "))
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(chat)
+    }
+
+    async fn stored(
+        pool: &DbPool,
+        tenant: TenantId,
+        user: UserId,
+        chat: Uuid,
+    ) -> TestResult<(Option<String>, Option<String>, bool)> {
+        let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
+        let row = sqlx::query_as(
+            "SELECT summary_text, summary_tsv::text, updated_at < now() - interval '2 days' \
+             FROM chat_sessions WHERE id = $1",
+        )
+        .bind(chat)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    let mut expected = Vec::new();
+    for (tenant, user) in [(f.tenant, f.owner.id), (other_tenant, other.id)] {
+        let pool = &f.pool;
+        let mixed: &[(&str, bool)] =
+            &[("apple  pie", false), ("hidden fig", true), ("plum", false)];
+        let first_hidden: &[(&str, bool)] = &[("hidden fig", true), ("plum", false)];
+        expected.push((
+            tenant,
+            user,
+            legacy(pool, tenant, user, "apple pie", mixed).await?,
+            Some("apple pie | plum"),
+            Some("'apple':1,3 'pie':2,4 'plum':5"),
+        ));
+        expected.push((
+            tenant,
+            user,
+            legacy(pool, tenant, user, "hidden fig", first_hidden).await?,
+            Some("plum"),
+            Some("'plum':1"),
+        ));
+        expected.push((
+            tenant,
+            user,
+            legacy(pool, tenant, user, "hidden", &[("hidden fig", true)]).await?,
+            None,
+            None,
+        ));
+        expected.push((
+            tenant,
+            user,
+            legacy(pool, tenant, user, "clean", &[("untouched text", false)]).await?,
+            Some("untouched text"),
+            Some("'clean':1 'text':3 'untouched':2"),
+        ));
+    }
+
+    let role: String = sqlx::query_scalar("SELECT current_user::text")
+        .fetch_one(f.migrator.raw_pool())
+        .await?;
+    assert_eq!(role, "rantai_migrator");
+    // The migrator's 2 s lock_timeout can expire under the suites running beside this one.
+    let mut repaired = false;
+    for _ in 0..20 {
+        match sqlx::raw_sql(REPAIR).execute(f.migrator.raw_pool()).await {
+            Ok(_) => {
+                repaired = true;
+                break;
+            }
+            Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("55P03") => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    assert!(repaired, "the repair never got its table locks");
+    let forced: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_class WHERE oid IN ('chat_sessions'::regclass, \
+           'chat_messages'::regclass) AND relrowsecurity AND relforcerowsecurity",
+    )
+    .fetch_one(f.migrator.raw_pool())
+    .await?;
+    assert_eq!(forced, 2, "the repair must leave FORCE RLS on");
+
+    for (tenant, user, chat, text, tsv) in expected {
+        let (stored_text, stored_tsv, kept_date) = stored(&f.pool, tenant, user, chat).await?;
+        assert_eq!(stored_text.as_deref(), text);
+        assert_eq!(stored_tsv.as_deref(), tsv);
+        assert!(kept_date, "the repair must not reorder Recents");
+    }
+    Ok(())
+}

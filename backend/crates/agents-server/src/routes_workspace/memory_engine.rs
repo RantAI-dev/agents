@@ -435,15 +435,25 @@ pub(crate) async fn run_memory_command(
 // Phase 3: Session Summary Indexing & Transactional Outbox Auto-Synthesis
 // ---------------------------------------------------------------------------
 
+/// SQL condition on `chat_sessions s`: may past-chat search use this chat's title?
+///
+/// The client names a chat after its first message, so a title is only as findable as that message.
+pub(super) const TITLE_FINDABLE: &str = "COALESCE(( \
+     SELECT NOT f.exclude_from_memory FROM chat_messages f \
+     WHERE f.session_id = s.id AND f.role = 'user' ORDER BY f.seq LIMIT 1), false)";
+
 /// Updates `chat_sessions.summary_text` and `summary_tsv` inside the persist transaction for
 /// non-incognito sessions so `search_past_chats` works immediately.
+///
+/// A turn excluded from memory only moves the chat up in Recents: its text stays out of the index.
 pub(crate) async fn update_session_summary_index(
     tx: &mut TenantTx<'_>,
     session_id: Uuid,
     is_incognito: bool,
+    exclude_from_memory: bool,
     user_text: &str,
 ) -> Result<(), sqlx::Error> {
-    if is_incognito || user_text.trim().is_empty() {
+    if is_incognito {
         return Ok(());
     }
     let snippet: String = user_text
@@ -453,17 +463,26 @@ pub(crate) async fn update_session_summary_index(
         .chars()
         .take(360)
         .collect();
-    sqlx::query(
-        "UPDATE chat_sessions \
-         SET summary_text = left( \
-               CASE WHEN COALESCE(summary_text, '') = '' THEN $2 \
-                    ELSE summary_text || ' | ' || $2 END, 1800), \
-             summary_tsv = to_tsvector('simple', coalesce(title, '') || ' ' || left( \
-               CASE WHEN COALESCE(summary_text, '') = '' THEN $2 \
-                    ELSE summary_text || ' | ' || $2 END, 1800)), \
+    if exclude_from_memory || snippet.is_empty() {
+        sqlx::query(
+            "UPDATE chat_sessions SET updated_at = now() WHERE id = $1 AND NOT is_incognito",
+        )
+        .bind(session_id)
+        .execute(tx.conn())
+        .await?;
+        return Ok(());
+    }
+    sqlx::query(&format!(
+        "UPDATE chat_sessions s \
+         SET summary_text = next.summary, \
+             summary_tsv = to_tsvector('simple', \
+               CASE WHEN {TITLE_FINDABLE} THEN s.title ELSE '' END || ' ' || next.summary), \
              updated_at = now() \
-         WHERE id = $1 AND NOT is_incognito",
-    )
+         FROM (SELECT left(CASE WHEN COALESCE(summary_text, '') = '' THEN $2 \
+                                ELSE summary_text || ' | ' || $2 END, 1800) AS summary \
+               FROM chat_sessions WHERE id = $1) next \
+         WHERE s.id = $1 AND NOT s.is_incognito"
+    ))
     .bind(session_id)
     .bind(&snippet)
     .execute(tx.conn())

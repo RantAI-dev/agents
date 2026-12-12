@@ -521,9 +521,15 @@ async fn persist(
     .execute(tx.conn())
     .await
     .map_err(|_| ())?;
-    update_session_summary_index(&mut tx, session_id, chat.is_incognito, safe_user_text)
-        .await
-        .map_err(|_| ())?;
+    update_session_summary_index(
+        &mut tx,
+        session_id,
+        chat.is_incognito,
+        exclude_from_memory,
+        safe_user_text,
+    )
+    .await
+    .map_err(|_| ())?;
     // A refused turn must not be handed to a background extraction call either: that would make
     // the model read the very text the input guard just refused. A topic block is refused for the
     // same reason.
