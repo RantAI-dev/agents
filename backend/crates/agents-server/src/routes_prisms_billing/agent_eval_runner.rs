@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agents_auth::sessions::ActorRef;
 use agents_db::TenantTx;
@@ -57,7 +57,7 @@ const LEASE_SECS: i64 = 120;
 const TRIALS_IN_FLIGHT: usize = 4;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const IDLE_POLL: Duration = Duration::from_millis(500);
-const IDLE_RECONCILE_EVERY: Duration = Duration::from_secs(30);
+const RECONCILE_EVERY: Duration = Duration::from_secs(30);
 
 /// Marks stale active runs `error`/`worker_interrupted`: running runs whose heartbeat (or, for
 /// pre-v2 rows, creation) is older than 90 s, and queued runs older than 30 minutes. Scoped to
@@ -151,7 +151,20 @@ pub async fn run_consumer(state: AppState, token: CancellationToken) {
     };
     let cap = state.eval_max_concurrent_runs.max(1);
     let mut in_flight: JoinSet<()> = JoinSet::new();
-    let mut last_reconcile = Instant::now() - IDLE_RECONCILE_EVERY;
+    // The sweep visits every tenant, so it runs beside the claim loop: inline, one pass held back a
+    // run someone was watching for as long as the whole pass took.
+    let sweep = tokio::spawn({
+        let (state, token) = (state.clone(), token.clone());
+        async move {
+            let sweeps = async {
+                loop {
+                    reconcile_all_tenants(&state).await;
+                    tokio::time::sleep(RECONCILE_EVERY).await;
+                }
+            };
+            token.run_until_cancelled(sweeps).await;
+        }
+    });
     while !token.is_cancelled() {
         while in_flight.len() < cap && !token.is_cancelled() {
             match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND, ROUTING_JOB_KIND], None)
@@ -176,25 +189,19 @@ pub async fn run_consumer(state: AppState, token: CancellationToken) {
                 }
             }
         }
-        if in_flight.is_empty() {
-            if last_reconcile.elapsed() >= IDLE_RECONCILE_EVERY {
-                reconcile_all_tenants(&state).await;
-                last_reconcile = Instant::now();
-            }
-            tokio::select! {
-                _ = token.cancelled() => break,
-                _ = tokio::time::sleep(IDLE_POLL) => {}
-            }
-        } else {
-            tokio::select! {
-                _ = token.cancelled() => break,
-                joined = in_flight.join_next() => {
-                    if let Some(Err(error)) = joined {
-                        warn!(error = ?error, "eval job task failed");
-                    }
+        tokio::select! {
+            _ = token.cancelled() => break,
+            // With a free slot, keep looking for work while other runs are still going.
+            _ = tokio::time::sleep(IDLE_POLL), if in_flight.len() < cap => {}
+            Some(joined) = in_flight.join_next() => {
+                if let Err(error) = joined {
+                    warn!(error = ?error, "eval job task failed");
                 }
             }
         }
+    }
+    if let Err(error) = sweep.await {
+        warn!(error = ?error, "eval reconcile task failed");
     }
     // In-flight runs observe the token at their next trial/heartbeat and write their own
     // interrupted finish; draining here bounds shutdown to one agent turn per trial slot.

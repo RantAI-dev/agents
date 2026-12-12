@@ -971,8 +971,8 @@ async fn a_broken_decision_falls_back_and_the_turn_still_answers() -> TestResult
         "the fallback was not the tenant default: {garbage}"
     );
 
-    // A decision slower than the 1.2 s budget: the turn still answers on the current agent.
-    stub.enqueue_decision(&allow_naming(specialist.id, 0.99), 2_000);
+    // A decision slower than the 3 s budget: the turn still answers on the current agent.
+    stub.enqueue_decision(&allow_naming(specialist.id, 0.99), 4_000);
     let timed_out = post_message(
         &app,
         &owner.token,

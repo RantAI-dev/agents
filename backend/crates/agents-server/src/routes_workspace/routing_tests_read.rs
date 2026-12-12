@@ -87,7 +87,8 @@ pub(super) const CASE_ROW_COLUMNS: &str = "id, message, expected_kind, expected_
 async fn latest_finished_results(
     tx: &mut TenantTx<'_>,
 ) -> Result<(Option<DateTime<Utc>>, Vec<StoredRoutingResult>), ApiError> {
-    let row: Option<(Option<DateTime<Utc>>, Jsonb<Vec<StoredRoutingResult>>)> = sqlx::query_as(
+    type FinishedRun = (Option<DateTime<Utc>>, Jsonb<Vec<StoredRoutingResult>>);
+    let row: Option<FinishedRun> = sqlx::query_as(
         "SELECT started_at, results FROM routing_test_runs \
          WHERE status IN ('passed', 'failed') \
          ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC LIMIT 1",
