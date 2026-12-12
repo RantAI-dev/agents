@@ -43,8 +43,10 @@ const named = (names: readonly string[]) =>
 
 /** The MCP servers attached to the agent; `hidden` ones are out of this person's sight. */
 export interface AttachedServers {
-  names: readonly string[];
+  servers: readonly { id: string; name: string }[];
   hidden: number;
+  /** The list didn't load, so nothing here may read as "none attached". */
+  failed?: boolean;
 }
 
 /** The value each row shows without being opened. */
@@ -52,7 +54,7 @@ export function rowValue(
   section: EditorSection,
   draft: AgentDraft,
   sources: EditorSources,
-  attached: AttachedServers = { names: [], hidden: 0 },
+  attached?: AttachedServers,
 ) {
   switch (section) {
     case "questions":
@@ -64,9 +66,11 @@ export function rowValue(
     case "tools": {
       const single = sources.servers
         .filter((s) => s.tools.some((tool) => draft.toolIds.includes(tool.id)))
-        .map((s) => s.name);
-      const names = [...new Set([...attached.names, ...single])];
-      const servers = names.length + attached.hidden;
+        .map((s) => ({ id: s.id, name: s.name }));
+      const known = [...(attached?.servers ?? []), ...single];
+      // By id: two servers may carry the same name.
+      const names = [...new Map(known.map((s) => [s.id, s.name])).values()];
+      const servers = names.length + (attached?.hidden ?? 0);
       const pipelines = draft.pipelineIds.length;
       const parts = [
         servers === 1 && names[0] ? names[0] : servers > 0 ? plural(servers, "server") : null,
@@ -74,7 +78,8 @@ export function rowValue(
         servers === 0 && draft.toolIds.length > 0 ? plural(draft.toolIds.length, "tool") : null,
         pipelines > 0 ? plural(pipelines, "pipeline") : null,
       ].filter(Boolean);
-      return parts.join(", ") || "None";
+      if (parts.length > 0) return parts.join(", ");
+      return attached === undefined ? "…" : attached.failed ? "Didn't load" : "None";
     }
     case "answers": {
       const model = MODEL_OPTIONS.find((m) => m.id === draft.modelId)?.label;

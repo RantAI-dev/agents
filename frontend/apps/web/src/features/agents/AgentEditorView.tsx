@@ -108,6 +108,7 @@ export function AgentEditorView({
   const replaced = useRef(0);
   const photoChanges = useRef(0);
   const [attached, setAttached] = useState<AttachedServers>();
+  const [profileChanges, setProfileChanges] = useState(0);
   const [sources, setSources] = useState<EditorSources>(initialSources ?? { kbs: [], servers: [] });
   const [evals, setEvals] = useState<AgentEvalsResponse | null>(initialEvals ?? null);
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
@@ -152,6 +153,7 @@ export function AgentEditorView({
 
   // An attached server's tools are not in the draft, so the overview asks for them.
   const overview = section === null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `profileChanges` asks again.
   useEffect(() => {
     if (!overview) return;
     let active = true;
@@ -159,14 +161,19 @@ export function AgentEditorView({
       .listAgentMcpProfiles(agent.id)
       .then(({ data, hiddenCount }) => {
         if (!active) return;
-        const names = data.filter((p) => p.isEnabled).map((p) => p.serverName);
-        setAttached({ names, hidden: hiddenCount });
+        const on = data.filter((p) => p.isEnabled);
+        setAttached({
+          servers: on.map((p) => ({ id: p.serverId, name: p.serverName })),
+          hidden: hiddenCount,
+        });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) setAttached({ servers: [], hidden: 0, failed: true });
+      });
     return () => {
       active = false;
     };
-  }, [api, agent.id, overview]);
+  }, [api, agent.id, overview, profileChanges]);
 
   /** Another version takes the draft's place: a rollback or a reload. */
   const replace = (next: AgentDto) => {
@@ -368,6 +375,7 @@ export function AgentEditorView({
                 agentId={agent.id}
                 servers={sources.servers}
                 onBindingChanged={dropServerTools}
+                onProfilesChanged={() => setProfileChanges((n) => n + 1)}
               />
               {sources.servers.some((s) => s.tools.length > 0) ? (
                 <details className="tl-disclosure" open={draft.toolIds.length > 0}>
@@ -500,6 +508,7 @@ export function AgentEditorView({
               draft={draft}
               onDraftChange={setDraft}
               generation={generation}
+              generationNow={() => replaced.current}
               initialLog={initialLog}
               onShowInstructions={showInstructions}
             />

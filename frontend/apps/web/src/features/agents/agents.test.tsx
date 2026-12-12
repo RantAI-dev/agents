@@ -7,7 +7,7 @@ import { AgentEditorView } from "./AgentEditorView";
 import { AgentStart } from "./AgentStart";
 import { AgentsList } from "./AgentsList";
 import { ChangeList } from "./BuildPanel";
-import { type EditorSection, newSentences, rowValue } from "./DraftPanel";
+import { type AttachedServers, type EditorSection, newSentences, rowValue } from "./DraftPanel";
 import { agentActions } from "./agentActions";
 import {
   STARTER_TEMPLATES,
@@ -251,7 +251,7 @@ describe("agent editor", () => {
     expect(rows.map((m) => [m[1], m[2]])).toEqual([
       ["Opening questions", "1"],
       ["Sources", "Clause library"],
-      ["Tools and pipelines", "None"],
+      ["Tools and pipelines", "…"],
       ["Answer settings", "RantAI Prime, Balanced"],
       ["Auto routing", "Allowed"],
     ]);
@@ -487,6 +487,8 @@ describe("a drafting answer that arrives late", () => {
     const now = { ...asked, answerLength: "thorough" as const };
     const step = buildStep(asked, answer, now);
     expect(step.changes).toEqual([{ label: "Memory", from: "Off", to: "On" }]);
+    expect(step.partial).toBe(true);
+    expect(buildStep(asked, answer, asked).partial).toBe(false);
     expect(mergeDraft(step.after, step.before, step.after)).toEqual(now);
     // The same choice by hand is the person's too.
     expect(buildStep(asked, answer, { ...now, answerLength: "short" }).changes).toHaveLength(1);
@@ -522,18 +524,22 @@ describe("around the draft", () => {
   });
 
   test("the tools row counts attached servers, also ones out of sight", () => {
-    const value = (names: string[], hidden: number, toolIds: string[] = []) =>
-      rowValue(
-        "tools",
-        { ...emptyDraft(), toolIds },
-        { kbs: [], servers: [SERVER] },
-        { names, hidden },
-      );
-    expect(value([], 0)).toBe("None");
-    expect(value(["Notion"], 0)).toBe("Notion");
-    expect(value([], 1)).toBe("1 server");
-    expect(value(["Notion"], 0, ["tool-1"])).toBe("2 servers");
-    expect(value([], 0, ["gone"])).toBe("1 tool");
+    const value = (attached?: AttachedServers, toolIds: string[] = []) =>
+      rowValue("tools", { ...emptyDraft(), toolIds }, { kbs: [], servers: [SERVER] }, attached);
+    const notion = { id: "n-1", name: "Notion" };
+    expect(value({ servers: [], hidden: 0 })).toBe("None");
+    expect(value({ servers: [notion], hidden: 0 })).toBe("Notion");
+    expect(value({ servers: [], hidden: 1 })).toBe("1 server");
+    expect(value({ servers: [notion], hidden: 0 }, ["tool-1"])).toBe("2 servers");
+    expect(value({ servers: [], hidden: 0 }, ["gone"])).toBe("1 tool");
+    // Two servers may share a name, and one is never counted twice.
+    expect(value({ servers: [notion, { ...notion, id: "n-2" }], hidden: 0 })).toBe("2 servers");
+    expect(value({ servers: [{ id: SERVER.id, name: "Linear" }], hidden: 0 }, ["tool-1"])).toBe(
+      "Linear",
+    );
+    // Not knowing is not "none".
+    expect(value()).toBe("…");
+    expect(value({ servers: [], hidden: 0, failed: true })).toBe("Didn't load");
   });
 
   test("saved tests stay reachable when their count did not load", () => {

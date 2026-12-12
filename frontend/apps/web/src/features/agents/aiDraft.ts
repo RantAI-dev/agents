@@ -62,12 +62,20 @@ export interface BuildStep {
   after: AgentDraft;
   /** What really changed, without the fields the person settled first. */
   changes: DraftChange[];
+  /** Something the answer proposed was left out, so its own summary says too much. */
+  partial: boolean;
 }
 
 /** The step an answer to `asked` takes from the draft as it is now; undo goes back through it. */
 export function buildStep(asked: AgentDraft, answer: AgentDraft, now: AgentDraft): BuildStep {
   const after = mergeDraft(asked, answer, now);
-  return { before: now, after, changes: diffDrafts(now, after) };
+  const changes = diffDrafts(now, after);
+  return {
+    before: now,
+    after,
+    changes,
+    partial: changes.length < diffDrafts(asked, answer).length,
+  };
 }
 
 /** Field-by-field difference, in the same shape the rules-based Build panel shows. */

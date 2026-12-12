@@ -31,6 +31,8 @@ export interface BuildPanelProps {
   onDraftChange: Dispatch<SetStateAction<AgentDraft>>;
   /** Moves when another version replaces the whole draft; earlier changes no longer apply to it. */
   generation?: number;
+  /** The same count, already moved when a replacement has arrived but is not on screen yet. */
+  generationNow?: () => number;
   /** The request a new agent was made from. */
   initialLog?: BuildEntry[] | undefined;
   /** Shows the instructions the last change rewrote. */
@@ -42,6 +44,7 @@ export function BuildPanel({
   draft,
   onDraftChange,
   generation = 0,
+  generationNow = () => generation,
   initialLog = [],
   onShowInstructions,
 }: BuildPanelProps) {
@@ -51,10 +54,10 @@ export function BuildPanel({
   const field = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLLIElement>(null);
   useStickToBottom(end, log);
-  const latest = useRef({ draft, generation });
+  const latest = useRef(draft);
   useEffect(() => {
-    latest.current = { draft, generation };
-  }, [draft, generation]);
+    latest.current = draft;
+  }, [draft]);
   const edit = (id: number, change: Partial<BuildEntry>) =>
     setLog((l) => l.map((entry) => (entry.id === id ? { ...entry, ...change } : entry)));
 
@@ -68,19 +71,14 @@ export function BuildPanel({
     setBusy(true);
     void draftWithAi(api, draft, request).then((result) => {
       setBusy(false);
-      const now = latest.current;
-      if (now.generation !== generation) {
+      if (generationNow() !== generation) {
         edit(id, { result, ended: "late" });
         return;
       }
-      const step = buildStep(draft, result.draft, now.draft);
+      const step = buildStep(draft, result.draft, latest.current);
       onDraftChange((current) => mergeDraft(step.before, step.after, current));
       edit(id, {
-        // The summary speaks of changes; with all of them left out it would claim what isn't so.
-        result: {
-          summary: result.changes.length > 0 && step.changes.length === 0 ? "" : result.summary,
-          changes: step.changes,
-        },
+        result: { summary: step.partial ? "" : result.summary, changes: step.changes },
         step: { ...step, generation },
       });
     });
