@@ -179,11 +179,15 @@ export function AnalyticsPane({ api, agentId, initialAnalytics }: AnalyticsPaneP
                   </thead>
                   <tbody>
                     {data.byTool.map((t) => (
-                      <tr key={`${t.toolKind}:${t.toolName}`}>
+                      <tr key={`${t.toolKind}:${t.nameHidden}:${t.toolName}`}>
                         <td>
                           <Badge tone={kindTone(t.toolKind)}>{t.toolKind}</Badge>
                         </td>
-                        <td className="ag-mono">{t.toolName}</td>
+                        {t.nameHidden ? (
+                          <td className="ag-muted">Tools you can&apos;t see</td>
+                        ) : (
+                          <td className="ag-mono">{t.toolName}</td>
+                        )}
                         <td className="is-num">{fmtNum(t.calls)}</td>
                         <td className="is-num">{fmtNum(t.failedCalls)}</td>
                         <td className="is-num">{fmtNum(t.approvalRequests)}</td>

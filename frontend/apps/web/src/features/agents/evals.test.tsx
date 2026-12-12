@@ -53,6 +53,7 @@ function run(over: Partial<AgentEvalRunDto> = {}): AgentEvalRunDto {
     agentId: AGENT_ID,
     draftRevision: 4,
     status: "failed",
+    detailsHidden: false,
     passedCount: 0,
     totalCount: 1,
     trials: 3,
@@ -142,6 +143,8 @@ describe("saving a Test panel exchange as a test case", () => {
     expect(prefillFromExchange([user("q"), reply("a", { stopped: true })], 1)).toBeNull();
     expect(prefillFromExchange([user("q"), reply("a", { failed: true })], 1)).toBeNull();
     expect(prefillFromExchange([user("q"), reply("a", { pending: true })], 1)).toBeNull();
+    const withdrawn = reply("a", { retracted: { reasonCode: "pii_output" } });
+    expect(prefillFromExchange([user("q"), withdrawn], 1)).toBeNull();
   });
 
   test("history keeps the newest whole pairs inside the turn and character limits", () => {
@@ -296,6 +299,45 @@ describe("Evals tab", () => {
     expect(html).toContain("Promised a 10% discount");
     expect(html).toContain("Judged by judge-x");
     expect(html).toContain("needs approval");
+    expect(html).not.toContain("Only the person who ran this");
+  });
+
+  test("a run by someone else says why its replies and notes are missing", () => {
+    const latest = run({
+      detailsHidden: true,
+      results: [
+        {
+          caseId: "case-1",
+          name: "Bandung hours",
+          result: "failed",
+          passes: 0,
+          failures: 1,
+          errors: 0,
+          flaky: false,
+          trials: [
+            {
+              status: "failed",
+              failureReasons: [],
+              criteria: [{ index: 1, met: false, reason: "" }],
+              toolsCalled: [],
+              toolStatuses: [],
+              replyPreview: "",
+              elapsedMs: 1800,
+            },
+          ],
+        },
+      ],
+    });
+    const html = renderToStaticMarkup(
+      <EvalsPane
+        api={offline}
+        agent={agent()}
+        hasUnsaved={false}
+        initialEvals={evals({ recentRuns: [latest] })}
+      />,
+    );
+    expect(html).toContain("Only the person who ran this can see replies and notes.");
+    expect(html).toContain("Point 1");
   });
 
   test("a legacy case with no checks is flagged", () => {

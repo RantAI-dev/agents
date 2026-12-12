@@ -14,6 +14,7 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, authorize, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::grant_principals::describe_principal;
 
 fn level(value: &str) -> Option<AccessLevel> {
     match value {
@@ -45,34 +46,28 @@ fn request(user: UserId, id: Uuid, permission: &str, level: AccessLevel) -> Auth
     }
 }
 
+async fn agent_owner(
+    tx: &mut agents_db::TenantTx<'_>,
+    agent_id: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar("SELECT owner_user_id FROM agents WHERE id = $1")
+        .bind(agent_id)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())
+}
+
+/// A stored grant may name someone who left or who never belonged here; only their id is shown.
 async fn grant_label(
     tx: &mut agents_db::TenantTx<'_>,
-    tenant: Uuid,
     kind: &str,
     principal_id: Uuid,
 ) -> Result<String, ApiError> {
-    let label: Option<String> = match kind {
-        "user" => sqlx::query_scalar("SELECT display_name FROM users WHERE id = $1")
-            .bind(principal_id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?,
-        "org_unit" => {
-            sqlx::query_scalar("SELECT name FROM org_units WHERE id = $1 AND tenant_id = $2")
-                .bind(principal_id)
-                .bind(tenant)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| internal())?
-        }
-        "tenant" => sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
-            .bind(principal_id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?,
-        _ => return Ok(principal_id.to_string()),
+    let known = match principal_kind(kind) {
+        Some(kind) => describe_principal(tx, kind, principal_id).await?,
+        None => None,
     };
-    Ok(label.unwrap_or_else(|| principal_id.to_string()))
+    Ok(known.map_or_else(|| principal_id.to_string(), |principal| principal.label))
 }
 
 #[utoipa::path(
@@ -110,8 +105,7 @@ async fn list_grants(
         let mut data = Vec::with_capacity(rows.len());
         for (kind, principal_id, access_level) in rows {
             data.push(AgentGrantDto {
-                label: grant_label(&mut tx, principal.tenant_id.as_uuid(), &kind, principal_id)
-                    .await?,
+                label: grant_label(&mut tx, &kind, principal_id).await?,
                 principal_kind: kind,
                 principal_id,
                 access_level,
@@ -159,22 +153,24 @@ async fn upsert_grant(
             ErrorCode::NotFound,
         )
         .await?;
+        let target = describe_principal(&mut tx, kind, body.principal_id)
+            .await?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        if kind == PrincipalKind::User
+            && level != AccessLevel::Admin
+            && agent_owner(&mut tx, id).await? == Some(body.principal_id)
+        {
+            return Err(ApiError::new(ErrorCode::InvalidRequest));
+        }
         RbacStore::upsert_resource_grant(&mut tx, "agent", id, kind, body.principal_id, level)
             .await
             .map_err(|_| internal())?;
-        let label = grant_label(
-            &mut tx,
-            principal.tenant_id.as_uuid(),
-            &body.principal_kind,
-            body.principal_id,
-        )
-        .await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(AgentGrantDto {
             principal_kind: body.principal_kind,
             principal_id: body.principal_id,
             access_level: body.access_level,
-            label,
+            label: target.label,
         })
         .into_response())
     }
@@ -204,13 +200,7 @@ async fn delete_grant(
             ErrorCode::NotFound,
         )
         .await?;
-        let owner: Option<Uuid> =
-            sqlx::query_scalar("SELECT owner_user_id FROM agents WHERE id = $1")
-                .bind(id)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| internal())?;
-        if owner == Some(principal_id) {
+        if agent_owner(&mut tx, id).await? == Some(principal_id) {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
         let deleted = sqlx::query(

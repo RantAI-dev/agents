@@ -14,6 +14,7 @@ import {
   type TestHistoryTurn,
   type UpsertAgentGrantRequest,
 } from "@rantai/api-client";
+import { type Retraction, applyRedaction } from "../workspace/answerGuard";
 import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "../workspace/toolCalls";
 import { type AgentDraft, type SaveOptions, draftToCreate, draftToUpdate } from "./agentDraft";
 
@@ -116,6 +117,8 @@ export interface TestTurnUpdate {
   citations: ChatCitationDto[];
   /** The agent's tool steps so far, in call order. */
   toolCalls: readonly ToolCallTrace[];
+  /** Set when the organization's rules or the model withdrew the reply; `reply` is then empty. */
+  retracted: Retraction | null;
 }
 
 export interface TestTurnResult extends TestTurnUpdate {
@@ -141,23 +144,35 @@ export async function runTestTurn(
   let reply = "";
   let citations: ChatCitationDto[] = [];
   let toolCalls: readonly ToolCallTrace[] = [];
+  let retracted: Retraction | null = null;
   let reason: string | null = null;
   const result = await api.testAgentStream(
     agentId,
     { content, history: [...history], draftOverride: draftOverride(draft) },
     (event) => {
-      if (event.type === "delta") reply += event.text;
+      if (event.type === "retract") {
+        if (event.slot !== 0) return;
+        retracted = { reasonCode: event.reasonCode };
+        reply = "";
+        citations = [];
+        toolCalls = [];
+      } else if (retracted) return;
+      else if (event.type === "redact") {
+        if (event.slot !== 0) return;
+        reply = applyRedaction(reply, event.start, event.end, event.label);
+      } else if (event.type === "delta") reply += event.text;
       else if (event.type === "citations") citations = event.citations;
       else if (event.type === "failed") reason = event.reason || null;
       else if (event.type === "tool_call" || event.type === "tool_result") {
         toolCalls = applyToolEvent(toolCalls, event);
       } else return;
-      onUpdate({ reply, citations, toolCalls });
+      onUpdate({ reply, citations, toolCalls, retracted });
     },
     signal,
   );
   toolCalls = settleToolCalls(toolCalls);
-  return { reply, citations, toolCalls, failed: result.outcome === "failed", reason };
+  const failed = result.outcome === "failed" && !retracted;
+  return { reply, citations, toolCalls, retracted, failed, reason };
 }
 
 // ---- Access grants ----

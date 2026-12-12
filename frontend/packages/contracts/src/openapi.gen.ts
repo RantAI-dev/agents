@@ -3193,7 +3193,10 @@ export interface components {
             calls: number;
             /** Format: int64 */
             failedCalls: number;
+            /** @description True on the one row that adds up every MCP tool the caller may not see. */
+            nameHidden: boolean;
             toolKind: string;
+            /** @description Empty when `nameHidden` is true. */
             toolName: string;
         };
         AgentAnalyticsVersionDto: {
@@ -3298,6 +3301,9 @@ export interface components {
             /** Format: int32 */
             completedTrials: number;
             createdAt: string;
+            /** @description True when someone else ran this: reply previews, failure reasons, tool details and judge
+             *     notes are empty because they come from what the runner could reach. */
+            detailsHidden: boolean;
             /** Format: int32 */
             draftRevision: number;
             /** Format: int64 */
@@ -3368,6 +3374,11 @@ export interface components {
         };
         AgentMcpProfilesResponse: {
             data: components["schemas"]["AgentMcpProfileDto"][];
+            /**
+             * Format: int32
+             * @description Servers this agent uses that the caller may not view. They still work in the agent's chats.
+             */
+            hiddenCount: number;
         };
         AgentMcpToolOverrideDto: {
             /** @description `inherit`, `automatic`, `ask`, or `disabled`. */

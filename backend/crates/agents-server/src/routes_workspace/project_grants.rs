@@ -11,6 +11,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::common::{ApiResult, internal};
+use super::grant_principals::{list_resource_grants, resolve_grant_principal};
 use super::project_access::require_project_access;
 use super::project_dto::{
     ProjectGrantDto, ProjectGrantsResponse, ProjectShareDirectoryEntryDto,
@@ -122,80 +123,18 @@ async fn list_project_grants(
         let access =
             require_project_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
         let tenant_uuid = principal.tenant_id.as_uuid();
-        type GrantJoinRow = (
-            String,
-            Uuid,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let rows: Vec<GrantJoinRow> = sqlx::query_as(
-                "SELECT g.principal_kind, g.principal_id, g.access_level, \
-                        u.display_name, u.email, ou.name \
-                 FROM resource_grants g \
-                 LEFT JOIN users u ON g.principal_kind = 'user' AND u.id = g.principal_id \
-                 LEFT JOIN org_units ou ON g.principal_kind = 'org_unit' \
-                   AND ou.tenant_id = g.tenant_id AND ou.id = g.principal_id \
-                 WHERE g.tenant_id = $1 AND g.resource_kind = 'project' AND g.resource_id = $2 \
-                 ORDER BY CASE g.principal_kind WHEN 'user' THEN 0 WHEN 'org_unit' THEN 1 ELSE 2 END, \
-                          g.created_at ASC",
-            )
-            .bind(tenant_uuid)
-            .bind(id)
-            .fetch_all(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-        let mut data = Vec::with_capacity(rows.len() + 1);
-        let mut has_owner = false;
-        for (kind, pid, level, uname, uemail, unit_name) in rows {
-            let is_owner = kind == "user" && pid == access.owner_user_id;
-            if is_owner {
-                has_owner = true;
-            }
-            let label = match kind.as_str() {
-                "user" => uname
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| uemail.clone())
-                    .unwrap_or_else(|| "Workspace member".to_owned()),
-                "org_unit" => unit_name.unwrap_or_else(|| "Group".to_owned()),
-                "tenant" => "Everyone in workspace".to_owned(),
-                _ => pid.to_string(),
-            };
-            data.push(ProjectGrantDto {
-                principal_kind: kind,
-                principal_id: pid,
-                access_level: level,
-                label,
-                email: uemail,
-                is_owner,
-            });
-        }
-        if !has_owner {
-            let owner: Option<(String, String)> =
-                sqlx::query_as("SELECT display_name, email FROM users WHERE id = $1")
-                    .bind(access.owner_user_id)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-            if let Some((name, email)) = owner {
-                data.insert(
-                    0,
-                    ProjectGrantDto {
-                        principal_kind: "user".to_owned(),
-                        principal_id: access.owner_user_id,
-                        access_level: "admin".to_owned(),
-                        label: if name.trim().is_empty() {
-                            email.clone()
-                        } else {
-                            name
-                        },
-                        email: Some(email),
-                        is_owner: true,
-                    },
-                );
-            }
-        }
+        let data = list_resource_grants(&mut tx, "project", id, Some(access.owner_user_id))
+            .await?
+            .into_iter()
+            .map(|grant| ProjectGrantDto {
+                principal_kind: grant.kind,
+                principal_id: grant.principal.id,
+                access_level: grant.access_level,
+                label: grant.principal.label,
+                email: grant.principal.email,
+                is_owner: grant.is_owner,
+            })
+            .collect();
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(ProjectGrantsResponse {
             owner_user_id: access.owner_user_id,
@@ -234,68 +173,11 @@ async fn upsert_project_grant(
         let mut tx = tenant_tx(&state, &principal).await?;
         let access =
             require_project_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
-        let tenant_uuid = principal.tenant_id.as_uuid();
+        let target =
+            resolve_grant_principal(&mut tx, kind, body.principal_id, body.email.as_deref())
+                .await?;
 
-        let (target_id, label, email_out) = match kind {
-            PrincipalKind::Tenant => (tenant_uuid, "Everyone in workspace".to_owned(), None),
-            PrincipalKind::OrgUnit => {
-                let unit_id = body
-                    .principal_id
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
-                let name: Option<String> = sqlx::query_scalar(
-                    "SELECT name FROM org_units WHERE tenant_id = $1 AND id = $2",
-                )
-                .bind(tenant_uuid)
-                .bind(unit_id)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| internal())?;
-                let Some(name) = name else {
-                    return Err(ApiError::new(ErrorCode::NotFound));
-                };
-                (unit_id, name, None)
-            }
-            PrincipalKind::User => {
-                let row: Option<(Uuid, String, String)> = if let Some(uid) = body.principal_id {
-                    sqlx::query_as(
-                        "SELECT u.id, u.display_name, u.email FROM users u \
-                         JOIN tenant_memberships tm ON tm.user_id = u.id \
-                         WHERE tm.tenant_id = $1 AND tm.status = 'active' AND u.id = $2",
-                    )
-                    .bind(tenant_uuid)
-                    .bind(uid)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?
-                } else if let Some(email) = body.email.as_deref().map(str::trim)
-                    && !email.is_empty()
-                {
-                    sqlx::query_as(
-                        "SELECT u.id, u.display_name, u.email FROM users u \
-                         JOIN tenant_memberships tm ON tm.user_id = u.id \
-                         WHERE tm.tenant_id = $1 AND tm.status = 'active' AND lower(u.email) = lower($2)",
-                    )
-                    .bind(tenant_uuid)
-                    .bind(email)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?
-                } else {
-                    return Err(ApiError::new(ErrorCode::InvalidRequest));
-                };
-                let Some((uid, name, email)) = row else {
-                    return Err(ApiError::new(ErrorCode::NotFound));
-                };
-                let label = if name.trim().is_empty() {
-                    email.clone()
-                } else {
-                    name
-                };
-                (uid, label, Some(email))
-            }
-        };
-
-        RbacStore::upsert_resource_grant(&mut tx, "project", id, kind, target_id, level)
+        RbacStore::upsert_resource_grant(&mut tx, "project", id, kind, target.id, level)
             .await
             .map_err(|_| internal())?;
 
@@ -311,7 +193,7 @@ async fn upsert_project_grant(
                 request_id: request_id::current(),
                 metadata: serde_json::json!({
                     "principalKind": body.principal_kind,
-                    "principalId": target_id,
+                    "principalId": target.id,
                     "accessLevel": body.access_level,
                 }),
             },
@@ -322,11 +204,11 @@ async fn upsert_project_grant(
 
         Ok(Json(ProjectGrantDto {
             principal_kind: body.principal_kind,
-            principal_id: target_id,
+            principal_id: target.id,
             access_level: body.access_level,
-            label,
-            email: email_out,
-            is_owner: matches!(kind, PrincipalKind::User) && target_id == access.owner_user_id,
+            label: target.label,
+            email: target.email,
+            is_owner: matches!(kind, PrincipalKind::User) && target.id == access.owner_user_id,
         })
         .into_response())
     }

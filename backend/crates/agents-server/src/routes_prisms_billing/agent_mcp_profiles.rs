@@ -27,11 +27,11 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::dto::McpToolDto;
-use crate::routes_kb_mcp::mcp_grants::require_mcp_access;
+use crate::routes_kb_mcp::mcp_grants::{require_mcp_access, server_viewable, visible_among};
 use crate::routes_kb_mcp::mcp_policy::AgentToolPolicyOverride;
 use crate::routes_kb_mcp::mcp_servers::tools_for;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -73,6 +73,8 @@ pub(crate) struct AgentMcpProfileDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentMcpProfilesResponse {
     pub data: Vec<AgentMcpProfileDto>,
+    /// Servers this agent uses that the caller may not view. They still work in the agent's chats.
+    pub hidden_count: i32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
@@ -172,12 +174,19 @@ async fn list_agent_mcp_profiles(
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
         let rows = profiles_for(&mut tx, id).await?;
-        let mut data = Vec::with_capacity(rows.len());
+        let server_ids: Vec<Uuid> = rows.iter().map(|row| row.server_id).collect();
+        let visible = visible_among(&mut tx, principal.user_id, &server_ids).await?;
+        let total = rows.len();
+        let mut data = Vec::with_capacity(total);
         for row in rows {
+            if !visible.contains(&row.server_id) {
+                continue;
+            }
             data.push(profile_dto(&mut tx, row).await?);
         }
         tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(AgentMcpProfilesResponse { data }).into_response())
+        let hidden_count = i32::try_from(total.saturating_sub(data.len())).unwrap_or(i32::MAX);
+        Ok(Json(AgentMcpProfilesResponse { data, hidden_count }).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -231,15 +240,7 @@ async fn upsert_agent_mcp_profile(
 
         let mut tx = tenant_tx(&state, &principal).await?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
         require_mcp_access(&mut tx, principal.user_id, server_id, AccessLevel::View).await?;
         let server_skill: Option<String> =
             sqlx::query_scalar("SELECT skill_md FROM mcp_servers WHERE id = $1")
@@ -368,15 +369,12 @@ async fn delete_agent_mcp_profile(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
+        // NotFound in every denied case, and before the delete: a caller who cannot see the server
+        // must not learn that the agent uses it.
+        if !server_viewable(&mut tx, principal.user_id, server_id).await? {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
         lock_binding(&mut tx, id, server_id).await?;
         let deleted =
             sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND server_id = $2")

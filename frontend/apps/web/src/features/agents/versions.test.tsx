@@ -380,6 +380,8 @@ describe("test sandbox", () => {
         { id: 3, role: "agent", text: "Couldn't reach the agent.", failed: true },
         { id: 4, role: "user", text: "now" },
         { id: 5, role: "agent", text: "half", pending: true },
+        { id: 6, role: "user", text: "whose?" },
+        { id: 7, role: "agent", text: "kept", retracted: { reasonCode: "pii_output" } },
       ]),
     ).toEqual([
       { role: "user", content: "hi" },

@@ -26,6 +26,7 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::grant_principals::{list_resource_grants, resolve_grant_principal};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct McpAccess {
@@ -144,7 +145,7 @@ pub(crate) async fn evaluate_mcp_access(
         "SELECT access_level FROM resource_grants \
          WHERE tenant_id = $1 AND resource_kind = 'mcp_server' AND resource_id = $2 \
            AND ((principal_kind = 'user' AND principal_id = $3) \
-                OR principal_kind = 'tenant' \
+                OR (principal_kind = 'tenant' AND principal_id = tenant_id) \
                 OR (principal_kind = 'org_unit' AND principal_id = ANY($4)))",
     )
     .bind(tenant_uuid)
@@ -247,28 +248,28 @@ pub(crate) async fn visible_mcp_server_ids(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
 ) -> Result<Vec<Uuid>, ApiError> {
+    visible_servers(tx, user_id, None).await
+}
+
+/// The servers among `server_ids` the caller can view. Bounded by the input, so the page limit on
+/// the full list cannot drop one of them.
+pub(crate) async fn visible_among(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    server_ids: &[Uuid],
+) -> Result<Vec<Uuid>, ApiError> {
+    visible_servers(tx, user_id, Some(server_ids)).await
+}
+
+async fn visible_servers(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    only: Option<&[Uuid]>,
+) -> Result<Vec<Uuid>, ApiError> {
     let tenant_uuid = tx.tenant_id().as_uuid();
     let units = OrgUnitStore::user_org_unit_ancestors(tx, user_id)
         .await
         .map_err(|_| internal())?;
-    let granted: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT s.id FROM mcp_servers s \
-         WHERE s.owner_user_id = $2 \
-            OR s.is_global \
-            OR EXISTS (SELECT 1 FROM resource_grants g \
-                       WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
-                         AND g.resource_id = s.id \
-                         AND (g.principal_kind = 'tenant' \
-                              OR (g.principal_kind = 'user' AND g.principal_id = $2) \
-                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))) \
-         ORDER BY s.id DESC LIMIT 500",
-    )
-    .bind(tenant_uuid)
-    .bind(user_id.as_uuid())
-    .bind(&units)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| internal())?;
     let has_role_assignments: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM role_assignments WHERE tenant_id = $1 AND user_id = $2)",
     )
@@ -277,13 +278,49 @@ pub(crate) async fn visible_mcp_server_ids(
     .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
+    // Same rules as `evaluate_mcp_access`: for a member with a role a grant is not enough on its own.
+    let granted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM mcp_servers s \
+         WHERE ($4::uuid[] IS NULL OR s.id = ANY($4)) \
+           AND (s.owner_user_id = $2 \
+            OR (EXISTS (SELECT 1 FROM tenant_memberships tm \
+                        WHERE tm.tenant_id = $1 AND tm.user_id = $2 AND tm.status = 'active') \
+                AND (s.is_global OR (NOT $5 AND EXISTS (SELECT 1 FROM resource_grants g \
+                       WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
+                         AND g.resource_id = s.id \
+                         AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
+                              OR (g.principal_kind = 'user' AND g.principal_id = $2) \
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))))))) \
+         ORDER BY s.id DESC LIMIT CASE WHEN $4::uuid[] IS NULL THEN 500 END",
+    )
+    .bind(tenant_uuid)
+    .bind(user_id.as_uuid())
+    .bind(&units)
+    .bind(only)
+    .bind(has_role_assignments)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
     if !has_role_assignments {
         return Ok(granted);
     }
+    // Granted servers first: the limit must not drop one the member was given by name.
     let remaining: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM mcp_servers WHERE NOT (id = ANY($1)) ORDER BY id DESC LIMIT 500",
+        "SELECT s.id FROM mcp_servers s WHERE NOT (s.id = ANY($1)) \
+           AND ($2::uuid[] IS NULL OR s.id = ANY($2)) \
+         ORDER BY EXISTS (SELECT 1 FROM resource_grants g \
+                          WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
+                            AND g.resource_id = s.id \
+                            AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
+                              OR (g.principal_kind = 'user' AND g.principal_id = $3) \
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)))) DESC, \
+                  s.id DESC \
+         LIMIT CASE WHEN $2::uuid[] IS NULL THEN 500 END",
     )
     .bind(&granted)
+    .bind(only)
+    .bind(user_id.as_uuid())
+    .bind(&units)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -500,79 +537,18 @@ async fn list_mcp_grants(
         let mut tx = tenant_tx(&state, &principal).await?;
         let access = require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
         let tenant_uuid = principal.tenant_id.as_uuid();
-        type GrantJoinRow = (
-            String,
-            Uuid,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let rows: Vec<GrantJoinRow> = sqlx::query_as(
-            "SELECT g.principal_kind, g.principal_id, g.access_level, \
-                    u.display_name, u.email, ou.name \
-             FROM resource_grants g \
-             LEFT JOIN users u ON g.principal_kind = 'user' AND u.id = g.principal_id \
-             LEFT JOIN org_units ou ON g.principal_kind = 'org_unit' \
-               AND ou.tenant_id = g.tenant_id AND ou.id = g.principal_id \
-             WHERE g.tenant_id = $1 AND g.resource_kind = 'mcp_server' AND g.resource_id = $2 \
-             ORDER BY CASE g.principal_kind WHEN 'user' THEN 0 WHEN 'org_unit' THEN 1 ELSE 2 END, \
-                      g.created_at ASC",
-        )
-        .bind(tenant_uuid)
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        let mut data = Vec::with_capacity(rows.len().saturating_add(1));
-        let mut has_owner = false;
-        for (kind, pid, level, user_name, user_email, unit_name) in rows {
-            let is_owner = kind == "user" && Some(pid) == access.owner_user_id;
-            if is_owner {
-                has_owner = true;
-            }
-            let label = match kind.as_str() {
-                "user" => user_name
-                    .filter(|value| !value.trim().is_empty())
-                    .or_else(|| user_email.clone())
-                    .unwrap_or_else(|| "Workspace member".to_owned()),
-                "org_unit" => unit_name.unwrap_or_else(|| "Group".to_owned()),
-                _ => "Everyone in workspace".to_owned(),
-            };
-            data.push(McpGrantDto {
-                principal_kind: kind,
-                principal_id: pid,
-                access_level: level,
-                label,
-                email: user_email,
-                is_owner,
-            });
-        }
-        if !has_owner && let Some(owner_id) = access.owner_user_id {
-            let owner: Option<(String, String)> =
-                sqlx::query_as("SELECT display_name, email FROM users WHERE id = $1")
-                    .bind(owner_id)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-            if let Some((name, email)) = owner {
-                data.insert(
-                    0,
-                    McpGrantDto {
-                        principal_kind: "user".to_owned(),
-                        principal_id: owner_id,
-                        access_level: "admin".to_owned(),
-                        label: if name.trim().is_empty() {
-                            email.clone()
-                        } else {
-                            name
-                        },
-                        email: Some(email),
-                        is_owner: true,
-                    },
-                );
-            }
-        }
+        let data = list_resource_grants(&mut tx, "mcp_server", id, access.owner_user_id)
+            .await?
+            .into_iter()
+            .map(|grant| McpGrantDto {
+                principal_kind: grant.kind,
+                principal_id: grant.principal.id,
+                access_level: grant.access_level,
+                label: grant.principal.label,
+                email: grant.principal.email,
+                is_owner: grant.is_owner,
+            })
+            .collect();
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(McpGrantsResponse {
             owner_user_id: access.owner_user_id,
@@ -611,68 +587,11 @@ async fn upsert_mcp_grant(
         let mut tx = tenant_tx(&state, &principal).await?;
         let access = require_mcp_access(&mut tx, principal.user_id, id, AccessLevel::Admin).await?;
         require_global_admin(&mut tx, principal.user_id, id).await?;
-        let tenant_uuid = principal.tenant_id.as_uuid();
+        let target =
+            resolve_grant_principal(&mut tx, kind, body.principal_id, body.email.as_deref())
+                .await?;
 
-        let (target_id, label, email_out) = match kind {
-            PrincipalKind::Tenant => (tenant_uuid, "Everyone in workspace".to_owned(), None),
-            PrincipalKind::OrgUnit => {
-                let unit_id = body
-                    .principal_id
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
-                let name: Option<String> = sqlx::query_scalar(
-                    "SELECT name FROM org_units WHERE tenant_id = $1 AND id = $2",
-                )
-                .bind(tenant_uuid)
-                .bind(unit_id)
-                .fetch_optional(tx.conn())
-                .await
-                .map_err(|_| internal())?;
-                let Some(name) = name else {
-                    return Err(ApiError::new(ErrorCode::NotFound));
-                };
-                (unit_id, name, None)
-            }
-            PrincipalKind::User => {
-                let row: Option<(Uuid, String, String)> = if let Some(uid) = body.principal_id {
-                    sqlx::query_as(
-                        "SELECT u.id, u.display_name, u.email FROM users u \
-                         JOIN tenant_memberships tm ON tm.user_id = u.id \
-                         WHERE tm.tenant_id = $1 AND tm.status = 'active' AND u.id = $2",
-                    )
-                    .bind(tenant_uuid)
-                    .bind(uid)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?
-                } else if let Some(email) = body.email.as_deref().map(str::trim)
-                    && !email.is_empty()
-                {
-                    sqlx::query_as(
-                        "SELECT u.id, u.display_name, u.email FROM users u \
-                         JOIN tenant_memberships tm ON tm.user_id = u.id \
-                         WHERE tm.tenant_id = $1 AND tm.status = 'active' AND lower(u.email) = lower($2)",
-                    )
-                    .bind(tenant_uuid)
-                    .bind(email)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?
-                } else {
-                    return Err(ApiError::new(ErrorCode::InvalidRequest));
-                };
-                let Some((uid, name, email)) = row else {
-                    return Err(ApiError::new(ErrorCode::NotFound));
-                };
-                let label = if name.trim().is_empty() {
-                    email.clone()
-                } else {
-                    name
-                };
-                (uid, label, Some(email))
-            }
-        };
-
-        RbacStore::upsert_resource_grant(&mut tx, "mcp_server", id, kind, target_id, level)
+        RbacStore::upsert_resource_grant(&mut tx, "mcp_server", id, kind, target.id, level)
             .await
             .map_err(|_| internal())?;
 
@@ -688,7 +607,7 @@ async fn upsert_mcp_grant(
                 request_id: request_id::current(),
                 metadata: json!({
                     "principalKind": body.principal_kind,
-                    "principalId": target_id,
+                    "principalId": target.id,
                     "accessLevel": body.access_level,
                 }),
             },
@@ -699,12 +618,12 @@ async fn upsert_mcp_grant(
 
         Ok(Json(McpGrantDto {
             principal_kind: body.principal_kind,
-            principal_id: target_id,
+            principal_id: target.id,
             access_level: body.access_level,
-            label,
-            email: email_out,
+            label: target.label,
+            email: target.email,
             is_owner: matches!(kind, PrincipalKind::User)
-                && Some(target_id) == access.owner_user_id,
+                && Some(target.id) == access.owner_user_id,
         })
         .into_response())
     }

@@ -209,7 +209,7 @@ async fn list_memories(
                        WHERE g.tenant_id = p.tenant_id \
                          AND g.resource_kind = 'project' AND g.resource_id = p.id \
                          AND ((g.principal_kind = 'user' AND g.principal_id = $1) \
-                              OR g.principal_kind = 'tenant'))))) \
+                              OR (g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id)))))) \
                    AND ($2::text IS NULL OR m.section = $2::text) \
                    AND ($3::text IS NULL OR m.title ILIKE $3 OR m.summary ILIKE $3 OR m.content ILIKE $3) \
                    AND ($4::uuid IS NULL OR (m.pinned, m.updated_at, m.id) < ( \

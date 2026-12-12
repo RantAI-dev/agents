@@ -10,13 +10,32 @@
 
 use agents_runtime::stream::StreamEventKind;
 
+use super::chat_guard::PII_OUTPUT_REASON;
 use super::kb_tools::SseEmitter;
+use super::safety_guard::SAFETY_OUTPUT_REASON;
 
 /// The only assistant answer slot a run delivers today.
 pub(crate) const ANSWER_SLOT: u8 = 0;
 
 /// `chat_messages.retraction_reason` when the provider's model refused to answer.
 pub(crate) const MODEL_REFUSAL_REASON: &str = "model_refusal";
+
+/// SQL condition on `chat_messages m`: may a later model call read this row?
+///
+/// A withdrawn answer is gone, but its question may stay so a follow-up still makes sense. When the
+/// prompt itself was refused, its text must not come back either. The reason code on the tombstone
+/// tells the two apart; a code not known to be about the answer counts as a refused prompt. That
+/// includes `safety_unavailable`, which both sides write.
+pub(crate) fn replayable_message() -> String {
+    format!(
+        "m.status = 'active' AND NOT (m.role = 'user' AND EXISTS ( \
+           SELECT 1 FROM chat_messages a \
+           WHERE a.session_id = m.session_id AND a.seq = m.seq + 1 \
+             AND a.role = 'assistant' AND a.status = 'retracted' \
+             AND COALESCE(a.retraction_reason, '') NOT IN \
+               ('{PII_OUTPUT_REASON}', '{SAFETY_OUTPUT_REASON}', '{MODEL_REFUSAL_REASON}')))"
+    )
+}
 
 /// What happened to the assistant answer of one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +134,16 @@ impl RunAnswer {
 }
 
 impl SseEmitter {
+    /// Announces what happened to the answer (design §4.3 order: masks, then the withdrawal).
+    pub(crate) async fn emit_outcome(&mut self, answer: &RunAnswer) {
+        for redaction in &answer.redactions {
+            self.emit_redact(redaction).await;
+        }
+        if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
+            self.emit_retract(reason_code).await;
+        }
+    }
+
     /// Sends `retract` live and keeps it in the frame log so a replay reproduces the withdrawal.
     pub(crate) async fn emit_retract(&mut self, reason_code: &str) {
         self.emit(StreamEventKind::Retract {

@@ -19,11 +19,13 @@ use super::agent_eval_grading::{clean_history, grade_case};
 use super::agent_eval_judge::{JudgeOutcome, call_judge};
 use super::agent_eval_runner::PreparedEval;
 use super::agent_evals::EvalCaseRow;
-use super::agent_evals_dto::{EvalToolStatusDto, EvalTrialOutcomeDto};
+use super::agent_evals_dto::{EvalHistoryTurnDto, EvalToolStatusDto, EvalTrialOutcomeDto};
 use super::shared::tenant_tx_for_actor;
 use crate::AppState;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_workspace::answer_outcome::MODEL_REFUSAL_REASON;
 use crate::routes_workspace::chat_context::append_sources_to_prompt;
+use crate::routes_workspace::chat_guard::{OutputGuard, mask_history_message, scan_input};
 use crate::routes_workspace::chat_replies::{build_llm_request, resolve_model_for_turn};
 use crate::routes_workspace::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use crate::routes_workspace::output_guard::AnswerWatch;
@@ -123,8 +125,25 @@ pub(crate) async fn run_trial(
             .push("worker_interrupted".to_owned());
         return finish(&mut outcome, started);
     }
-    let history = match clean_history(&case.history.0) {
-        Ok(history) => history,
+    let policy = prepared.policy.as_ref();
+    let masked = |text: &str| mask_history_message(policy, "user", text);
+    let question = scan_input(policy, &case.prompt);
+    if question.blocked {
+        outcome.status = "failed".to_owned();
+        outcome
+            .failure_reasons
+            .push("The organization's chat rules blocked this prompt".to_owned());
+        return finish(&mut outcome, started);
+    }
+    // Masked once here, so the agent and the judge read the same transcript.
+    let history: Vec<EvalHistoryTurnDto> = match clean_history(&case.history.0) {
+        Ok(history) => history
+            .into_iter()
+            .map(|turn| EvalHistoryTurnDto {
+                content: mask_history_message(policy, &turn.role, &turn.content),
+                role: turn.role,
+            })
+            .collect(),
         Err(()) => {
             outcome.status = "error".to_owned();
             outcome
@@ -136,7 +155,7 @@ pub(crate) async fn run_trial(
 
     let mut prompt_for_case = prepared.base_prompt.clone();
     let initial_citations = if !prepared.kb_scope.is_empty() {
-        let query: String = case.prompt.trim().chars().take(1000).collect();
+        let query: String = question.masked.trim().chars().take(1000).collect();
         if let Ok(search) = hybrid_kb_search(
             state,
             actor,
@@ -168,15 +187,15 @@ pub(crate) async fn run_trial(
         .map(|turn| (turn.role.clone(), turn.content.clone()))
         .collect();
     let eval_run_id = RunId::new();
-    let (reply, tools_called, failed, tool_statuses) = match build_llm_request(
+    let (reply, answer, tools_called, failed, tool_statuses) = match build_llm_request(
         state,
-        &case.prompt,
+        &question.masked,
         &model,
         &prompt_for_case,
         &history_pairs,
         &prepared.tools,
         &[],
-        None,
+        Some(policy),
     ) {
         Some((client, llm_request, provider_family)) => {
             loop_ran.store(true, Ordering::Relaxed);
@@ -196,7 +215,7 @@ pub(crate) async fn run_trial(
                 agent_id: Some(agent_id),
                 agent_version_id: None,
                 run_id: eval_run_id.as_uuid(),
-                policy: None,
+                policy: Some(policy),
             };
             let turn = run_agentic_llm_loop(
                 state,
@@ -228,7 +247,13 @@ pub(crate) async fn run_trial(
                 )
                 .await;
             }
-            (turn.reply, turn.tools_called, turn.failed, statuses)
+            (
+                turn.reply,
+                turn.answer,
+                turn.tools_called,
+                turn.failed,
+                statuses,
+            )
         }
         None => {
             let marker = if initial_citations.is_empty() {
@@ -236,17 +261,29 @@ pub(crate) async fn run_trial(
             } else {
                 " [1]"
             };
-            (
-                format!("Echo: {}{marker}", case.prompt),
-                Vec::new(),
-                false,
-                Vec::new(),
-            )
+            let (reply, answer, _) =
+                OutputGuard::whole(policy, &format!("Echo: {}{marker}", question.masked));
+            (reply, answer, Vec::new(), false, Vec::new())
         }
     };
+    let reply = answer.persisted_content(&reply);
     outcome.reply_preview = reply.chars().take(280).collect();
     outcome.tools_called = tools_called.clone();
     outcome.tool_statuses = tool_statuses;
+
+    // A withdrawn answer is a result of its own, also when the stream broke off.
+    if let Some(reason) = answer.retraction_reason() {
+        outcome.status = "failed".to_owned();
+        outcome.failure_reasons.push(
+            if reason == MODEL_REFUSAL_REASON {
+                "The model refused to answer"
+            } else {
+                "The organization's chat rules withdrew this answer"
+            }
+            .to_owned(),
+        );
+        return finish(&mut outcome, started);
+    }
 
     if failed {
         outcome.status = "error".to_owned();
@@ -271,14 +308,16 @@ pub(crate) async fn run_trial(
 
     if !case.criteria.0.is_empty() {
         judge_ran.store(true, Ordering::Relaxed);
+        let criteria: Vec<String> = case.criteria.0.iter().map(|text| masked(text)).collect();
+        let reference = case.reference_answer.as_deref().map(masked);
         let (judge_outcome, facts) = call_judge(
             state,
-            &case.criteria.0,
-            &case.prompt,
+            &criteria,
+            &question.masked,
             &history,
             &reply,
             &tools_called,
-            case.reference_answer.as_deref(),
+            reference.as_deref(),
         )
         .await;
         if let Some(usage) = facts.usage {

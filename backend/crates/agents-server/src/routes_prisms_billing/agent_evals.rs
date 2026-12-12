@@ -2,7 +2,7 @@
 //! `agent_eval_runner`; grading and the publish check live in `agent_eval_grading`.
 
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -21,9 +21,9 @@ use super::agent_eval_grading::{
 use super::agent_eval_runner::{EVAL_JOB_KIND, reconcile_stale_runs};
 use super::agent_evals_dto::{
     AgentEvalCaseDto, AgentEvalRunDto, AgentEvalsResponse, CreateEvalCaseRequest,
-    EvalHistoryTurnDto, RunAgentEvalsRequest, UpdateEvalCaseRequest,
+    EvalCaseOutcomeDto, EvalHistoryTurnDto, RunAgentEvalsRequest, UpdateEvalCaseRequest,
 };
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -70,7 +70,7 @@ impl EvalCaseRow {
 
 pub(crate) const RUN_COLUMNS: &str = "id, agent_id, draft_revision, status, passed_cases, \
     total_cases, trials::integer AS trials, completed_trials, total_trials, pass_rate, \
-    judge_model, error_code, results_json, created_at, started_at, finished_at";
+    judge_model, error_code, results_json, run_by, created_at, started_at, finished_at";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct EvalRunRow {
@@ -87,6 +87,7 @@ pub(crate) struct EvalRunRow {
     pub judge_model: Option<String>,
     pub error_code: Option<String>,
     pub results_json: Jsonb<Vec<StoredEvalCaseOutcome>>,
+    pub run_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -110,13 +111,32 @@ pub(crate) fn eval_case_dto(r: EvalCaseRow) -> AgentEvalCaseDto {
     }
 }
 
-pub(crate) fn eval_run_dto(r: EvalRunRow) -> AgentEvalRunDto {
-    let results: Vec<super::agent_evals_dto::EvalCaseOutcomeDto> = r
+/// Keeps only the outcomes of a case: everything cleared here quotes or is derived from the answer.
+fn hide_answer_details(case: &mut EvalCaseOutcomeDto) {
+    for trial in &mut case.trials {
+        trial.reply_preview.clear();
+        trial.failure_reasons.clear();
+        trial.tools_called.clear();
+        trial.tool_statuses.clear();
+        for criterion in &mut trial.criteria {
+            criterion.reason.clear();
+        }
+    }
+}
+
+/// An eval run answers with its runner's knowledge, tools and personal context, so access to the
+/// agent is not access to the answers.
+pub(crate) fn eval_run_dto(r: EvalRunRow, viewer: UserId) -> AgentEvalRunDto {
+    let details_hidden = r.run_by != Some(viewer.as_uuid());
+    let mut results: Vec<EvalCaseOutcomeDto> = r
         .results_json
         .0
         .into_iter()
         .map(StoredEvalCaseOutcome::into_v2)
         .collect();
+    if details_hidden {
+        results.iter_mut().for_each(hide_answer_details);
+    }
     let duration_ms = match (r.started_at, r.finished_at) {
         (Some(started), Some(finished)) => (finished - started).num_milliseconds().max(0),
         _ => results
@@ -140,6 +160,7 @@ pub(crate) fn eval_run_dto(r: EvalRunRow) -> AgentEvalRunDto {
         error_code: r.error_code,
         duration_ms,
         results,
+        details_hidden,
         created_at: format_iso_utc(r.created_at),
         started_at: r.started_at.map(format_iso_utc),
         finished_at: r.finished_at.map(format_iso_utc),
@@ -283,8 +304,11 @@ async fn list_agent_evals(
         let cases: Vec<AgentEvalCaseDto> = case_rows.into_iter().map(eval_case_dto).collect();
         Ok(Json(AgentEvalsResponse {
             cases,
-            recent_runs: run_rows.into_iter().map(eval_run_dto).collect(),
-            active_run: active_row.map(eval_run_dto),
+            recent_runs: run_rows
+                .into_iter()
+                .map(|row| eval_run_dto(row, principal.user_id))
+                .collect(),
+            active_run: active_row.map(|row| eval_run_dto(row, principal.user_id)),
             publish_check,
             current_draft_revision,
             gate_required,
@@ -345,15 +369,7 @@ async fn create_eval_case(
         }
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         let existing_count: i64 =
             sqlx::query_scalar("SELECT count(*)::bigint FROM agent_eval_cases WHERE agent_id = $1")
@@ -424,15 +440,7 @@ async fn update_eval_case(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         let current: EvalCaseRow = sqlx::query_as(&format!(
             "SELECT {CASE_COLUMNS} FROM agent_eval_cases WHERE agent_id = $1 AND id = $2"
@@ -564,15 +572,7 @@ async fn delete_eval_case(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         let deleted = sqlx::query("DELETE FROM agent_eval_cases WHERE agent_id = $1 AND id = $2")
             .bind(id)
@@ -629,15 +629,7 @@ async fn run_agent_evals(
         }
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         reconcile_stale_runs(&mut tx, Some(id))
             .await
@@ -714,7 +706,11 @@ async fn run_agent_evals(
             .map_err(|_| internal())?;
 
         tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::ACCEPTED, Json(eval_run_dto(row))).into_response())
+        Ok((
+            StatusCode::ACCEPTED,
+            Json(eval_run_dto(row, principal.user_id)),
+        )
+            .into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -745,15 +741,7 @@ async fn cancel_agent_eval_run(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         let row: Option<EvalRunRow> = sqlx::query_as(&format!(
             "UPDATE agent_eval_runs SET status = 'cancelled', finished_at = now() \
@@ -767,7 +755,7 @@ async fn cancel_agent_eval_run(
         .map_err(|_| internal())?;
         if let Some(row) = row {
             tx.commit().await.map_err(|_| internal())?;
-            return Ok(Json(eval_run_dto(row)).into_response());
+            return Ok(Json(eval_run_dto(row, principal.user_id)).into_response());
         }
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_eval_runs WHERE agent_id = $1 AND id = $2)",
@@ -795,4 +783,40 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_eval_case))
         .routes(routes!(run_agent_evals))
         .routes(routes!(cancel_agent_eval_run))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_without_a_known_runner_is_hidden_from_everyone() {
+        let viewer = UserId::new();
+        let dto = |run_by| {
+            eval_run_dto(
+                EvalRunRow {
+                    id: Uuid::now_v7(),
+                    agent_id: Uuid::now_v7(),
+                    draft_revision: 1,
+                    status: "passed".to_owned(),
+                    passed_cases: 0,
+                    total_cases: 0,
+                    trials: 1,
+                    completed_trials: 0,
+                    total_trials: 0,
+                    pass_rate: None,
+                    judge_model: None,
+                    error_code: None,
+                    results_json: Jsonb(Vec::new()),
+                    run_by,
+                    created_at: Utc::now(),
+                    started_at: None,
+                    finished_at: None,
+                },
+                viewer,
+            )
+        };
+        assert!(dto(None).details_hidden);
+        assert!(!dto(Some(viewer.as_uuid())).details_hidden);
+    }
 }

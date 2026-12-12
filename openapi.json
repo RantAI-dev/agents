@@ -12028,6 +12028,7 @@
         "required": [
           "toolKind",
           "toolName",
+          "nameHidden",
           "calls",
           "failedCalls",
           "approvalRequests",
@@ -12050,11 +12051,16 @@
             "type": "integer",
             "format": "int64"
           },
+          "nameHidden": {
+            "type": "boolean",
+            "description": "True on the one row that adds up every MCP tool the caller may not see."
+          },
           "toolKind": {
             "type": "string"
           },
           "toolName": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty when `nameHidden` is true."
           }
         },
         "additionalProperties": false
@@ -12466,6 +12472,7 @@
           "totalTrials",
           "durationMs",
           "results",
+          "detailsHidden",
           "createdAt"
         ],
         "properties": {
@@ -12479,6 +12486,10 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "detailsHidden": {
+            "type": "boolean",
+            "description": "True when someone else ran this: reply previews, failure reasons, tool details and judge\nnotes are empty because they come from what the runner could reach."
           },
           "draftRevision": {
             "type": "integer",
@@ -12715,7 +12726,8 @@
       "AgentMcpProfilesResponse": {
         "type": "object",
         "required": [
-          "data"
+          "data",
+          "hiddenCount"
         ],
         "properties": {
           "data": {
@@ -12723,6 +12735,11 @@
             "items": {
               "$ref": "#/components/schemas/AgentMcpProfileDto"
             }
+          },
+          "hiddenCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Servers this agent uses that the caller may not view. They still work in the agent's chats."
           }
         },
         "additionalProperties": false
