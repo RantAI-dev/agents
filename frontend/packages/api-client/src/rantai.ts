@@ -359,28 +359,20 @@ export function createRantaiApi(config: ApiClientConfig) {
     tryRouting: (body: AdminTypes.TryRoutingRequest) =>
       unwrap(client.POST("/v1/admin/routing/try", { body })),
     listRoutingTests: (cursor?: string) =>
-      unwrap(
-        client.GET("/v1/admin/routing/tests", { params: { query: pageQuery(cursor) } }),
-      ),
+      unwrap(client.GET("/v1/admin/routing/tests", { params: { query: pageQuery(cursor) } })),
     createRoutingTests: (body: AdminTypes.CreateRoutingTestsRequest) =>
       unwrap(client.POST("/v1/admin/routing/tests", { body })),
     updateRoutingTest: (id: string, body: AdminTypes.UpdateRoutingTestRequest) =>
-      unwrap(
-        client.PATCH("/v1/admin/routing/tests/{id}", { params: { path: { id } }, body }),
-      ),
+      unwrap(client.PATCH("/v1/admin/routing/tests/{id}", { params: { path: { id } }, body })),
     deleteRoutingTest: (id: string) =>
-      unwrapEmpty(
-        client.DELETE("/v1/admin/routing/tests/{id}", { params: { path: { id } } }),
-      ),
+      unwrapEmpty(client.DELETE("/v1/admin/routing/tests/{id}", { params: { path: { id } } })),
     startRoutingRun: (body?: AdminTypes.StartRoutingRunRequest) =>
       unwrap(client.POST("/v1/admin/routing/runs", { body: body ?? {} })),
     listRoutingRuns: () => unwrap(client.GET("/v1/admin/routing/runs")),
     getRoutingRun: (id: string) =>
       unwrap(client.GET("/v1/admin/routing/runs/{id}", { params: { path: { id } } })),
     cancelRoutingRun: (id: string) =>
-      unwrap(
-        client.POST("/v1/admin/routing/runs/{id}/cancel", { params: { path: { id } } }),
-      ),
+      unwrap(client.POST("/v1/admin/routing/runs/{id}/cancel", { params: { path: { id } } })),
     getAgentAnalytics: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
     testAgentStream: (

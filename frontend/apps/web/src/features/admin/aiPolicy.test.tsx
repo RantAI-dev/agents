@@ -49,7 +49,7 @@ function defaults(): AiPolicy {
       autoEnabled: true,
       switchThreshold: 0.75,
       defaultAgentId: null,
-      onTie: "both",
+      onTie: "higher_confidence",
       tieMargin: 0.1,
     },
     pii: {

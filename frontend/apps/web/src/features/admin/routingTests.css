@@ -1,0 +1,276 @@
+/* Admin → AI policy → Routing → Test routing. Sits on the .aip and .field styles. */
+.rt-router {
+  flex: none;
+}
+.rt-try__form,
+.rt-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rt-try__form .field__input,
+.rt-edit .field__input {
+  flex: 1;
+  min-width: 0;
+}
+.rt-note {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--rai-text-secondary);
+}
+.rt-note.is-bad {
+  color: var(--rai-danger);
+}
+.aip-sub > .rt-note {
+  margin: 0;
+}
+
+/* What the router did with a tried message, with the correction on the same line. */
+.rt-answer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding-top: 14px;
+}
+.rt-answer__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.rt-answer__copy b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.rt-answer__copy span {
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+.rt-answer__save {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rai-text-secondary);
+}
+.rt-answer__save .rai-select {
+  width: 12rem;
+}
+
+.rt-progress {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.rt-progress__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rai-text-secondary);
+}
+.rt-progress progress {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: var(--rai-radius-pill);
+  background: var(--rai-hair-strong);
+  overflow: hidden;
+  appearance: none;
+}
+.rt-progress progress::-webkit-progress-bar {
+  background: var(--rai-hair-strong);
+}
+.rt-progress progress::-webkit-progress-value {
+  background: var(--rai-accent);
+}
+.rt-progress progress::-moz-progress-bar {
+  background: var(--rai-accent);
+}
+
+.rt-score {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.rt-score strong {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.rt-score > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.rt-score [data-change="1"] {
+  color: var(--rai-success);
+}
+.rt-score [data-change="-1"] {
+  color: var(--rai-danger);
+}
+.rt-score__meta {
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.rt-mix {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.rt-mix h4 {
+  margin: 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.rt-mix ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rt-mix b {
+  font-weight: 550;
+}
+.rt-mix li span,
+.rt-mix p {
+  color: var(--rai-text-muted);
+}
+.rt-mix li span {
+  margin-left: 8px;
+}
+.rt-mix p {
+  margin: 4px 0 0;
+}
+
+.rt-groups details + details {
+  border-top: 1px solid var(--rai-hair);
+}
+.rt-groups summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  font-size: 13.5px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: var(--rai-radius-sm);
+}
+.rt-groups summary::-webkit-details-marker {
+  display: none;
+}
+.rt-groups summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  border-right: 1.5px solid var(--rai-text-muted);
+  border-bottom: 1.5px solid var(--rai-text-muted);
+  transform: rotate(-45deg);
+}
+.rt-groups details[open] > summary::before {
+  transform: rotate(45deg);
+}
+.rt-groups summary:hover .rt-groups__count {
+  color: var(--rai-text-primary);
+}
+.rt-groups summary:focus-visible {
+  outline: 2px solid var(--rai-accent);
+  outline-offset: 2px;
+}
+.rt-groups__name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 550;
+}
+.rt-groups__count {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rai-text-secondary);
+}
+.rt-groups .aip-list {
+  padding: 0 0 8px 22px;
+}
+.rt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 0;
+}
+.rt-row__main {
+  display: flex;
+  flex: 1 1 16rem;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.rt-row__message {
+  overflow-wrap: anywhere;
+}
+.rt-row__note {
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.rt-row > .rt-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+.rt-edit {
+  flex: 1;
+  min-width: 0;
+}
+.rt-edit .rai-select {
+  width: 12rem;
+}
+
+.rt-add {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.rt-add textarea {
+  height: auto;
+  min-height: 12rem;
+  padding: 10px 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.rt-add .rt-note {
+  margin: 0;
+}
+.rt-add__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .rt-answer__save,
+  .rt-edit {
+    flex-wrap: wrap;
+  }
+  .rt-answer__save .rai-select {
+    flex: 1 1 9rem;
+  }
+  .rt-edit .field__input,
+  .rt-edit .rai-select {
+    flex: 1 1 100%;
+  }
+  .rt-groups .aip-list {
+    padding-left: 0;
+  }
+}

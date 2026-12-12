@@ -11,6 +11,7 @@ import { RoutingCard } from "./AiPolicyRouting";
 import { useSafetyModel } from "./AiPolicySafetyModel";
 import { Skeleton } from "./LiveState";
 import { PageHead } from "./PageHead";
+import { RoutingTestsCard } from "./RoutingTestsCard";
 import { SaveError, SaveIndicator } from "./SaveFeedback";
 import "../aiPolicy.css";
 
@@ -93,7 +94,10 @@ export function AiPolicySection({
         <Tabs label="AI policy" items={TABS} value={tab} onChange={setTab}>
           <div className="aip">
             {tab === "routing" ? (
-              <RoutingCard api={api} editor={editor} dto={dto} />
+              <>
+                <RoutingCard api={api} editor={editor} dto={dto} />
+                <RoutingTestsCard api={api} dto={dto} />
+              </>
             ) : tab === "instructions" ? (
               <InstructionsTab api={api} editor={editor} version={dto.version} />
             ) : tab === "personal-data" ? (
