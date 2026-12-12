@@ -52,6 +52,9 @@ export type ChatStreamEvent =
   | ({ type: "cancelled"; id: string | null } & StoredTurnIds)
   | { type: "failed"; id: string | null; reason: string };
 
+/** `failed.reason` when the run ended well but its frames are gone: read the stored chat instead. */
+export const REPLAY_LOST = "replay_lost";
+
 export interface StoredTurnIds {
   userMessageId: string | null;
   /** Null when the turn ended before any answer text existed. */
