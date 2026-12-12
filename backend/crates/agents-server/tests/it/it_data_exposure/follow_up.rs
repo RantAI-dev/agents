@@ -618,7 +618,7 @@ async fn tools_on_hidden_servers_are_counted_but_not_named() -> TestResult {
 }
 
 /// 6b: a server shared with a member who has a role stays in their list behind more than one page
-/// of newer servers they cannot see.
+/// of newer servers they cannot see, and behind as many that are shared with them too.
 #[tokio::test]
 async fn a_shared_server_is_not_pushed_out_by_hidden_ones() -> TestResult {
     let Some(f) = Fixture::new().await? else {
@@ -652,7 +652,31 @@ async fn a_shared_server_is_not_pushed_out_by_hidden_ones() -> TestResult {
         .await?;
     assert_eq!(arr(&page, "data")?.len(), 1, "{page}");
     assert_eq!(at(&page, "/data/0/id")?, &json!(shared));
+
+    let mut tx = f.pool.begin_tenant(f.tenant, None).await?;
+    sqlx::query(
+        "INSERT INTO resource_grants \
+           (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, access_level) \
+         SELECT gen_random_uuid(), tenant_id, 'mcp_server', id, 'user', $2, 'view' FROM mcp_servers \
+         WHERE tenant_id = $1 AND id <> $3",
+    )
+    .bind(f.tenant.as_uuid())
+    .bind(viewer.id.as_uuid())
+    .bind(shared)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let path = format!("/v1/mcp/servers?cursor={}", cursor_after(shared));
+    let page = f
+        .call(&viewer, Method::GET, &path, None, StatusCode::OK)
+        .await?;
+    assert_eq!(at(&page, "/data/0/id")?, &json!(shared), "{page}");
     Ok(())
+}
+
+/// The list runs newest first, so this cursor starts the page at `id` itself.
+fn cursor_after(id: Uuid) -> Uuid {
+    Uuid::from_u128(id.as_u128().saturating_add(1))
 }
 
 /// 7: a `tenant` grant means "everyone here" only when it names this tenant.

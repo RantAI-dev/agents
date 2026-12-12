@@ -621,16 +621,26 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         });
         return McpDispatchOutcome::ApprovalRequired {
             summary: format!("Approval required for {}", tool.tool_name),
-            approval_request: approval_request.clone(),
-            payload: json!({
-                "status": "approval_required",
-                "approvalRequest": approval_request,
-                "instruction": "Pause and tell the user that this tool action requires their one-click approval before running."
-            }),
+            payload: approval_payload_for_model(&approval_request),
+            approval_request,
         };
     }
 
     executed(execute_prepared_call(state, principal, &live, prepared_args).await)
+}
+
+/// What the model reads while a call waits for approval. The arguments preview is for the person who
+/// approves: it hides credentials only, and the next model call may go to another provider.
+fn approval_payload_for_model(approval_request: &Value) -> Value {
+    let mut request = approval_request.clone();
+    if let Some(fields) = request.as_object_mut() {
+        fields.remove("argsPreview");
+    }
+    json!({
+        "status": "approval_required",
+        "approvalRequest": request,
+        "instruction": "Pause and tell the user that this tool action requires their one-click approval before running."
+    })
 }
 
 async fn consume_durable_consent(
@@ -844,6 +854,25 @@ pub(crate) fn argument_hash(prepared_args: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_never_reads_the_arguments_waiting_for_approval() {
+        let request = json!({
+            "toolName": "send_mail",
+            "invocationId": "i1",
+            "argsPreview": {"body": "NIK 3171011708450001"},
+        });
+        let payload = approval_payload_for_model(&request);
+        assert!(
+            !payload.to_string().contains("3171011708450001"),
+            "{payload}"
+        );
+        assert_eq!(
+            payload.pointer("/approvalRequest/toolName"),
+            Some(&json!("send_mail"))
+        );
+        assert_eq!(payload.get("status"), Some(&json!("approval_required")));
+    }
 
     #[test]
     fn alias_fallback_is_unique_even_when_it_collides() {

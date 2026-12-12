@@ -137,8 +137,11 @@ impl RunAnswer {
 
 impl SseEmitter {
     /// Announces what happened to the answer (design §4.3 order: masks, then the withdrawal).
+    ///
+    /// The masks go out last span first. Clients replace each span in the text they already changed,
+    /// and a label is not as long as what it hides, so an earlier span would move the later ones.
     pub(crate) async fn emit_outcome(&mut self, answer: &RunAnswer) {
-        for redaction in &answer.redactions {
+        for redaction in answer.redactions.iter().rev() {
             self.emit_redact(redaction).await;
         }
         if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
@@ -339,6 +342,30 @@ mod tests {
             emitter.frames.last().map(|frame| &frame.kind),
             Some(StreamEventKind::RunCompleted { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn masks_applied_one_by_one_give_the_stored_answer() {
+        let text = "🙂 mail bob@example.test or amy@example.test now";
+        let answer = RunAnswer {
+            outcome: AnswerOutcome::Delivered,
+            redactions: vec![redaction(8, 24, "EMAIL"), redaction(28, 44, "EMAIL")],
+        };
+        let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(8);
+        let mut emitter = SseEmitter::new(RunId::new(), tx);
+        emitter.emit_outcome(&answer).await;
+
+        let mut shown = text.to_owned();
+        for frame in &emitter.frames {
+            if let StreamEventKind::Redact {
+                start, end, label, ..
+            } = &frame.kind
+            {
+                shown = mask_redactions(&shown, &[redaction(*start, *end, label)]);
+            }
+        }
+        assert_eq!(shown, "🙂 mail [EMAIL] or [EMAIL] now");
+        assert_eq!(shown, answer.persisted_content(text));
     }
 
     #[test]

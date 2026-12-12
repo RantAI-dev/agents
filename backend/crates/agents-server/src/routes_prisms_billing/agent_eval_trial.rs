@@ -22,7 +22,7 @@ use super::agent_evals_dto::{EvalHistoryTurnDto, EvalToolStatusDto, EvalTrialOut
 use super::shared::tenant_tx_for_actor;
 use crate::AppState;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
-use crate::routes_workspace::answer_outcome::MODEL_REFUSAL_REASON;
+use crate::routes_workspace::answer_outcome::{MODEL_REFUSAL_REASON, RunAnswer};
 use crate::routes_workspace::chat_context::append_sources_to_prompt;
 use crate::routes_workspace::chat_guard::{OutputGuard, mask_history_message, scan_input};
 use crate::routes_workspace::chat_replies::{build_llm_request, resolve_model_for_turn};
@@ -90,6 +90,23 @@ pub(crate) fn tool_statuses_from_frames(
         }
     }
     out
+}
+
+/// The status and reason of a trial with nothing to grade. A withdrawn answer is a result of its
+/// own, also when the stream broke off after it.
+fn ended_without_an_answer(
+    answer: &RunAnswer,
+    stream_failed: bool,
+) -> Option<(&'static str, &'static str)> {
+    match answer.retraction_reason() {
+        Some(MODEL_REFUSAL_REASON) => Some(("failed", "The model refused to answer")),
+        Some(_) => Some((
+            "failed",
+            "The organization's chat rules withdrew this answer",
+        )),
+        None if stream_failed => Some(("error", "Model stream returned an error")),
+        None => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments, reason = "one argument per trial input")]
@@ -269,25 +286,9 @@ pub(crate) async fn run_trial(
     outcome.tools_called = tools_called.clone();
     outcome.tool_statuses = tool_statuses;
 
-    // A withdrawn answer is a result of its own, also when the stream broke off.
-    if let Some(reason) = answer.retraction_reason() {
-        outcome.status = "failed".to_owned();
-        outcome.failure_reasons.push(
-            if reason == MODEL_REFUSAL_REASON {
-                "The model refused to answer"
-            } else {
-                "The organization's chat rules withdrew this answer"
-            }
-            .to_owned(),
-        );
-        return finish(&mut outcome, started);
-    }
-
-    if failed {
-        outcome.status = "error".to_owned();
-        outcome
-            .failure_reasons
-            .push("Model stream returned an error".to_owned());
+    if let Some((status, reason)) = ended_without_an_answer(&answer, failed) {
+        outcome.status = status.to_owned();
+        outcome.failure_reasons.push(reason.to_owned());
         return finish(&mut outcome, started);
     }
 
@@ -394,6 +395,18 @@ mod tests {
             };
         }
         frame
+    }
+
+    #[test]
+    fn a_withdrawn_answer_stays_withdrawn_when_the_stream_breaks() {
+        let withdrawn = RunAnswer::from_retraction(Some("pii_output".to_owned()));
+        let refused = RunAnswer::from_retraction(Some(MODEL_REFUSAL_REASON.to_owned()));
+        let delivered = RunAnswer::from_retraction(None);
+        let status = |answer, failed| ended_without_an_answer(answer, failed).map(|end| end.0);
+        assert_eq!(status(&withdrawn, true), Some("failed"));
+        assert_eq!(status(&refused, true), Some("failed"));
+        assert_eq!(status(&delivered, true), Some("error"));
+        assert_eq!(status(&delivered, false), None);
     }
 
     #[test]
