@@ -396,6 +396,21 @@ async fn delete_avatar_row(
     Ok(replaced)
 }
 
+/// Stores the object with no transaction open: a slow store must not hold a row lock or a pooled
+/// connection. A failed put may still have landed, so its key is cleared too.
+async fn put_object(
+    state: &AppState,
+    key: &str,
+    bytes: &[u8],
+    mime_type: &str,
+) -> Result<(), ApiError> {
+    if let Err(err) = state.storage.put(key, bytes, mime_type).await {
+        let _ = state.storage.delete(key).await;
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(put_me_avatar))
@@ -435,41 +450,37 @@ async fn put_me_avatar(
         let key = object_key(tenant_id, avatar_id);
         let byte_size = i64::try_from(bytes.len()).unwrap_or(0);
 
-        let mut tx = tenant_tx(&state, &principal).await?;
-        lock_membership(&mut tx, tenant_id, user_id).await?;
-        // The object lands before the DB write; if the transaction then fails, it is removed.
-        state.storage.put(&key, &bytes, mime).await?;
-        let subject = AvatarSubject {
-            user_id: Some(user_id),
-            agent_id: None,
-        };
+        put_object(&state, &key, &bytes, mime).await?;
         let uploaded = UploadedAvatar {
             avatar_id,
             mime_type: mime,
             byte_size,
             object_key: &key,
         };
-        let replaced = match replace_avatar_row(&mut tx, tenant_id, &subject, &uploaded).await {
-            Ok(replaced) => replaced,
-            Err(err) => {
-                let _ = tx.rollback().await;
-                let _ = state.storage.delete(&key).await;
-                return Err(err);
-            }
-        };
-        let profile = match load_profile(&mut tx, principal.user_id, principal.tenant_id).await {
-            Ok(profile) => profile,
-            Err(err) => {
-                let _ = tx.rollback().await;
-                let _ = state.storage.delete(&key).await;
-                return Err(err);
-            }
-        };
-        if tx.commit().await.is_err() {
-            let _ = state.storage.delete(&key).await;
-            return Err(ApiError::new(ErrorCode::Internal));
+        let stored = async {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            lock_membership(&mut tx, tenant_id, user_id).await?;
+            let subject = AvatarSubject {
+                user_id: Some(user_id),
+                agent_id: None,
+            };
+            let replaced = replace_avatar_row(&mut tx, tenant_id, &subject, &uploaded).await?;
+            let profile = load_profile(&mut tx, principal.user_id, principal.tenant_id).await?;
+            Ok::<_, ApiError>((tx, replaced, profile))
         }
-        // Only now is the replaced object unreachable, so it is safe to delete.
+        .await;
+        let (tx, replaced, profile) = match stored {
+            Ok(stored) => stored,
+            Err(err) => {
+                let _ = state.storage.delete(&key).await;
+                return Err(err);
+            }
+        };
+        // A failed commit may still have gone through, so the new object stays: an orphan is
+        // harmless, a row without its object is a broken photo.
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         if let Some(old_key) = replaced {
             let _ = state.storage.delete(&old_key).await;
         }
@@ -548,33 +559,45 @@ async fn put_agent_avatar(
         let key = object_key(tenant_id, avatar_id);
         let byte_size = i64::try_from(bytes.len()).unwrap_or(0);
 
+        // Checked before the store so a caller without edit access cannot write objects, and again
+        // below under the row lock because access can change while the object uploads.
         let mut tx = tenant_tx(&state, &principal).await?;
-        // An agent photo applies at once and is not part of the draft: this path never touches
-        // `draft_revision`, `version`, `has_unpublished_changes` or `agent_versions`.
-        let row = lock_agent_for_edit(&mut tx, principal.user_id, id).await?;
-        state.storage.put(&key, &bytes, mime).await?;
-        let subject = AvatarSubject {
-            user_id: None,
-            agent_id: Some(id),
-        };
+        lock_agent_for_edit(&mut tx, principal.user_id, id).await?;
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+
+        put_object(&state, &key, &bytes, mime).await?;
         let uploaded = UploadedAvatar {
             avatar_id,
             mime_type: mime,
             byte_size,
             object_key: &key,
         };
-        let replaced = match replace_avatar_row(&mut tx, tenant_id, &subject, &uploaded).await {
-            Ok(replaced) => replaced,
+        // An agent photo applies at once and is not part of the draft: this path never touches
+        // `draft_revision`, `version`, `has_unpublished_changes` or `agent_versions`.
+        let stored = async {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let row = lock_agent_for_edit(&mut tx, principal.user_id, id).await?;
+            let subject = AvatarSubject {
+                user_id: None,
+                agent_id: Some(id),
+            };
+            let replaced = replace_avatar_row(&mut tx, tenant_id, &subject, &uploaded).await?;
+            Ok::<_, ApiError>((tx, replaced, row))
+        }
+        .await;
+        let (tx, replaced, row) = match stored {
+            Ok(stored) => stored,
             Err(err) => {
-                let _ = tx.rollback().await;
                 let _ = state.storage.delete(&key).await;
                 return Err(err);
             }
         };
-        if tx.commit().await.is_err() {
-            let _ = state.storage.delete(&key).await;
-            return Err(ApiError::new(ErrorCode::Internal));
-        }
+        // See `put_me_avatar`: the object survives a commit whose outcome is unknown.
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         if let Some(old_key) = replaced {
             let _ = state.storage.delete(&old_key).await;
         }

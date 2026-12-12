@@ -85,6 +85,7 @@ struct Fixture {
     plain: Member,
     ungranted: Member,
     outsider: Member,
+    storage_dir: std::path::PathBuf,
 }
 
 impl Fixture {
@@ -244,7 +245,16 @@ impl Fixture {
             plain,
             ungranted,
             outsider,
+            storage_dir,
         })
+    }
+
+    /// Objects left in the store for this tenant, orphans included.
+    fn stored_objects(&self) -> usize {
+        let dir = self
+            .storage_dir
+            .join(format!("tenants/{}/avatars", self.tenant.as_uuid()));
+        std::fs::read_dir(dir).map_or(0, Iterator::count)
     }
 
     async fn create_agent(&self, name: &str) -> TestResult<Value> {
@@ -601,6 +611,7 @@ async fn agent_avatar_access_draft_state_and_delete() -> TestResult {
     )
     .await?;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(fx.stored_objects(), 0, "a denied upload must store nothing");
 
     let updated = json_expect(
         &fx.app,
@@ -693,6 +704,11 @@ async fn agent_avatar_access_draft_state_and_delete() -> TestResult {
         assert_eq!(avatar_url_of(&updated)?, None);
     }
     assert_eq!(fx.avatar_count(Some(agent_id), None).await?, 0);
+    assert_eq!(
+        fx.stored_objects(),
+        0,
+        "replace and delete must leave no objects"
+    );
 
     // A deleted agent's photo is unreadable and cannot be replaced.
     let updated = json_expect(
@@ -849,6 +865,7 @@ async fn concurrent_avatar_puts_leave_exactly_one_row() -> TestResult {
         }
     }
     assert_eq!(serving, 1, "exactly one surviving URL must serve: {urls:?}");
+    assert_eq!(fx.stored_objects(), 2, "one object per subject, no orphans");
     Ok(())
 }
 
