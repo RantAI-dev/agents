@@ -6,6 +6,7 @@
 
 pub mod governance_billing;
 pub mod security;
+mod usage_names;
 
 use agents_db::rbac::RbacStore;
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
@@ -85,6 +86,7 @@ pub struct RevokeOtherSessionsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelUsageRow {
+    /// A house model (`nano`, `swift`, `prime`), `decision`, `safety`, or a catalog model id.
     pub model: String,
     pub requests: i64,
     pub input_tokens: i64,
@@ -442,7 +444,7 @@ struct UsageSlice {
     window_days: i64,
     scope: String,
     totals: (i64, i64, i64, i64),
-    by_model: Vec<(String, i64, i64, i64, i64)>,
+    by_model: Vec<(String, usage_names::Tally)>,
     by_day: Vec<(String, i64, i64, i64, i64)>,
 }
 
@@ -461,6 +463,7 @@ fn usage_window(query: &UsageQuery) -> Result<(i64, Option<String>), ApiError> {
 }
 
 async fn load_usage(
+    state: &AppState,
     tx: &mut agents_db::TenantTx<'_>,
     principal: &agents_auth::sessions::Principal,
     days: i64,
@@ -484,13 +487,13 @@ async fn load_usage(
     .fetch_one(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let by_model = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
-        "SELECT catalog_model, COUNT(*), COALESCE(SUM(input_tokens), 0)::bigint, \
+    let by_model = sqlx::query_as::<_, (String, String, String, i64, i64, i64, i64)>(
+        "SELECT catalog_model, provider_family, purpose, COUNT(*), COALESCE(SUM(input_tokens), 0)::bigint, \
                 COALESCE(SUM(output_tokens), 0)::bigint, COALESCE(SUM(cost_micro_usd), 0)::bigint \
          FROM usage_events \
          WHERE tenant_id = $1 AND occurred_at > now() - make_interval(days => $2::int) \
            AND ($3::uuid IS NULL OR user_id = $3::uuid) \
-         GROUP BY catalog_model ORDER BY COUNT(*) DESC, catalog_model ASC",
+         GROUP BY catalog_model, provider_family, purpose",
     )
     .bind(principal.tenant_id.as_uuid())
     .bind(days)
@@ -517,7 +520,7 @@ async fn load_usage(
         window_days: days,
         scope: scope.clone().unwrap_or_else(|| "workspace".to_owned()),
         totals,
-        by_model,
+        by_model: usage_names::by_name(&usage_names::house_models(state), &by_model),
         by_day,
     })
 }
@@ -554,7 +557,7 @@ async fn usage_summary(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let (days, scope) = usage_window(&query)?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let slice = load_usage(&mut tx, &principal, days, &scope).await?;
+        let slice = load_usage(&state, &mut tx, &principal, days, &scope).await?;
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -568,12 +571,12 @@ async fn usage_summary(
             by_model: slice
                 .by_model
                 .into_iter()
-                .map(|row| ModelUsageRow {
-                    model: row.0,
-                    requests: row.1,
-                    input_tokens: row.2,
-                    output_tokens: row.3,
-                    cost_micro_usd: row.4,
+                .map(|(model, tally)| ModelUsageRow {
+                    model,
+                    requests: tally.0,
+                    input_tokens: tally.1,
+                    output_tokens: tally.2,
+                    cost_micro_usd: tally.3,
                 })
                 .collect(),
             by_day: slice
@@ -621,7 +624,7 @@ async fn usage_export_csv(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let (days, scope) = usage_window(&query)?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let slice = load_usage(&mut tx, &principal, days, &scope).await?;
+        let slice = load_usage(&state, &mut tx, &principal, days, &scope).await?;
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;

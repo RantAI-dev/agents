@@ -16,8 +16,15 @@ export function formatCost(microUsd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** Work the workspace did not pick a model for; the server reports it by purpose. */
+const PURPOSE_NAMES: Record<string, string> = {
+  decision: "Decision",
+  safety: "Safety check",
+  "local-echo": "Built-in test reply",
+};
+
 export function modelName(id: string): string {
-  return MODEL_OPTIONS.find((m) => m.id === id)?.label ?? id;
+  return MODEL_OPTIONS.find((m) => m.id === id)?.label ?? PURPOSE_NAMES[id] ?? id;
 }
 
 export interface ModelShare {

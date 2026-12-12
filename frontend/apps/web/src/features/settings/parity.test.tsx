@@ -11,7 +11,7 @@ import {
   readPreferences,
   savePreferences,
 } from "./preferences";
-import { formatCost, formatCount, modelShares, usageKpis } from "./usage";
+import { formatCost, formatCount, modelName, modelShares, usageKpis } from "./usage";
 
 const ME: MeProfileDto = {
   userId: "0193b5c2-0000-7000-8000-0000000000u1",
@@ -137,6 +137,11 @@ describe("usage", () => {
     expect(shares.map((s) => [s.label, s.percent])).toEqual([
       ["RantAI Prime", 80],
       ["RantAI Nano", 20],
+    ]);
+    expect(["decision", "safety", "kimi-k3.1-pro"].map(modelName)).toEqual([
+      "Decision",
+      "Safety check",
+      "Kimi K3.1 Pro",
     ]);
     expect(formatCost(10)).toBe("<$0.01");
     expect(formatCost(0)).toBe("$0.00");

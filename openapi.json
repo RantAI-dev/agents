@@ -18741,7 +18741,8 @@
             "format": "int64"
           },
           "model": {
-            "type": "string"
+            "type": "string",
+            "description": "A house model (`nano`, `swift`, `prime`), `decision`, `safety`, or a catalog model id."
           },
           "outputTokens": {
             "type": "integer",

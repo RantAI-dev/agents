@@ -4962,6 +4962,7 @@ export interface components {
             costMicroUsd: number;
             /** Format: int64 */
             inputTokens: number;
+            /** @description A house model (`nano`, `swift`, `prime`), `decision`, `safety`, or a catalog model id. */
             model: string;
             /** Format: int64 */
             outputTokens: number;

@@ -24,7 +24,7 @@ fn is_loopback_base_url(base_url: &str) -> bool {
 /// Resolves semantic UI model aliases (`just-chat`, `knowledge-chat`, `auto`, `nano`,
 /// `swift`/`fast`, `prime`) to concrete TokenHub model IDs while passing explicit catalog IDs
 /// straight through.
-pub(super) fn resolve_model_id(state: &AppState, requested: Option<&str>) -> String {
+pub(crate) fn resolve_model_id(state: &AppState, requested: Option<&str>) -> String {
     let raw = requested.map(str::trim).filter(|s| !s.is_empty());
     match raw {
         None | Some("auto") => state.llm_default_model.to_string(),
