@@ -39,6 +39,8 @@ export interface ChatThreadViewProps {
   projectName?: string | null | undefined;
   /** Shown as "Answered by …" on assistant turns. */
   agentName?: string | null | undefined;
+  /** The photo of the agent that answered, or of the active one without an id. */
+  agentPhoto?: ((agentId?: string) => string | null | undefined) | undefined;
   /** The answering agent's pixel glyph; Incognito always shows the spy. */
   agentGlyph?: PixelGlyph | undefined;
   /** Knowledge grounding is on, so the wait before the first token reads "Searching knowledge…". */
@@ -175,6 +177,7 @@ export function ChatThreadView({
   chatTitle,
   projectName,
   agentName,
+  agentPhoto,
   agentGlyph,
   knowledgeActive = false,
   onEdit,
@@ -255,7 +258,11 @@ export function ChatThreadView({
                   {m.role === "assistant" ? (
                     <div className="msg__body">
                       <span className="msg__by">
-                        <PixelAgentTile glyph={glyph} size="sm" />
+                        <PixelAgentTile
+                          glyph={glyph}
+                          src={thread.incognito ? null : agentPhoto?.(m.answeredBy?.agentId)}
+                          size="sm"
+                        />
                         <span>
                           Answered by <b>{m.answeredBy?.agentName || agentName || BRAND_NAME}</b>
                         </span>

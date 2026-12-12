@@ -387,6 +387,9 @@ pub struct AgentDto {
     /// "Reset to default" clears the edit through the normal update (`systemPrompt: ""`).
     #[serde(default)]
     pub uses_default_prompt: bool,
+    /// `/v1/avatars/{avatarId}` for this agent, or `null` when none is set.
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

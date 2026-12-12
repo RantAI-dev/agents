@@ -45,16 +45,19 @@ export function GeneralPane({
   isDefault = false,
   defaults,
   workspaceExamples,
+  photo,
 }: PaneProps & {
   isDefault?: boolean;
   defaults?: DefaultPromptState | undefined;
   /** Examples admins added for this agent, shown under its own. */
   workspaceExamples?: ReactNode;
+  photo?: ReactNode;
 }) {
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
   return (
     <div className="ag-pane">
+      {photo}
       <label className="ag-field">
         <span>Name</span>
         <input value={draft.name} onChange={(e) => set("name", e.target.value)} />

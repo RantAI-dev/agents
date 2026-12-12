@@ -39,10 +39,11 @@ export function capabilities(draft: AgentDraft, modelLabel: string): Capability[
 export interface AgentPreviewCardProps {
   draft: AgentDraft;
   modelLabel: string;
+  photo?: string | null;
 }
 
 /** A live stand-in for the agent's welcome screen, re-rendered on every draft edit. */
-export function AgentPreviewCard({ draft, modelLabel }: AgentPreviewCardProps) {
+export function AgentPreviewCard({ draft, modelLabel, photo }: AgentPreviewCardProps) {
   const name = draft.name.trim() || "Untitled agent";
   const prompt = draft.systemPrompt.trim();
   return (
@@ -57,7 +58,7 @@ export function AgentPreviewCard({ draft, modelLabel }: AgentPreviewCardProps) {
 
       <div className="acr-stage">
         <div className="acr-stage__hero">
-          <PixelAgentTile size="lg" glyph={agentGlyph(draft)} />
+          <PixelAgentTile size="lg" glyph={agentGlyph(draft)} src={photo} />
           <h2 className="acr-stage__name">{name}</h2>
           <p
             className={

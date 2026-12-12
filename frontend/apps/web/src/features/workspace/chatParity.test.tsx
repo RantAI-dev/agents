@@ -146,7 +146,9 @@ describe("account profile", () => {
       email: "ana@acme.co",
       plan: "Pro",
       isAdmin: false,
+      avatarUrl: null,
     });
+    expect(userFromMe({ ...me, avatarUrl: "/v1/avatars/a1" }).avatarUrl).toBe("/v1/avatars/a1");
     expect(userFromMe({ ...me, displayName: " ", nickname: "" }).name).toBe("ana");
   });
 

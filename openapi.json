@@ -2252,6 +2252,118 @@
         ]
       }
     },
+    "/v1/agents/{id}/avatar": {
+      "put": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "put_agent_avatar",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadAvatarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated agent with the new avatar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid base64, unsupported or oversized image"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The Agents page is off for members"
+          },
+          "404": {
+            "description": "Agent not found or not editable by the caller"
+          },
+          "413": {
+            "description": "Request body over the upload limit"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "delete_agent_avatar",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated agent without an avatar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The Agents page is off for members"
+          },
+          "404": {
+            "description": "Agent not found or not editable by the caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/agents/{id}/evals": {
       "get": {
         "tags": [
@@ -3465,6 +3577,48 @@
             "description": "No verified OIDC provider for the domain"
           }
         }
+      }
+    },
+    "/v1/avatars/{avatarId}": {
+      "get": {
+        "tags": [
+          "avatars"
+        ],
+        "operationId": "get_avatar",
+        "parameters": [
+          {
+            "name": "avatarId",
+            "in": "path",
+            "description": "Avatar UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Avatar image bytes"
+          },
+          "304": {
+            "description": "The caller's cached copy is current and still readable"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Avatar not found or not readable by the caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/v1/billing/checkout": {
@@ -7906,6 +8060,88 @@
         ]
       }
     },
+    "/v1/me/avatar": {
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "put_me_avatar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadAvatarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated caller profile with the new avatar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeProfileDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid base64, unsupported or oversized image"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Caller is no longer an active member"
+          },
+          "413": {
+            "description": "Request body over the upload limit"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "operationId": "delete_me_avatar",
+        "responses": {
+          "200": {
+            "description": "Caller profile without an avatar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeProfileDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Caller profile not found"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/me/capabilities": {
       "get": {
         "tags": [
@@ -11994,6 +12230,13 @@
         "properties": {
           "answerLength": {
             "type": "string"
+          },
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`/v1/avatars/{avatarId}` for this agent, or `null` when none is set."
           },
           "citeSources": {
             "type": "boolean"
@@ -18052,6 +18295,13 @@
           "planTier"
         ],
         "properties": {
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`/v1/avatars/{avatarId}` for this workspace, or `null` when none is set."
+          },
           "displayName": {
             "type": "string"
           },
@@ -22971,6 +23221,18 @@
               "boolean",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UploadAvatarRequest": {
+        "type": "object",
+        "required": [
+          "dataBase64"
+        ],
+        "properties": {
+          "dataBase64": {
+            "type": "string"
           }
         },
         "additionalProperties": false

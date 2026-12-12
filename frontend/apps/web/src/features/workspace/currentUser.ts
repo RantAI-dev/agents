@@ -1,7 +1,15 @@
-import { ApiRequestError } from "@rantai/api-client";
+import { ApiRequestError, type MeProfileDto } from "@rantai/api-client";
 import { useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { type CurrentUser, PENDING_USER, userFromMe } from "./data";
+
+const listeners = new Set<(user: CurrentUser) => void>();
+
+/** Settings saved the profile; the sidebar shows it without a reload. */
+export function announceProfile(me: MeProfileDto): void {
+  const user = userFromMe(me);
+  for (const listener of listeners) listener(user);
+}
 
 /** Only a 401 means "no session"; offline or 5xx keep the user on the page. */
 export function isSignedOut(err: unknown): boolean {
@@ -34,6 +42,13 @@ export function useCurrentUser(
       active = false;
     };
   }, [api]);
+
+  useEffect(() => {
+    listeners.add(setUser);
+    return () => {
+      listeners.delete(setUser);
+    };
+  }, []);
 
   return user;
 }

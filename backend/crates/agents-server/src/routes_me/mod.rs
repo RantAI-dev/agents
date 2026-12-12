@@ -42,6 +42,9 @@ pub struct MeProfileDto {
     pub role_slug: String,
     pub is_admin: bool,
     pub plan_tier: String,
+    /// `/v1/avatars/{avatarId}` for this workspace, or `null` when none is set.
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -137,21 +140,23 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(governance_billing::router())
 }
 
-type MeRow = (String, String, String, String, String, String);
+type MeRow = (String, String, String, String, String, String, Option<Uuid>);
 
-async fn load_profile(
+pub(crate) async fn load_profile(
     tx: &mut agents_db::TenantTx<'_>,
     user_id: agents_kernel::UserId,
     tenant_id: agents_kernel::TenantId,
 ) -> Result<MeProfileDto, ApiError> {
     let row = sqlx::query_as::<_, MeRow>(
         "SELECT u.email, u.display_name, t.name, tm.role_slug, \
-                COALESCE(p.nickname, ''), COALESCE(p.work_type, '') \
+                COALESCE(p.nickname, ''), COALESCE(p.work_type, ''), av.id \
          FROM users u \
          JOIN tenants t ON t.id = $2 \
          JOIN tenant_memberships tm ON tm.user_id = u.id AND tm.tenant_id = $2 \
          LEFT JOIN user_personalization p \
            ON p.user_id = u.id AND p.tenant_id = $2 \
+         LEFT JOIN avatar_images av \
+           ON av.tenant_id = $2 AND av.user_id = $1 \
          WHERE u.id = $1",
     )
     .bind(user_id.as_uuid())
@@ -180,6 +185,7 @@ async fn load_profile(
         is_admin,
         // Plan entitlement lives in the hosted billing layer; the OSS database has no plan column.
         plan_tier: "free".to_owned(),
+        avatar_url: row.6.map(|avatar_id| format!("/v1/avatars/{avatar_id}")),
     })
 }
 

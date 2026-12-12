@@ -35,6 +35,7 @@ export interface CurrentUser {
   email: string;
   plan: string;
   isAdmin: boolean;
+  avatarUrl?: string | null;
 }
 
 export const SAMPLE_USER: CurrentUser = {
@@ -54,7 +55,13 @@ function titleCase(word: string): string {
 /** Maps the caller's `/v1/me` profile onto the sidebar's account shape. */
 export function userFromMe(me: MeProfileDto): CurrentUser {
   const name = me.displayName.trim() || me.nickname.trim() || me.email.split("@")[0] || me.email;
-  return { name, email: me.email, plan: titleCase(me.planTier.trim()), isAdmin: me.isAdmin };
+  return {
+    name,
+    email: me.email,
+    plan: titleCase(me.planTier.trim()),
+    isAdmin: me.isAdmin,
+    avatarUrl: me.avatarUrl ?? null,
+  };
 }
 
 export type ChatMode = "auto" | "just-chat" | "knowledge-chat";

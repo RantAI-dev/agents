@@ -78,7 +78,7 @@ export function useAgentSwitch({
                 disabled={busy}
                 onClick={() => void pick(a)}
               >
-                <PixelAgentTile glyph={agentGlyph(a)} size="sm" />
+                <PixelAgentTile glyph={agentGlyph(a)} src={a.avatarUrl} size="sm" />
                 <span className="switch-opt__text">
                   <b>{a.name}</b>
                   {a.description ? <span>{a.description}</span> : null}

@@ -1,8 +1,12 @@
 import type { MeProfileDto, UserSessionDto } from "@rantai/api-client";
 import { Badge, Button } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
+import { PhotoField } from "../../../components/PhotoField";
+import { UserAvatar } from "../../../components/UserAvatar";
 import type { RantaiApi } from "../../../lib/api";
+import { base64Of } from "../../../lib/photo";
 import { type Resource, failureCopy, failureOf, settle } from "../../../lib/resource";
+import { announceProfile } from "../../workspace/currentUser";
 import type { CurrentUser } from "../../workspace/data";
 import { LiveNote, Section } from "../Row";
 import {
@@ -89,6 +93,7 @@ function ProfileSection({
       .then((next) => {
         if (next) {
           setMe({ kind: "ready", data: next });
+          announceProfile(next);
           const nextSaved = profileDraft(next);
           setDraft((cur) => {
             if (!cur) return nextSaved;
@@ -108,20 +113,26 @@ function ProfileSection({
 
   const email = me.kind === "ready" ? me.data.email : user.email;
   const name = draft?.displayName || user.name;
+  const avatarUrl = me.kind === "ready" ? me.data.avatarUrl : user.avatarUrl;
+  // Leaves the form's unsaved edits alone: only the stored profile moves.
+  const showPhoto = (next: MeProfileDto) => {
+    setMe({ kind: "ready", data: next });
+    announceProfile(next);
+  };
   return (
     <Section title="Profile">
       <form className="s-form" aria-label="Profile" onSubmit={submit}>
-        <div className="av-row">
-          <span className="av-lg" aria-hidden="true">
-            {name.slice(0, 1).toUpperCase()}
-          </span>
-          <div className="av-row__txt">
-            <b>{name}</b>
-            <span>
-              {me.kind === "ready" ? `${me.data.tenantName} · ${me.data.roleSlug}` : email}
-            </span>
-          </div>
-        </div>
+        <PhotoField
+          subject="your profile"
+          avatar={<UserAvatar className="av-lg" name={name} src={avatarUrl} />}
+          hasPhoto={Boolean(avatarUrl)}
+          disabled={me.kind !== "ready"}
+          onPick={async (dataUrl) => showPhoto(await api.setMyAvatar(base64Of(dataUrl)))}
+          onRemove={async () => showPhoto(await api.removeMyAvatar())}
+        >
+          <b>{name}</b>
+          <span>{me.kind === "ready" ? `${me.data.tenantName} · ${me.data.roleSlug}` : email}</span>
+        </PhotoField>
         <div className="grid-2">
           <label className="field">
             <span className="field__label">Full name</span>

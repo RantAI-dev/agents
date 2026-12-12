@@ -1,4 +1,4 @@
-import type { SVGProps } from "react";
+import { type SVGProps, useState } from "react";
 import { cx } from "./cx";
 
 export type PixelGlyph =
@@ -110,6 +110,8 @@ export interface PixelAgentTileProps {
   size?: PixelTileSize;
   /** `agent` is the dotted brand-blue badge; `neutral` is the muted tool tile. */
   variant?: "agent" | "neutral";
+  /** An uploaded photo; the glyph stands in when there is none or it fails to load. */
+  src?: string | null | undefined;
   className?: string;
 }
 
@@ -117,8 +119,20 @@ export function PixelAgentTile({
   glyph = "mascot",
   size = "md",
   variant = "agent",
+  src,
   className,
 }: PixelAgentTileProps) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && src !== failed) {
+    return (
+      <img
+        className={cx("rai-tile", `rai-tile--${size}`, "rai-tile--photo", className)}
+        src={src}
+        alt=""
+        onError={() => setFailed(src)}
+      />
+    );
+  }
   return (
     <span
       className={cx(

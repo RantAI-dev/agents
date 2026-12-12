@@ -1,5 +1,6 @@
 import type { AgentDto, RantaiApi } from "@rantai/api-client";
 import { type ReactNode, useEffect, useState } from "react";
+import { base64Of } from "../../lib/photo";
 import { useResource } from "../../lib/resource";
 import { AgentEditorView } from "./AgentEditorView";
 import { AgentsList } from "./AgentsList";
@@ -10,7 +11,7 @@ import { createAgentFromDraft, loadAgents } from "./agentsApi";
 export type AgentsScreen =
   | { kind: "list" }
   | { kind: "create"; draft: AgentDraft }
-  | { kind: "edit"; agent: AgentDto };
+  | { kind: "edit"; agent: AgentDto; error?: string };
 
 export interface AgentsViewProps {
   api: RantaiApi;
@@ -50,11 +51,20 @@ export function AgentsView({
   const openCreate = (template: StarterTemplate | null) =>
     setScreen({ kind: "create", draft: draftFromTemplate(template) });
 
-  const create = async (draft: AgentDraft, publish: boolean) => {
-    const agent = await createAgentFromDraft(api, draft, publish);
+  const create = async (draft: AgentDraft, publish: boolean, photo: string | null) => {
+    let agent = await createAgentFromDraft(api, draft, publish);
+    let error: string | undefined;
+    if (photo) {
+      // The agent exists by now, so a failed photo must not send the user back to create it twice.
+      try {
+        agent = await api.setAgentAvatar(agent.id, base64Of(photo));
+      } catch {
+        error = "Agent saved, but the photo didn't upload. Try again here.";
+      }
+    }
     reload();
     onAgentsChanged?.();
-    setScreen({ kind: "edit", agent });
+    setScreen({ kind: "edit", agent, ...(error ? { error } : {}) });
   };
 
   const remove = async (agent: AgentDto) => {
@@ -80,6 +90,7 @@ export function AgentsView({
         key={screen.agent.id}
         api={api}
         agent={screen.agent}
+        initialError={screen.error}
         onBack={toList}
         onSaved={() => {
           reload();
