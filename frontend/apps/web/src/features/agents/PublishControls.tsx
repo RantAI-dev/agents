@@ -14,9 +14,9 @@ export function PublishStatus({ state }: { state: PublishState }) {
 
 /** What saving and publishing would do right now. */
 export function publishNote(state: PublishState): string {
-  if (state.kind === "draft") return "Only people who can edit it see this draft.";
+  if (state.kind === "draft") return "Nobody can chat with it until you publish.";
   return state.pendingEdits
-    ? `Live v${state.version} stays as it is until you publish.`
+    ? `Chats keep using v${state.version} until you publish.`
     : `Live v${state.version} is up to date.`;
 }
 

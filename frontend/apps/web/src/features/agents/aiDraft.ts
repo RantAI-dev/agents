@@ -57,12 +57,29 @@ export function mergeDraft(asked: AgentDraft, answer: AgentDraft, now: AgentDraf
   return { ...now, ...Object.fromEntries(untouched.map((key) => [key, answer[key]])) };
 }
 
+export interface BuildStep {
+  before: AgentDraft;
+  after: AgentDraft;
+  /** What really changed, without the fields the person settled first. */
+  changes: DraftChange[];
+}
+
+/** The step an answer to `asked` takes from the draft as it is now; undo goes back through it. */
+export function buildStep(asked: AgentDraft, answer: AgentDraft, now: AgentDraft): BuildStep {
+  const after = mergeDraft(asked, answer, now);
+  return { before: now, after, changes: diffDrafts(now, after) };
+}
+
 /** Field-by-field difference, in the same shape the rules-based Build panel shows. */
 export function diffDrafts(before: AgentDraft, after: AgentDraft): DraftChange[] {
   const out: DraftChange[] = [];
   const text = (label: string, a: string, b: string) => {
     if (a === b) return;
     // Two cut-off texts look the same side by side, so a long one only says that it changed.
+    if (a && b.startsWith(a)) {
+      out.push({ label, from: "", to: `+ ${clip(b.slice(a.length).trim())}` });
+      return;
+    }
     const long = a.length > LINE || b.length > LINE;
     if (long && a && b) out.push({ label, from: "", to: "Rewritten" });
     else out.push({ label, from: clip(a), to: clip(b) });
@@ -94,6 +111,14 @@ export function diffDrafts(before: AgentDraft, after: AgentDraft): DraftChange[]
       ...(from === to ? { from: "", to: "Rewritten" } : { from, to }),
     });
   }
+  if (before.memoryEnabled !== after.memoryEnabled)
+    out.push({
+      label: "Memory",
+      from: onOff(before.memoryEnabled),
+      to: onOff(after.memoryEnabled),
+    });
+  text("Risk tier", capitalize(before.riskTier), capitalize(after.riskTier));
+  text("Refused topics", before.refusedTopics, after.refusedTopics);
   return out;
 }
 

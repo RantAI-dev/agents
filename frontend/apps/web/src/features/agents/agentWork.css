@@ -187,12 +187,9 @@
 .ag-talk__panel[hidden] {
   display: none;
 }
-.ag-talk__tabs,
-.ag-talk__tabs > [role="tablist"] {
+.ag-talk__tabs {
   display: flex;
   gap: 22px;
-}
-.ag-talk__tabs {
   flex: none;
   padding: 0 32px;
   border-bottom: 1px solid var(--rai-hair);
@@ -225,9 +222,6 @@
   outline: 2px solid var(--rai-accent-ring);
   outline-offset: -2px;
   border-radius: var(--rai-radius-sm);
-}
-.ag-talk__tab--draft {
-  display: none;
 }
 .ag-talk__log {
   display: flex;
@@ -283,6 +277,9 @@
 }
 .ag-build > b {
   font-weight: 600;
+}
+.ag-build > .ag-msg--user {
+  overflow-wrap: anywhere;
 }
 .ag-build > p {
   max-width: 65ch;
@@ -366,6 +363,7 @@
   margin-right: -10px;
 }
 .ag-draft__desc {
+  overflow-wrap: anywhere;
   margin: 12px 0 22px;
   font-size: 13.5px;
   line-height: 1.5;
@@ -503,30 +501,8 @@
   .ag-work--draft > .ag-talk {
     grid-row: 1;
   }
-  .ag-work--draft .ag-talk__panel {
-    display: none;
-  }
   .ag-work--draft > .ag-side {
     display: flex;
-  }
-  .ag-talk__tab--draft {
-    display: block;
-  }
-  .ag-talk__tab--draft[aria-pressed="true"] {
-    color: var(--rai-text-primary);
-  }
-  .ag-talk__tab--draft[aria-pressed="true"]::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 -1px;
-    height: 2px;
-    background: var(--rai-accent);
-  }
-  .ag-talk__tab.is-behind[aria-selected="true"] {
-    color: var(--rai-text-muted);
-  }
-  .ag-talk__tab.is-behind[aria-selected="true"]::after {
-    display: none;
   }
 }
 @media (max-width: 640px) {
@@ -559,6 +535,12 @@
     display: block;
   }
   .ag-foot {
+    flex-wrap: wrap;
+    justify-content: flex-end;
     padding: 10px 16px;
+  }
+  .ag-foot__note,
+  .ag-foot > .ag-error {
+    flex-basis: 100%;
   }
 }

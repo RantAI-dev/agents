@@ -24,7 +24,7 @@ export interface AgentStartProps {
 
 export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"writing" | "saving" | null>(null);
   const [failed, setFailed] = useState(false);
   const [templates, setTemplates] = useState(false);
   // Leaving while the model writes must not leave an agent behind.
@@ -38,14 +38,16 @@ export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
 
   const create = async (make: () => Promise<[AgentDraft, AgentOpening]>) => {
     if (busy) return;
-    setBusy(true);
+    setBusy("writing");
     setFailed(false);
     try {
       const [draft, opening] = await make();
-      if (here.current) await onCreate(draft, opening);
+      if (!here.current) return;
+      setBusy("saving");
+      await onCreate(draft, opening);
     } catch {
       setFailed(true);
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -78,7 +80,7 @@ export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
             rows={3}
             value={text}
             maxLength={10_000}
-            readOnly={busy}
+            readOnly={busy !== null}
             placeholder="Describe a task…"
             aria-label="What the agent should do"
             onChange={(event) => setText(event.target.value)}
@@ -93,12 +95,14 @@ export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
             variant="primary"
             iconOnly
             aria-label="Create agent"
-            disabled={busy || !text.trim()}
+            disabled={busy !== null || !text.trim()}
             icon={<Icon name="arrow-up" size={16} />}
           />
         </form>
         {busy ? (
-          <output className="ag-start__note">Writing the first draft…</output>
+          <output className="ag-start__note">
+            {busy === "writing" ? "Writing the first draft…" : "Saving the draft…"}
+          </output>
         ) : failed ? (
           <p className="ag-error" role="alert">
             The agent wasn't saved. Try again.
@@ -108,7 +112,7 @@ export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
           <Button
             variant="ghost"
             size="sm"
-            disabled={busy}
+            disabled={busy !== null}
             aria-expanded={templates}
             aria-controls="ag-start-templates"
             onClick={() => setTemplates((open) => !open)}
@@ -119,7 +123,7 @@ export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
           <Button
             variant="ghost"
             size="sm"
-            disabled={busy}
+            disabled={busy !== null}
             onClick={() =>
               void create(async () => [
                 { ...emptyDraft(), name: "Untitled agent" },
@@ -135,7 +139,7 @@ export function AgentStart({ api, onBack, onCreate }: AgentStartProps) {
             <li key={template.id}>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy !== null}
                 onClick={() => void create(async () => [draftFromTemplate(template), {}])}
               >
                 <b>{template.label}</b>

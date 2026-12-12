@@ -63,7 +63,7 @@ export function RoutingPane({
       <div className="ag-group">
         <SwitchRow
           label="Auto can pick this agent"
-          hint="Off: it answers only when someone chooses it."
+          hint="Off: it answers only when someone chooses it. Saving applies this right away."
           checked={draft.routable}
           onChange={(routable) => onChange({ ...draft, routable })}
         />

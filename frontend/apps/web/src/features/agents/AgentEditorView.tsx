@@ -16,7 +16,12 @@ import { AccessPane } from "./AccessPane";
 import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
 import { type AgentOpening, Crumb } from "./AgentStart";
 import { BuildPanel } from "./BuildPanel";
-import { DraftOverview, type EditorSection, SectionPanel } from "./DraftPanel";
+import {
+  type AttachedServers,
+  DraftOverview,
+  type EditorSection,
+  SectionPanel,
+} from "./DraftPanel";
 import { AnswersPane, BasicsPane, KnowledgePane, RoutingPane, ToolsPane } from "./EditorPanes";
 import { EvalsPane } from "./EvalsPane";
 import { FeedbackPane } from "./FeedbackPane";
@@ -26,8 +31,10 @@ import { MoreMenu } from "./MoreMenu";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
 import { PipelinePane } from "./PipelinePane";
 import { ConflictBanner, PublishButton, PublishStatus, publishNote } from "./PublishControls";
+import { TalkTabs, type TalkView, useOneColumn } from "./TalkTabs";
 import { TestPanel } from "./TestPanel";
 import { WorkspaceExamples } from "./WorkspaceExamples";
+import { agentActions } from "./agentActions";
 import {
   type AgentDraft,
   draftFromAgent,
@@ -43,7 +50,7 @@ import {
   loadEditorSources,
   saveAgentDraft,
 } from "./agentsApi";
-import { agentGlyph } from "./aiDraft";
+import { agentGlyph, mergeDraft } from "./aiDraft";
 import { isActiveRun, evalGateBlocked as isEvalGateBlocked, publishCheckCopy } from "./evalModel";
 import "./agentWork.css";
 
@@ -92,7 +99,15 @@ export function AgentEditorView({
   const [section, setSection] = useState<EditorSection | null>(initialSection ?? null);
   // A phone shows the conversation or the draft; wider screens show both.
   const [draftUp, setDraftUp] = useState(initialSection !== undefined);
+  const oneColumn = useOneColumn();
+  const view: TalkView = oneColumn && draftUp ? "draft" : talk;
+  const root = useRef<HTMLElement>(null);
   const instructions = useRef<HTMLHeadingElement>(null);
+  // Counted when a rollback or reload replaces the draft, so nothing started before it lands after.
+  const [generation, setGeneration] = useState(0);
+  const replaced = useRef(0);
+  const photoChanges = useRef(0);
+  const [attached, setAttached] = useState<AttachedServers>();
   const [sources, setSources] = useState<EditorSources>(initialSources ?? { kbs: [], servers: [] });
   const [evals, setEvals] = useState<AgentEvalsResponse | null>(initialEvals ?? null);
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
@@ -135,9 +150,34 @@ export function AgentEditorView({
     return () => clearInterval(timer);
   }, [runActive, reloadEvals]);
 
-  const adopt = (next: AgentDto) => {
+  // An attached server's tools are not in the draft, so the overview asks for them.
+  const overview = section === null;
+  useEffect(() => {
+    if (!overview) return;
+    let active = true;
+    api
+      .listAgentMcpProfiles(agent.id)
+      .then(({ data, hiddenCount }) => {
+        if (!active) return;
+        const names = data.filter((p) => p.isEnabled).map((p) => p.serverName);
+        setAttached({ names, hidden: hiddenCount });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [api, agent.id, overview]);
+
+  /** Another version takes the draft's place: a rollback or a reload. */
+  const replace = (next: AgentDto) => {
+    replaced.current += 1;
+    setGeneration(replaced.current);
     setAgent(next);
     setDraft(draftFromAgent(next));
+    saved(next);
+  };
+
+  const saved = (next: AgentDto) => {
     // A save moves the draft revision, and the publish check is computed against it.
     reloadEvals();
     onSaved(next);
@@ -145,6 +185,7 @@ export function AgentEditorView({
 
   // Only the photo moves: adopting the whole reply would drop unsaved edits or hide a conflict.
   const showPhoto = (next: AgentDto) => {
+    photoChanges.current += 1;
     setAgent((current) => ({ ...current, avatarUrl: next.avatarUrl ?? null }));
     setError(null);
     onSaved(next);
@@ -157,6 +198,7 @@ export function AgentEditorView({
   };
 
   const save = (publish: boolean, changeSummary?: string, skipEvalGate = false) => {
+    const [sent, before, photo] = [draft, replaced.current, photoChanges.current];
     setSaving(publish ? "publish" : "draft");
     setError(null);
     saveAgentDraft(api, agent.id, draft, publish, {
@@ -164,9 +206,15 @@ export function AgentEditorView({
       changeSummary,
       skipEvalGate,
     })
-      .then((saved) => {
+      .then((next) => {
+        if (replaced.current !== before) return;
         setConflict(false);
-        adopt(saved);
+        // What was typed, built or undone while this was saving is newer than the reply.
+        setAgent((now) =>
+          photoChanges.current === photo ? next : { ...next, avatarUrl: now.avatarUrl ?? null },
+        );
+        setDraft((now) => mergeDraft(sent, draftFromAgent(next), now));
+        saved(next);
       })
       .catch((err) => {
         if (isDraftConflict(err)) {
@@ -190,7 +238,7 @@ export function AgentEditorView({
       .then((fresh) => {
         setConflict(false);
         setError(null);
-        adopt(fresh);
+        replace(fresh);
       })
       .catch(() => setError("Couldn't reload. Try again."))
       .finally(() => setReloading(false));
@@ -219,6 +267,16 @@ export function AgentEditorView({
     setSection(next);
     setDraftUp(true);
   };
+  // Back to the row or button that opened it; the panel's own back button is gone by then.
+  const closeSection = () => {
+    const opener = section;
+    setSection(null);
+    requestAnimationFrame(() => {
+      const find = (what: string) => root.current?.querySelector<HTMLElement>(what);
+      const back = find(`[data-opens="${opener}"]`);
+      (back?.offsetParent ? back : find(".ag-draft h2"))?.focus();
+    });
+  };
   const showInstructions = () => {
     open(null);
     requestAnimationFrame(() => instructions.current?.focus());
@@ -226,16 +284,24 @@ export function AgentEditorView({
   const toggle = (next: EditorSection) => open(section === next && draftUp ? null : next);
 
   const cases = evals?.cases.length ?? 0;
-  const savedTests = evals ? (
+  // Reachable even when the count didn't load: the section loads its own.
+  const savedTests = (
     <p className="ag-tests">
-      {cases === 0
-        ? "No saved tests yet."
-        : `${cases} saved ${cases === 1 ? "test" : "tests"}. ${publishCheckCopy(evals.publishCheck, dirty).title}.`}{" "}
-      <button type="button" className="ag-test__link" onClick={() => open("tests")}>
-        {cases === 0 ? "Add one" : "View"}
+      {evals === null
+        ? null
+        : cases === 0
+          ? "No saved tests yet. "
+          : `${cases} saved ${cases === 1 ? "test" : "tests"}. ${publishCheckCopy(evals.publishCheck, dirty).title}. `}
+      <button
+        type="button"
+        className="ag-test__link"
+        data-opens="tests"
+        onClick={() => open("tests")}
+      >
+        {evals === null ? "Saved tests" : cases === 0 ? "Add one" : "View"}
       </button>
     </p>
-  ) : null;
+  );
 
   const pane = () => {
     switch (section) {
@@ -365,7 +431,7 @@ export function AgentEditorView({
             agent={agent}
             draft={draft}
             hasUnsaved={dirty}
-            onRolledBack={adopt}
+            onRolledBack={replace}
             onConflict={() => setConflict(true)}
             {...(initialVersions ? { initialVersions } : {})}
           />
@@ -373,25 +439,8 @@ export function AgentEditorView({
     }
   };
 
-  const talkTab = (id: "build" | "test", label: string) => (
-    <button
-      type="button"
-      role="tab"
-      id={`ag-talk-${id}`}
-      aria-selected={talk === id}
-      aria-controls={`ag-talk-${id}-panel`}
-      className={cx("ag-talk__tab", draftUp && "is-behind")}
-      onClick={() => {
-        setTalk(id);
-        setDraftUp(false);
-      }}
-    >
-      {label}
-    </button>
-  );
-
   return (
-    <section className="ag-editor" aria-label={`Edit ${agent.name}`}>
+    <section ref={root} className="ag-editor" aria-label={`Edit ${agent.name}`}>
       <header className="ag-topbar">
         <Crumb onBack={back} />
         <h1 className="ag-topbar__title">{agent.name}</h1>
@@ -401,6 +450,7 @@ export function AgentEditorView({
           variant="ghost"
           size="sm"
           className="ag-wide-only"
+          data-opens="feedback"
           aria-pressed={section === "feedback"}
           onClick={() => toggle("feedback")}
         >
@@ -410,6 +460,7 @@ export function AgentEditorView({
           variant="ghost"
           size="sm"
           className="ag-wide-only"
+          data-opens="share"
           aria-pressed={section === "share"}
           onClick={() => toggle("share")}
         >
@@ -417,52 +468,38 @@ export function AgentEditorView({
         </Button>
         <MoreMenu
           label="More for this agent"
-          items={[
-            { label: "Feedback", phoneOnly: true, onSelect: () => open("feedback") },
-            { label: "Share", phoneOnly: true, onSelect: () => open("share") },
-            { label: "History", onSelect: () => open("history") },
-            ...(builtIn
-              ? []
-              : [
-                  {
-                    label: deleting ? "Deleting…" : "Delete agent",
-                    danger: true,
-                    disabled: deleting,
-                    onSelect: remove,
-                  },
-                ]),
-          ]}
+          items={agentActions({
+            builtIn,
+            deleting,
+            onOpen: open,
+            onDelete: remove,
+          })}
         />
       </header>
       {conflict ? <ConflictBanner reloading={reloading} onReload={reload} /> : null}
 
-      <div className={cx("ag-work", draftUp && "ag-work--draft")}>
+      <div className={cx("ag-work", view === "draft" && "ag-work--draft")}>
         <div className="ag-talk">
-          <div className="ag-talk__tabs">
-            <div role="tablist" aria-label="Conversation">
-              {talkTab("build", "Build")}
-              {talkTab("test", "Test")}
-            </div>
-            <button
-              type="button"
-              className="ag-talk__tab ag-talk__tab--draft"
-              aria-pressed={draftUp}
-              onClick={() => open(section)}
-            >
-              Draft
-            </button>
-          </div>
+          <TalkTabs
+            view={view}
+            withDraft={oneColumn}
+            onChange={(next) => {
+              setDraftUp(next === "draft");
+              if (next !== "draft") setTalk(next);
+            }}
+          />
           <div
             className="ag-talk__panel"
             role="tabpanel"
             id="ag-talk-build-panel"
             aria-labelledby="ag-talk-build"
-            hidden={talk !== "build"}
+            hidden={view !== "build"}
           >
             <BuildPanel
               api={api}
               draft={draft}
               onDraftChange={setDraft}
+              generation={generation}
               initialLog={initialLog}
               onShowInstructions={showInstructions}
             />
@@ -472,7 +509,7 @@ export function AgentEditorView({
             role="tabpanel"
             id="ag-talk-test-panel"
             aria-labelledby="ag-talk-test"
-            hidden={talk !== "test"}
+            hidden={view !== "test"}
           >
             <TestPanel
               api={api}
@@ -486,9 +523,15 @@ export function AgentEditorView({
             />
           </div>
         </div>
-        <aside className="ag-side" aria-label="Draft">
+        <div
+          className="ag-side"
+          id="ag-talk-draft-panel"
+          {...(oneColumn
+            ? { role: "tabpanel", "aria-labelledby": "ag-talk-draft" }
+            : { role: "region", "aria-label": "Draft" })}
+        >
           {section ? (
-            <SectionPanel section={section} onClose={() => setSection(null)}>
+            <SectionPanel section={section} onClose={closeSection}>
               {pane()}
             </SectionPanel>
           ) : (
@@ -498,11 +541,12 @@ export function AgentEditorView({
               sources={sources}
               status={status}
               dirty={dirty}
+              attached={attached}
               onOpen={open}
               instructionsRef={instructions}
             />
           )}
-        </aside>
+        </div>
       </div>
 
       <footer className="ag-foot">

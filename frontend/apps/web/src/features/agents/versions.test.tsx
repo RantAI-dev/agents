@@ -240,7 +240,7 @@ describe("draft and publish state", () => {
         />,
       );
     const pending = render(agent({ hasUnpublishedChanges: true }));
-    expect(pending).toContain("Live v3 stays as it is until you publish.");
+    expect(pending).toContain("Chats keep using v3 until you publish.");
     expect(pending).toContain("Unpublished changes");
     const draft = render(agent({ status: "draft", publishedVersionId: null, version: 1 }));
     expect(draft).toContain(">Not live<");

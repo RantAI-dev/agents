@@ -7,7 +7,8 @@ import { AgentEditorView } from "./AgentEditorView";
 import { AgentStart } from "./AgentStart";
 import { AgentsList } from "./AgentsList";
 import { ChangeList } from "./BuildPanel";
-import { type EditorSection, newSentences } from "./DraftPanel";
+import { type EditorSection, newSentences, rowValue } from "./DraftPanel";
+import { agentActions } from "./agentActions";
 import {
   STARTER_TEMPLATES,
   draftFromAgent,
@@ -25,7 +26,7 @@ import {
   runTestTurn,
   saveAgentDraft,
 } from "./agentsApi";
-import { diffDrafts, mergeDraft } from "./aiDraft";
+import { buildStep, diffDrafts, mergeDraft } from "./aiDraft";
 import { applyBuildRequest } from "./buildRequest";
 
 const noop = () => undefined;
@@ -244,7 +245,7 @@ describe("agent editor", () => {
     expect(html).toContain("Review contracts.");
     const rows = [
       ...html.matchAll(
-        /<button type="button"><span>([^<]+)<\/span><span class="ag-draft__value">([^<]*)/g,
+        /<button type="button" data-opens="\w+"><span>([^<]+)<\/span><span class="ag-draft__value">([^<]*)/g,
       ),
     ];
     expect(rows.map((m) => [m[1], m[2]])).toEqual([
@@ -472,12 +473,71 @@ describe("a drafting answer that arrives late", () => {
     });
   });
 
+  test("a save that lands late keeps an undo made while it ran", () => {
+    const before = draftFromAgent(agent());
+    const sent = { ...before, answerLength: "short" as const };
+    const undone = mergeDraft(sent, before, sent);
+    const reply = draftFromAgent(agent({ answerLength: "short", name: "Trimmed" }));
+    expect(mergeDraft(sent, reply, undone)).toEqual({ ...before, name: "Trimmed" });
+  });
+
+  test("a field the person settled first is not reported, and undo leaves it alone", () => {
+    const asked = draftFromAgent(agent());
+    const answer = { ...asked, answerLength: "short" as const, memoryEnabled: true };
+    const now = { ...asked, answerLength: "thorough" as const };
+    const step = buildStep(asked, answer, now);
+    expect(step.changes).toEqual([{ label: "Memory", from: "Off", to: "On" }]);
+    expect(mergeDraft(step.after, step.before, step.after)).toEqual(now);
+    // The same choice by hand is the person's too.
+    expect(buildStep(asked, answer, { ...now, answerLength: "short" }).changes).toHaveLength(1);
+  });
+
   test("undo after a save still takes the change back, and only that change", () => {
     const before = draftFromAgent(agent());
     const after = { ...before, openingQuestions: ["New one"], answerLength: "short" as const };
     // A save replaces every list with an equal one, and the person has renamed the agent since.
     const now = { ...after, openingQuestions: ["New one"], name: "My reviewer" };
     expect(mergeDraft(after, before, now)).toEqual({ ...before, name: "My reviewer" });
+  });
+});
+
+const editorOf = (a: AgentDto) =>
+  renderToStaticMarkup(
+    <AgentEditorView
+      api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+      agent={a}
+      onBack={noop}
+      onSaved={noop}
+      onDelete={noopAsync}
+      initialSources={{ kbs: [], servers: [] }}
+    />,
+  );
+
+describe("around the draft", () => {
+  test("only an agent people made can be deleted", () => {
+    const labels = (builtIn: boolean) =>
+      agentActions({ builtIn, deleting: false, onOpen: noop, onDelete: noop }).map((a) => a.label);
+    expect(labels(false)).toContain("Delete agent");
+    expect(labels(true)).toEqual(["Feedback", "Share", "History"]);
+  });
+
+  test("the tools row counts attached servers, also ones out of sight", () => {
+    const value = (names: string[], hidden: number, toolIds: string[] = []) =>
+      rowValue(
+        "tools",
+        { ...emptyDraft(), toolIds },
+        { kbs: [], servers: [SERVER] },
+        { names, hidden },
+      );
+    expect(value([], 0)).toBe("None");
+    expect(value(["Notion"], 0)).toBe("Notion");
+    expect(value([], 1)).toBe("1 server");
+    expect(value(["Notion"], 0, ["tool-1"])).toBe("2 servers");
+    expect(value([], 0, ["gone"])).toBe("1 tool");
+  });
+
+  test("saved tests stay reachable when their count did not load", () => {
+    expect(editorOf(agent())).toMatch(/data-opens="tests"[^>]*>Saved tests</);
   });
 });
 

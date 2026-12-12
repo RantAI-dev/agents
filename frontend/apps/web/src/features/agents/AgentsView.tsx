@@ -53,11 +53,12 @@ export function AgentsView({
   const openCreate = () => setScreen({ kind: "create" });
 
   const create = async (draft: AgentDraft, opening: AgentOpening) => {
+    const started = screen;
     const agent = await createAgentFromDraft(api, draft);
     reload();
     onAgentsChanged?.();
-    // Someone who went back while it was saving stays where they went.
-    setScreen((now) => (now.kind === "create" ? { kind: "edit", agent, opening } : now));
+    // Someone who left while it was saving stays where they went, even on another new agent.
+    setScreen((now) => (now === started ? { kind: "edit", agent, opening } : now));
   };
 
   const remove = async (agent: AgentDto) => {

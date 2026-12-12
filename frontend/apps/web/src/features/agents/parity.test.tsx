@@ -7,13 +7,7 @@ import { ToolsPane } from "./EditorPanes";
 import { PipelinePane } from "./PipelinePane";
 import { ToolPicker, pickableTools } from "./ToolPicker";
 import { draftFromAgent, emptyDraft, setIds, withoutServerTools } from "./agentDraft";
-import {
-  createAgentFromDraft,
-  grantAccess,
-  loadAccess,
-  revokeAccess,
-  runTestTurn,
-} from "./agentsApi";
+import { grantAccess, loadAccess, revokeAccess, runTestTurn } from "./agentsApi";
 import { agentGlyph, draftWithAi, toDraftPayload } from "./aiDraft";
 
 const AGENT_ID = "0193b5c2-0000-7000-8000-00000000a001";

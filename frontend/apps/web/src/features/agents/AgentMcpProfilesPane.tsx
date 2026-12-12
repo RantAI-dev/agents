@@ -320,7 +320,8 @@ export function AgentMcpProfilesPane({
         <div>
           <h3 className="tl-subhead">MCP servers</h3>
           <p className="tl-note">
-            An attached server keeps its own instructions and approvals for this agent.
+            An attached server keeps its own instructions and approvals for this agent. Changes
+            apply right away.
           </p>
         </div>
       </div>

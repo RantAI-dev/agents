@@ -3,7 +3,6 @@ import type { AgentDto, PrismDto, ProjectDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentsList } from "../features/agents/AgentsList";
 import { AgentsView } from "../features/agents/AgentsView";
-import { emptyDraft } from "../features/agents/agentDraft";
 import { PrismsGallery } from "../features/prisms/PrismsGallery";
 import { McpServersPanel } from "../features/tools/McpServersPanel";
 import { PipelinesPanel } from "../features/tools/PipelinesPanel";

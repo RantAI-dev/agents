@@ -37,11 +37,23 @@ export const SECTION_TITLES: Record<EditorSection, string> = {
   history: "History",
 };
 
+const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const named = (names: readonly string[]) =>
   names.length === 0 ? "None" : names.length === 1 ? names[0] : `${names.length}`;
 
+/** The MCP servers attached to the agent; `hidden` ones are out of this person's sight. */
+export interface AttachedServers {
+  names: readonly string[];
+  hidden: number;
+}
+
 /** The value each row shows without being opened. */
-export function rowValue(section: EditorSection, draft: AgentDraft, sources: EditorSources) {
+export function rowValue(
+  section: EditorSection,
+  draft: AgentDraft,
+  sources: EditorSources,
+  attached: AttachedServers = { names: [], hidden: 0 },
+) {
   switch (section) {
     case "questions":
       return draft.openingQuestions.filter((q) => q.trim()).length || "None";
@@ -50,12 +62,19 @@ export function rowValue(section: EditorSection, draft: AgentDraft, sources: Edi
         draft.kbIds.map((id) => sources.kbs.find((kb) => kb.id === id)?.name ?? "1 source"),
       );
     case "tools": {
-      const servers = sources.servers.filter((s) =>
-        s.tools.some((tool) => draft.toolIds.includes(tool.id)),
-      );
-      const total = draft.toolIds.length + draft.pipelineIds.length;
-      if (servers.length === 1 && draft.pipelineIds.length === 0) return servers[0]?.name;
-      return total || "None";
+      const single = sources.servers
+        .filter((s) => s.tools.some((tool) => draft.toolIds.includes(tool.id)))
+        .map((s) => s.name);
+      const names = [...new Set([...attached.names, ...single])];
+      const servers = names.length + attached.hidden;
+      const pipelines = draft.pipelineIds.length;
+      const parts = [
+        servers === 1 && names[0] ? names[0] : servers > 0 ? plural(servers, "server") : null,
+        // Tools of a server this person can't see still count.
+        servers === 0 && draft.toolIds.length > 0 ? plural(draft.toolIds.length, "tool") : null,
+        pipelines > 0 ? plural(pipelines, "pipeline") : null,
+      ].filter(Boolean);
+      return parts.join(", ") || "None";
     }
     case "answers": {
       const model = MODEL_OPTIONS.find((m) => m.id === draft.modelId)?.label;
@@ -83,6 +102,7 @@ export interface DraftOverviewProps {
   sources: EditorSources;
   status: PublishState;
   dirty: boolean;
+  attached?: AttachedServers | undefined;
   onOpen: (section: EditorSection) => void;
   instructionsRef?: RefObject<HTMLHeadingElement | null>;
 }
@@ -93,6 +113,7 @@ export function DraftOverview({
   sources,
   status,
   dirty,
+  attached,
   onOpen,
   instructionsRef,
 }: DraftOverviewProps) {
@@ -120,10 +141,11 @@ export function DraftOverview({
       </p>
       <div className="ag-draft__who">
         <PixelAgentTile glyph={agentGlyph(agent)} src={agent.avatarUrl} size="sm" />
-        <h2>{draft.name.trim() || "Untitled agent"}</h2>
+        <h2 tabIndex={-1}>{draft.name.trim() || "Untitled agent"}</h2>
         <Button
           variant="ghost"
           size="sm"
+          data-opens="basics"
           aria-label="Edit name and photo"
           onClick={() => onOpen("basics")}
         >
@@ -140,6 +162,7 @@ export function DraftOverview({
         <Button
           variant="ghost"
           size="sm"
+          data-opens="instructions"
           aria-label="Edit instructions"
           onClick={() => onOpen("instructions")}
         >
@@ -163,9 +186,9 @@ export function DraftOverview({
       <ul className="ag-draft__rows">
         {ROWS.map((id) => (
           <li key={id}>
-            <button type="button" onClick={() => onOpen(id)}>
+            <button type="button" data-opens={id} onClick={() => onOpen(id)}>
               <span>{SECTION_TITLES[id]}</span>
-              <span className="ag-draft__value">{rowValue(id, draft, sources)}</span>
+              <span className="ag-draft__value">{rowValue(id, draft, sources, attached)}</span>
               <Icon name="chevron-right" size={14} />
             </button>
           </li>
