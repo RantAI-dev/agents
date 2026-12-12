@@ -3193,7 +3193,10 @@ export interface components {
             calls: number;
             /** Format: int64 */
             failedCalls: number;
+            /** @description True on the one row that adds up every MCP tool the caller may not see. */
+            nameHidden: boolean;
             toolKind: string;
+            /** @description Empty when `nameHidden` is true. */
             toolName: string;
         };
         AgentAnalyticsVersionDto: {

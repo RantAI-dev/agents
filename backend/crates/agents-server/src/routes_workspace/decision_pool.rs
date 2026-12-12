@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::common::internal;
 use crate::routes_kb_mcp::kb_grants::evaluate_kb_access;
+use crate::routes_kb_mcp::mcp_grants::visible_among;
 use crate::routes_kb_mcp::visible_resource_ids;
 
 /// The most cards one decision call reads (§3.3). Only a larger pool is cut, by the lexical
@@ -91,6 +92,12 @@ pub(super) async fn pool_cards(
     let legacy_tool_ids: Vec<Uuid> = rows.iter().flat_map(|row| row.5.iter().copied()).collect();
     let legacy = tool_classifications(tx, &legacy_tool_ids).await?;
     let profile_tools = profile_tool_classifications(tx, &agent_ids).await?;
+    let tool_servers: Vec<Uuid> = legacy
+        .values()
+        .chain(profile_tools.values().flatten())
+        .map(|tool| tool.server_id)
+        .collect();
+    let visible_servers = visible_among(tx, principal.user_id, &tool_servers).await?;
     let mut names = HashMap::with_capacity(rows.len());
     let mut cards = Vec::with_capacity(rows.len());
     for (agent_id, name, description, mut examples, kb_ids, tool_ids, pipeline_ids) in rows {
@@ -111,21 +118,18 @@ pub(super) async fn pool_cards(
                 }
             }
         }
-        let mut tool_names: Vec<String> = tool_ids
-            .iter()
-            .filter_map(|id| legacy.get(id).map(|(name, _)| name.clone()))
-            .collect();
-        let mut writes = tool_ids
-            .iter()
-            .filter_map(|id| legacy.get(id).map(|(_, class)| class.as_str()))
-            .any(can_write_class);
-        for (tool_name, class) in profile_tools
-            .get(&agent_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-        {
-            tool_names.push(tool_name.clone());
-            writes |= can_write_class(class);
+        let mut tool_names: Vec<String> = Vec::new();
+        let mut hidden_tools: HashSet<Uuid> = HashSet::new();
+        let mut writes = false;
+        let bound = tool_ids.iter().filter_map(|id| legacy.get(id));
+        for tool in bound.chain(profile_tools.get(&agent_id).into_iter().flatten()) {
+            // Same rule as the knowledge bases: what the chatting person may not see only counts.
+            if visible_servers.contains(&tool.server_id) {
+                tool_names.push(tool.name.clone());
+            } else {
+                hidden_tools.insert(tool.id);
+            }
+            writes |= can_write_class(&tool.class);
         }
         // A pipeline is a workflow tool: it can act on the world, so two of them must never tie.
         writes |= !pipeline_ids.is_empty();
@@ -142,6 +146,7 @@ pub(super) async fn pool_cards(
                 kb_ids.len(),
                 &visible_kb_names,
                 &tool_names,
+                hidden_tools.len(),
                 pipeline_ids.len(),
                 writes,
             ),
@@ -204,35 +209,40 @@ pub(super) async fn single_card(
         .collect())
 }
 
-/// `(tool name, capability class)` for the MCP tools a version binds directly.
+#[derive(Clone, sqlx::FromRow)]
+struct PoolTool {
+    id: Uuid,
+    server_id: Uuid,
+    name: String,
+    class: String,
+}
+
+/// The MCP tools a version binds directly, by tool id.
 async fn tool_classifications(
     tx: &mut TenantTx<'_>,
     ids: &[Uuid],
-) -> Result<HashMap<Uuid, (String, String)>, ApiError> {
+) -> Result<HashMap<Uuid, PoolTool>, ApiError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, tool_name, capability_classification FROM mcp_tools \
-         WHERE id = ANY($1) AND approval_policy <> 'disabled'",
+    let rows: Vec<PoolTool> = sqlx::query_as(
+        "SELECT id, server_id, tool_name AS name, capability_classification AS class \
+         FROM mcp_tools WHERE id = ANY($1) AND approval_policy <> 'disabled'",
     )
     .bind(ids)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name, class)| (id, (name, class)))
-        .collect())
+    Ok(rows.into_iter().map(|tool| (tool.id, tool)).collect())
 }
 
-/// `(tool name, capability class)` for the tools reachable through an agent's MCP profiles.
+/// The tools reachable through an agent's MCP profiles, by agent id.
 async fn profile_tool_classifications(
     tx: &mut TenantTx<'_>,
     agent_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<(String, String)>>, ApiError> {
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT p.agent_id, t.tool_name, t.capability_classification \
+) -> Result<HashMap<Uuid, Vec<PoolTool>>, ApiError> {
+    let rows: Vec<(Uuid, Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT p.agent_id, t.id, t.server_id, t.tool_name, t.capability_classification \
          FROM agent_mcp_profiles p \
          JOIN mcp_tools t ON t.tenant_id = p.tenant_id AND t.server_id = p.server_id \
          WHERE p.agent_id = ANY($1) AND p.is_enabled AND p.hitl_policy <> 'disabled' \
@@ -242,9 +252,14 @@ async fn profile_tool_classifications(
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
-    let mut by_agent: HashMap<Uuid, Vec<(String, String)>> = HashMap::new();
-    for (agent_id, name, class) in rows {
-        by_agent.entry(agent_id).or_default().push((name, class));
+    let mut by_agent: HashMap<Uuid, Vec<PoolTool>> = HashMap::new();
+    for (agent_id, id, server_id, name, class) in rows {
+        by_agent.entry(agent_id).or_default().push(PoolTool {
+            id,
+            server_id,
+            name,
+            class,
+        });
     }
     Ok(by_agent)
 }
@@ -303,6 +318,7 @@ fn capabilities_line(
     kb_count: usize,
     visible_kb_names: &[String],
     tool_names: &[String],
+    hidden_tool_count: usize,
     pipeline_count: usize,
     writes: bool,
 ) -> String {
@@ -342,8 +358,12 @@ fn capabilities_line(
     shown.sort_unstable();
     shown.dedup();
     shown.truncate(3);
-    if !shown.is_empty() {
-        parts.push(format!("tools: {}", shown.join(", ")));
+    match (shown.is_empty(), hidden_tool_count) {
+        (true, 0) => {}
+        (true, 1) => parts.push("1 tool".to_owned()),
+        (true, count) => parts.push(format!("{count} tools")),
+        (false, 0) => parts.push(format!("tools: {}", shown.join(", "))),
+        (false, count) => parts.push(format!("tools: {} (+{count} more)", shown.join(", "))),
     }
     if parts.is_empty() {
         return "no knowledge bases or tools".to_owned();
@@ -449,15 +469,20 @@ mod tests {
     #[test]
     fn the_capability_line_says_what_the_agent_can_use() {
         assert_eq!(
-            capabilities_line(2, &[], &["send_email".to_owned()], 0, true),
+            capabilities_line(2, &[], &["send_email".to_owned()], 0, 0, true),
             "2 knowledge bases · tools: send_email · can act"
         );
         assert_eq!(
-            capabilities_line(0, &[], &[], 0, false),
+            capabilities_line(0, &[], &[], 0, 0, false),
             "no knowledge bases or tools"
         );
         assert_eq!(
-            capabilities_line(1, &[], &[], 1, true),
+            capabilities_line(0, &[], &["send_email".to_owned()], 2, 0, true),
+            "tools: send_email (+2 more) · can act"
+        );
+        assert_eq!(capabilities_line(0, &[], &[], 1, 0, false), "1 tool");
+        assert_eq!(
+            capabilities_line(1, &[], &[], 0, 1, true),
             "1 knowledge base · 1 workflows · can act"
         );
     }
@@ -477,17 +502,18 @@ mod tests {
                 ],
                 &[],
                 0,
+                0,
                 false,
             ),
             "knowledge: Benefits, HR Policies, Payroll (+1 more)"
         );
         // One readable base plus one the caller cannot read: named once, counted once.
         assert_eq!(
-            capabilities_line(2, &["HR Policies".to_owned()], &[], 0, false),
+            capabilities_line(2, &["HR Policies".to_owned()], &[], 0, 0, false),
             "knowledge: HR Policies (+1 more)"
         );
         let long = "a".repeat(70);
-        let line = capabilities_line(1, &[long], &[], 0, false);
+        let line = capabilities_line(1, &[long], &[], 0, 0, false);
         assert_eq!(line, format!("knowledge: {}", "a".repeat(60)));
     }
 }

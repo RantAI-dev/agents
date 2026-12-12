@@ -324,6 +324,7 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
         {
           toolKind: "mcp",
           toolName: "lookup_ticket",
+          nameHidden: false,
           calls: 12,
           failedCalls: 1,
           approvalRequests: 5,

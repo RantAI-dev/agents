@@ -12006,6 +12006,7 @@
         "required": [
           "toolKind",
           "toolName",
+          "nameHidden",
           "calls",
           "failedCalls",
           "approvalRequests",
@@ -12028,11 +12029,16 @@
             "type": "integer",
             "format": "int64"
           },
+          "nameHidden": {
+            "type": "boolean",
+            "description": "True on the one row that adds up every MCP tool the caller may not see."
+          },
           "toolKind": {
             "type": "string"
           },
           "toolName": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty when `nameHidden` is true."
           }
         },
         "additionalProperties": false

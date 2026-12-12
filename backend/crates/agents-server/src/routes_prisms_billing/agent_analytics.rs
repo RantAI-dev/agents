@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode};
+use agents_kernel::{ApiError, ErrorCode, UserId};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, Uri};
@@ -17,6 +18,59 @@ use super::agent_evals_dto::{AgentAnalyticsDto, AgentAnalyticsToolDto, AgentAnal
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::mcp_grants::visible_among;
+
+/// The MCP tool names in this agent's events that the viewer may not read.
+///
+/// An event stores the tool's name without its server, so the name decides. It is shown only when a
+/// server the viewer can see offers such a tool. When the agent uses that name on a server they
+/// cannot see, one of the agent's own visible servers has to offer it; otherwise an unrelated server
+/// of the viewer would confirm what the hidden one does. A name no server offers any more is hidden.
+async fn hidden_tool_names(
+    tx: &mut TenantTx<'_>,
+    viewer: UserId,
+    agent_id: Uuid,
+) -> Result<Vec<String>, ApiError> {
+    let used: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT tool_name FROM agent_tool_events \
+         WHERE agent_id = $1 AND tool_kind = 'mcp'",
+    )
+    .bind(agent_id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if used.is_empty() {
+        return Ok(Vec::new());
+    }
+    let offers: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT t.server_id, t.tool_name, \
+                EXISTS (SELECT 1 FROM agent_mcp_profiles p \
+                        WHERE p.agent_id = $2 AND p.server_id = t.server_id) \
+                OR EXISTS (SELECT 1 FROM agents a \
+                           WHERE a.id = $2 AND t.id = ANY(a.tool_ids)) \
+                OR EXISTS (SELECT 1 FROM agent_versions v \
+                           WHERE v.agent_id = $2 AND t.id = ANY(v.tool_ids)) \
+         FROM mcp_tools t WHERE t.tool_name = ANY($1)",
+    )
+    .bind(&used)
+    .bind(agent_id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let servers: Vec<Uuid> = offers.iter().map(|(server, ..)| *server).collect();
+    let visible = visible_among(tx, viewer, &servers).await?;
+    Ok(used
+        .into_iter()
+        .filter(|name| {
+            let offered = |seen: bool, by_agent: bool| {
+                offers.iter().any(|(server, tool, bound)| {
+                    tool == name && visible.contains(server) == seen && (*bound || !by_agent)
+                })
+            };
+            !offered(true, false) || (offered(false, true) && !offered(true, true))
+        })
+        .collect())
+}
 
 #[utoipa::path(
     get,
@@ -103,16 +157,21 @@ async fn get_agent_analytics(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
 
-        let tool_rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT tool_kind, tool_name, count(*)::bigint, \
+        let hidden_tools = hidden_tool_names(&mut tx, principal.user_id, id).await?;
+        let tool_rows: Vec<(String, Option<String>, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT tool_kind, \
+                    CASE WHEN tool_kind = 'mcp' AND tool_name = ANY($2) THEN NULL \
+                         ELSE tool_name END AS shown_name, \
+                    count(*)::bigint, \
                     count(*) FILTER (WHERE NOT ok)::bigint, \
                     count(*) FILTER (WHERE approval_required)::bigint, \
                     COALESCE(AVG(elapsed_ms), 0)::bigint \
              FROM agent_tool_events WHERE agent_id = $1 \
-             GROUP BY tool_kind, tool_name \
+             GROUP BY tool_kind, shown_name \
              ORDER BY count(*) DESC LIMIT 30",
         )
         .bind(id)
+        .bind(&hidden_tools)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -198,7 +257,8 @@ async fn get_agent_analytics(
                 |(tool_kind, tool_name, calls, failed_calls, approval_requests, avg_latency_ms)| {
                     AgentAnalyticsToolDto {
                         tool_kind,
-                        tool_name,
+                        name_hidden: tool_name.is_none(),
+                        tool_name: tool_name.unwrap_or_default(),
                         calls,
                         failed_calls,
                         approval_requests,

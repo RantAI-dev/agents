@@ -31,7 +31,7 @@ use super::shared::{authenticate, authorize, authorize_agent_write, resource_req
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::dto::McpToolDto;
-use crate::routes_kb_mcp::mcp_grants::{require_mcp_access, visible_among};
+use crate::routes_kb_mcp::mcp_grants::{require_mcp_access, server_viewable, visible_among};
 use crate::routes_kb_mcp::mcp_policy::AgentToolPolicyOverride;
 use crate::routes_kb_mcp::mcp_servers::tools_for;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -368,15 +368,12 @@ async fn delete_agent_mcp_profile(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
+        // NotFound in every denied case, and before the delete: a caller who cannot see the server
+        // must not learn that the agent uses it.
+        if !server_viewable(&mut tx, principal.user_id, server_id).await? {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
         let deleted =
             sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND server_id = $2")
                 .bind(id)

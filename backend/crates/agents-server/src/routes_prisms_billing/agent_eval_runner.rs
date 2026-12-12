@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use agents_auth::sessions::ActorRef;
 use agents_db::TenantTx;
-use agents_db::rbac::AccessLevel;
 use agents_guard::CompiledPolicy;
 use agents_kb::KbScope;
 use agents_worker::queue::{QueuedJob, complete_job, dequeue_next_fair, renew_job_lease};
@@ -36,7 +35,7 @@ use super::agent_evals::{CASE_COLUMNS, EvalCaseRow};
 use super::agent_evals_dto::{EvalCaseOutcomeDto, EvalTrialOutcomeDto};
 use super::agent_row::{AGENT_COLUMNS, AgentRow};
 use super::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
-use super::shared::{authorize, resource_request, tenant_tx_for_actor};
+use super::shared::{authorize_agent_write, tenant_tx_for_actor};
 use crate::AppState;
 use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
@@ -329,15 +328,7 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
             finish_run_error(state, &actor, run_id, &job, "access_changed").await;
             return;
         }
-        let edit_req = resource_request(
-            actor.user_id,
-            "agents",
-            "agent",
-            agent_id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        if authorize(&mut tx, &edit_req, agents_kernel::ErrorCode::NotFound)
+        if authorize_agent_write(&mut tx, actor.user_id, agent_id)
             .await
             .is_err()
         {

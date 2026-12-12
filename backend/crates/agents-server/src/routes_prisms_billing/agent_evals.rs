@@ -369,15 +369,7 @@ async fn create_eval_case(
         }
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         let existing_count: i64 =
             sqlx::query_scalar("SELECT count(*)::bigint FROM agent_eval_cases WHERE agent_id = $1")
@@ -580,15 +572,7 @@ async fn delete_eval_case(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "edit",
-            AccessLevel::Edit,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
         let deleted = sqlx::query("DELETE FROM agent_eval_cases WHERE agent_id = $1 AND id = $2")
             .bind(id)

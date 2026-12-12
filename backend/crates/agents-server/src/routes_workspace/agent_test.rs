@@ -6,7 +6,6 @@
 
 use std::convert::Infallible;
 
-use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, RunId};
 use agents_memory::sanitize_markdown_images;
@@ -45,7 +44,7 @@ use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
-use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
+use crate::routes_prisms_billing::shared::{authenticate, authorize_agent_write, tenant_tx};
 
 const MAX_TEST_HISTORY_TURNS: usize = 24;
 
@@ -151,7 +150,20 @@ async fn test_agent(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
 
-        // Short read-only transaction: authorize Edit access, load draft + overrides, resolve
+        // A test runs under the same personal-data rules as a chat with the published agent. They are
+        // read and compiled first, because saved memory is masked while the prompt is built below.
+        let ai_policy = {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
+                .await
+                .map_err(|_| internal())?;
+            tx.commit().await.map_err(|_| internal())?;
+            ai_policy
+        };
+        let policy = compiled_policy(&state, principal.tenant_id, &ai_policy)
+            .map_err(|()| internal())?;
+
+        // Short read-only transaction: authorize View and Edit access, load draft + overrides, resolve
         // authorized KB scope & attachment metadata, then commit BEFORE S3 / rantai-kb / LLM I/O.
         let (
             mut system_prompt,
@@ -164,20 +176,11 @@ async fn test_agent(
             visual_refs,
             model_req,
             attachments_empty,
-            ai_policy,
         ) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents)
                 .await?;
-            let auth_req = resource_request(
-                principal.user_id,
-                "agents",
-                "agent",
-                id,
-                "edit",
-                AccessLevel::Edit,
-            );
-            authorize(&mut tx, &auth_req, ErrorCode::NotFound).await?;
+            authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
             let row: DraftAgentRow = sqlx::query_as(
                 "SELECT intended_purpose, system_prompt, model_id, kb_ids, tool_ids, pipeline_ids, \
@@ -223,7 +226,7 @@ async fn test_agent(
             let is_knowledge_chat = agent.intended_purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
             let kb_scope_req = KbScope::narrow(&agent.kb_ids, None, is_knowledge_chat);
             let kb_scope = resolve_authorized_kb_scope(&mut tx, principal.user_id, &kb_scope_req).await?;
-            let user_ctx = load_user_context(
+            let mut user_ctx = load_user_context(
                 &mut tx,
                 principal.user_id,
                 None,
@@ -233,6 +236,7 @@ async fn test_agent(
                 true,
             )
             .await?;
+            user_ctx.mask_memory(&policy);
             let meta = match body.attachment_ids.as_deref() {
                 Some(file_ids) if !file_ids.is_empty() => {
                     load_attachment_metadata(&mut tx, principal.user_id, file_ids).await?
@@ -263,9 +267,6 @@ async fn test_agent(
                 tools.extend(kb_tool_definitions());
             }
             let cite_sources = agent.cite_sources;
-            let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
-                .await
-                .map_err(|_| internal())?;
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             let built = build_system_prompt_with_revs(&PromptInputs {
                 agent: Some(&agent),
@@ -302,7 +303,6 @@ async fn test_agent(
                 meta.visual_refs,
                 agent.model_id,
                 meta.dtos.is_empty(),
-                ai_policy,
             )
         };
 
@@ -310,9 +310,6 @@ async fn test_agent(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
 
-        // A test runs under the same personal-data rules as a chat with the published agent.
-        let policy = compiled_policy(&state, principal.tenant_id, &ai_policy)
-            .map_err(|()| internal())?;
         let input = scan_input(&policy, &body.content);
 
         // Run hybrid KB pre-search and attachment vision fetch strictly OUTSIDE TenantTx.

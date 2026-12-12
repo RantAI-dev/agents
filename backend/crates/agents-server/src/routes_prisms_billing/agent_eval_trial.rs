@@ -23,10 +23,9 @@ use super::agent_evals_dto::{EvalHistoryTurnDto, EvalToolStatusDto, EvalTrialOut
 use super::shared::tenant_tx_for_actor;
 use crate::AppState;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_workspace::answer_outcome::MODEL_REFUSAL_REASON;
 use crate::routes_workspace::chat_context::append_sources_to_prompt;
-use crate::routes_workspace::chat_guard::{
-    OutputGuard, PII_OUTPUT_REASON, mask_history_message, scan_input,
-};
+use crate::routes_workspace::chat_guard::{OutputGuard, mask_history_message, scan_input};
 use crate::routes_workspace::chat_replies::{build_llm_request, resolve_model_for_turn};
 use crate::routes_workspace::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
 use crate::routes_workspace::output_guard::AnswerWatch;
@@ -280,11 +279,16 @@ pub(crate) async fn run_trial(
         return finish(&mut outcome, started);
     }
 
-    if answer.retraction_reason() == Some(PII_OUTPUT_REASON) {
+    if let Some(reason) = answer.retraction_reason() {
         outcome.status = "failed".to_owned();
-        outcome
-            .failure_reasons
-            .push("The organization's chat rules withdrew this answer".to_owned());
+        outcome.failure_reasons.push(
+            if reason == MODEL_REFUSAL_REASON {
+                "The model refused to answer"
+            } else {
+                "The organization's chat rules withdrew this answer"
+            }
+            .to_owned(),
+        );
         return finish(&mut outcome, started);
     }
 
