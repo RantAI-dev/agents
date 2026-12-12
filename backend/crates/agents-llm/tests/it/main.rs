@@ -253,6 +253,52 @@ async fn inter_chunk_idle_timeout_fires_promptly() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_cancel_does_not_wait_for_a_silent_provider() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        read_request(&mut stream).await?;
+        // No response headers at all; the read ends when the client hangs up.
+        let mut byte = [0_u8; 1];
+        stream.read(&mut byte).await
+    });
+    let (handle, cancel) = Cancel::channel();
+    let mut stream = stub_client().stream(request(base_url), cancel);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        handle.cancel();
+    });
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next_delta()).await?;
+    assert!(
+        matches!(first, Some(Ok(LlmDelta::Usage(_)))),
+        "the request had left, so it is accounted for: {first:?}"
+    );
+    assert!(matches!(
+        stream.next_delta().await,
+        Some(Err(LlmError::Cancelled))
+    ));
+    drop(stream);
+    let hung_up = tokio::time::timeout(Duration::from_secs(2), server).await??;
+    assert!(matches!(hung_up, Ok(0) | Err(_)), "{hung_up:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_cancelled_in_advance_is_not_sent_and_reports_no_usage() -> TestResult {
+    let (base_url, listener) = bind_stub().await?;
+    let (handle, cancel) = Cancel::channel();
+    handle.cancel();
+    let mut stream = stub_client().stream(request(base_url), cancel);
+    assert!(matches!(
+        stream.next_delta().await,
+        Some(Err(LlmError::Cancelled))
+    ));
+    let sent = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+    assert!(sent.is_err(), "no connection may be opened");
+    Ok(())
+}
+
+#[tokio::test]
 async fn provider_usage_counts_are_exact_u64() -> TestResult {
     let (base_url, listener) = bind_stub().await?;
     let server = tokio::spawn(async move {
