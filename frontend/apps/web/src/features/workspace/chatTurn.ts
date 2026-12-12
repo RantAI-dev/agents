@@ -93,26 +93,30 @@ const isLeaving = (signal: AbortSignal | undefined) =>
 /** How long the stored chat may take to arrive before the answer is called lost. */
 const RELOAD_WAIT_MS = 15_000;
 
-/** Asks for the chat once more and shows it in place of the turn. */
+/**
+ * Asks for the chat once more and shows it in place of the turn. An answer whose end was already
+ * seen (`settled`) is whole on screen, so it stays as it is when the chat can't be read.
+ */
 async function reloadChat(
   api: RantaiApi,
   chatId: string,
   turn: Turn,
   dispatch: (action: ThreadAction) => void,
+  settled = false,
 ): Promise<void> {
+  const unread = () => {
+    if (!settled) dispatch({ type: "lost", turn });
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const tooLate = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("The stored chat did not arrive.")), RELOAD_WAIT_MS);
   });
   try {
     const detail = await Promise.race([api.getChat(chatId), tooLate]);
-    dispatch(
-      detail.activeRunId
-        ? { type: "lost", turn }
-        : { type: "reloaded", turn, thread: threadFromDetail(detail) },
-    );
+    if (detail.activeRunId) unread();
+    else dispatch({ type: "reloaded", turn, thread: threadFromDetail(detail) });
   } catch {
-    dispatch({ type: "lost", turn });
+    unread();
   } finally {
     clearTimeout(timer);
   }
@@ -298,11 +302,11 @@ export async function rejoinChatRun(
 ): Promise<void> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
   dispatch({ type: "rejoined", turn });
-  // The frames carry no uploaded files; the stored question does.
-  const reload = () => reloadChat(api, run.chatId, turn, dispatch);
   try {
     const end = await watchRun(api, { ...run, turn }, dispatch, signal);
-    if (end === "done" || end === "cancelled" || end === "gone") await reload();
+    // The frames carry no uploaded files; the stored question does.
+    const settled = end === "done" || end === "cancelled";
+    if (settled || end === "gone") await reloadChat(api, run.chatId, turn, dispatch, settled);
   } catch {
     dispatch({ type: "lost", turn });
   }

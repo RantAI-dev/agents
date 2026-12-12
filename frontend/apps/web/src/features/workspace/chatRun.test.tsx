@@ -464,6 +464,21 @@ describe("opening a chat that is still being answered", () => {
     expect(u.current().streaming).toBe(false);
   });
 
+  test("a finished answer stays finished when the stored chat doesn't arrive", async () => {
+    const stream = handFed();
+    const { api } = mockApi((req) =>
+      isStream(req) ? stream.response() : new Promise<Response>(() => undefined),
+    );
+    const t = thread();
+    const run = { chatId: CHAT, runId: RUN };
+    stream.push(delta(1, "hi") + delta(2, "An answer") + DONE);
+    stream.end();
+    await withShortWaits(() => rejoinChatRun(api, run, t.dispatch, new AbortController().signal));
+    expect(t.lines()).toEqual(["user: hi", "assistant: An answer"]);
+    expect(t.current()).toMatchObject({ streaming: false, error: null });
+    expect(t.current().messages.at(-1)?.status).toBe("done");
+  });
+
   test("a chat read again never replaces a newer turn", () => {
     const t = thread();
     const old = { userId: "u1", assistantId: "a1" };
