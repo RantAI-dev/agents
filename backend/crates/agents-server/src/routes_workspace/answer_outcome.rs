@@ -26,9 +26,11 @@ pub(crate) const MODEL_REFUSAL_REASON: &str = "model_refusal";
 /// prompt itself was refused, its text must not come back either. The reason code on the tombstone
 /// tells the two apart; a code not known to be about the answer counts as a refused prompt. That
 /// includes `safety_unavailable`, which both sides write.
+///
+/// A question stopped before its own checks had answered was never cleared, so it counts as refused.
 pub(crate) fn replayable_message() -> String {
     format!(
-        "m.status = 'active' AND NOT (m.role = 'user' AND EXISTS ( \
+        "m.status = 'active' AND m.stopped IS DISTINCT FROM 'unchecked' AND NOT (m.role = 'user' AND EXISTS ( \
            SELECT 1 FROM chat_messages a \
            WHERE a.session_id = m.session_id AND a.seq = m.seq + 1 \
              AND a.role = 'assistant' AND a.status = 'retracted' \
@@ -251,7 +253,6 @@ mod tests {
     use crate::routes_workspace::common::{event_name, frame};
     use agents_kernel::RunId;
     use agents_runtime::stream::StreamEventEnvelope;
-    use std::convert::Infallible;
     use tokio::sync::mpsc;
 
     fn redaction(start: u32, end: u32, label: &str) -> AppliedRedaction {
@@ -304,7 +305,7 @@ mod tests {
     #[tokio::test]
     async fn emitter_sends_controls_live_and_logs_them_after_the_deltas() {
         let run_id = RunId::new();
-        let (tx, mut rx) = mpsc::channel::<Result<String, Infallible>>(8);
+        let (tx, mut rx) = mpsc::unbounded_channel();
         let mut emitter = SseEmitter::new(run_id, tx);
         emitter
             .emit(StreamEventKind::MessageDelta {
@@ -313,7 +314,9 @@ mod tests {
             .await;
         emitter.emit_redact(&redaction(4, 10, "EMAIL")).await;
         emitter.emit_retract("org_policy").await;
-        emitter.emit(StreamEventKind::RunCompleted).await;
+        emitter
+            .emit(StreamEventKind::completed_without_messages())
+            .await;
 
         let mut wire = String::new();
         while let Ok(Some(Ok(text))) =
@@ -334,7 +337,7 @@ mod tests {
         assert_eq!(emitter.frames.len(), 4);
         assert!(matches!(
             emitter.frames.last().map(|frame| &frame.kind),
-            Some(StreamEventKind::RunCompleted)
+            Some(StreamEventKind::RunCompleted { .. })
         ));
     }
 

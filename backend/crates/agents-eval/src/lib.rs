@@ -340,7 +340,7 @@ pub(crate) async fn scenario_stream_replay() -> Result<String, String> {
     check(resumed.len() == 6, "resume must cover all six events")?;
 
     tick.store(200, Ordering::SeqCst);
-    log.append(run, StreamEventKind::RunCompleted);
+    log.append(run, StreamEventKind::completed_without_messages());
     check(
         matches!(log.replay_after(&first.cursor), Ok(ReplayResult::Gap(_))),
         "trimmed cursor must surface an explicit StreamGap",

@@ -1,54 +1,42 @@
-//! Zero-dependency Redis Streams replay store for cross-pod SSE resume.
+//! The shared log of a chat run's frames: one Redis Stream per run, written while the run goes and
+//! read by whichever server process a client reconnects to.
 //!
-//! A deliberately small RESP2 client over `tokio::net::TcpStream` writes each stream frame into
-//! `rantai:stream:{run_id}` with `XADD` and a 180s disconnect-grace `EXPIRE`, and replays frames
-//! with `XRANGE` filtered by cursor sequence. When no Redis URL is configured the caller falls
-//! back transparently to the process-local `InMemoryStreamLog`.
+//! A deliberately small RESP2 client over `tokio::net::TcpStream`. A frame's sequence number is its
+//! stream entry id, so a batch that has to be sent again cannot store a frame twice, and a reader
+//! asks Redis for "everything after this frame" with the same command for stored and live frames.
 
-use agents_kernel::RunId;
-use agents_runtime::stream::{ReplayError, StreamEventEnvelope, StreamEventKind};
+use std::sync::Arc;
+
+use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
-use tokio::time::{Duration, timeout};
+use tokio::sync::mpsc;
+use tokio::time::{Duration, sleep, timeout};
 
-use super::common::{event_name, replay_stream};
+use super::common::{envelope_for, event_name};
+use super::run_log::{KEEP_FOR, LogTail};
+use super::run_store::RunKey;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
-const STREAM_TTL_SECS: &str = "180";
 const MAX_ARRAY_ELEMENTS: usize = 4096;
-
-/// One durable frame as stored in Redis: `seq`, `event` and JSON-encoded `data` fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReplayFrame {
-    pub seq: u64,
-    pub event: &'static str,
-    pub data: String,
-}
-
-impl ReplayFrame {
-    pub(crate) fn from_envelope(envelope: &StreamEventEnvelope) -> Self {
-        Self {
-            seq: envelope.seq,
-            event: event_name(&envelope.kind),
-            data: serde_json::to_string(&envelope.kind).unwrap_or_else(|_| "{}".to_owned()),
-        }
-    }
-}
-
-/// Frames read back from the replay store, already ordered by sequence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReplayOutcome {
-    pub events: Vec<StreamEventEnvelope>,
-}
+/// Frames collected before one round trip to Redis.
+const BATCH_EVERY: Duration = Duration::from_millis(100);
+const MAX_BATCH: usize = 256;
+/// A run that says nothing for a while (a long tool call) must not lose the frames it has sent.
+const REFRESH_TTL_EVERY: Duration = Duration::from_secs(60);
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+const READ_COUNT: &str = "512";
+/// Below [`IO_TIMEOUT`], so a quiet stream is not mistaken for a dead connection.
+const BLOCK_AT_MOST: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreError {
     InvalidUrl,
-    InvalidCursor,
-    NotFound,
     Transport,
     Protocol,
     Redis,
+    /// The entry is already in the stream.
+    Duplicate,
 }
 
 #[derive(Debug)]
@@ -103,7 +91,11 @@ impl RespConn {
         let line = self.read_line().await?;
         match line.first() {
             Some(b'+') => Ok(RespValue::Ok),
-            Some(b'-') => Err(StoreError::Redis),
+            Some(b'-') => Err(if parse_digits(&line).contains("equal or smaller") {
+                StoreError::Duplicate
+            } else {
+                StoreError::Redis
+            }),
             Some(b':') => parse_digits(&line)
                 .parse::<i64>()
                 .map(|_| RespValue::Integer)
@@ -126,11 +118,13 @@ impl RespConn {
             }
             Some(b'*') => {
                 let count = parse_digits(&line)
-                    .parse::<usize>()
+                    .parse::<i64>()
                     .map_err(|_| StoreError::Protocol)?;
-                if count == 0 {
+                // `*-1` is how a blocking read says it timed out.
+                if count <= 0 {
                     return Ok(RespValue::Nil);
                 }
+                let count = usize::try_from(count).map_err(|_| StoreError::Protocol)?;
                 if count > MAX_ARRAY_ELEMENTS {
                     return Err(StoreError::Protocol);
                 }
@@ -147,21 +141,28 @@ impl RespConn {
 
     async fn command(&mut self, args: &[&[u8]]) -> Result<RespValue, StoreError> {
         let mut out = Vec::new();
-        out.extend_from_slice(format!("*{}\r\n", args.len()).as_bytes());
-        for arg in args {
-            out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
-            out.extend_from_slice(arg);
-            out.extend_from_slice(b"\r\n");
-        }
-        timeout(IO_TIMEOUT, self.writer.write_all(&out))
-            .await
-            .map_err(|_| StoreError::Transport)?
-            .map_err(|_| StoreError::Transport)?;
-        timeout(IO_TIMEOUT, self.writer.flush())
-            .await
-            .map_err(|_| StoreError::Transport)?
-            .map_err(|_| StoreError::Transport)?;
+        encode(&mut out, args);
+        self.write(&out).await?;
         self.read_value().await
+    }
+
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        timeout(IO_TIMEOUT, async {
+            self.writer.write_all(bytes).await?;
+            self.writer.flush().await
+        })
+        .await
+        .map_err(|_| StoreError::Transport)?
+        .map_err(|_| StoreError::Transport)
+    }
+}
+
+fn encode(out: &mut Vec<u8>, args: &[&[u8]]) {
+    out.extend_from_slice(format!("*{}\r\n", args.len()).as_bytes());
+    for arg in args {
+        out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+        out.extend_from_slice(arg);
+        out.extend_from_slice(b"\r\n");
     }
 }
 
@@ -196,142 +197,247 @@ fn parse_redis_url(url: &str) -> Result<(String, u16, Option<String>), StoreErro
     Ok((host.to_owned(), port, password))
 }
 
-fn parse_cursor(cursor: &str, run_id: &RunId) -> Result<u64, StoreError> {
-    let (run, raw_seq) = cursor.rsplit_once(':').ok_or(StoreError::InvalidCursor)?;
-    if run != run_id.to_string() {
-        return Err(StoreError::InvalidCursor);
-    }
-    raw_seq
-        .parse::<u64>()
-        .map_err(|_| StoreError::InvalidCursor)
+fn stream_key(key: RunKey) -> String {
+    format!("rantai:stream:{}:{}", key.session_id, key.run_id)
 }
 
-/// Publishes one run's frames into Redis. A `None` URL is a no-op (in-memory fallback mode).
-///
-/// # Errors
-/// Returns a backend error when the Redis endpoint cannot be reached or rejects a command.
-pub(crate) async fn publish_frames(
-    redis_url: Option<&str>,
-    run_id: RunId,
-    frames: &[ReplayFrame],
-) -> Result<(), StoreError> {
-    let Some(url) = redis_url else {
-        return Ok(());
-    };
-    let key = format!("rantai:stream:{run_id}");
-    let mut conn = RespConn::open(url).await?;
-    for frame in frames {
-        let seq = frame.seq.to_string();
-        conn.command(&[
-            b"XADD",
-            key.as_bytes(),
-            b"*",
-            b"seq",
-            seq.as_bytes(),
-            b"event",
-            frame.event.as_bytes(),
-            b"data",
-            frame.data.as_bytes(),
-        ])
-        .await?;
-    }
-    conn.command(&[b"EXPIRE", key.as_bytes(), STREAM_TTL_SECS.as_bytes()])
-        .await?;
-    Ok(())
+/// Redis refuses entry id `0-0`, so frame `seq` is entry `seq + 1`.
+fn entry_id(seq: u64) -> String {
+    format!("{}-0", seq.saturating_add(1))
 }
 
-/// Replays frames strictly after the exclusive cursor. With no Redis URL the process-local
-/// `InMemoryStreamLog` is used; otherwise only Redis is consulted, so a fresh pod needs no
-/// in-process history to resume a run.
-///
-/// # Errors
-/// Returns `InvalidCursor` for a malformed or foreign-run cursor, `NotFound` for an unknown
-/// in-memory run, and a backend error for transport/protocol failures.
-pub(crate) async fn replay_after(
-    redis_url: Option<&str>,
-    run_id: RunId,
-    last_event_id: Option<&str>,
-) -> Result<ReplayOutcome, StoreError> {
-    let cursor = last_event_id.map_or_else(|| format!("{run_id}:0"), str::to_owned);
-    let after_seq = parse_cursor(&cursor, &run_id)?;
-    let Some(url) = redis_url else {
-        let events = replay_stream(&cursor).map_err(|err| match err {
-            ReplayError::MalformedCursor(_) | ReplayError::CursorNotFound(_) => {
-                StoreError::InvalidCursor
-            }
-            ReplayError::UnknownRun(_) => StoreError::NotFound,
-        })?;
-        return Ok(ReplayOutcome { events });
-    };
+/// Writes one run's frames to Redis in small batches, on a task of its own so that a slow Redis
+/// never holds back the answer.
+pub(crate) struct StreamPublisher {
+    url: Arc<str>,
+    key: String,
+    conn: Option<RespConn>,
+}
 
-    let key = format!("rantai:stream:{run_id}");
-    let mut conn = RespConn::open(url).await?;
-    let reply = conn
-        .command(&[b"XRANGE", key.as_bytes(), b"-", b"+"])
-        .await?;
-    let entries = match reply {
-        RespValue::Array(entries) => entries,
-        RespValue::Nil => Vec::new(),
-        _ => return Err(StoreError::Protocol),
-    };
-    let mut events = Vec::new();
-    for entry in entries {
-        let RespValue::Array(pair) = entry else {
-            return Err(StoreError::Protocol);
-        };
-        let mut pair = pair.into_iter();
-        let Some(_id) = pair.next() else {
-            return Err(StoreError::Protocol);
-        };
-        let Some(RespValue::Array(fields)) = pair.next() else {
-            return Err(StoreError::Protocol);
-        };
-        let mut seq = None;
-        let mut data = None;
-        let mut iter = fields.iter();
-        while let (Some(name), Some(value)) = (iter.next(), iter.next()) {
-            let name = text_of(name)?;
-            let value = text_of(value)?;
-            match name.as_str() {
-                "seq" => seq = value.parse::<u64>().ok(),
-                "data" => data = Some(value),
-                _ => {}
+impl StreamPublisher {
+    pub(crate) fn new(url: Arc<str>, key: RunKey) -> Self {
+        Self {
+            url,
+            key: stream_key(key),
+            conn: None,
+        }
+    }
+
+    /// Runs until the sender is dropped and every frame is stored.
+    pub(crate) async fn run(mut self, mut rx: mpsc::UnboundedReceiver<StreamEventEnvelope>) {
+        let mut pending: Vec<StreamEventEnvelope> = Vec::new();
+        let mut open = true;
+        let mut warned = false;
+        while open || !pending.is_empty() {
+            if pending.is_empty() {
+                match timeout(REFRESH_TTL_EVERY, rx.recv()).await {
+                    Ok(Some(envelope)) => {
+                        let ends = envelope.kind.is_terminal();
+                        pending.push(envelope);
+                        if !ends {
+                            sleep(BATCH_EVERY).await;
+                        }
+                    }
+                    Ok(None) => open = false,
+                    Err(_) => {}
+                }
+            }
+            while pending.len() < MAX_BATCH {
+                match rx.try_recv() {
+                    Ok(envelope) => pending.push(envelope),
+                    Err(_) => break,
+                }
+            }
+            if pending.is_empty() && !open {
+                break;
+            }
+            match self.store(&pending).await {
+                Ok(()) => pending.clear(),
+                Err(error) => {
+                    // The connection may hold half a reply; the frames stay for the next attempt.
+                    self.conn = None;
+                    if !warned {
+                        tracing::warn!(?error, "storing chat run frames failed; retrying");
+                        warned = true;
+                    }
+                    sleep(RETRY_AFTER).await;
+                }
             }
         }
-        let (Some(seq), Some(data)) = (seq, data) else {
-            continue;
-        };
-        if seq <= after_seq {
-            continue;
-        }
-        let Ok(kind) = serde_json::from_str::<StreamEventKind>(&data) else {
-            continue;
-        };
-        events.push(StreamEventEnvelope {
-            cursor: format!("{run_id}:{seq}"),
-            seq,
-            kind,
-        });
     }
-    Ok(ReplayOutcome { events })
+
+    /// Stores a batch and refreshes the time to live, in one round trip.
+    async fn store(&mut self, frames: &[StreamEventEnvelope]) -> Result<(), StoreError> {
+        let mut out = Vec::new();
+        for envelope in frames {
+            let data = serde_json::to_string(&envelope.kind).map_err(|_| StoreError::Protocol)?;
+            encode(
+                &mut out,
+                &[
+                    b"XADD",
+                    self.key.as_bytes(),
+                    entry_id(envelope.seq).as_bytes(),
+                    b"event",
+                    event_name(&envelope.kind).as_bytes(),
+                    b"data",
+                    data.as_bytes(),
+                ],
+            );
+        }
+        let ttl = KEEP_FOR.as_secs().to_string();
+        encode(&mut out, &[b"EXPIRE", self.key.as_bytes(), ttl.as_bytes()]);
+        if self.conn.is_none() {
+            self.conn = Some(RespConn::open(&self.url).await?);
+        }
+        let conn = self.conn.as_mut().ok_or(StoreError::Transport)?;
+        conn.write(&out).await?;
+        for _ in frames {
+            match conn.read_value().await {
+                Ok(_) | Err(StoreError::Duplicate) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        conn.read_value().await.map(|_| ())
+    }
+}
+
+/// Reads one run's frames from Redis.
+pub(crate) struct StreamReader {
+    url: String,
+    key: RunKey,
+    conn: Option<RespConn>,
+}
+
+impl StreamReader {
+    pub(crate) async fn open(url: &str, key: RunKey) -> Result<Self, StoreError> {
+        Ok(Self {
+            url: url.to_owned(),
+            key,
+            conn: Some(RespConn::open(url).await?),
+        })
+    }
+
+    async fn command(&mut self, args: &[&[u8]]) -> Result<RespValue, StoreError> {
+        let mut conn = match self.conn.take() {
+            Some(conn) => conn,
+            None => RespConn::open(&self.url).await?,
+        };
+        let reply = conn.command(args).await?;
+        // Kept only after a whole reply, so a broken connection is never read from again.
+        self.conn = Some(conn);
+        Ok(reply)
+    }
+
+    /// The frames after `seq`, waiting up to `wait` for the first of them.
+    pub(crate) async fn after(
+        &mut self,
+        seq: u64,
+        wait: Duration,
+    ) -> Result<Vec<StreamEventEnvelope>, StoreError> {
+        let key = stream_key(self.key);
+        let from = entry_id(seq);
+        let block = wait.min(BLOCK_AT_MOST).as_millis().to_string();
+        let mut args: Vec<&[u8]> = vec![b"XREAD", b"COUNT", READ_COUNT.as_bytes()];
+        // `BLOCK 0` would wait forever.
+        if !wait.is_zero() {
+            args.extend([b"BLOCK".as_slice(), block.as_bytes()]);
+        }
+        args.extend([b"STREAMS".as_slice(), key.as_bytes(), from.as_bytes()]);
+        let RespValue::Array(mut streams) = self.command(&args).await? else {
+            return Ok(Vec::new());
+        };
+        let Some(RespValue::Array(mut stream)) = streams.pop() else {
+            return Err(StoreError::Protocol);
+        };
+        match stream.pop() {
+            Some(RespValue::Array(entries)) => self.decode(entries),
+            _ => Err(StoreError::Protocol),
+        }
+    }
+
+    pub(crate) async fn tail(&mut self) -> Result<LogTail, StoreError> {
+        let key = stream_key(self.key);
+        let reply = self
+            .command(&[b"XREVRANGE", key.as_bytes(), b"+", b"-", b"COUNT", b"1"])
+            .await?;
+        let RespValue::Array(entries) = reply else {
+            return Ok(LogTail::Missing);
+        };
+        Ok(match self.decode(entries)?.last() {
+            Some(last) if last.kind.is_terminal() => LogTail::Ended,
+            _ => LogTail::Open,
+        })
+    }
+
+    fn decode(&self, entries: Vec<RespValue>) -> Result<Vec<StreamEventEnvelope>, StoreError> {
+        let mut events = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let RespValue::Array(pair) = entry else {
+                return Err(StoreError::Protocol);
+            };
+            let [id, RespValue::Array(fields)] = pair.as_slice() else {
+                return Err(StoreError::Protocol);
+            };
+            let seq = text_of(id)?
+                .split_once('-')
+                .and_then(|(ms, _)| ms.parse::<u64>().ok())
+                .and_then(|entry| entry.checked_sub(1))
+                .ok_or(StoreError::Protocol)?;
+            let mut data = None;
+            let mut iter = fields.iter();
+            while let (Some(name), Some(value)) = (iter.next(), iter.next()) {
+                if text_of(name)? == "data" {
+                    data = Some(text_of(value)?);
+                }
+            }
+            let kind: StreamEventKind = data
+                .and_then(|data| serde_json::from_str(&data).ok())
+                .ok_or(StoreError::Protocol)?;
+            events.push(envelope_for(self.key.run_id, seq, kind));
+        }
+        Ok(events)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agents_kernel::RunId;
+    use uuid::Uuid;
 
-    #[tokio::test]
-    async fn retract_and_redact_frames_replay_after_the_deltas_they_affect() -> Result<(), String> {
+    /// Publishes `kinds` as one run and returns a reader of it, or `None` without Redis.
+    async fn published(kinds: Vec<StreamEventKind>) -> Result<Option<StreamReader>, StoreError> {
         let Ok(url) = std::env::var("REDIS_URL") else {
             assert!(std::env::var("CI").is_err(), "REDIS_URL must be set in CI");
-            return Ok(());
+            return Ok(None);
         };
-        let run = RunId::new();
-        let kinds = [
+        let key = RunKey {
+            session_id: Uuid::now_v7(),
+            run_id: RunId::new(),
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        for (seq, kind) in (0_u64..).zip(kinds) {
+            let _ = tx.send(envelope_for(key.run_id, seq, kind));
+        }
+        drop(tx);
+        StreamPublisher::new(Arc::from(url.as_str()), key)
+            .run(rx)
+            .await;
+        StreamReader::open(&url, key).await.map(Some)
+    }
+
+    fn delta(text: &str) -> StreamEventKind {
+        StreamEventKind::MessageDelta {
+            text: text.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn retract_and_redact_frames_replay_after_the_deltas_they_affect()
+    -> Result<(), StoreError> {
+        let Some(mut reader) = published(vec![
             StreamEventKind::RunStarted { prompt_revs: None },
-            StreamEventKind::MessageDelta {
-                text: "the full answer".to_owned(),
-            },
+            delta("the full answer"),
             StreamEventKind::Redact {
                 start: 4,
                 end: 8,
@@ -342,27 +448,14 @@ mod tests {
                 reason_code: "org_policy".to_owned(),
                 slot: 0,
             },
-            StreamEventKind::RunCompleted,
-        ];
-        let frames: Vec<ReplayFrame> = kinds
-            .iter()
-            .enumerate()
-            .map(|(seq, kind)| ReplayFrame {
-                seq: u64::try_from(seq).unwrap_or(0),
-                event: event_name(kind),
-                data: serde_json::to_string(kind).unwrap_or_default(),
-            })
-            .collect();
-        publish_frames(Some(&url), run, &frames)
-            .await
-            .map_err(|err| format!("publish failed: {err:?}"))?;
-
-        let cursor = format!("{run}:0");
-        let outcome = replay_after(Some(&url), run, Some(&cursor))
-            .await
-            .map_err(|err| format!("replay failed: {err:?}"))?;
-        let replayed: Vec<(&str, u64)> = outcome
-            .events
+            StreamEventKind::completed_without_messages(),
+        ])
+        .await?
+        else {
+            return Ok(());
+        };
+        let events = reader.after(0, Duration::ZERO).await?;
+        let replayed: Vec<(&str, u64)> = events
             .iter()
             .map(|event| (event_name(&event.kind), event.seq))
             .collect();
@@ -372,47 +465,49 @@ mod tests {
             "replay must keep the frames in the order the client first saw them"
         );
         assert!(matches!(
-            outcome.events.get(1).map(|event| &event.kind),
-            Some(StreamEventKind::Redact { start: 4, end: 8, label, slot: 0 }) if label.as_str() == "EMAIL"
+            events.get(1).map(|event| &event.kind),
+            Some(StreamEventKind::Redact { start: 4, end: 8, label, slot: 0 }) if label == "EMAIL"
         ));
         assert!(matches!(
-            outcome.events.get(2).map(|event| &event.kind),
-            Some(StreamEventKind::Retract { reason_code, slot: 0 }) if reason_code.as_str() == "org_policy"
+            events.get(2).map(|event| &event.kind),
+            Some(StreamEventKind::Retract { reason_code, slot: 0 }) if reason_code == "org_policy"
         ));
         Ok(())
     }
 
     #[tokio::test]
-    async fn resp2_publish_and_replay_roundtrip() -> Result<(), String> {
-        let Some(url) = std::env::var("REDIS_URL").ok() else {
+    async fn a_reader_knows_where_the_log_stands() -> Result<(), StoreError> {
+        let Some(mut open) = published(vec![delta("a"), delta("b")]).await? else {
             return Ok(());
         };
-        let run = RunId::new();
-        let kinds = [
-            StreamEventKind::RunStarted { prompt_revs: None },
-            StreamEventKind::MessageDelta {
-                text: "hello".to_owned(),
-            },
-            StreamEventKind::RunCompleted,
-        ];
-        let frames: Vec<ReplayFrame> = kinds
-            .iter()
-            .enumerate()
-            .map(|(seq, kind)| ReplayFrame {
-                seq: seq as u64,
-                event: event_name(kind),
-                data: serde_json::to_string(kind).unwrap_or_default(),
-            })
-            .collect();
-        publish_frames(Some(&url), run, &frames)
-            .await
-            .map_err(|err| format!("publish failed: {err:?}"))?;
-        let cursor = format!("{run}:0");
-        let outcome = replay_after(Some(&url), run, Some(&cursor))
-            .await
-            .map_err(|err| format!("replay failed: {err:?}"))?;
-        assert_eq!(outcome.events.len(), 2);
-        assert_eq!(outcome.events.first().map(|event| event.seq), Some(1));
+        assert_eq!(open.tail().await?, LogTail::Open);
+        assert!(
+            open.after(1, Duration::from_millis(50)).await?.is_empty(),
+            "a wait that times out is an empty answer, not an error"
+        );
+        let Some(mut ended) = published(vec![
+            delta("a"),
+            StreamEventKind::completed_without_messages(),
+        ])
+        .await?
+        else {
+            return Ok(());
+        };
+        assert_eq!(ended.tail().await?, LogTail::Ended);
+        ended.key.session_id = Uuid::now_v7();
+        assert_eq!(ended.tail().await?, LogTail::Missing);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_batch_sent_again_stores_each_frame_once() -> Result<(), StoreError> {
+        let Some(mut reader) = published(vec![delta("a"), delta("b"), delta("c")]).await? else {
+            return Ok(());
+        };
+        let again = reader.after(0, Duration::ZERO).await?;
+        let mut publisher = StreamPublisher::new(Arc::from(reader.url.as_str()), reader.key);
+        publisher.store(&again).await?;
+        assert_eq!(reader.after(0, Duration::ZERO).await?, again);
         Ok(())
     }
 }

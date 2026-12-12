@@ -76,6 +76,10 @@ define_id!(
 );
 define_id!(AgentId, "Unique agent identifier (UUID v7).");
 define_id!(RunId, "Unique durable chat run identifier (UUID v7).");
+define_id!(
+    MessageId,
+    "Unique stored chat message identifier (UUID v7)."
+);
 define_id!(ProjectId, "Unique project identifier (UUID v7).");
 define_id!(PrismId, "Unique prism artifact identifier (UUID v7).");
 define_id!(RequestId, "Unique HTTP request identifier (UUID v7).");

@@ -78,6 +78,8 @@ pub struct AppState {
     pub llm_deadlines: agents_llm::deadlines::StreamDeadlines,
     /// Optional Redis URL (`REDIS_URL`, e.g. `redis://127.0.0.1:56379`) for cross-pod SSE stream replay.
     pub redis_url: Option<Arc<str>>,
+    /// The frames of this process's own chat runs, for a reconnect when there is no Redis.
+    pub run_logs: Arc<routes_workspace::run_log::RunLogs>,
     /// Whether a safety model is configured (`RANTAI_GUARD_URL` set and non-empty). Only the
     /// boolean leaves the composition root — the guard's address is never served or logged.
     pub safety_model_configured: bool,
@@ -128,6 +130,7 @@ impl Default for AppState {
             eval_max_concurrent_runs: 2,
             llm_deadlines: agents_llm::deadlines::StreamDeadlines::default(),
             redis_url: None,
+            run_logs: Arc::default(),
             safety_model_configured: false,
             guard_platform: None,
             decision_model: None,

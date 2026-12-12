@@ -22,26 +22,22 @@ use agents_runtime::stream::StreamEventKind;
 use super::common::ChatCitationDto;
 use super::kb_tool_output::{ToolExecOutput, truncate_json_for_model};
 use super::kb_turn_result::AgenticTurnResult;
-use super::mcp_dispatch::{
-    AuthorizedBoundPipeline, AuthorizedMcpTool, McpDispatchOutcome, dispatch_mcp_tool,
-    record_tool_event,
-};
-use super::memory_tools::{execute_memory_tool, is_memory_tool};
+use super::mcp_dispatch::{AuthorizedBoundPipeline, AuthorizedMcpTool, record_tool_event};
+use super::memory_tools::is_memory_tool;
 use super::output_guard::AnswerWatch;
+use super::tool_calls::{MAX_TOTAL_TOOL_CALLS, ToolBudget, ToolRun, run_tool_call, tool_error};
 use crate::AppState;
 use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
     HybridSearchOptions, build_local_content, build_local_structure, hybrid_kb_search,
     normalize_table_query,
 };
-use crate::routes_kb_mcp::pipeline_runs::run_bound_pipeline;
 use crate::routes_kb_mcp::retrieval::AuthorizedKbScope;
 use crate::routes_prisms_billing::shared::{tenant_tx, tenant_tx_for_actor};
 
 pub(crate) use super::sse_emitter::SseEmitter;
 
 pub(crate) const MAX_KB_TOOL_CALLS: usize = 6;
-const MAX_TOTAL_TOOL_CALLS: usize = 8;
 const MAX_AGENT_STEPS: usize = 7;
 
 pub(crate) use super::kb_tool_schemas::{is_kb_tool, kb_tool_definitions};
@@ -68,18 +64,6 @@ pub(crate) struct AgenticLoopContext<'a> {
     pub policy: Option<&'a CompiledPolicy>,
 }
 
-/// Renumbers tool-emitted citations so their bracketed markers continue the caller's existing
-/// block (`[base + 1]`, `[base + 2]`, ...) and match the merged list persisted on the message.
-/// A failed tool result with no citations; keeps every error branch one line.
-fn tool_error(summary: &str, error: &str) -> ToolExecOutput {
-    ToolExecOutput {
-        ok: false,
-        summary: summary.to_owned(),
-        payload: json!({ "error": error }),
-        new_citations: Vec::new(),
-    }
-}
-
 /// The free text a model puts in a knowledge search, table query or pipeline input. It leaves for a
 /// search or embedding provider, and the model may have read the original in a document.
 fn mask_search_args(rules: &CompiledPolicy, args: &mut Value) {
@@ -90,6 +74,8 @@ fn mask_search_args(rules: &CompiledPolicy, args: &mut Value) {
     }
 }
 
+/// Renumbers tool-emitted citations so their bracketed markers continue the caller's existing
+/// block (`[base + 1]`, `[base + 2]`, ...) and match the merged list persisted on the message.
 fn renumber_citations(hits: &mut [ChatCitationDto], base: usize) {
     for (offset, hit) in hits.iter_mut().enumerate() {
         hit.index = u32::try_from(base.saturating_add(offset).saturating_add(1)).unwrap_or(1);
@@ -156,7 +142,7 @@ async fn resolve_scoped_doc(
     row
 }
 
-async fn execute_kb_tool(
+pub(super) async fn execute_kb_tool(
     state: &AppState,
     actor: &ActorRef,
     scope: &AuthorizedKbScope,
@@ -660,13 +646,12 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut tools_called: Vec<String> = Vec::new();
     let mut total_input_tokens = 0_u64;
     let mut total_output_tokens = 0_u64;
-    let mut kb_calls_used = 0_usize;
-    let mut total_calls_used = 0_usize;
+    let mut budget = ToolBudget::default();
     let mut failed = false;
     // A provider refusal withdraws the answer; it is not a run failure.
     let mut model_refused = false;
 
-    for step in 0..MAX_AGENT_STEPS {
+    'steps: for step in 0..MAX_AGENT_STEPS {
         let mut step_text = String::new();
         let mut pending: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
         let mut started_indices: Vec<usize> = Vec::new();
@@ -726,8 +711,8 @@ pub(crate) async fn run_agentic_llm_loop(
                         model_refused = true;
                         failed = false;
                     } else {
-                        // A cancellation the answer guard asked for is a policy stop, not a failure.
-                        failed = !watch.stops_writes();
+                        // A cancellation the answer guard or the person asked for is not a failure.
+                        failed = !watch.stops_writes() && !watch.stopped();
                     }
                     break;
                 }
@@ -736,7 +721,7 @@ pub(crate) async fn run_agentic_llm_loop(
         total_input_tokens = total_input_tokens.saturating_add(step_in);
         total_output_tokens = total_output_tokens.saturating_add(step_out);
 
-        if failed || pending.is_empty() {
+        if failed || pending.is_empty() || watch.stopped() {
             break;
         }
 
@@ -776,6 +761,9 @@ pub(crate) async fn run_agentic_llm_loop(
         }));
 
         for call in calls {
+            if watch.stopped() {
+                break 'steps;
+            }
             let started = Instant::now();
             let mut parsed_args: Value =
                 serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
@@ -789,138 +777,23 @@ pub(crate) async fn run_agentic_llm_loop(
             {
                 mask_search_args(rules, &mut parsed_args);
             }
-            let mut approval_request: Option<Value> = None;
-            let mut approval_required = false;
-            let mut tool_kind = "other";
-            let mut canonical_name = call.name.clone();
-
-            let exec = if total_calls_used >= MAX_TOTAL_TOOL_CALLS {
-                ToolExecOutput {
-                    ok: false,
-                    summary: format!(
-                        "Tool budget exhausted ({MAX_TOTAL_TOOL_CALLS}/{MAX_TOTAL_TOOL_CALLS})"
-                    ),
-                    payload: json!({
-                        "error": "tool_budget_exhausted",
-                        "instruction": agents_prompts::prompt(agents_prompts::PromptId::ToolBudget).text,
-                    }),
-                    new_citations: Vec::new(),
-                }
-            } else if is_kb_tool(&call.name) {
-                tool_kind = "kb";
-                if kb_calls_used >= MAX_KB_TOOL_CALLS {
-                    ToolExecOutput {
-                        ok: false,
-                        summary: format!(
-                            "KB tool budget exhausted ({MAX_KB_TOOL_CALLS}/{MAX_KB_TOOL_CALLS})"
-                        ),
-                        payload: json!({
-                            "error": "kb_tool_budget_exhausted",
-                            "maxCalls": MAX_KB_TOOL_CALLS,
-                            "instruction": agents_prompts::prompt(agents_prompts::PromptId::ToolBudget).text,
-                        }),
-                        new_citations: Vec::new(),
-                    }
-                } else {
-                    kb_calls_used = kb_calls_used.saturating_add(1);
-                    total_calls_used = total_calls_used.saturating_add(1);
-                    execute_kb_tool(
-                        state,
-                        actor,
-                        ctx.kb_scope,
-                        &call.name,
-                        &parsed_args,
-                        citations.len(),
-                    )
-                    .await
-                }
-            } else if is_memory_tool(&call.name)
-                && let Some(policy) = ctx.memory_policy
-            {
-                tool_kind = "memory";
-                total_calls_used = total_calls_used.saturating_add(1);
-                let mut out = execute_memory_tool(
-                    state,
-                    principal,
-                    policy,
-                    ctx.session_id.unwrap_or_else(Uuid::nil),
-                    &call.name,
-                    &parsed_args,
-                )
-                .await;
-                // Cards and past chats keep what was typed; the model gets the masked copy.
-                if let Some(rules) = ctx.policy {
-                    mask_input_json(rules, &mut out.payload);
-                }
-                ToolExecOutput {
-                    ok: out.ok,
-                    summary: out.summary,
-                    payload: out.payload,
-                    new_citations: Vec::new(),
-                }
-            } else if let Some(mcp_tool) = ctx.mcp_tools.iter().find(|t| t.alias_name == call.name)
-            {
-                tool_kind = "mcp";
-                canonical_name = mcp_tool.tool_name.clone();
-                total_calls_used = total_calls_used.saturating_add(1);
-                match dispatch_mcp_tool(state, principal, mcp_tool, &parsed_args).await {
-                    McpDispatchOutcome::Executed {
-                        ok,
-                        summary,
-                        payload,
-                    } => ToolExecOutput {
-                        ok,
-                        summary,
-                        payload,
-                        new_citations: Vec::new(),
-                    },
-                    McpDispatchOutcome::ApprovalRequired {
-                        summary,
-                        approval_request: req,
-                        payload,
-                    } => {
-                        approval_required = true;
-                        approval_request = Some(req);
-                        ToolExecOutput {
-                            ok: false,
-                            summary,
-                            payload,
-                            new_citations: Vec::new(),
-                        }
-                    }
-                }
-            } else if let Some(pipe) = ctx
-                .bound_pipelines
-                .iter()
-                .find(|p| p.alias_name == call.name)
-            {
-                tool_kind = "pipeline";
-                canonical_name = pipe.name.clone();
-                total_calls_used = total_calls_used.saturating_add(1);
-                let pipe_input = parsed_args.get("input").and_then(Value::as_str);
-                let k = Some(ctx.kb_scope);
-                match run_bound_pipeline(state, principal, pipe.pipeline_id, pipe_input, k).await {
-                    Ok((ok, summary, payload)) => ToolExecOutput {
-                        ok,
-                        summary,
-                        payload,
-                        new_citations: Vec::new(),
-                    },
-                    Err(_) => ToolExecOutput {
-                        ok: false,
-                        summary: format!("Pipeline '{}' failed", pipe.name),
-                        payload: json!({ "error": "pipeline_execution_failed" }),
-                        new_citations: Vec::new(),
-                    },
-                }
-            } else {
-                ToolExecOutput {
-                    ok: false,
-                    summary: "Unknown tool".to_owned(),
-                    payload: json!({ "error": "unknown_tool" }),
-                    new_citations: Vec::new(),
-                }
-            };
+            let ToolRun {
+                exec,
+                kind: tool_kind,
+                canonical_name,
+                approval_request,
+                approval_required,
+            } = run_tool_call(
+                state,
+                actor,
+                ctx,
+                &call.name,
+                &parsed_args,
+                &mut budget,
+                citations.len(),
+                &watch.stop,
+            )
+            .await;
 
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
             tools_called.push(canonical_name.clone());
@@ -960,14 +833,14 @@ pub(crate) async fn run_agentic_llm_loop(
             }));
         }
 
-        if kb_calls_used >= MAX_KB_TOOL_CALLS {
+        if budget.kb >= MAX_KB_TOOL_CALLS {
             request.tools.retain(|t| {
                 !t.pointer("/function/name")
                     .and_then(Value::as_str)
                     .is_some_and(|name| is_kb_tool(name) || is_memory_tool(name))
             });
         }
-        if total_calls_used >= MAX_TOTAL_TOOL_CALLS
+        if budget.total >= MAX_TOTAL_TOOL_CALLS
             || step + 2 >= MAX_AGENT_STEPS
             || request.tools.is_empty()
         {

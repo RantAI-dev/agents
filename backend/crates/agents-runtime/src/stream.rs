@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use agents_kernel::{AgentId, RunId};
+use agents_kernel::{AgentId, MessageId, RunId};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -88,10 +88,42 @@ pub enum StreamEventKind {
         label: String,
         slot: u8,
     },
-    RunCompleted,
+    /// The answer is stored. The ids are absent where no chat row exists (an agent preview).
+    RunCompleted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_message_id: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assistant_message_id: Option<MessageId>,
+    },
+    /// The person stopped the run, and what they had is stored. `assistant_message_id` is `null`
+    /// when no answer text existed yet, so only the question was kept.
+    RunCancelled {
+        user_message_id: Option<MessageId>,
+        assistant_message_id: Option<MessageId>,
+    },
     RunFailed {
         reason: String,
     },
+}
+
+impl StreamEventKind {
+    /// The end of a run that stored no chat message.
+    #[must_use]
+    pub const fn completed_without_messages() -> Self {
+        Self::RunCompleted {
+            user_message_id: None,
+            assistant_message_id: None,
+        }
+    }
+
+    /// Whether this is the last frame of its run.
+    #[must_use]
+    pub const fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::RunCompleted { .. } | Self::RunCancelled { .. } | Self::RunFailed { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,6 +390,43 @@ mod tests {
     }
 
     #[test]
+    fn terminal_frames_name_the_stored_messages() {
+        let (user, assistant) = (MessageId::new(), MessageId::new());
+        let wire = |kind: StreamEventKind| {
+            assert!(kind.is_terminal());
+            serde_json::to_value(kind).unwrap_or(serde_json::Value::Null)
+        };
+        assert_eq!(
+            wire(StreamEventKind::RunCompleted {
+                user_message_id: Some(user),
+                assistant_message_id: Some(assistant),
+            }),
+            serde_json::json!({
+                "kind": "run_completed",
+                "user_message_id": user.to_string(),
+                "assistant_message_id": assistant.to_string(),
+            })
+        );
+        assert_eq!(
+            wire(StreamEventKind::completed_without_messages()),
+            serde_json::json!({"kind": "run_completed"}),
+            "a preview run keeps the frame it had"
+        );
+        assert_eq!(
+            wire(StreamEventKind::RunCancelled {
+                user_message_id: Some(user),
+                assistant_message_id: None,
+            }),
+            serde_json::json!({
+                "kind": "run_cancelled",
+                "user_message_id": user.to_string(),
+                "assistant_message_id": null,
+            })
+        );
+        assert!(!StreamEventKind::Heartbeat.is_terminal());
+    }
+
+    #[test]
     fn cursor_has_run_id_and_sequence() {
         let (_, clock) = fixed_clock();
         let mut log = InMemoryStreamLog::with_clock(4, Duration::from_secs(60), clock);
@@ -387,7 +456,7 @@ mod tests {
         );
 
         tick.store(200, Ordering::SeqCst);
-        log.append(run, StreamEventKind::RunCompleted);
+        log.append(run, StreamEventKind::completed_without_messages());
         assert!(
             matches!(log.replay_after(&first.cursor), Ok(ReplayResult::Gap(_))),
             "expected a stream gap once the grace window expired"

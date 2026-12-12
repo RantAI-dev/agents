@@ -6,6 +6,7 @@
 
 mod agent_test;
 pub(crate) mod answer_outcome;
+mod chat_cancel;
 pub(crate) mod chat_context;
 pub(crate) mod chat_grounding;
 pub(crate) mod chat_guard;
@@ -47,9 +48,13 @@ pub mod routing_test_runner;
 mod routing_tests;
 pub(crate) mod routing_tests_dto;
 mod routing_tests_read;
+pub(crate) mod run_control;
+pub mod run_log;
+pub(crate) mod run_store;
 pub mod safety_guard;
 pub(crate) mod sse_emitter;
 mod stream_store;
+mod tool_calls;
 pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;

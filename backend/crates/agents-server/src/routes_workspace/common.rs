@@ -2,29 +2,24 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use agents_kernel::{ApiError, ErrorCode, ProjectId, RunId, format_iso_utc};
 use agents_memory::guard::MemoryScope;
-use agents_runtime::stream::{
-    DEFAULT_DISCONNECT_GRACE_SECS, InMemoryStreamLog, ReplayError, StreamEventEnvelope,
-    StreamEventKind,
-};
+use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::run_log::LiveReceiver;
+
 const MAX_PAGE_SIZE: i64 = 100;
 const INCOGNITO_TTL_HOURS: i64 = 24;
-const STREAM_WINDOW: usize = 512;
 
 pub(crate) const INCOGNITO_TTL: i64 = INCOGNITO_TTL_HOURS;
 
@@ -181,6 +176,9 @@ pub struct ChatMessageDto {
     /// Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`.
     #[serde(default)]
     pub route_step: Option<String>,
+    /// The person stopped the turn this message ends: a partial answer, or a question that got none.
+    #[serde(default)]
+    pub is_stopped: bool,
     pub created_at: String,
 }
 
@@ -212,6 +210,11 @@ pub struct ChatDetailDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostMessageRequest {
     pub content: String,
+    /// A UUID v7 the client makes, so it can stop or rejoin this run before the first byte of the
+    /// answer arrives. It names one attempt: repeating it in the same chat is answered with 409 and
+    /// asks nothing. Without it the server makes one; either way `x-run-id` carries it.
+    #[serde(default)]
+    pub run_id: Option<Uuid>,
     #[serde(default)]
     pub model: Option<String>,
     /// Built-in default chat mode (`just-chat` or `knowledge-chat`), orthogonal to the LLM model.
@@ -235,6 +238,15 @@ pub struct PostMessageRequest {
     /// Only the first message of an empty session can set it (§3.4).
     #[serde(default)]
     pub routing: Option<String>,
+}
+
+/// How a run stands after a cancel.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelRunResponse {
+    pub id: Uuid,
+    /// `cancelled`, or the end the run had reached before: `completed` or `failed`.
+    pub status: String,
 }
 
 /// Body of `POST /v1/chats/{id}/pin-agent`: the "switch" beside an answer.
@@ -458,28 +470,6 @@ pub(crate) fn memory_scope(project_id: Option<Uuid>) -> MemoryScope {
     })
 }
 
-/// Process-local stand-in for the Redis Stream writer (`XADD run:{id} MAXLEN`), using the
-/// runtime's durable `{run_id}:{seq}` envelopes and disconnect-grace replay semantics.
-static RUN_STREAMS: OnceLock<Mutex<InMemoryStreamLog>> = OnceLock::new();
-
-fn stream_log() -> &'static Mutex<InMemoryStreamLog> {
-    RUN_STREAMS.get_or_init(|| {
-        Mutex::new(InMemoryStreamLog::new(
-            STREAM_WINDOW,
-            Duration::from_secs(DEFAULT_DISCONNECT_GRACE_SECS),
-        ))
-    })
-}
-
-pub(crate) fn append_stream(run_id: RunId, kind: StreamEventKind) -> StreamEventEnvelope {
-    let mut log = stream_log()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    log.append(run_id, kind)
-}
-
-/// Builds the same durable envelope without touching the process-local log. Used by the Redis
-/// path so a fresh pod's replay provably depends only on the shared stream store.
 pub(crate) fn envelope_for(run_id: RunId, seq: u64, kind: StreamEventKind) -> StreamEventEnvelope {
     StreamEventEnvelope {
         cursor: format!("{run_id}:{seq}"),
@@ -492,7 +482,8 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
     match kind {
         StreamEventKind::MessageDelta { .. } => "delta",
         StreamEventKind::Citations { .. } => "citations",
-        StreamEventKind::RunCompleted => "done",
+        StreamEventKind::RunCompleted { .. } => "done",
+        StreamEventKind::RunCancelled { .. } => "cancelled",
         StreamEventKind::RunFailed { .. } => "failed",
         StreamEventKind::RunStarted { .. } => "start",
         StreamEventKind::ToolCallStarted { .. } => "tool_call",
@@ -509,27 +500,21 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
 pub(crate) fn frame(envelope: &StreamEventEnvelope) -> String {
     let data = serde_json::to_string(&envelope.kind).unwrap_or_else(|_| "{}".to_owned());
     let event = event_name(&envelope.kind);
-    if event == "done" {
+    if matches!(event, "done" | "cancelled") {
         format!("event: {event}\ndata: {data}\n\n")
     } else {
         format!("id: {}\nevent: {event}\ndata: {data}\n\n", envelope.cursor)
     }
 }
 
-pub(crate) fn sse_response(body: String, run_id: RunId) -> Response {
-    let mut res = Response::new(Body::from(body));
-    set_sse_headers(res.headers_mut(), run_id);
-    res
-}
-
-/// A zero-dependency adapter from `mpsc::Receiver` to the `Stream` trait expected by
+/// A zero-dependency adapter from a run's live channel to the `Stream` trait expected by
 /// `Body::from_stream`, so each SSE frame reaches the wire as soon as it is produced.
 pub(crate) struct SseStream {
-    rx: mpsc::Receiver<Result<String, Infallible>>,
+    rx: LiveReceiver,
 }
 
 impl SseStream {
-    pub(crate) fn new(rx: mpsc::Receiver<Result<String, Infallible>>) -> Self {
+    pub(crate) fn new(rx: LiveReceiver) -> Self {
         Self { rx }
     }
 }
@@ -543,10 +528,7 @@ impl Stream for SseStream {
 }
 
 /// Builds a live SSE response; headers (including `x-run-id`) are set before any body byte exists.
-pub(crate) fn sse_stream_response(
-    rx: mpsc::Receiver<Result<String, Infallible>>,
-    run_id: RunId,
-) -> Response {
+pub(crate) fn sse_stream_response(rx: LiveReceiver, run_id: RunId) -> Response {
     let mut res = Response::new(Body::from_stream(SseStream::new(rx)));
     set_sse_headers(res.headers_mut(), run_id);
     res
@@ -564,19 +546,5 @@ fn set_sse_headers(headers: &mut axum::http::HeaderMap, run_id: RunId) {
     );
     if let Ok(value) = HeaderValue::from_str(&run_id.to_string()) {
         headers.insert(HeaderName::from_static("x-run-id"), value);
-    }
-}
-
-/// Replays every frame after the caller's exclusive cursor. Unknown/gap cursors are caller errors;
-/// the run's ownership is checked by the HTTP handler before this is called.
-pub(crate) fn replay_stream(cursor: &str) -> Result<Vec<StreamEventEnvelope>, ReplayError> {
-    let log = stream_log()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match log.replay_after(cursor)? {
-        agents_runtime::stream::ReplayResult::Events(events) => Ok(events),
-        agents_runtime::stream::ReplayResult::Gap(gap) => {
-            Err(ReplayError::CursorNotFound(gap.requested))
-        }
     }
 }

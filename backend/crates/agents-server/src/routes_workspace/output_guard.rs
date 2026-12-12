@@ -95,7 +95,10 @@ fn with_queue<T>(queue: &Mutex<WindowQueue>, f: impl FnOnce(&mut WindowQueue) ->
 /// What the token loop needs from the answer check: the cancellation a violation pulls, and the
 /// queue every emitted delta must reach. A run without L2 passes [`AnswerWatch::off`].
 pub(crate) struct AnswerWatch<'a> {
+    /// Ends the model stream: pulled by an enforced violation, and by the person's Stop.
     pub cancel: Cancel,
+    /// The person's Stop alone, which also ends a running tool call.
+    pub stop: Cancel,
     pub guard: Option<&'a mut AnswerGuard>,
 }
 
@@ -104,6 +107,7 @@ impl AnswerWatch<'_> {
     pub(crate) fn off() -> Self {
         Self {
             cancel: Cancel::never(),
+            stop: Cancel::never(),
             guard: None,
         }
     }
@@ -113,6 +117,11 @@ impl AnswerWatch<'_> {
         if let Some(guard) = self.guard.as_deref_mut() {
             guard.push(text);
         }
+    }
+
+    /// Whether the person stopped the turn: nothing more may be started for it.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.is_cancelled()
     }
 
     /// Whether an enforced violation has already been found, so nothing may be started that a
@@ -133,8 +142,12 @@ pub(crate) struct AnswerGuard {
 }
 
 impl AnswerGuard {
-    /// Starts the check for one run and hands back the [`Cancel`] the run's model stream must use,
-    /// so a violation can stop the stream before the model produces more of it.
+    /// Starts the check for one run. `cancel` belongs to the run's model stream, so a violation can
+    /// stop the stream before the model produces more of it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per fact the check is judged and audited by"
+    )]
     pub(crate) fn start(
         state: &AppState,
         principal: &Principal,
@@ -143,8 +156,8 @@ impl AnswerGuard {
         prompt: &str,
         session_id: Uuid,
         policy_version: i32,
-    ) -> (Self, Cancel) {
-        let (cancel_handle, cancel) = Cancel::channel();
+        cancel: CancelHandle,
+    ) -> Self {
         let queue = Arc::new(Mutex::new(WindowQueue::new()));
         let notify = Arc::new(Notify::new());
         let blocked = Arc::new(AtomicBool::new(false));
@@ -156,22 +169,19 @@ impl AnswerGuard {
             prompt: prompt.to_owned(),
             session_id,
             policy_version,
-            cancel: cancel_handle,
+            cancel,
             blocked: Arc::clone(&blocked),
             monitored: Vec::new(),
         }
         .spawn(Arc::clone(&queue), Arc::clone(&notify));
-        (
-            Self {
-                queue,
-                notify,
-                blocked,
-                planner: WindowPlanner::new(),
-                worker: Some(worker),
-                finished: false,
-            },
-            cancel,
-        )
+        Self {
+            queue,
+            notify,
+            blocked,
+            planner: WindowPlanner::new(),
+            worker: Some(worker),
+            finished: false,
+        }
     }
 
     /// Feeds one emitted delta. Never awaits and never blocks: the token path only pays for a

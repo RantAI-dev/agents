@@ -4,8 +4,6 @@
 //! `draftOverride` fields, with real Knowledge Base retrieval & citations enabled (never crippled
 //! by Incognito) while leaving `chat_sessions`, Recents, and user memories completely untouched.
 
-use std::convert::Infallible;
-
 use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, RunId};
 use agents_memory::sanitize_markdown_images;
@@ -354,7 +352,7 @@ async fn test_agent(
             .collect();
 
         let run_id = RunId::new();
-        let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(64);
+        let (tx, rx) = mpsc::unbounded_channel();
         let content = body.content;
         let state_clone = state.clone();
         tokio::spawn(async move {
@@ -373,7 +371,7 @@ async fn test_agent(
                         PII_INPUT_REASON.to_owned(),
                     )))
                     .await;
-                emitter.emit(StreamEventKind::RunCompleted).await;
+                emitter.emit(StreamEventKind::completed_without_messages()).await;
                 return;
             }
 
@@ -448,7 +446,7 @@ async fn test_agent(
                     reason: "preview model failure".to_owned(),
                 }
             } else {
-                StreamEventKind::RunCompleted
+                StreamEventKind::completed_without_messages()
             };
             emitter.emit(terminal).await;
         });

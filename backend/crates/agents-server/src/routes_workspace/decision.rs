@@ -212,6 +212,23 @@ pub(crate) async fn route_turn(
     Ok(evaluation.routed)
 }
 
+/// The turn as it stands when the person stopped it before routing had answered: the chat's own
+/// mode and policy, with no model asked about anything.
+///
+/// # Errors
+/// As [`route_turn`].
+#[instrument(skip_all)]
+pub(crate) async fn unrouted_turn(
+    state: &AppState,
+    principal: &Principal,
+    session_id: Uuid,
+    body: &PostMessageRequest,
+) -> Result<RoutedTurn, ApiError> {
+    let prepared = prepare(state, principal, session_id, body).await?;
+    let resolved = resolve_guard(state, principal.tenant_id, prepared.guard_endpoint.as_ref());
+    Ok(skipped_turn(&prepared, &resolved, state))
+}
+
 /// What one evaluated message produced, beyond the [`RoutedTurn`] chat itself consumes: routing
 /// tests read the same facts to classify an outcome, and no second engine path exists.
 pub(crate) struct TurnEvaluation {
@@ -381,7 +398,7 @@ async fn prepare(
     body: &PostMessageRequest,
 ) -> Result<PreparedTurn, ApiError> {
     let mut tx = tenant_tx(state, principal).await?;
-    let (mut mode, bound_agent, is_incognito): (String, Option<Uuid>, bool) = sqlx::query_as(
+    let (mode, bound_agent, is_incognito): (String, Option<Uuid>, bool) = sqlx::query_as(
         "SELECT routing_mode, agent_id, is_incognito FROM chat_sessions \
          WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
            AND (expires_at IS NULL OR expires_at > now())",
@@ -393,14 +410,6 @@ async fn prepare(
     .map_err(|_| internal())?
     .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
 
-    // Only the first message of an empty chat can choose Auto; an existing session keeps its mode.
-    if body.routing.as_deref() == Some(MODE_AUTO)
-        && body.agent_id.is_none()
-        && mode == MODE_FIXED
-        && promote_to_auto(&mut tx, principal, session_id).await?
-    {
-        mode = MODE_AUTO.to_owned();
-    }
     let mode = if mode == MODE_AUTO {
         MODE_AUTO
     } else {
@@ -471,7 +480,7 @@ async fn prepare(
 /// Flips an empty fixed chat to Auto, returning whether the row changed.
 ///
 /// The `NOT EXISTS` makes it a one-shot: a chat that already has a message keeps the mode it had.
-async fn promote_to_auto(
+pub(crate) async fn promote_to_auto(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     session_id: Uuid,
@@ -664,7 +673,7 @@ fn merge_actions(topic: &'static str, safety: &'static str) -> &'static str {
     }
 }
 
-/// The turn never got as far as choosing: the L0 layer refuses it.
+/// The turn never got as far as choosing: the L0 layer refuses it, or the person stopped it.
 fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard, state: &AppState) -> RoutedTurn {
     RoutedTurn {
         agent_id: None,
