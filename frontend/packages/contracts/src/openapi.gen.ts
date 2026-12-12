@@ -10214,7 +10214,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description SSE frames after Last-Event-ID, then the frames of the run as it goes on, up to its `done`, `cancelled` or `failed` frame */
+            /** @description SSE frames after Last-Event-ID, then the frames of the run as it goes on, up to its `done`, `cancelled` or `failed` frame. A `failed` frame with the reason `replay_lost` says nothing about the answer: the run ended and is stored, but its last frames are gone, so read the chat instead */
             200: {
                 headers: {
                     [name: string]: unknown;

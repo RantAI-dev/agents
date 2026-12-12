@@ -27,6 +27,8 @@ use crate::routes_prisms_billing::shared::authenticate;
 const WAIT: Duration = Duration::from_secs(1);
 /// Failed reads of the log in a row before the follower gives up on it.
 const MAX_READ_FAILURES: u32 = 10;
+/// The run ended and its turn is stored; only the frames are gone. The client reads the chat again.
+const REPLAY_LOST: &str = "replay_lost";
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(replay_chat_stream))
@@ -42,7 +44,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         ("runId" = Uuid, Path, description = "Chat run UUID v7")
     ),
     responses(
-        (status = 200, description = "SSE frames after Last-Event-ID, then the frames of the run as it goes on, up to its `done`, `cancelled` or `failed` frame", body = String),
+        (status = 200, description = "SSE frames after Last-Event-ID, then the frames of the run as it goes on, up to its `done`, `cancelled` or `failed` frame. A `failed` frame with the reason `replay_lost` says nothing about the answer: the run ended and is stored, but its last frames are gone, so read the chat instead", body = String),
         (status = 400, description = "Malformed Last-Event-ID cursor"),
         (status = 401, description = "Authentication required"),
         (status = 404, description = "Run not found for this chat and user, or finished too long ago to replay: read the chat instead")
@@ -143,7 +145,7 @@ impl Follower {
                     failures = failures.saturating_add(1);
                     if failures >= MAX_READ_FAILURES {
                         tracing::warn!(?error, "following a chat run failed");
-                        self.fail("the run could not be followed");
+                        self.give_up("the run could not be followed").await;
                         return;
                     }
                     tokio::time::sleep(WAIT).await;
@@ -155,7 +157,7 @@ impl Follower {
     async fn step(&mut self) -> Result<Step, StoreError> {
         let frames = self.log.after(self.after, WAIT).await?;
         if !frames.is_empty() {
-            return Ok(self.forward(frames));
+            return Ok(self.forward(frames).await);
         }
         let ended = self.log.tail().await? == LogTail::Ended;
         if !ended {
@@ -170,20 +172,20 @@ impl Follower {
         // Frames stored since the read above.
         let frames = self.log.after(self.after, Duration::ZERO).await?;
         if !frames.is_empty() {
-            return Ok(self.forward(frames));
+            return Ok(self.forward(frames).await);
         }
         // `done` is never made up here, whatever the row says: a missing frame may have been the
         // withdrawal of the answer this client is showing.
         if !ended {
-            self.fail("the run stopped responding");
+            self.give_up("the run stopped responding").await;
         }
         Ok(Step::End)
     }
 
-    fn forward(&mut self, frames: Vec<StreamEventEnvelope>) -> Step {
+    async fn forward(&mut self, frames: Vec<StreamEventEnvelope>) -> Step {
         for envelope in frames {
             if envelope.seq != self.after.saturating_add(1) {
-                self.fail("part of the run is no longer available");
+                self.give_up("part of the run is no longer available").await;
                 return Step::End;
             }
             self.after = envelope.seq;
@@ -194,7 +196,17 @@ impl Follower {
         Step::Continue
     }
 
-    fn fail(&self, reason: &str) {
+    /// Ends a stream whose frames cannot be had. `reason` stands unless the run's row says that the
+    /// turn came to its end and is stored. A failed run did not, nor did one whose process died.
+    async fn give_up(&self, reason: &str) {
+        let stored = state_of(&self.state, &self.principal, self.key)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|run| {
+                run.stored && matches!(run.status, RunStatus::Completed | RunStatus::Cancelled)
+            });
+        let reason = if stored { REPLAY_LOST } else { reason };
         let envelope = envelope_for(
             self.key.run_id,
             self.after.saturating_add(1),
