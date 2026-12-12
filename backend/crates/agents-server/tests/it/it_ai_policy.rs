@@ -634,6 +634,68 @@ async fn invalid_documents_and_unusable_default_agents_are_field_errors() -> Tes
     Ok(())
 }
 
+/// Saving an agent as the default while someone deletes it: whichever wins, the policy never ends
+/// up pointing at a deleted agent.
+#[tokio::test]
+async fn saving_and_deleting_the_default_agent_at_once_never_leaves_it_dangling() -> TestResult {
+    let Some(f) = fixture().await? else {
+        return Ok(());
+    };
+    let (mut saves, mut deletes) = (0, 0);
+    for round in 0..24 {
+        let agent = seed_agent(&f.pool, f.tenant_a, f.admin_a, Grant::Tenant).await?;
+        let mut tx = f.pool.begin_tenant(f.tenant_a, Some(f.admin_a)).await?;
+        sqlx::query(
+            "INSERT INTO resource_grants \
+               (id, tenant_id, resource_kind, resource_id, principal_kind, principal_id, \
+                access_level) \
+             VALUES ($1, $2, 'agent', $3, 'user', $4, 'admin')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(f.tenant_a.as_uuid())
+        .bind(agent)
+        .bind(f.admin_a.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+
+        let current = get_policy_json(&f, &f.admin_a_token).await?;
+        let mut policy = current.policy.clone();
+        if let Some(routing) = policy.pointer_mut("/routing") {
+            routing["defaultAgentId"] = json!(agent);
+        }
+        // Either side may lead, so both orders are exercised.
+        let (save_after, delete_after) = if round % 2 == 0 {
+            (0, round)
+        } else {
+            (round, 0)
+        };
+        let (saved, deleted) = tokio::join!(
+            async {
+                tokio::time::sleep(std::time::Duration::from_micros(save_after * 150)).await;
+                patch_policy(&f, &f.admin_a_token, &policy, current.version).await
+            },
+            async {
+                tokio::time::sleep(std::time::Duration::from_micros(delete_after * 150)).await;
+                let uri = format!("/v1/agents/{agent}");
+                send(
+                    &f,
+                    request(Method::DELETE, &uri, Some(&f.admin_a_token), None)?,
+                )
+                .await
+            }
+        );
+        let (saved, deleted) = (saved?, deleted?);
+        match (saved.0, deleted.0) {
+            (StatusCode::OK, StatusCode::CONFLICT) => saves += 1,
+            (StatusCode::BAD_REQUEST, StatusCode::NO_CONTENT) => deletes += 1,
+            _ => return Err(format!("round {round}: save {saved:?}, delete {deleted:?}").into()),
+        }
+    }
+    assert!(saves + deletes == 24, "{saves} saves, {deletes} deletes");
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 4. Authorization and tenant isolation
 // ---------------------------------------------------------------------------

@@ -12,7 +12,6 @@ use agents_kernel::RunId;
 use agents_llm::client::Cancel;
 use agents_memory::sanitize_markdown_images;
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
-use chrono::Utc;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -21,7 +20,7 @@ use super::super::answer_outcome::{AnswerOutcome, RunAnswer};
 use super::super::chat_context::ChatContext;
 use super::super::chat_guard::{OutputGuard, PII_INPUT_REASON, PiiTally, scan_input};
 use super::super::chat_replies::build_llm_request;
-use super::super::common::{ChatAttachmentDto, ChatCitationDto, INCOGNITO_TTL, append_stream};
+use super::super::common::{ChatAttachmentDto, ChatCitationDto, append_stream};
 use super::super::decision::RoutedTurn;
 use super::super::decision_engine::{collect_comparison, comparison_budget};
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
@@ -486,18 +485,16 @@ async fn persist(
     if !chat.attachments.is_empty() {
         let attached_ids: Vec<Uuid> = chat.attachments.iter().map(|a| a.id).collect();
         sqlx::query(
-            "UPDATE chat_attachments SET chat_id = $1, is_incognito = $4, \
-                    expires_at = CASE WHEN is_incognito = $4 THEN expires_at \
-                                      WHEN $4 THEN $5 END \
-             WHERE id = ANY($2) AND user_id = $3 AND chat_id IS NULL",
+            // A file can be uploaded before Incognito is switched on or off; the chat it is sent in
+            // decides how long it is kept.
+            "UPDATE chat_attachments f \
+             SET chat_id = s.id, is_incognito = s.is_incognito, expires_at = s.expires_at \
+             FROM chat_sessions s \
+             WHERE s.id = $1 AND f.id = ANY($2) AND f.user_id = $3 AND f.chat_id IS NULL",
         )
         .bind(session_id)
         .bind(&attached_ids)
         .bind(principal.user_id.as_uuid())
-        // A file can be uploaded before Incognito is switched on or off; the chat it is sent in
-        // decides how long it is kept.
-        .bind(chat.is_incognito)
-        .bind(Utc::now() + chrono::TimeDelta::hours(INCOGNITO_TTL))
         .execute(tx.conn())
         .await
         .map_err(|_| ())?;

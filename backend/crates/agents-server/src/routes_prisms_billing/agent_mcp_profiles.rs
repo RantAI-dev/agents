@@ -116,10 +116,8 @@ const PROFILE_SELECT: &str = "SELECT p.id, p.agent_id, p.server_id, p.is_enabled
      JOIN mcp_servers s ON s.tenant_id = p.tenant_id AND s.id = p.server_id";
 
 async fn profiles_for(tx: &mut TenantTx<'_>, agent_id: Uuid) -> Result<Vec<ProfileRow>, ApiError> {
-    let sql = format!(
-        "{PROFILE_SELECT} WHERE p.agent_id = $1 AND p.detached_at IS NULL \
-             ORDER BY s.name ASC, p.server_id ASC"
-    );
+    let sql =
+        format!("{PROFILE_SELECT} WHERE p.agent_id = $1 ORDER BY s.name ASC, p.server_id ASC");
     sqlx::query_as(&sql)
         .bind(agent_id)
         .fetch_all(tx.conn())
@@ -267,6 +265,7 @@ async fn upsert_agent_mcp_profile(
             }
         }
 
+        lock_agent(&mut tx, id).await?;
         let reset = body.reset_skill_md == Some(true);
         // Read the current row (locking it) and compute the next state explicitly. An ON CONFLICT
         // ... COALESCE expression would need the same parameter in two type-inference contexts;
@@ -280,8 +279,7 @@ async fn upsert_agent_mcp_profile(
         let existing: Option<ExistingRow> = sqlx::query_as(
             "SELECT is_enabled, skill_md, hitl_policy, tool_overrides_json \
              FROM agent_mcp_profiles \
-             WHERE tenant_id = $1 AND agent_id = $2 AND server_id = $3 \
-               AND detached_at IS NULL FOR UPDATE",
+             WHERE tenant_id = $1 AND agent_id = $2 AND server_id = $3 FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
@@ -321,7 +319,6 @@ async fn upsert_agent_mcp_profile(
                skill_md = EXCLUDED.skill_md, \
                hitl_policy = EXCLUDED.hitl_policy, \
                tool_overrides_json = EXCLUDED.tool_overrides_json, \
-               detached_at = NULL, \
                updated_at = now()",
         )
         .bind(Uuid::now_v7())
@@ -380,29 +377,49 @@ async fn delete_agent_mcp_profile(
             AccessLevel::Edit,
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-        // The published version may still list this server's tools; the marker keeps them off until
-        // the next version is published (`load_agent`).
-        let detached = sqlx::query(
-            "UPDATE agent_mcp_profiles \
-             SET is_enabled = false, skill_md = '', hitl_policy = 'inherit', \
-                 tool_overrides_json = '{}'::jsonb, detached_at = now(), updated_at = now() \
-             WHERE agent_id = $1 AND server_id = $2 AND detached_at IS NULL",
+        lock_agent(&mut tx, id).await?;
+        let deleted =
+            sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND server_id = $2")
+                .bind(id)
+                .bind(server_id)
+                .execute(tx.conn())
+                .await
+                .map_err(|_| internal())?
+                .rows_affected();
+        if deleted == 0 {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        // A published version may still list this server's tools, and it cannot change. This keeps
+        // them off for every version that exists now (`LIVE_TOOL_IDS`).
+        sqlx::query(
+            "INSERT INTO agent_mcp_detachments (tenant_id, agent_id, server_id, through_version) \
+             SELECT $1, $2, $3, COALESCE(max(version), 0) FROM agent_versions WHERE agent_id = $2 \
+             ON CONFLICT (tenant_id, agent_id, server_id) DO UPDATE SET \
+               through_version = EXCLUDED.through_version, detached_at = now()",
         )
+        .bind(principal.tenant_id.as_uuid())
         .bind(id)
         .bind(server_id)
         .execute(tx.conn())
         .await
-        .map_err(|_| internal())?
-        .rows_affected();
-        if detached == 0 {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
+        .map_err(|_| internal())?;
         detach_legacy_tool_ids(&mut tx, id, server_id).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+/// Every profile write takes the agent row first, so it cannot deadlock with another one or miss a
+/// version published meanwhile.
+async fn lock_agent(tx: &mut TenantTx<'_>, agent_id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT id FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent_id)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+    Ok(())
 }
 
 /// Removes one server's tool ids from the agent's legacy `tool_ids`, so the profile stays the only

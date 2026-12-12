@@ -658,7 +658,7 @@ async fn update_agent(
     delete, path = "/v1/agents/{id}", tag = "agents",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204, description = "Agent soft-deleted"), (status = 404, description = "Agent not found"))
+    responses((status = 204, description = "Agent soft-deleted"), (status = 404, description = "Agent not found"), (status = 409, description = "The agent is the workspace's default for Auto"))
 )]
 async fn delete_agent(
     State(state): State<AppState>,
@@ -676,6 +676,12 @@ async fn delete_agent(
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         let req = resource_request(principal.user_id, "agents", "agent", id, "delete", AccessLevel::Admin);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        // Locked before the policy is read: saving this agent as the default takes the same row.
+        sqlx::query("SELECT id FROM agents WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         let policy = AiPolicyStore::get(&mut tx)
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;

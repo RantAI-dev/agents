@@ -374,14 +374,15 @@ async fn chat_attachments_enforce_isolation_and_route_multimodal_vision() -> Tes
         assert_eq!(sent.status(), StatusCode::OK);
         sent.into_body().collect().await?;
         let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
+        // The same moment as the chat, not merely some expiry: a file must not outlive it.
         let kept: (Option<Uuid>, bool, bool) = sqlx::query_as(
-            "SELECT chat_id, is_incognito, expires_at IS NOT NULL \
-             FROM chat_attachments WHERE id = $1",
+            "SELECT f.chat_id, f.is_incognito, f.expires_at IS NOT DISTINCT FROM s.expires_at \
+             FROM chat_attachments f JOIN chat_sessions s ON s.id = f.chat_id WHERE f.id = $1",
         )
         .bind(file)
         .fetch_one(tx.conn())
         .await?;
-        assert_eq!(kept, (Some(chat), incognito, incognito));
+        assert_eq!(kept, (Some(chat), incognito, true));
     }
 
     // 8. Delete isolation: outsider gets 404, owner gets 204, subsequent GET gets 404.

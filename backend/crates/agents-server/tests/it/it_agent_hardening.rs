@@ -495,6 +495,17 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
     assert_eq!(rolled.get("version"), Some(&json!(3)));
     assert_eq!(rolled.get("systemPrompt"), Some(&json!("ALPHA_LIVE_V1")));
     assert_eq!(rolled.get("publishedModelId"), Some(&json!("hy4-flash")));
+    // A client from before that field sends no body, and still works.
+    let bodyless = json_expect(
+        &app,
+        Method::POST,
+        &format!("/v1/agents/{agent_id}/versions/{v1_id}/rollback"),
+        &admin_tok,
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(bodyless.get("version"), Some(&json!(4)));
 
     // 7. Fail-closed bound chat after peer's access is revoked.
     // Remove tenant-wide grant first so peer only has their direct user grant, create a bound

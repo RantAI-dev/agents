@@ -74,10 +74,10 @@ pub(super) const LIVE_TOOL_IDS: &str = "ARRAY( \
                   SELECT bound.id FROM unnest(v.tool_ids) WITH ORDINALITY AS bound(id, ord) \
                   WHERE NOT EXISTS ( \
                     SELECT 1 FROM mcp_tools t \
-                    JOIN agent_mcp_profiles p \
-                      ON p.tenant_id = t.tenant_id AND p.server_id = t.server_id \
+                    JOIN agent_mcp_detachments d \
+                      ON d.tenant_id = t.tenant_id AND d.server_id = t.server_id \
                     WHERE t.tenant_id = a.tenant_id AND t.id = bound.id \
-                      AND p.agent_id = a.id AND p.detached_at IS NOT NULL) \
+                      AND d.agent_id = a.id AND d.through_version >= v.version) \
                   ORDER BY bound.ord) AS tool_ids";
 
 /// Loads the immutable **published** revision of an agent for normal chat execution.

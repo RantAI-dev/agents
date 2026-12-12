@@ -2141,6 +2141,9 @@
           },
           "404": {
             "description": "Agent not found"
+          },
+          "409": {
+            "description": "The agent is the workspace's default for Auto"
           }
         },
         "security": [
@@ -3190,11 +3193,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RollbackAgentRequest"
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RollbackAgentRequest"
+                  }
+                ]
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {

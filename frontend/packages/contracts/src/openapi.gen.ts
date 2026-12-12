@@ -8315,6 +8315,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The agent is the workspace's default for Auto */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     update_agent: {
@@ -9107,9 +9114,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": components["schemas"]["RollbackAgentRequest"];
+                "application/json": null | components["schemas"]["RollbackAgentRequest"];
             };
         };
         responses: {

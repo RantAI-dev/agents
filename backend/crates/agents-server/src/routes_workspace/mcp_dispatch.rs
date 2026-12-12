@@ -258,8 +258,7 @@ pub(crate) async fn load_mcp_runtime(
                 p.tool_overrides_json \
          FROM agent_mcp_profiles p \
          JOIN mcp_servers s ON s.tenant_id = p.tenant_id AND s.id = p.server_id \
-         WHERE p.agent_id = $1 AND p.detached_at IS NULL \
-         ORDER BY s.name ASC, p.server_id ASC",
+         WHERE p.agent_id = $1 ORDER BY s.name ASC, p.server_id ASC",
     )
     .bind(agent_id)
     .fetch_all(tx.conn())
@@ -271,8 +270,7 @@ pub(crate) async fn load_mcp_runtime(
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT t.id FROM mcp_tools t WHERE t.id = ANY($1) \
              AND NOT EXISTS (SELECT 1 FROM agent_mcp_profiles p \
-                             WHERE p.agent_id = $2 AND p.server_id = t.server_id \
-                               AND p.detached_at IS NULL)",
+                             WHERE p.agent_id = $2 AND p.server_id = t.server_id)",
         )
         .bind(legacy_tool_ids)
         .bind(agent_id)

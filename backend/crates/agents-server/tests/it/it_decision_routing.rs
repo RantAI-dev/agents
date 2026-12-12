@@ -1530,29 +1530,35 @@ async fn the_default_agent_cannot_be_deleted_and_losing_it_falls_back_to_just_ch
     let other = create_agent(&app, &owner.token, body).await?;
 
     let mut policy = AiPolicy::default();
-    policy.routing.auto_enabled = false;
     policy.routing.default_agent_id = Some(AgentId::from_uuid(desk.id));
     policy.topics.mode = GuardMode::Off;
     fixture.seed_policy(&policy).await?;
 
-    let answered_by = async || -> TestResult<Option<Uuid>> {
-        let chat = create_chat(&app, &owner.token, json!({"title": "Front desk"})).await?;
+    // The router abstains every time, so each turn ends on the chat's agent or the default.
+    let answered_by = async |chat: Uuid| -> TestResult<Option<Uuid>> {
+        stub.enqueue_decision(&default_allow(), 0);
         let sse = post_message(
             &app,
             &owner.token,
-            chat.id,
+            chat,
             json!({"content": "halo", "routing": "auto"}),
         )
         .await?;
         assert!(sse.contains("event: done"), "{sse}");
-        Ok(chat_detail(&app, &owner.token, chat.id)
+        Ok(chat_detail(&app, &owner.token, chat)
             .await?
             .messages
             .iter()
-            .find(|message| message.role == "assistant")
+            .rfind(|message| message.role == "assistant")
             .and_then(|message| message.routed_agent_id))
     };
-    assert_eq!(answered_by().await?, Some(desk.id));
+    let ongoing = create_chat(&app, &owner.token, json!({"title": "Ongoing"})).await?;
+    assert_eq!(answered_by(ongoing.id).await?, Some(desk.id));
+    assert_eq!(
+        answered_by(ongoing.id).await?,
+        Some(desk.id),
+        "a usable agent keeps its chat"
+    );
 
     let delete = async |id: Uuid| -> TestResult<StatusCode> {
         Ok(app
@@ -1575,9 +1581,11 @@ async fn the_default_agent_cannot_be_deleted_and_losing_it_falls_back_to_just_ch
         .execute(tx.conn())
         .await?;
     tx.commit().await?;
-    let fallback = answered_by().await?;
+    let fresh = create_chat(&app, &owner.token, json!({"title": "Fresh"})).await?;
+    let fallback = answered_by(fresh.id).await?;
     // Seeded by the turn that first needs it, so it cannot be looked up before.
     let just_chat = fixture.default_agent_id("default:just-chat").await?;
     assert_eq!(fallback, Some(just_chat));
+    assert_eq!(answered_by(ongoing.id).await?, Some(just_chat));
     Ok(())
 }

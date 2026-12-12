@@ -68,12 +68,6 @@ pub(super) async fn insert_version_snapshot(
     .execute(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    // This version says which tools are bound, so the detach markers have done their job.
-    sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND detached_at IS NOT NULL")
-        .bind(row.id)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(version_id)
 }
 
@@ -213,7 +207,7 @@ async fn list_agent_versions(
         ("id" = Uuid, Path, description = "Agent UUID v7"),
         ("versionId" = Uuid, Path, description = "Target immutable version UUID")
     ),
-    request_body = RollbackAgentRequest,
+    request_body = Option<RollbackAgentRequest>,
     responses(
         (status = 200, description = "Agent rolled back and published as a new immutable revision", body = AgentDto),
         (status = 401, description = "Authentication required"),
@@ -235,9 +229,9 @@ async fn rollback_agent_version(
         let expected = if body.is_empty() {
             None
         } else {
-            serde_json::from_slice::<RollbackAgentRequest>(&body)
+            serde_json::from_slice::<Option<RollbackAgentRequest>>(&body)
                 .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?
-                .expected_draft_revision
+                .and_then(|body| body.expected_draft_revision)
         };
         let mut tx = tenant_tx(&state, &principal).await?;
         let req = resource_request(
