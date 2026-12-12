@@ -1,0 +1,87 @@
+/* How people rated an agent's answers: one sentence, then plain rows. */
+
+.ag-fb {
+  gap: 28px;
+}
+.ag-fb__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ag-fb__period {
+  flex: none;
+  width: 160px;
+}
+.ag-fb h2,
+.ag-fb h3,
+.ag-fb p,
+.ag-fb dl,
+.ag-fb dd {
+  margin: 0;
+}
+.ag-fb h2 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.ag-fb h3 {
+  padding-bottom: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ag-fb__score p {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.ag-fb__score span {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--rai-text-muted);
+}
+.ag-fb__none {
+  max-width: 60ch;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--rai-text-secondary);
+}
+.ag-fb__rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 0;
+  border-top: 1px solid var(--rai-hair);
+  font-size: 13.5px;
+}
+.ag-fb__rows dd,
+.ag-fb__score {
+  font-variant-numeric: tabular-nums;
+}
+.ag-fb__usage {
+  border-block: 1px solid var(--rai-hair);
+}
+.ag-fb__usage > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  font-size: 13.5px;
+  cursor: pointer;
+  list-style: none;
+}
+.ag-fb__usage > summary::-webkit-details-marker {
+  display: none;
+}
+.ag-fb__usage > summary .rai-icon {
+  color: var(--rai-text-muted);
+  transition: transform 160ms var(--rai-ease);
+}
+.ag-fb__usage[open] > summary .rai-icon {
+  transform: rotate(90deg);
+}
+.ag-fb__usage > .ag-pane {
+  padding: 8px 0 24px;
+}

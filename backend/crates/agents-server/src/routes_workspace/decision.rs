@@ -157,6 +157,27 @@ impl RoutedTurn {
         })
     }
 
+    /// Names the agent that runs when the chat was pinned to another one while the router was
+    /// deciding; the frame, the stored answer and its score all speak of the agent that answers.
+    ///
+    /// # Errors
+    /// Returns `Internal` when the agent's name cannot be read.
+    pub(crate) async fn follow_pin(
+        &mut self,
+        tx: &mut TenantTx<'_>,
+        runs: Option<Uuid>,
+    ) -> Result<(), ApiError> {
+        if let (Some(routed), Some(runs)) = (self.agent_id, runs)
+            && routed != runs
+        {
+            self.agent_name = agent_name(tx, runs).await?;
+            self.agent_id = Some(runs);
+            self.alternate_agent_id = None;
+            self.step = STEP_NAMED;
+        }
+        Ok(())
+    }
+
     /// The engine the other one would have used, for `decision_events.shadow_engine`.
     #[must_use]
     pub(crate) fn shadow_engine(&self) -> Option<&'static str> {
@@ -262,9 +283,9 @@ pub(crate) async fn evaluate_turn(
     let resolved = resolve_guard(state, principal.tenant_id, prepared.guard_endpoint.as_ref());
     if content.trim().is_empty() {
         // An attachments-only turn has no text to route on: asking would spend a call to learn
-        // nothing, so the session's current agent answers.
+        // nothing, so the agent that answers is the one a turn without a decision would get.
         return Ok(TurnEvaluation {
-            routed: skipped_turn(prepared, &resolved, state),
+            routed: undecided_turn(prepared, &resolved, state),
             l0_blocked: false,
             has_route_answer: false,
             runner_up: None,
@@ -710,6 +731,26 @@ fn skipped_turn(prepared: &PreparedTurn, resolved: &ResolvedGuard, state: &AppSt
     }
 }
 
+/// A turn that runs without asking the router, and still names the agent that answers it.
+fn undecided_turn(
+    prepared: &PreparedTurn,
+    resolved: &ResolvedGuard,
+    state: &AppState,
+) -> RoutedTurn {
+    let skipped = skipped_turn(prepared, resolved, state);
+    let Some(chosen) = choose_route(prepared, None) else {
+        return skipped;
+    };
+    let primary = chosen.primary.as_uuid();
+    RoutedTurn {
+        agent_id: Some(primary),
+        agent_name: prepared.names.get(&primary).cloned(),
+        step: chosen.step,
+        answering_agents: vec![primary],
+        ..skipped
+    }
+}
+
 /// The agent this turn runs, the step that chose it, and the other half of a tie.
 struct Chosen {
     primary: AgentId,
@@ -720,8 +761,9 @@ struct Chosen {
 }
 
 fn choose_route(prepared: &PreparedTurn, decision: Option<&Decision>) -> Option<Chosen> {
-    // A named agent is final and the router is skipped (§3.1 step 1).
-    if let Some(named) = prepared.named_agent.or(prepared.bound_agent) {
+    // A named agent is final and the router is skipped (§3.1 step 1). The chat's own agent comes
+    // first, as in `ChatContext::load`: naming another one would record an agent that never ran.
+    if let Some(named) = prepared.bound_agent.or(prepared.named_agent) {
         let primary = AgentId::from_uuid(named);
         return Some(Chosen {
             primary,
@@ -979,30 +1021,47 @@ mod tests {
         assert_eq!(category_label(&PolicyCategory::OffScope), "off_scope");
     }
 
-    #[test]
-    fn the_route_frame_is_absent_when_no_agent_was_chosen() {
-        let prepared = PreparedTurn {
-            mode: MODE_AUTO,
+    fn prepared(mode: &'static str, bound: Option<Uuid>, named: Option<Uuid>) -> PreparedTurn {
+        PreparedTurn {
+            mode,
             is_incognito: false,
             ai_policy: TenantAiPolicy::default_document(),
             needs_decision: false,
-            named_agent: None,
-            bound_agent: None,
+            named_agent: named,
+            bound_agent: bound,
             current_agent: None,
             default_agent_id: Uuid::now_v7(),
             candidates: Vec::new(),
             names: HashMap::new(),
             history: Vec::new(),
             guard_endpoint: None,
-        };
-        assert!(
-            skipped_turn(
-                &prepared,
-                &ResolvedGuard::NotInstalled,
-                &AppState::default()
-            )
-            .frame()
-            .is_none()
+        }
+    }
+
+    #[test]
+    fn the_route_frame_is_absent_when_no_agent_was_chosen() {
+        let turn = skipped_turn(
+            &prepared(MODE_AUTO, None, None),
+            &ResolvedGuard::NotInstalled,
+            &AppState::default(),
         );
+        assert!(turn.frame().is_none());
+    }
+
+    #[test]
+    fn a_turn_without_text_names_the_agent_that_answers_it() {
+        let (bound, named) = (Uuid::now_v7(), Uuid::now_v7());
+        let chosen = |prepared: &PreparedTurn| {
+            let state = AppState::default();
+            undecided_turn(prepared, &ResolvedGuard::NotInstalled, &state).agent_id
+        };
+        // The chat's own agent answers, whatever the message names.
+        let both = prepared(MODE_FIXED, Some(bound), Some(named));
+        assert_eq!(chosen(&both), Some(bound));
+        let only_named = prepared(MODE_FIXED, None, Some(named));
+        assert_eq!(chosen(&only_named), Some(named));
+        assert_eq!(chosen(&prepared(MODE_FIXED, None, None)), None);
+        let auto = prepared(MODE_AUTO, None, None);
+        assert_eq!(chosen(&auto), Some(auto.default_agent_id));
     }
 }

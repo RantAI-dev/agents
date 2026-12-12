@@ -3,6 +3,7 @@ import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { ScoreReasons } from "./AnswerScore";
 import { AnsweredBy, type AnsweredByProps } from "./AnsweredBy";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 import { ArtifactCard, type ArtifactCardState } from "./ArtifactCard";
@@ -12,6 +13,7 @@ import type { FileUrl } from "./MessageAttachments";
 import { ToolTrace } from "./ToolTrace";
 import { UserMessage } from "./UserMessage";
 import { retractionNotice } from "./answerGuard";
+import type { Score } from "./answerScores";
 import { type MessagePart, type ParsedArtifact, proseOf, splitArtifacts } from "./artifacts";
 import type { ChatThread, ThreadMessage } from "./chatThread";
 import { Glyph } from "./glyphs";
@@ -62,6 +64,8 @@ export interface ChatThreadViewProps {
         req: McpApprovalRequest,
       ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>)
     | undefined;
+  /** How an answer is scored; nothing for one that cannot be. */
+  onScore?: ((message: ThreadMessage) => ((score: Score) => void) | undefined) | undefined;
   /** In the menu of "Answered by": the person picks another agent for this answer. */
   onSwitchAgent?: ((messageId: string) => void) | undefined;
   /** "Turn off for me" on the agent that answered; nothing for an agent that is always on. */
@@ -192,6 +196,7 @@ export function ChatThreadView({
   canvas,
   onApproveTool,
   onDenyTool,
+  onScore,
   onSwitchAgent,
   offSwitch,
 }: ChatThreadViewProps) {
@@ -247,6 +252,7 @@ export function ChatThreadView({
           ) : null}
           <ol className="thread__list">
             {thread.messages.map((m, i) => {
+              const score = onScore?.(m);
               const settled = m.status === "done" || m.status === "failed";
               const asked =
                 onRetry && i === lastAssistant ? userTurnBefore(thread.messages, i) : null;
@@ -338,6 +344,8 @@ export function ChatThreadView({
                       ) : null}
                       {settled && !m.retracted && (m.content || canRetry) ? (
                         <MessageActions
+                          score={m.score}
+                          onScore={score}
                           markdown={m.content}
                           prismSource={proseOf(parts)}
                           onRetry={
@@ -348,6 +356,13 @@ export function ChatThreadView({
                           onSaveAsPrism={
                             thread.incognito || m.status !== "done" ? undefined : onSaveAsPrism
                           }
+                        />
+                      ) : null}
+                      {score ? (
+                        <ScoreReasons
+                          score={m.score ?? null}
+                          failed={m.scoreFailed}
+                          onScore={score}
                         />
                       ) : null}
                     </div>

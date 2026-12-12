@@ -9,6 +9,7 @@ import type {
 import type { RantaiApi } from "../../lib/api";
 import { settle } from "../../lib/resource";
 import { type Retraction, applyRedaction } from "./answerGuard";
+import type { Score, ScoreWriter } from "./answerScores";
 import type { RecentChat } from "./data";
 import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "./toolCalls";
 
@@ -30,12 +31,18 @@ export interface ThreadMessage {
   retracted?: Retraction;
   /** The person stopped this turn. On a user message: before any answer text existed. */
   stopped?: boolean;
+  /** The stored answer's id, once it can be scored. It may differ from `id`, which stays put. */
+  scoreId?: string;
+  score?: Score;
+  scoreFailed?: boolean;
 }
 
 export interface ChatThread {
   chatId: string | null;
   incognito: boolean;
   messages: ThreadMessage[];
+  /** When a saved chat was asked for; scores saved since are missing from it. */
+  askedAt?: number;
   streaming: boolean;
   error: string | null;
   /** The connection to the running answer is down and being restored. */
@@ -67,6 +74,7 @@ export type ThreadAction =
   | { type: "reloaded"; turn: Turn; thread: ChatThread }
   /** The run can't be followed to its end; keep what arrived. */
   | { type: "lost"; turn: Turn }
+  | { type: "scored"; scoreId: string; score: Score; failed: boolean }
   /** Says something about the turn without changing it. */
   | { type: "notice"; turn: Turn; message: string }
   | { type: "turn-failed"; turn: Turn; message: string }
@@ -183,7 +191,7 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
         ),
       };
     case "done":
-      return finish(state, turn);
+      return scorable(finish(state, turn), turn, event.assistantMessageId);
     case "cancelled":
       return stop(state, turn);
     default:
@@ -208,6 +216,17 @@ function stop(state: ChatThread, turn: Turn): ChatThread {
     ...over,
     messages: patch(over.messages, marked, (m) => ({ ...m, stopped: true })).filter(
       (m) => !(empty && m.id === turn.assistantId),
+    ),
+  };
+}
+
+/** A finished answer by a known agent can be scored; Incognito keeps nothing to score. */
+function scorable(state: ChatThread, turn: Turn, scoreId: string | null): ChatThread {
+  if (!scoreId || state.incognito) return state;
+  return {
+    ...state,
+    messages: patch(state.messages, turn.assistantId, (m) =>
+      m.status === "done" && m.answeredBy && !m.retracted && !m.stopped ? { ...m, scoreId } : m,
     ),
   };
 }
@@ -295,6 +314,15 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
           settled({ ...m, status: "failed" }),
         ),
       };
+    case "scored":
+      return {
+        ...state,
+        messages: state.messages.map((m) =>
+          m.scoreId === action.scoreId
+            ? { ...m, score: action.score, scoreFailed: action.failed }
+            : m,
+        ),
+      };
     case "notice":
       return isLatest(state, action.turn) ? { ...state, error: action.message } : state;
     case "stopping":
@@ -310,9 +338,10 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
 }
 
 /** Rebuilds a thread from `GET /v1/chats/{id}` (opening a chat from Recents). */
-export function threadFromDetail(detail: ChatDetailDto): ChatThread {
+export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): ChatThread {
   return {
     ...emptyThread(detail.session.isIncognito),
+    askedAt,
     chatId: detail.session.id,
     messages: [...detail.messages]
       .sort((a, b) => a.seq - b.seq)
@@ -321,6 +350,7 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         role: m.role === "user" ? "user" : "assistant",
         content: m.content,
         status: "done",
+        ...(m.canScore ? { scoreId: m.id, score: m.score ?? null } : {}),
         ...(m.isStopped ? { stopped: true } : {}),
         // The server stores a withdrawn answer as an empty tombstone; show it as withdrawn.
         ...(m.status === "retracted" ? { retracted: { reasonCode: "policy" } } : {}),
@@ -336,6 +366,18 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       })),
+  };
+}
+
+/** A stored chat may have been read before the reader's last scores were saved; those win. */
+export function withScores(thread: ChatThread, scores: Pick<ScoreWriter, "newer">): ChatThread {
+  const { askedAt = Date.now() } = thread;
+  return {
+    ...thread,
+    messages: thread.messages.map((m) => {
+      const score = m.scoreId ? scores.newer(m.scoreId, askedAt) : undefined;
+      return score === undefined ? m : { ...m, score };
+    }),
   };
 }
 

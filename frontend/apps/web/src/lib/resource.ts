@@ -38,26 +38,26 @@ export function useResource<T, K = null>(
   loadRef.current = load;
   const keyRef = useRef(key);
   keyRef.current = key;
-  const mounted = useRef(true);
+  /** Only the newest load may speak: an older one can arrive after it. */
+  const newest = useRef(0);
 
-  useEffect(() => {
-    mounted.current = true;
-    let active = true;
-    void settle(() => loadRef.current(key)).then((next) => {
-      if (active) setState(next);
-    });
-    return () => {
-      active = false;
-      mounted.current = false;
-    };
-  }, [key]);
-
-  const reload = useCallback(() => {
+  const run = useCallback(() => {
+    newest.current += 1;
+    const mine = newest.current;
     void settle(() => loadRef.current(keyRef.current)).then((next) => {
-      if (mounted.current) setState(next);
+      if (mine === newest.current) setState(next);
     });
   }, []);
-  return [state, reload];
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new `key` is what asks for a new load.
+  useEffect(() => {
+    run();
+    return () => {
+      newest.current += 1;
+    };
+  }, [key, run]);
+
+  return [state, run];
 }
 
 /** Human copy for an unavailable resource, shared by every live pane. */

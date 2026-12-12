@@ -17,6 +17,7 @@ mod message_store;
 mod turn;
 mod turn_store;
 
+use super::answer_scores::{AnswerScoreDto, SCORABLE, ScoreReason};
 use super::chat_context::{load_agent, project_instructions};
 use super::common::{
     ApiResult, ChatAttachmentDto, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto,
@@ -229,21 +230,27 @@ async fn get_chat(
             Option<String>,
             Option<String>,
             bool,
+            bool,
+            Option<bool>,
+            Option<String>,
         );
-        let rows = sqlx::query_as::<_, MessageRow>(
-            "SELECT id, seq, role, \
-                    CASE WHEN status = 'retracted' THEN '\"\"'::jsonb ELSE content END, \
-                    exclude_from_memory, created_at, \
-                    CASE WHEN $2 THEN '[]'::jsonb ELSE citations END, \
-                    attachments, status, routed_agent_id, route_step, \
+        let rows = sqlx::query_as::<_, MessageRow>(&format!(
+            "SELECT m.id, m.seq, m.role, \
+                    CASE WHEN m.status = 'retracted' THEN '\"\"'::jsonb ELSE m.content END, \
+                    m.exclude_from_memory, m.created_at, \
+                    CASE WHEN s.is_incognito THEN '[]'::jsonb ELSE m.citations END, \
+                    m.attachments, m.status, m.routed_agent_id, m.route_step, \
                     (SELECT COALESCE(v.name, a.name) FROM agents a \
                      LEFT JOIN agent_versions v ON v.id = a.published_version_id \
-                     WHERE a.id = chat_messages.routed_agent_id), \
-                    stopped IS NOT NULL \
-             FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
-        )
+                     WHERE a.id = m.routed_agent_id), \
+                    m.stopped IS NOT NULL, ({SCORABLE}), score.helpful, score.reason \
+             FROM chat_messages m \
+             JOIN chat_sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
+             LEFT JOIN answer_scores score \
+               ON score.tenant_id = m.tenant_id AND score.message_id = m.id \
+             WHERE m.session_id = $1 ORDER BY m.seq ASC",
+        ))
         .bind(id)
-        .bind(session.4)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -263,6 +270,11 @@ async fn get_chat(
                 routed_agent_name: row.11,
                 route_step: row.10,
                 is_stopped: row.12,
+                can_score: row.13,
+                score: row.14.map(|helpful| AnswerScoreDto {
+                    helpful,
+                    reason: row.15.as_deref().and_then(ScoreReason::parse),
+                }),
             })
             .collect();
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;

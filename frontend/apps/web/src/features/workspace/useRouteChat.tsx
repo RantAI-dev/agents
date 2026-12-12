@@ -24,7 +24,7 @@ type Failure = Extract<Resource<never>, { kind: "error" }> & { chatId: string; m
 export function useRouteChat(
   api: RantaiApi,
   pendingId: string | null,
-  onLoaded: (detail: ChatDetailDto) => void,
+  onLoaded: (detail: ChatDetailDto, askedAt: number) => void,
 ) {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -35,10 +35,11 @@ export function useRouteChat(
   useEffect(() => {
     if (!pendingId) return;
     let active = true;
+    const askedAt = Date.now();
     setFailure(null);
     void api.getChat(pendingId).then(
       (detail) => {
-        if (active) loadedRef.current(detail);
+        if (active) loadedRef.current(detail, askedAt);
       },
       (err: unknown) => {
         const missing = err instanceof ApiRequestError && err.status === 404;

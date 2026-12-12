@@ -5,6 +5,7 @@ import type { components, paths } from "@rantai/contracts";
 import createClient from "openapi-fetch";
 import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./chatStream";
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
+import { createFeedbackMethods } from "./feedbackApi";
 import type { ApiClientConfig } from "./index";
 import { createProjectMethods } from "./projectApi";
 import { createRoutingMethods } from "./routingApi";
@@ -375,8 +376,7 @@ export function createRantaiApi(config: ApiClientConfig) {
         }),
       ),
     ...createRoutingMethods(client, unwrap, unwrapEmpty, pageQuery),
-    getAgentAnalytics: (id: string) =>
-      unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
+    ...createFeedbackMethods(client, unwrap, unwrapEmpty),
     testAgentStream: (
       agentId: string,
       body: TestAgentRequest,

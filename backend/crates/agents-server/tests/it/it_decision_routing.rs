@@ -7,6 +7,8 @@
 //! and on the rows (`chat_messages`, `decision_events`, `usage_events`).
 use crate::common::*;
 
+mod answer_scores;
+
 use std::collections::VecDeque;
 use std::error::Error;
 use std::sync::{Arc, Mutex};

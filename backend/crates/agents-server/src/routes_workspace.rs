@@ -6,6 +6,7 @@
 
 mod agent_test;
 pub(crate) mod answer_outcome;
+mod answer_scores;
 mod chat_cancel;
 pub(crate) mod chat_context;
 pub(crate) mod chat_grounding;
@@ -72,6 +73,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(agent_test::router())
         .merge(files::router())
         .merge(off_agents::router())
+        .merge(answer_scores::router())
         .merge(memory::router())
         .merge(retention::router())
         .merge(routing_tests::router())

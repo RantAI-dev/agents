@@ -179,6 +179,12 @@ pub struct ChatMessageDto {
     /// The person stopped the turn this message ends: a partial answer, or a question that got none.
     #[serde(default)]
     pub is_stopped: bool,
+    /// Whether the reader can say if this answer helped.
+    #[serde(default)]
+    pub can_score: bool,
+    /// What the reader said about it.
+    #[serde(default)]
+    pub score: Option<super::answer_scores::AnswerScoreDto>,
     pub created_at: String,
 }
 

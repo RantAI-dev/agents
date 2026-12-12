@@ -101,6 +101,10 @@ pub(super) async fn store_turn(
         || route.blocked_reason.is_some()
         || answer.retraction_reason().is_some()
         || stopped;
+    // The version belongs to the agent that ran, so it is only stored next to that agent.
+    let scorable_version = chat
+        .agent_version_id
+        .filter(|_| status == RunStatus::Completed && !withheld && route.agent_id == chat.agent_id);
     let exclude_from_memory =
         chat.is_incognito || !chat.memory_policy.enqueue_extraction || withheld;
     let assistant_content = answer.persisted_content(turn.reply);
@@ -128,6 +132,7 @@ pub(super) async fn store_turn(
             routed_agent_id: None,
             route_step: None,
             decision_id: None,
+            agent_version_id: None,
             stopped: stop_mark.filter(|_| !has_answer),
         },
     )
@@ -154,6 +159,7 @@ pub(super) async fn store_turn(
                 routed_agent_id: route.agent_id,
                 route_step: Some(route.step),
                 decision_id: route.decision_id,
+                agent_version_id: scorable_version,
                 stopped: stop_mark,
             },
         )

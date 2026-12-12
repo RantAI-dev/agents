@@ -134,7 +134,7 @@ async fn prepare(
             () = stop.cancelled() => None,
         }
     };
-    let (route, checked) = match routed {
+    let (mut route, checked) = match routed {
         Some(route) => (route, true),
         None => (unrouted_turn(&state, &principal, id, &body).await?, false),
     };
@@ -160,6 +160,7 @@ async fn prepare(
             &policy,
         )
         .await?;
+        route.follow_pin(&mut read_tx, chat.agent_id).await?;
         read_tx.commit().await.map_err(|_| internal())?;
         chat
     };

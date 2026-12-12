@@ -23,6 +23,8 @@ pub(crate) struct ChatMessageInsert<'a> {
     pub routed_agent_id: Option<Uuid>,
     pub route_step: Option<&'a str>,
     pub decision_id: Option<Uuid>,
+    /// The published version that finished the answer; see `0046_answer_scores.sql`.
+    pub agent_version_id: Option<Uuid>,
     /// Set on the last message of a turn the person stopped: `checked` or `unchecked`.
     pub stopped: Option<&'a str>,
 }
@@ -38,8 +40,8 @@ pub(crate) async fn insert_chat_message(
         "INSERT INTO chat_messages \
          (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, \
           attachments, status, retraction_reason, routed_agent_id, route_step, decision_id, \
-          stopped) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+          stopped, agent_version_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
     )
     .bind(message.id)
     .bind(tx.tenant_id().as_uuid())
@@ -56,6 +58,7 @@ pub(crate) async fn insert_chat_message(
     .bind(message.route_step)
     .bind(message.decision_id)
     .bind(message.stopped)
+    .bind(message.agent_version_id)
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -164,6 +167,7 @@ mod tests {
                 routed_agent_id: None,
                 route_step: None,
                 decision_id: None,
+                agent_version_id: None,
                 stopped: None,
             })
             .await?;
@@ -193,6 +197,7 @@ mod tests {
                 routed_agent_id: None,
                 route_step: None,
                 decision_id: None,
+                agent_version_id: None,
                 stopped: None,
             })
             .await?;
@@ -234,6 +239,7 @@ mod tests {
                 routed_agent_id: None,
                 route_step: None,
                 decision_id: None,
+                agent_version_id: None,
                 stopped: None,
             })
             .await?;
