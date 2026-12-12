@@ -359,7 +359,7 @@ async fn put_avatar(
         .header(header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body.to_string()))
         .map_err(|err| err.to_string())?;
-    let res = app.oneshot(req).await.map_err(|err| err.to_string())?;
+    let Ok(res) = app.oneshot(req).await;
     let status = res.status();
     let text = String::from_utf8(
         res.into_body()
@@ -435,8 +435,25 @@ async fn me_avatar_upload_read_replace_delete() -> TestResult {
         headers
             .get(header::CACHE_CONTROL)
             .and_then(|v| v.to_str().ok()),
-        Some("private, max-age=86400, immutable")
+        Some("private, no-cache")
     );
+
+    // A cached copy is confirmed only for a caller who may still read it.
+    let etag = headers
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing etag")?;
+    for (token, expected) in [
+        (&fx.plain.token, StatusCode::NOT_MODIFIED),
+        (&fx.outsider.token, StatusCode::NOT_FOUND),
+    ] {
+        let req = axum::http::Request::builder()
+            .uri(&url)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::IF_NONE_MATCH, etag)
+            .body(axum::body::Body::empty())?;
+        assert_eq!(fx.app.clone().oneshot(req).await?.status(), expected);
+    }
     let (status, _, _) = get_bytes(&fx, &fx.outsider.token, &url).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
@@ -917,5 +934,263 @@ async fn rls_other_tenant_context_sees_no_avatar_rows() -> TestResult {
         .await?;
     tx.commit().await?;
     assert_eq!(count, 2);
+    Ok(())
+}
+
+/// Waits until some other backend is blocked by `pid`, so a race test knows the request got past
+/// authentication and is waiting on the lock the test holds.
+async fn wait_until_blocking(pool: &DbPool, pid: i32) -> TestResult {
+    for _ in 0..200 {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(pool.raw_pool())
+        .await?;
+        if blocked {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    Err("the request never waited on the held lock".into())
+}
+
+async fn send(
+    app: Router,
+    method: Method,
+    token: String,
+    uri: String,
+    body: Option<Value>,
+) -> Result<StatusCode, String> {
+    call(&app, method, &uri, &token, body)
+        .await
+        .map(|res| res.status())
+        .map_err(|err| err.to_string())
+}
+
+#[tokio::test]
+async fn offboarding_during_a_photo_write_refuses_it() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let agent = fx.create_agent("Offboard Race Agent").await?;
+    let agent_id = id(&agent)?;
+    fx.grant_agent(agent_id, fx.editor.user_id, AccessLevel::Edit)
+        .await?;
+    let photo = upload_body(&png(3, 3, TINY_PNG.len()));
+    let targets = [
+        "/v1/me/avatar".to_owned(),
+        format!("/v1/agents/{agent_id}/avatar"),
+    ];
+
+    // Positive control: the same member may write both photos before being offboarded.
+    for uri in &targets {
+        let status = send(
+            fx.app.clone(),
+            Method::PUT,
+            fx.editor.token.clone(),
+            uri.clone(),
+            Some(photo.clone()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
+    assert_eq!(fx.stored_objects(), 2);
+
+    for method in [Method::PUT, Method::DELETE] {
+        for uri in &targets {
+            let mut tx = fx.pool.begin_tenant(fx.tenant, None).await?;
+            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(tx.conn())
+                .await?;
+            set_membership_status(&mut tx, fx.editor.user_id, "offboarded").await?;
+            let body = (method == Method::PUT).then(|| photo.clone());
+            let request = tokio::spawn(send(
+                fx.app.clone(),
+                method.clone(),
+                fx.editor.token.clone(),
+                uri.clone(),
+                body,
+            ));
+            wait_until_blocking(&fx.pool, pid).await?;
+            tx.commit().await?;
+            assert_eq!(request.await??, StatusCode::NOT_FOUND, "{method} {uri}");
+
+            let mut tx = fx.pool.begin_tenant(fx.tenant, None).await?;
+            set_membership_status(&mut tx, fx.editor.user_id, "active").await?;
+            tx.commit().await?;
+        }
+    }
+    assert_eq!(fx.avatar_count(Some(agent_id), None).await?, 1);
+    assert_eq!(
+        fx.avatar_count(None, Some(fx.editor.user_id.as_uuid()))
+            .await?,
+        1
+    );
+    assert_eq!(fx.stored_objects(), 2, "refused uploads must leave nothing");
+    Ok(())
+}
+
+async fn set_membership_status(
+    tx: &mut agents_db::TenantTx<'_>,
+    user: UserId,
+    status: &str,
+) -> TestResult {
+    sqlx::query("UPDATE tenant_memberships SET status = $1 WHERE user_id = $2")
+        .bind(status)
+        .bind(user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn grant_revoked_while_waiting_for_the_agent_lock_refuses_the_write() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let agent = fx.create_agent("Grant Race Agent").await?;
+    let agent_id = id(&agent)?;
+    fx.grant_agent(agent_id, fx.editor.user_id, AccessLevel::Edit)
+        .await?;
+    let uri = format!("/v1/agents/{agent_id}/avatar");
+    let status = send(
+        fx.app.clone(),
+        Method::PUT,
+        fx.editor.token.clone(),
+        uri.clone(),
+        Some(upload_body(&png(3, 3, TINY_PNG.len()))),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut tx = fx.pool.begin_tenant(fx.tenant, None).await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx.conn())
+        .await?;
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent_id)
+        .execute(tx.conn())
+        .await?;
+    let request = tokio::spawn(send(
+        fx.app.clone(),
+        Method::DELETE,
+        fx.editor.token.clone(),
+        uri,
+        None,
+    ));
+    wait_until_blocking(&fx.pool, pid).await?;
+    sqlx::query("DELETE FROM resource_grants WHERE resource_id = $1 AND principal_id = $2")
+        .bind(agent_id)
+        .bind(fx.editor.user_id.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    assert_eq!(request.await??, StatusCode::NOT_FOUND);
+    assert_eq!(fx.avatar_count(Some(agent_id), None).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn edit_without_view_gets_no_agent_back() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let agent = fx.create_agent("Hidden Agent").await?;
+    let agent_id = id(&agent)?;
+    fx.grant_agent(agent_id, fx.editor.user_id, AccessLevel::Edit)
+        .await?;
+    let uri = format!("/v1/agents/{agent_id}/avatar");
+    let remove = |uri: String| {
+        send(
+            fx.app.clone(),
+            Method::DELETE,
+            fx.editor.token.clone(),
+            uri,
+            None,
+        )
+    };
+    assert_eq!(remove(uri.clone()).await?, StatusCode::OK);
+
+    // "view" passes the edit check's own view gate, but `GET /v1/agents/{id}` wants "agent.view".
+    let mut tx = fx.pool.begin_tenant(fx.tenant, None).await?;
+    sqlx::query("UPDATE org_roles SET permissions = $1 WHERE slug = 'editor'")
+        .bind(vec!["view".to_owned(), "agent.edit".to_owned()])
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let get = send(
+        fx.app.clone(),
+        Method::GET,
+        fx.editor.token.clone(),
+        format!("/v1/agents/{agent_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(get, StatusCode::NOT_FOUND);
+    assert_eq!(remove(uri).await?, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn database_refuses_foreign_tenants_and_foreign_objects() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let tenant = fx.tenant.as_uuid();
+    let own = |id: Uuid| format!("tenants/{tenant}/avatars/{id}");
+    let other_key = format!("tenants/{}/files/secret", fx.other_tenant.as_uuid());
+    let first = Uuid::now_v7();
+    for (context, id, key, refusal) in [
+        (
+            fx.other_tenant,
+            first,
+            own(first),
+            Some("row-level security"),
+        ),
+        (
+            fx.tenant,
+            first,
+            other_key,
+            Some("ck_avatar_images_own_object"),
+        ),
+        (fx.tenant, first, own(first), None),
+    ] {
+        let mut tx = fx.pool.begin_tenant(context, None).await?;
+        let result = sqlx::query(
+            "INSERT INTO avatar_images (id, tenant_id, user_id, mime_type, byte_size, object_key) \
+             VALUES ($1, $2, $3, 'image/png', 1, $4)",
+        )
+        .bind(id)
+        .bind(tenant)
+        .bind(fx.owner.user_id.as_uuid())
+        .bind(key)
+        .execute(tx.conn())
+        .await;
+        match (refusal, result) {
+            (None, result) => {
+                result?;
+            }
+            (Some(reason), Err(err)) => assert!(err.to_string().contains(reason), "{err}"),
+            (Some(reason), Ok(_)) => return Err(format!("accepted, wanted {reason}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_request_body_is_refused_before_decoding() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let status = send(
+        fx.app.clone(),
+        Method::PUT,
+        fx.owner.token.clone(),
+        "/v1/me/avatar".to_owned(),
+        Some(json!({ "dataBase64": "A".repeat(800 * 1024) })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     Ok(())
 }

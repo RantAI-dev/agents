@@ -14,7 +14,7 @@ use agents_kernel::{ApiError, ErrorCode, FieldError};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -271,7 +271,9 @@ pub(super) async fn agent_avatar_urls(
 }
 
 /// Serializes concurrent photo writes for one membership: the membership row lock is held
-/// until commit, so two uploads for the same user can never interleave delete/insert.
+/// until commit, so two uploads for the same user can never interleave delete/insert. It also
+/// re-checks that the caller is still active: offboarding can finish while an object uploads,
+/// and it leaves role assignments and grants behind.
 async fn lock_membership(
     tx: &mut TenantTx<'_>,
     tenant_id: Uuid,
@@ -279,7 +281,7 @@ async fn lock_membership(
 ) -> Result<(), ApiError> {
     let locked: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM tenant_memberships \
-         WHERE tenant_id = $1 AND user_id = $2 FOR UPDATE",
+         WHERE tenant_id = $1 AND user_id = $2 AND status = 'active' FOR NO KEY UPDATE",
     )
     .bind(tenant_id)
     .bind(user_id)
@@ -292,23 +294,17 @@ async fn lock_membership(
     }
 }
 
-/// The same checks, in the same order, as `update_agent`: member feature gate, then edit
-/// authorization (denial is 404 so existence never leaks), then the agent row lock.
+/// The checks of `update_agent`, but with both row locks taken first: a check made before waiting
+/// for a lock could pass on access that was revoked during the wait. Denials are 404 so existence
+/// never leaks. View is checked too because the response carries the whole agent.
 async fn lock_agent_for_edit(
     tx: &mut TenantTx<'_>,
     user_id: agents_kernel::UserId,
     agent_id: Uuid,
 ) -> Result<AgentRow, ApiError> {
+    let tenant_id = tx.tenant_id().as_uuid();
+    lock_membership(tx, tenant_id, user_id.as_uuid()).await?;
     require_member_feature(tx, user_id, WorkspaceFeature::Agents).await?;
-    let req = resource_request(
-        user_id,
-        "agents",
-        "agent",
-        agent_id,
-        "edit",
-        AccessLevel::Edit,
-    );
-    authorize(tx, &req, ErrorCode::NotFound).await?;
     let row: AgentRow = sqlx::query_as(&format!(
         "SELECT {AGENT_COLUMNS} FROM agents \
          WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
@@ -318,6 +314,10 @@ async fn lock_agent_for_edit(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?
     .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    for (action, level) in [("view", AccessLevel::View), ("edit", AccessLevel::Edit)] {
+        let req = resource_request(user_id, "agents", "agent", agent_id, action, level);
+        authorize(tx, &req, ErrorCode::NotFound).await?;
+    }
     Ok(row)
 }
 
@@ -659,6 +659,7 @@ async fn delete_agent_avatar(
     params(("avatarId" = Uuid, Path, description = "Avatar UUID v7")),
     responses(
         (status = 200, description = "Avatar image bytes"),
+        (status = 304, description = "The caller's cached copy is current and still readable"),
         (status = 401, description = "Authentication required"),
         (status = 404, description = "Avatar not found or not readable by the caller")
     )
@@ -733,13 +734,27 @@ async fn get_avatar(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let bytes = state
-            .storage
-            .get(&object_key)
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
-        let mut response = Response::new(Body::from(bytes));
+        // `no-cache` makes the browser ask every time, so a cached photo stops showing once access
+        // is revoked. The id names the content, so a matching tag needs no read from the store.
+        let etag = format!("\"{avatar_id}\"");
+        let cached = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains(&etag));
+        let mut response = if cached {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else {
+            let bytes = state
+                .storage
+                .get(&object_key)
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::NotFound))?;
+            Response::new(Body::from(bytes))
+        };
         let headers = response.headers_mut();
+        if let Ok(etag) = HeaderValue::from_str(&etag) {
+            headers.insert(header::ETAG, etag);
+        }
         if let Ok(mime) = HeaderValue::from_str(&mime_type) {
             headers.insert(header::CONTENT_TYPE, mime);
         }
@@ -757,7 +772,7 @@ async fn get_avatar(
         );
         headers.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("private, max-age=86400, immutable"),
+            HeaderValue::from_static("private, no-cache"),
         );
         Ok(response)
     }

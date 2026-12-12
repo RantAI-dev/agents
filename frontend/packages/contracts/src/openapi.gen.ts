@@ -9450,6 +9450,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The caller's cached copy is current and still readable */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Authentication required */
             401: {
                 headers: {

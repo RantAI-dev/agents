@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS avatar_images (
   agent_id UUID NULL,
   mime_type TEXT NOT NULL CHECK (mime_type IN ('image/png', 'image/jpeg', 'image/webp')),
   byte_size BIGINT NOT NULL CHECK (byte_size > 0 AND byte_size <= 524288),
-  object_key TEXT NOT NULL,
+  -- Reads and cleanup trust the key, so a row can only ever name its own object.
+  object_key TEXT NOT NULL CONSTRAINT ck_avatar_images_own_object
+    CHECK (object_key = 'tenants/' || tenant_id::text || '/avatars/' || id::text),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   CONSTRAINT ck_avatar_images_exactly_one_subject

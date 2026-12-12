@@ -59,6 +59,7 @@ export function CreateAgentView({
   const [draft, setDraft] = useState<AgentDraft>(initialDraft);
   // Held here until the agent exists: the photo is stored under its id.
   const [photo, setPhoto] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [lines, setLines] = useState<BuilderLine[]>(() => opening(initialDraft));
   const [step, setStep] = useState(0);
   const [mode, setMode] = useState<CreateMode>(initialManual ? "manual" : "ai");
@@ -171,7 +172,7 @@ export function CreateAgentView({
           ) : null}
           <Button
             size="sm"
-            disabled={saving !== null}
+            disabled={saving !== null || photoBusy}
             aria-busy={saving === "draft"}
             onClick={() => save(false)}
           >
@@ -180,7 +181,7 @@ export function CreateAgentView({
           <Button
             variant="primary"
             size="sm"
-            disabled={saving !== null}
+            disabled={saving !== null || photoBusy}
             aria-busy={saving === "publish"}
             onClick={() => save(true)}
           >
@@ -199,6 +200,8 @@ export function CreateAgentView({
               onChange={setDraft}
               photo={photo}
               onPhoto={setPhoto}
+              photoBusy={photoBusy}
+              onPhotoBusy={setPhotoBusy}
             />
           ) : (
             <BuilderStudio

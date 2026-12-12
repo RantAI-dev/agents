@@ -39,6 +39,8 @@ export interface CreateManualFormProps {
   onChange: (draft: AgentDraft) => void;
   photo?: string | null;
   onPhoto: (photo: string | null) => void;
+  photoBusy?: boolean;
+  onPhotoBusy?: (busy: boolean) => void;
 }
 
 /** The "Configure manually" workspace: identity, prompt, knowledge, tools, and advanced options. */
@@ -49,6 +51,8 @@ export function CreateManualForm({
   onChange,
   photo = null,
   onPhoto,
+  photoBusy = false,
+  onPhotoBusy,
 }: CreateManualFormProps) {
   const [kbOpen, setKbOpen] = useState(sources.kbs.length > 0 || draft.kbIds.length > 0);
   const [toolsOpen, setToolsOpen] = useState(
@@ -82,6 +86,8 @@ export function CreateManualForm({
         subject="this agent"
         avatar={<PixelAgentTile glyph={agentGlyph(draft)} src={photo} size="lg" />}
         hasPhoto={photo !== null}
+        disabled={photoBusy}
+        onBusy={onPhotoBusy}
         onPick={onPhoto}
         onRemove={() => onPhoto(null)}
       >

@@ -15,6 +15,8 @@ export interface PhotoFieldProps {
   /** Receives a small square `data:` URL. */
   onPick: (dataUrl: string) => Promise<void> | void;
   onRemove: () => Promise<void> | void;
+  /** True while a picked photo is being prepared, for a form that must not submit the old one. */
+  onBusy?: ((busy: boolean) => void) | undefined;
 }
 
 /** A photo with Upload, Change and Remove. Changes apply at once; there is no separate save. */
@@ -26,6 +28,7 @@ export function PhotoField({
   disabled = false,
   onPick,
   onRemove,
+  onBusy,
 }: PhotoFieldProps) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -33,6 +36,7 @@ export function PhotoField({
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
+    onBusy?.(true);
     setError(null);
     try {
       await action();
@@ -40,6 +44,7 @@ export function PhotoField({
       setError(err instanceof PhotoError ? err.message : failureOf(err).message);
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   };
 
