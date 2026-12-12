@@ -9,10 +9,13 @@ import { AgentMcpProfilesPane } from "../agents/AgentMcpProfilesPane";
 import { hiddenNavIdsFor, isWorkspaceViewBlocked } from "../workspace/workspaceFeatures";
 import { McpCatalogGrid } from "./McpCatalogGrid";
 import { McpDelegationsSection } from "./McpDelegationsSection";
+import { mcpLogoFor } from "./McpLogo";
 import { McpServerDetail } from "./McpServerDetail";
 import { PipelineBuilder } from "./PipelineBuilder";
 import { SchemaDiffView, diffJsonSchemas } from "./SchemaDiffView";
 import { SchemaForm } from "./SchemaForm";
+import { ServerCard } from "./ServerCard";
+import { MCP_LOGOS } from "./mcpLogos";
 import {
   addStep,
   approveToolRequest,
@@ -290,6 +293,35 @@ describe("Tools hardening & anti-slop regressions", () => {
     );
     expect(catHtml).toContain("One-click OAuth");
     expect(catHtml).toContain("Token / OAuth");
+  });
+
+  test("a vendor logo follows the endpoint, never the server's name", () => {
+    const card = (endpointUrl: string) =>
+      renderToStaticMarkup(
+        <ServerCard
+          server={{ ...SERVER, name: "Linear", endpointUrl }}
+          busy={false}
+          onToggle={noop}
+          onToggleTool={noop}
+          onPolicy={noop}
+          onDelete={noop}
+        />,
+      );
+    const mark = MCP_LOGOS["mcp.linear.app"]?.paths[0]?.d ?? "missing";
+    expect(card("https://mcp.linear.app/mcp")).toContain(mark);
+    expect(card("https://linear.example.com/mcp")).not.toContain(mark);
+
+    expect(mcpLogoFor("https://mcp.linear.app/mcp/")).not.toBeNull();
+    for (const other of [
+      "http://mcp.linear.app/mcp",
+      "https://mcp.linear.app:8443/mcp",
+      "https://mcp.linear.app.evil.example/mcp",
+      "https://mcp.linear.app@evil.example/mcp",
+      "https://constructor/mcp",
+      "not a url",
+    ]) {
+      expect(mcpLogoFor(other)).toBeNull();
+    }
   });
 
   test("global MCP server separates member view from admin governance and exposes skill.md", () => {

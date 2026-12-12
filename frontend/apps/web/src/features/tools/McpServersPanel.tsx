@@ -6,6 +6,7 @@ import type { RantaiApi } from "../../lib/api";
 import { type Resource, failureCopy, failureOf, useResource } from "../../lib/resource";
 import { ConnectServerForm } from "./ConnectServerForm";
 import { McpCatalogGrid } from "./McpCatalogGrid";
+import { McpLogo } from "./McpLogo";
 import { McpServerDetail, type ServerDetailTab } from "./McpServerDetail";
 import { ServerCard, type ServerCardProps } from "./ServerCard";
 import {
@@ -379,7 +380,7 @@ export function McpServersPanel({
               <div className="tl-card__head">
                 <div className="tl-card__id">
                   <span className="tl-tile" aria-hidden="true">
-                    <Icon name="server" size={15} />
+                    <McpLogo endpointUrl={s.endpointUrl} />
                   </span>
                   <div className="tl-card__meta">
                     <span className="tl-card__name">{s.name}</span>

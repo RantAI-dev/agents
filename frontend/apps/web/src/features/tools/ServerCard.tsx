@@ -1,6 +1,7 @@
 import type { McpServerDto, McpToolDto } from "@rantai/api-client";
 import { Badge, Button, Icon, Segmented, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
+import { McpLogo } from "./McpLogo";
 import {
   APPROVAL_POLICIES,
   type ApprovalPolicy,
@@ -51,7 +52,7 @@ export function ServerCard({
       <div className="tl-card__head">
         <div className="tl-card__id">
           <span className="tl-tile" aria-hidden="true">
-            <Icon name="server" size={15} />
+            <McpLogo endpointUrl={server.endpointUrl} />
           </span>
           <div className="tl-card__meta">
             <span className="tl-card__name">{server.name}</span>
