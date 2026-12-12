@@ -893,7 +893,6 @@ mod tests {
                 standalone_query: String::new(),
                 route: agents_core::decision::RouteRanking {
                     choices: Vec::new(),
-                    abstain: None,
                     switch: false,
                 },
                 policy: None,

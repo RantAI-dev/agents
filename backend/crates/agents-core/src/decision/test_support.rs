@@ -60,7 +60,6 @@ pub(crate) fn decision(choices: &[(RouteChoice, f64)]) -> Decision {
                     confidence: *confidence,
                 })
                 .collect(),
-            abstain: None,
             switch: false,
         },
         policy: None,
@@ -73,7 +72,6 @@ pub(crate) fn policy_decision(verdict: ModelVerdict, categories: Vec<PolicyCateg
         standalone_query: String::new(),
         route: RouteRanking {
             choices: Vec::new(),
-            abstain: None,
             switch: false,
         },
         policy: Some(ModelPolicy {

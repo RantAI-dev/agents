@@ -300,47 +300,7 @@ fn read_route(
     let switch = choices
         .first()
         .is_some_and(|top| route_target(&top.choice) != current_agent);
-    RouteRanking {
-        choices,
-        abstain: None,
-        switch,
-    }
-}
-
-/// The combined abstention of a complete distribution over the offered options (F2):
-/// `p(default option) + p(default agent's card)`. Complete means every offered option carries
-/// a probability and they sum to 0.98-1.02; anything else (a refusal, a single named choice, a
-/// partial or over-complete map) is `None`, and the turn keeps today's behaviour.
-#[must_use]
-pub fn complete_abstention(
-    value: &Value,
-    options: &DecisionOptions,
-    default_agent_id: AgentId,
-) -> Option<f64> {
-    let answer = value.get("answers")?.get(AGENT_QUESTION)?;
-    let object = answer.as_object()?;
-    if object.get("type").and_then(Value::as_str) != Some("choice") {
-        return None;
-    }
-    let probabilities = object.get("probabilities")?.as_object()?;
-    let mut offered_sum = 0.0;
-    let mut abstain = 0.0;
-    for key in options.keys() {
-        let probability = probabilities.get(key).and_then(unit_interval)?;
-        offered_sum += probability;
-        match options.choice(key) {
-            Some(RouteChoice::Default) => abstain += probability,
-            Some(RouteChoice::Agent(agent_id)) if agent_id == default_agent_id => {
-                abstain += probability;
-            }
-            _ => {}
-        }
-    }
-    if (0.98..=1.02).contains(&offered_sum) {
-        Some(abstain)
-    } else {
-        None
-    }
+    RouteRanking { choices, switch }
 }
 
 /// The agent a choice stands for. `default` abstains, which is no agent.
@@ -794,42 +754,6 @@ mod tests {
         assert!(decision.route.switch);
         // No policy question was asked or answered.
         assert!(decision.policy.is_none());
-    }
-
-    #[test]
-    fn a_complete_distribution_yields_combined_abstention_and_an_incomplete_one_does_not() {
-        // F2: abstention is the default option plus the default agent's own card option.
-        let candidates = [
-            agent("HR policy"),
-            agent("Leave approval"),
-            default_agent("Just Chat"),
-        ];
-        let options = options_for(&candidates);
-        let default_id = candidates
-            .get(2)
-            .map(|candidate| candidate.agent_id)
-            .unwrap_or_default();
-        let complete = json!({"answers": {
-            AGENT_QUESTION: choice_answer("a1", json!({"a1": 0.45, "a2": 0.40, "a3": 0.05, "default": 0.10}))
-        }});
-        let abstain = complete_abstention(&complete, &options, default_id);
-        assert!(
-            abstain.is_some_and(|value| (value - 0.15).abs() < 1e-9),
-            "expected combined abstention 0.15, got {abstain:?}"
-        );
-        // Missing an offered option: incomplete.
-        let partial = json!({"answers": {
-            AGENT_QUESTION: choice_answer("a1", json!({"a1": 0.45, "a2": 0.40, "default": 0.10}))
-        }});
-        assert_eq!(complete_abstention(&partial, &options, default_id), None);
-        // Complete keys but the sum is outside 0.98-1.02: incomplete.
-        let off_sum = json!({"answers": {
-            AGENT_QUESTION: choice_answer("a1", json!({"a1": 0.45, "a2": 0.40, "a3": 0.05, "default": 0.60}))
-        }});
-        assert_eq!(complete_abstention(&off_sum, &options, default_id), None);
-        // A refusal carries no distribution at all.
-        let refused = json!({"answers": {AGENT_QUESTION: {"type": "refusal"}}});
-        assert_eq!(complete_abstention(&refused, &options, default_id), None);
     }
 
     #[test]

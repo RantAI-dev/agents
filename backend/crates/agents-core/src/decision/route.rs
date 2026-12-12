@@ -75,12 +75,6 @@ pub fn resolve_route(decision: Option<&Decision>, ctx: &RouteContext<'_>) -> Rou
         RouteChoice::Agent(agent_id) => agent_id,
     };
     if top.confidence < CONFIDENCE_FLOOR {
-        // F2: two close specialists on a complete decision-model distribution are rescued as a
-        // tie (the tenant's tie setting then applies) instead of both missing the absolute
-        // floor. Everything else keeps today's result.
-        if rescue_partner(decision, ctx).is_some() {
-            return resolve_tie(ctx, agent_id, top.confidence);
-        }
         return stay(ctx, top.confidence);
     }
     // The last gate before an agent runs. Parsing already dropped ids outside the pool; repeating
@@ -165,40 +159,6 @@ fn tie_partner(
     }
     card(ctx.candidates, second_id)?;
     Some(second_id)
-}
-
-/// The second specialist of an F2 rescue, when every condition holds (`routing-tests.md` F2):
-/// a complete decision-model distribution (`route.abstain` set, which the language model never
-/// does), no current agent to stay sticky to, the top two are both non-default agents in the
-/// pool holding at least 0.80 between them, each beating combined abstention, within the tie
-/// margin. The 0.5 floor and switch threshold are untouched for every other turn.
-fn rescue_partner(decision: &Decision, ctx: &RouteContext<'_>) -> Option<AgentId> {
-    if ctx.current_agent.is_some() {
-        return None;
-    }
-    let abstain = decision.route.abstain?;
-    let first = decision.route.choices.first()?;
-    let second = decision.route.choices.get(1)?;
-    let (RouteChoice::Agent(first_id), RouteChoice::Agent(second_id)) =
-        (&first.choice, &second.choice)
-    else {
-        return None;
-    };
-    if *first_id == ctx.default_agent_id || *second_id == ctx.default_agent_id {
-        return None;
-    }
-    if first.confidence + second.confidence < 0.80 {
-        return None;
-    }
-    if first.confidence <= abstain || second.confidence <= abstain {
-        return None;
-    }
-    if (first.confidence - second.confidence).abs() > ctx.routing.tie_margin {
-        return None;
-    }
-    card(ctx.candidates, *first_id)?;
-    card(ctx.candidates, *second_id)?;
-    Some(*second_id)
 }
 
 fn resolve_tie(ctx: &RouteContext<'_>, first: AgentId, first_confidence: f64) -> RouteOutcome {
@@ -717,125 +677,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    fn decision_with_abstain(choices: &[(RouteChoice, f64)], abstain: Option<f64>) -> Decision {
-        let mut built = decision(choices);
-        built.route.abstain = abstain;
-        built
-    }
-
-    #[test]
-    fn two_close_specialists_on_a_complete_distribution_are_rescued_as_a_tie() {
-        // F2: 0.45 / 0.40 with only 0.15 of abstention between them. Both miss the 0.5 floor, but
-        // together they hold 0.85 and each beats abstention, so the tie setting decides.
-        let candidates = [
-            agent("HR policy"),
-            agent("Leave approval"),
-            agent("Just Chat"),
-        ];
-        let first = id_of(&candidates, 0);
-        let second = id_of(&candidates, 1);
-        let default = id_of(&candidates, 2);
-        let choices = [
-            (RouteChoice::Agent(first), 0.45),
-            (RouteChoice::Agent(second), 0.40),
-        ];
-        let rescued = decision_with_abstain(&choices, Some(0.15));
-        let routing_higher = routing(TieAction::HigherConfidence);
-        let outcome = resolve_route(
-            Some(&rescued),
-            &ctx(&candidates, None, &routing_higher, default),
-        );
-        assert_eq!(outcome.step, RouteStep::Decided);
-        assert_eq!(outcome.primary, first);
-        assert_eq!(outcome.answering_agents(), vec![first]);
-
-        let routing_default = routing(TieAction::DefaultAgent);
-        let outcome = resolve_route(
-            Some(&rescued),
-            &ctx(&candidates, None, &routing_default, default),
-        );
-        assert_eq!(outcome.step, RouteStep::Fallback);
-        assert_eq!(outcome.primary, default);
-    }
-
-    #[test]
-    fn seven_weak_specialists_are_not_rescued() {
-        let candidates: Vec<Candidate> = (0..8)
-            .map(|index| agent(&format!("Agent {index}")))
-            .collect();
-        let first = id_of(&candidates, 0);
-        let second = id_of(&candidates, 1);
-        let default = id_of(&candidates, 7);
-        let routing = routing(TieAction::HigherConfidence);
-        let weak = decision_with_abstain(
-            &[
-                (RouteChoice::Agent(first), 0.14),
-                (RouteChoice::Agent(second), 0.14),
-            ],
-            Some(0.28),
-        );
-        let outcome = resolve_route(Some(&weak), &ctx(&candidates, None, &routing, default));
-        assert_eq!(outcome.step, RouteStep::Fallback);
-        assert_eq!(outcome.primary, default);
-    }
-
-    #[test]
-    fn combined_abstention_and_incomplete_distributions_are_not_rescued() {
-        let candidates = [
-            agent("HR policy"),
-            agent("Leave approval"),
-            agent("Just Chat"),
-        ];
-        let first = id_of(&candidates, 0);
-        let second = id_of(&candidates, 1);
-        let default = id_of(&candidates, 2);
-        let routing = routing(TieAction::HigherConfidence);
-        let choices = [
-            (RouteChoice::Agent(first), 0.42),
-            (RouteChoice::Agent(second), 0.40),
-        ];
-        // 0.60 of combined abstention beats both specialists: no rescue.
-        let abstained = decision_with_abstain(&choices, Some(0.60));
-        let outcome = resolve_route(Some(&abstained), &ctx(&candidates, None, &routing, default));
-        assert_eq!(outcome.step, RouteStep::Fallback);
-        assert_eq!(outcome.primary, default);
-        // No complete distribution (the language model, or a partial answer): no rescue.
-        let incomplete = decision_with_abstain(&choices, None);
-        let outcome = resolve_route(
-            Some(&incomplete),
-            &ctx(&candidates, None, &routing, default),
-        );
-        assert_eq!(outcome.step, RouteStep::Fallback);
-        assert_eq!(outcome.primary, default);
-    }
-
-    #[test]
-    fn a_chat_with_a_current_agent_is_never_rescued() {
-        let candidates = [
-            agent("HR policy"),
-            agent("Leave approval"),
-            agent("Just Chat"),
-        ];
-        let first = id_of(&candidates, 0);
-        let second = id_of(&candidates, 1);
-        let current = id_of(&candidates, 2);
-        let default = current;
-        let routing = routing(TieAction::HigherConfidence);
-        let rescued = decision_with_abstain(
-            &[
-                (RouteChoice::Agent(first), 0.45),
-                (RouteChoice::Agent(second), 0.40),
-            ],
-            Some(0.15),
-        );
-        let outcome = resolve_route(
-            Some(&rescued),
-            &ctx(&candidates, Some(current), &routing, default),
-        );
-        assert_eq!(outcome.step, RouteStep::Sticky);
-        assert_eq!(outcome.primary, current);
     }
 
     #[test]
