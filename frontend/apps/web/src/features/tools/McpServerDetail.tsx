@@ -6,6 +6,7 @@ import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
 import { McpAuthPanel } from "./McpConnectionModal";
 import { McpDelegationsSection } from "./McpDelegationsSection";
+import { McpLogo } from "./McpLogo";
 import { McpToolPlaygroundModal } from "./McpToolPlaygroundModal";
 import {
   APPROVAL_POLICIES,
@@ -157,7 +158,7 @@ export function McpServerDetail({
             </Button>
           ) : null}
           <span className="tl-tile" aria-hidden="true">
-            <Icon name="server" size={15} />
+            <McpLogo endpointUrl={server.endpointUrl} />
           </span>
           <div className="tl-card__meta">
             {chrome === "standalone" ? <h2 className="tl-heading">{server.name}</h2> : null}

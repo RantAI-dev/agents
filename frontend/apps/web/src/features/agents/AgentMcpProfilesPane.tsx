@@ -7,6 +7,7 @@ import type {
 import { Badge, Button, Icon, SelectMenu, Switch } from "@rantai/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { failureOf } from "../../lib/resource";
+import { McpLogo } from "../tools/McpLogo";
 import { humanizeEnum } from "../tools/tools";
 
 const HITL_OPTIONS = [
@@ -97,7 +98,7 @@ function ProfileCard({
       <div className="tl-card__head">
         <div className="tl-card__id">
           <span className="tl-tile" aria-hidden="true">
-            <Icon name="server" size={15} />
+            <McpLogo endpointUrl={profile.endpointUrl} />
           </span>
           <div className="tl-card__meta">
             <span className="tl-card__name">{profile.serverName}</span>
@@ -353,7 +354,7 @@ export function AgentMcpProfilesPane({
               <div key={s.id} className="ag-attach-tile">
                 <div className="tl-card__id">
                   <span className="tl-tile" aria-hidden="true">
-                    <Icon name="server" size={14} />
+                    <McpLogo endpointUrl={s.endpointUrl} />
                   </span>
                   <div className="tl-card__meta">
                     <span className="tl-card__name">{s.name}</span>

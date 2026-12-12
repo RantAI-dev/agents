@@ -1,5 +1,6 @@
 import type { McpCatalogItemDto } from "@rantai/api-client";
 import { Badge, Button, type PixelGlyph, PixelIcon } from "@rantai/ui";
+import { McpLogo } from "./McpLogo";
 
 const VALID_GLYPHS: ReadonlySet<PixelGlyph> = new Set([
   "mascot",
@@ -76,7 +77,11 @@ export function McpCatalogGrid({
             <li key={item.id} className="tl-app">
               <div className="tl-app__top">
                 <span className="tl-app__icon" aria-hidden="true">
-                  <PixelIcon glyph={toPixelGlyph(item.glyph)} size={22} />
+                  <McpLogo
+                    endpointUrl={item.endpointUrl}
+                    size={20}
+                    fallback={<PixelIcon glyph={toPixelGlyph(item.glyph)} size={22} />}
+                  />
                 </span>
                 <div className="tl-app__info">
                   <span className="tl-app__name">{item.name}</span>

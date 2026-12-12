@@ -1,6 +1,7 @@
 import type { McpCatalogItemDto, McpPolicyDto } from "@rantai/api-client";
 import { Button, Card, PixelIcon, SettingRow, SettingsList, Switch } from "@rantai/ui";
 import { toPixelGlyph } from "../../tools/McpCatalogGrid";
+import { McpLogo } from "../../tools/McpLogo";
 import { type SaveStatus, useSaveStatus } from "../saveStatus";
 import { SaveError, SaveIndicator } from "./SaveFeedback";
 import type { PolicyUpdate } from "./ToolsPolicyPanel";
@@ -46,7 +47,13 @@ export function ToolsIntegrationsCard({
           return (
             <SettingRow
               key={item.id}
-              leading={<PixelIcon glyph={toPixelGlyph(item.glyph)} size={20} />}
+              leading={
+                <McpLogo
+                  endpointUrl={item.endpointUrl}
+                  size={20}
+                  fallback={<PixelIcon glyph={toPixelGlyph(item.glyph)} size={20} />}
+                />
+              }
               title={item.name}
               description={item.description}
               control={
