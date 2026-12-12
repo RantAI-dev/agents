@@ -151,8 +151,11 @@ export interface ChatThreadConfig {
   readonly graceWindowMs?: number;
 }
 
+/** Starts the key of a row that has no stored message yet. */
+const LOCAL = "local-";
+
 function rowKeys(seq: number) {
-  return { userKey: `local-user-${seq}`, replyKey: `local-reply-${seq}` };
+  return { userKey: `${LOCAL}user-${seq}`, replyKey: `${LOCAL}reply-${seq}` };
 }
 
 function toRole(role: string): MessageRole {
@@ -200,7 +203,16 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
     try {
       const detail = await requireApi(this.config.source).getChat(this.config.chatId);
       if (this.disposed) return;
-      this.show(detail);
+      if (!this.isBusy()) return this.show(detail);
+      // An answer is on its way here already; only what came before it is new.
+      this.patch({
+        status: "ready",
+        session: detail.session,
+        messages: [
+          ...detail.messages.map(toMessageItem),
+          ...this.state.messages.filter((m) => m.key.startsWith(LOCAL)),
+        ],
+      });
     } catch (err) {
       if (!this.disposed && !(err instanceof StaleSessionError)) {
         this.patch({ status: "error", error: err });
@@ -214,6 +226,8 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
       status: "ready",
       session: detail.session,
       messages: detail.messages.map(toMessageItem),
+      streaming: "idle",
+      stopping: false,
     });
     if (detail.activeRunId) this.join(detail.activeRunId);
   }
@@ -231,6 +245,9 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
       api,
       chatId: this.config.chatId,
       onEvent: (event) => this.onEvent(run, seq, event),
+      onState: () => {
+        if (this.run === run) this.sync();
+      },
       onRefetch: (chat, reason) => {
         if (this.run !== run) return;
         // Only a long pause is worth joining again; after the other reasons the frames are gone.
@@ -315,8 +332,8 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
   /** Ends the answer on the server. What was written so far stays, once it has been checked. */
   stop(): void {
     if (this.run === null || !this.isBusy() || this.state.stopping) return;
-    this.patch({ stopping: true });
     this.run.stop();
+    this.patch({ stopping: true });
   }
 
   /** Resolves once the active run's current connection and its effects have settled. */
@@ -346,7 +363,13 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
   private onEvent(run: ChatRunSession, seq: number, event: ChatStreamEvent): void {
     if (this.run !== run || this.disposed) return;
     const { userKey, replyKey } = rowKeys(seq);
-    const { messages } = this.state;
+    // The run can end between the server's look at the run and at the messages. The chat then holds
+    // the turn already, and the rows made for its frames would show it twice.
+    const stored = event.type === "done" || event.type === "cancelled" ? event.userMessageId : null;
+    const twice = stored !== null && this.state.messages.some((m) => m.key === stored);
+    const messages = twice
+      ? this.state.messages.filter((m) => m.key !== userKey && m.key !== replyKey)
+      : this.state.messages;
     // A joined run brings its own question, in its first delta.
     const rows: readonly MessageItem[] =
       event.type !== "delta" || messages.some((m) => m.key === replyKey)
@@ -375,7 +398,6 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
       }),
       ...(event.type === "failed" ? { error: event.reason } : {}),
     });
-    this.sync();
   }
 
   /** Mirrors the run reducer's phase into the view state. */

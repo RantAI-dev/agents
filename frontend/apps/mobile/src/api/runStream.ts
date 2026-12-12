@@ -21,6 +21,7 @@ import {
   STREAM_GAP_EVENT,
   SseResumeController,
   type StreamEffectsAdapter,
+  type StreamInput,
   type StreamState,
 } from "../stream/sseResume";
 import { type ChatEventHandler, type MobileApi, StaleSessionError } from "./mobileApi";
@@ -38,6 +39,8 @@ export interface ChatRunSessionConfig {
   readonly chatId: string;
   /** Receives each frame exactly once, in order, across every reconnect. */
   readonly onEvent: ChatEventHandler;
+  /** Called after the connection or the run changed state. */
+  readonly onState?: () => void;
   /** Called after a `stream_gap` / grace expiry with the persisted chat (null if it failed). */
   readonly onRefetch?: (chat: ChatDetailDto | null, reason: RefetchReason) => void;
   readonly cursors?: CursorStore;
@@ -158,7 +161,7 @@ export class ChatRunSession {
     const ac = this.replaceActive();
     this.adopt(runId);
     this.asking = true;
-    this.controller.dispatch({ type: "start", runId, lastEventId: null });
+    this.dispatch({ type: "start", runId, lastEventId: null });
     const done = this.config.api
       .sendMessageStream(this.config.chatId, content, runId, (e) => this.receive(e, ac), ac.signal)
       .then(
@@ -180,7 +183,7 @@ export class ChatRunSession {
   join(runId: string): void {
     if (this.disposed) return;
     this.adopt(runId);
-    this.controller.dispatch({ type: "start", runId, lastEventId: null });
+    this.dispatch({ type: "start", runId, lastEventId: null });
   }
 
   /** Cold-start resume of a run whose cursor was persisted before the app was killed. */
@@ -193,17 +196,23 @@ export class ChatRunSession {
   }
 
   appState(status: AppStateStatus): void {
-    if (!this.disposed) this.controller.dispatch({ type: "app_state", status });
+    if (!this.disposed) this.dispatch({ type: "app_state", status });
   }
 
   stop(): void {
-    if (!this.disposed) this.controller.dispatch({ type: "stop" });
+    if (!this.disposed) this.dispatch({ type: "stop" });
   }
 
   /** Account/origin switch: closes the socket and ignores every later frame or timer. */
   dispose(): void {
     this.disposed = true;
     this.abortActive();
+  }
+
+  /** The view hears about a state only once the reducer has reached it. */
+  private dispatch(input: StreamInput): void {
+    this.controller.dispatch(input);
+    this.config.onState?.();
   }
 
   private adopt(runId: string): void {
@@ -249,7 +258,7 @@ export class ChatRunSession {
     if (this.disposed || ac !== this.active) return;
     this.asking = false;
     if (event.type === "failed" && event.reason === REPLAY_LOST) {
-      this.controller.dispatch({ type: "event", id: null, event: STREAM_GAP_EVENT });
+      this.dispatch({ type: "event", id: null, event: STREAM_GAP_EVENT });
       return;
     }
     const cursor = parseEventId(event.id);
@@ -275,14 +284,14 @@ export class ChatRunSession {
       }
     }
     this.config.onEvent(event);
-    this.controller.dispatch({ type: "event", id: event.id, event: event.type });
+    this.dispatch({ type: "event", id: event.id, event: event.type });
   }
 
   private ended(ac: AbortController, outcome: ChatStreamResult["outcome"]): void {
     if (ac !== this.active) return;
     this.active = null;
     if (outcome === "incomplete" && !this.disposed) {
-      this.controller.dispatch({ type: "disconnected" });
+      this.dispatch({ type: "disconnected" });
     }
   }
 
@@ -300,7 +309,7 @@ export class ChatRunSession {
       if (auth) this.dispose();
       return;
     }
-    if (!this.disposed) this.controller.dispatch({ type: "disconnected" });
+    if (!this.disposed) this.dispatch({ type: "disconnected" });
   }
 
   private async refetch(reason: RefetchReason): Promise<void> {

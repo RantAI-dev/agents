@@ -237,10 +237,10 @@ describe("ChatListController", () => {
 });
 
 describe("ChatThreadController", () => {
-  async function thread() {
+  async function thread(now: () => number = Date.now) {
     const w = await signedIn();
     w.cloud.server.chats.push(chat(CHAT, false));
-    const view = new ChatThreadController({ source: w.source, chatId: CHAT });
+    const view = new ChatThreadController({ source: w.source, chatId: CHAT, now });
     await view.load();
     const id = (seq: number) => `${w.cloud.server.runId}:${seq}`;
     return { ...w, view, id, streams: w.cloud.server.streams };
@@ -344,11 +344,44 @@ describe("ChatThreadController", () => {
     streams[0]?.frame(id(2), "delta", { text: "one" });
     streams[0]?.frame(null, "done");
     streams[0]?.end();
-    await view.idle();
+    // The view hears of the end by itself, and the next question can be sent.
+    await until(() => view.state.streaming === "idle", "the end");
     expect(view.state.messages.map((m) => [m.role, m.text, m.status])).toEqual([
       ["user", "count", "complete"],
       ["assistant", "one", "complete"],
     ]);
+  });
+
+  test("a run that ended while its chat was being opened is not shown twice", async () => {
+    const { view, cloud, id, streams } = await thread();
+    cloud.server.activeRunId = cloud.server.runId;
+    cloud.server.storedMessages = [
+      { id: "m1", seq: 1, role: "user", content: "count" },
+      { id: "m2", seq: 2, role: "assistant", content: "one" },
+    ];
+    await view.load();
+    await until(() => streams.length === 1, "joined stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one" });
+    streams[0]?.frame(null, "done", { user_message_id: "m1", assistant_message_id: "m2" });
+    streams[0]?.end();
+    await until(() => view.state.streaming === "idle", "the end");
+    expect(view.state.messages.map((m) => m.key)).toEqual(["m1", "m2"]);
+  });
+
+  test("coming back after a long pause to a finished answer frees the composer", async () => {
+    let clock = 0;
+    const { view, cloud, id, streams } = await thread(() => clock);
+    void view.send("count");
+    await until(() => streams.length === 1, "POST stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    await until(() => view.state.messages.at(0)?.text === "count", "echo");
+    view.appState("background");
+    cloud.server.storedMessages = [{ id: "m1", seq: 1, role: "user", content: "count" }];
+    clock = 120_000;
+    view.appState("active");
+    await until(() => view.state.streaming === "idle", "refetch");
+    expect(view.state.messages.map((m) => m.key)).toEqual(["m1"]);
   });
 
   test("frames that are gone send the reader to the stored chat", async () => {

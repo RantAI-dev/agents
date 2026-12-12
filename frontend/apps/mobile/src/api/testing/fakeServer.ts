@@ -81,6 +81,7 @@ export class FakeRantaiServer {
   runId = "0193a000-0000-7000-8000-0000000000aa";
 
   activeRunId: string | null = null;
+  storedMessages: readonly Record<string, unknown>[] = [];
   /** Runs that were asked before; asking one again answers 409. */
   readonly askedRunIds = new Set<string>();
 
@@ -181,7 +182,7 @@ export class FakeRantaiServer {
     if (seen.method === "GET" && path.startsWith("/v1/chats/")) {
       const session = this.chats.find((c) => c.id === path.split("/")[3]);
       if (session === undefined) return json(404, {});
-      return json(200, { session, messages: [], activeRunId: this.activeRunId });
+      return json(200, { session, messages: this.storedMessages, activeRunId: this.activeRunId });
     }
     return json(404, {});
   }
