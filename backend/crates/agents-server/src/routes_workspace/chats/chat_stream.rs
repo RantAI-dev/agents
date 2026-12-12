@@ -194,15 +194,12 @@ pub(super) async fn run(request: RunRequest) {
                     &format!("Echo: {content}{marker}"),
                     &state.image_proxy_prefix,
                 );
-                let mut guard = OutputGuard::new(Some(&policy));
-                let mut echo = guard.push(&raw_echo);
-                echo.push_str(&guard.finish());
+                let (echo, echo_answer, echo_tally) = OutputGuard::whole(&policy, &raw_echo);
                 if !echo.is_empty() {
                     emitter
                         .emit(StreamEventKind::MessageDelta { text: echo.clone() })
                         .await;
                 }
-                let (echo_answer, echo_tally) = guard.verdict(&echo);
                 output_tally = echo_tally;
                 answer = echo_answer;
                 echo
@@ -241,12 +238,7 @@ pub(super) async fn run(request: RunRequest) {
 
     // Design §4.3 order: the withdrawal / mask frames are announced before the tombstone is
     // written, and the emitter keeps them in the frame log so Redis replay reproduces the run.
-    for redaction in &answer.redactions {
-        emitter.emit_redact(redaction).await;
-    }
-    if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
-        emitter.emit_retract(reason_code).await;
-    }
+    emitter.emit_outcome(&answer).await;
 
     // The other engine ran beside this turn; its result is collected only now, after every token
     // has been emitted and the route is fixed, so it cannot reach the user's path (§5.1).

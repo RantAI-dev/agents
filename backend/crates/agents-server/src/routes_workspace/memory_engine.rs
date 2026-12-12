@@ -4,6 +4,7 @@
 
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
+use agents_db::ai_policy::AiPolicyStore;
 use agents_kernel::{ApiError, ErrorCode};
 use agents_llm::TokenUsage;
 use agents_llm::client::{JsonCallLimits, JsonResponseFormat};
@@ -16,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::chat_guard::{compiled_policy, mask_history_message, scan_input};
 use super::chat_replies::{build_llm_request, resolve_model_for_turn};
 use super::common::{
     MemoryCommandChangeDto, MemoryCommandRequest, MemoryCommandResponse, MemoryDto, internal,
@@ -222,7 +224,7 @@ pub(crate) async fn run_memory_command(
     }
 
     // 1. Short read transaction: load current authorized memories + sensitive-topic preference.
-    let (existing, allow_sensitive) = {
+    let (existing, allow_sensitive, ai_policy) = {
         let mut tx = tenant_tx(state, principal).await?;
         if let Some(pid) = body.project_id
             && verify_project_access(&mut tx, principal.user_id, pid)
@@ -260,9 +262,15 @@ pub(crate) async fn run_memory_command(
             }
             authorized_rows.push(row_to_dto(row));
         }
+        let ai_policy = AiPolicyStore::get(&mut tx).await.map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        (authorized_rows, allow_sensitive)
+        (authorized_rows, allow_sensitive, ai_policy)
     };
+    let rules = compiled_policy(state, principal.tenant_id, &ai_policy).map_err(|()| internal())?;
+    let guarded = scan_input(&rules, instruction);
+    if guarded.blocked {
+        return Err(ApiError::new(ErrorCode::InvalidRequest));
+    }
 
     // 2. Plan mutations outside DB tx (LLM when configured, deterministic parser otherwise).
     let index_json: Vec<Value> = existing
@@ -272,14 +280,14 @@ pub(crate) async fn run_memory_command(
                 "id": m.id,
                 "section": m.section,
                 "projectId": m.project_id,
-                "title": m.title,
-                "summary": m.summary,
+                "title": mask_history_message(&rules, "user", &m.title),
+                "summary": mask_history_message(&rules, "user", &m.summary),
             })
         })
         .collect();
     let sys_prompt = agents_prompts::prompt(agents_prompts::PromptId::MemoryOrganise).text;
     let user_prompt = json!({
-        "instruction": instruction,
+        "instruction": guarded.masked,
         "scopedProjectId": body.project_id,
         "existingMemories": index_json,
     })
@@ -523,6 +531,20 @@ pub(crate) fn should_spawn_memory_synthesis(state: &AppState, user_text: &str) -
     true
 }
 
+/// Closes an unfinished job that has nothing a model may read.
+async fn skip_extraction_job(state: &AppState, principal: &Principal, job_id: Uuid) {
+    if let Ok(mut tx) = tenant_tx(state, principal).await {
+        let _ = sqlx::query(
+            "UPDATE memory_extraction_jobs SET status = 'skipped', processed_at = now() \
+             WHERE id = $1 AND status IN ('pending', 'processing')",
+        )
+        .bind(job_id)
+        .execute(tx.conn())
+        .await;
+        let _ = tx.commit().await;
+    }
+}
+
 /// Processes a single outbox job asynchronously with ZERO chat-turn latency:
 /// - Re-checks live user consent (`memory_enabled && !memory_paused`), non-incognito/non-deleted
 ///   session, and live project access BEFORE calling the LLM and AGAIN BEFORE committing.
@@ -535,16 +557,7 @@ pub(crate) async fn process_memory_extraction_job(
 ) {
     if state.llm_base_url.is_none() {
         // Without a configured LLM, leave the job cleanly marked skipped so tests stay deterministic.
-        if let Ok(mut tx) = tenant_tx(&state, &principal).await {
-            let _ = sqlx::query(
-                "UPDATE memory_extraction_jobs SET status = 'skipped', processed_at = now() \
-                 WHERE id = $1 AND status = 'pending'",
-            )
-            .bind(job_id)
-            .execute(tx.conn())
-            .await;
-            let _ = tx.commit().await;
-        }
+        skip_extraction_job(&state, &principal, job_id).await;
         return;
     }
 
@@ -620,22 +633,36 @@ pub(crate) async fn process_memory_extraction_job(
         .fetch_all(tx.conn())
         .await
         .unwrap_or_default();
+        let ai_policy = AiPolicyStore::get(&mut tx).await.ok()?;
+        let rules = compiled_policy(&state, principal.tenant_id, &ai_policy).ok()?;
         tx.commit().await.ok()?;
-        Some((session_id, project_id, allow_sensitive, user_msgs, existing))
+        Some((
+            session_id,
+            project_id,
+            allow_sensitive,
+            user_msgs,
+            existing,
+            rules,
+        ))
     }
     .await;
 
-    let Some((session_id, project_id, allow_sensitive, user_msgs, existing)) = claimed else {
+    let Some((session_id, project_id, allow_sensitive, user_msgs, existing, rules)) = claimed
+    else {
         return;
     };
 
+    // The rows hold what the user typed, and the rules may be stricter now than when it was sent.
     let turn_inputs: Vec<TurnInput> = user_msgs
         .into_iter()
         .rev()
-        .map(|text| TurnInput::new(TurnRole::User, text))
+        .map(|text| scan_input(&rules, &text))
+        .filter(|guarded| !guarded.blocked)
+        .map(|guarded| TurnInput::new(TurnRole::User, guarded.masked))
         .collect();
     let extractable = extractable_user_turns(&turn_inputs);
     if extractable.is_empty() {
+        skip_extraction_job(&state, &principal, job_id).await;
         return;
     }
 
@@ -643,7 +670,15 @@ pub(crate) async fn process_memory_extraction_job(
     let sys_prompt = agents_prompts::prompt(agents_prompts::PromptId::MemoryExtract).text;
     let existing_json: Vec<Value> = existing
         .iter()
-        .map(|(sec, slug, title, sum)| json!({ "section": sec, "slug": slug, "title": title, "summary": sum }))
+        .map(|(sec, slug, title, sum)| {
+            let masked = |text: &str| mask_history_message(&rules, "user", text);
+            json!({
+                "section": sec,
+                "slug": masked(slug),
+                "title": masked(title),
+                "summary": masked(sum),
+            })
+        })
         .collect();
     let prompt = json!({
         "userStatements": extractable,

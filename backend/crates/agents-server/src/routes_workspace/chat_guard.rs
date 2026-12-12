@@ -189,6 +189,15 @@ impl<'a> OutputGuard<'a> {
         }
     }
 
+    /// Guards a reply that exists in full already: the local echo, which no model streams.
+    pub(crate) fn whole(policy: &'a CompiledPolicy, raw: &str) -> (String, RunAnswer, PiiTally) {
+        let mut guard = Self::new(Some(policy));
+        let mut reply = guard.push(raw);
+        reply.push_str(&guard.finish());
+        let (answer, tally) = guard.verdict(&reply);
+        (reply, answer, tally)
+    }
+
     pub(crate) fn verdict(&self, emitted: &str) -> (RunAnswer, PiiTally) {
         match (self.policy, self.raw.as_deref()) {
             (Some(policy), Some(raw)) => finalize_output(policy, emitted, raw),

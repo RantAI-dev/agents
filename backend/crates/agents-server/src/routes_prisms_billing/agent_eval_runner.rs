@@ -14,6 +14,7 @@ use std::time::Duration;
 use agents_auth::sessions::ActorRef;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
+use agents_guard::CompiledPolicy;
 use agents_kb::KbScope;
 use agents_worker::queue::{QueuedJob, complete_job, dequeue_next_fair, renew_job_lease};
 
@@ -44,6 +45,7 @@ use crate::routes_workspace::chat_context::{
     AgentConfig, PromptInputs, build_system_prompt_with_revs,
 };
 use crate::routes_workspace::chat_grounding::load_user_context;
+use crate::routes_workspace::chat_guard::compiled_policy;
 use crate::routes_workspace::kb_tools::kb_tool_definitions;
 use crate::routes_workspace::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
@@ -219,6 +221,8 @@ pub(crate) struct PreparedEval {
     pub(crate) bound_pipelines: Vec<AuthorizedBoundPipeline>,
     pub(crate) tools: Vec<Value>,
     pub(crate) cases: Vec<EvalCaseRow>,
+    /// The organization's personal-data rules, applied to every trial as in a chat turn.
+    pub(crate) policy: Arc<CompiledPolicy>,
 }
 
 async fn finish_run_error(
@@ -732,6 +736,7 @@ async fn load_prepared(
     let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
         .await
         .map_err(|_| ())?;
+    let policy = compiled_policy(state, actor.tenant_id, &ai_policy)?;
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let built = build_system_prompt_with_revs(&PromptInputs {
         agent: Some(&agent_cfg),
@@ -768,5 +773,6 @@ async fn load_prepared(
         bound_pipelines,
         tools,
         cases,
+        policy,
     }))
 }

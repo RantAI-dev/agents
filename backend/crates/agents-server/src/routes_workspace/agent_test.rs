@@ -22,6 +22,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::answer_outcome::RunAnswer;
 use super::chat_context::{
     AgentConfig, PromptInputs, append_sources_to_prompt, build_system_prompt_with_revs,
 };
@@ -29,6 +30,7 @@ use super::chat_grounding::{
     LoadedAttachmentMeta, fetch_attachment_vision_parts, load_attachment_metadata,
     load_user_context,
 };
+use super::chat_guard::{OutputGuard, PII_INPUT_REASON, compiled_policy, scan_input};
 use super::chat_replies::{build_llm_request, resolve_model_for_turn};
 use super::common::{ApiResult, internal, sse_stream_response};
 use super::kb_tools::{AgenticLoopContext, SseEmitter, kb_tool_definitions, run_agentic_llm_loop};
@@ -162,6 +164,7 @@ async fn test_agent(
             visual_refs,
             model_req,
             attachments_empty,
+            ai_policy,
         ) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents)
@@ -299,6 +302,7 @@ async fn test_agent(
                 meta.visual_refs,
                 agent.model_id,
                 meta.dtos.is_empty(),
+                ai_policy,
             )
         };
 
@@ -306,9 +310,17 @@ async fn test_agent(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
 
+        // A test runs under the same personal-data rules as a chat with the published agent.
+        let policy = compiled_policy(&state, principal.tenant_id, &ai_policy)
+            .map_err(|()| internal())?;
+        let input = scan_input(&policy, &body.content);
+
         // Run hybrid KB pre-search and attachment vision fetch strictly OUTSIDE TenantTx.
-        let initial_citations = if !kb_scope.is_empty() && !body.content.trim().is_empty() {
-            let query: String = body.content.trim().chars().take(1000).collect();
+        let initial_citations = if !input.blocked
+            && !kb_scope.is_empty()
+            && !body.content.trim().is_empty()
+        {
+            let query: String = input.masked.trim().chars().take(1000).collect();
             let search = hybrid_kb_search(
                 &state,
                 &principal.actor(),
@@ -358,17 +370,27 @@ async fn test_agent(
                 })
                 .await;
 
+            if input.blocked {
+                emitter
+                    .emit_outcome(&RunAnswer::from_retraction(Some(
+                        PII_INPUT_REASON.to_owned(),
+                    )))
+                    .await;
+                emitter.emit(StreamEventKind::RunCompleted).await;
+                return;
+            }
+
             let mut failed = false;
             let mut final_citations = initial_citations;
-            match build_llm_request(
+            let answer = match build_llm_request(
                 &state_clone,
-                &content,
+                &input.masked,
                 &model,
                 &system_prompt,
                 &history,
                 &tools,
                 &vision_parts,
-                None,
+                Some(&policy),
             ) {
                 Some((client, llm_request, _)) => {
                     let loop_ctx = AgenticLoopContext {
@@ -382,7 +404,7 @@ async fn test_agent(
                         agent_id: Some(id),
                         agent_version_id: None,
                         run_id: run_id.as_uuid(),
-                        policy: None,
+                        policy: Some(&policy),
                     };
                     let turn = run_agentic_llm_loop(
                         &state_clone,
@@ -397,6 +419,7 @@ async fn test_agent(
                     .await;
                     final_citations = turn.citations;
                     failed = turn.failed;
+                    turn.answer
                 }
                 None => {
                     let marker = if final_citations.is_empty() { "" } else { " [1]" };
@@ -404,11 +427,14 @@ async fn test_agent(
                         &format!("Echo: {content}{marker}"),
                         &state_clone.image_proxy_prefix,
                     );
+                    let (reply, answer, _) = OutputGuard::whole(&policy, &reply);
                     emitter
                         .emit(StreamEventKind::MessageDelta { text: reply })
                         .await;
+                    answer
                 }
-            }
+            };
+            emitter.emit_outcome(&answer).await;
 
             if !final_citations.is_empty()
                 && let Ok(values) = final_citations

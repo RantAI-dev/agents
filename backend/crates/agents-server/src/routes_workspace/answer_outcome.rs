@@ -115,6 +115,16 @@ impl RunAnswer {
 }
 
 impl SseEmitter {
+    /// Announces what happened to the answer (design §4.3 order: masks, then the withdrawal).
+    pub(crate) async fn emit_outcome(&mut self, answer: &RunAnswer) {
+        for redaction in &answer.redactions {
+            self.emit_redact(redaction).await;
+        }
+        if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
+            self.emit_retract(reason_code).await;
+        }
+    }
+
     /// Sends `retract` live and keeps it in the frame log so a replay reproduces the withdrawal.
     pub(crate) async fn emit_retract(&mut self, reason_code: &str) {
         self.emit(StreamEventKind::Retract {

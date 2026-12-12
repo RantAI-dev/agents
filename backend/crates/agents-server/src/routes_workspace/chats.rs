@@ -511,8 +511,20 @@ async fn post_chat_message(
             chat.vision_parts =
                 fetch_attachment_vision_parts(&state.storage, &chat.visual_refs).await?;
         }
-        if !chat.is_incognito && !chat.kb_scope.is_empty() && !body.content.trim().is_empty() {
-            let query: String = body.content.trim().chars().take(1000).collect();
+        // Compiling is pure CPU work, deliberately after `read_tx.commit()` so a turn never holds
+        // a Postgres connection while the rule set is built.
+        let policy =
+            super::chat_guard::compiled_policy(&state, principal.tenant_id, &chat.ai_policy)
+                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
+        // The search leaves the server before the run starts, so the run's own scan is too late.
+        let input = super::chat_guard::scan_input(&policy, &body.content);
+        let refused = input.blocked || route.blocked_reason.is_some();
+        if !refused
+            && !chat.is_incognito
+            && !chat.kb_scope.is_empty()
+            && !body.content.trim().is_empty()
+        {
+            let query: String = input.masked.trim().chars().take(1000).collect();
             let search = hybrid_kb_search(
                 &state,
                 &principal.actor(),
@@ -540,11 +552,6 @@ async fn post_chat_message(
         // Outbound LLM calls must not hold a tenant database connection.
         let model =
             resolve_model_for_turn(&state, chat.model.as_deref(), !chat.vision_parts.is_empty());
-        // Compiling is pure CPU work, deliberately after `read_tx.commit()` so a turn never holds
-        // a Postgres connection while the rule set is built.
-        let policy =
-            super::chat_guard::compiled_policy(&state, principal.tenant_id, &chat.ai_policy)
-                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
         let run_id = RunId::new();
         let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(64);
         tokio::spawn(chat_stream::run(chat_stream::RunRequest {
