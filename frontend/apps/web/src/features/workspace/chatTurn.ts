@@ -3,6 +3,7 @@ import {
   type ChatAttachmentDto,
   type ChatSessionDto,
   type PostMessageRequest,
+  REPLAY_LOST,
   newRunId,
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
@@ -83,6 +84,11 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
 
 /** Abort reason for opening another chat, as opposed to pressing Stop. */
 export const LEFT_CHAT = new DOMException("The person opened another chat.", "AbortError");
+/** Abort reason for signing out: like leaving, but nothing more is sent in the person's name. */
+export const SIGNED_OUT = new DOMException("The person signed out.", "AbortError");
+
+const isLeaving = (signal: AbortSignal | undefined) =>
+  signal?.reason === LEFT_CHAT || signal?.reason === SIGNED_OUT;
 
 /** Asks for the chat once more and shows it in place of the turn. */
 async function reloadChat(
@@ -103,74 +109,84 @@ async function reloadChat(
   }
 }
 
-/** After a Stop the last corrections to the text are still read, for at most this long. */
-const STOP_LINGER_MS = 5000;
+/** How long a stopped run may take to end: its safety checks alone can take ten seconds. */
+const STOP_WAIT_MS = 15_000;
 
 interface WatchedRun {
   chatId: string;
   runId: string;
   turn: Turn;
   ask?: FollowOptions["ask"];
-  /** The run wound down after a Stop and stored what it keeps. */
-  onStopped?: () => void;
 }
 
 /**
- * Shows a run until it ends. Aborting `signal` with `LEFT_CHAT` only stops watching; any other
- * abort is the person pressing Stop, which ends the run on the server. Resolves at the Stop.
+ * Shows a run until it ends. Leaving (`LEFT_CHAT`, `SIGNED_OUT`) only stops watching; any other
+ * abort is the person pressing Stop, which ends the run on the server. The answer stays provisional
+ * until the server says how it ended, because it can still be masked or withdrawn.
  */
 async function watchRun(
   api: RantaiApi,
-  { chatId, runId, turn, ask, onStopped }: WatchedRun,
+  { chatId, runId, turn, ask }: WatchedRun,
   dispatch: (action: ThreadAction) => void,
   signal?: AbortSignal,
-): Promise<RunEnd | "left" | "stopped"> {
+): Promise<RunEnd | "left"> {
   const wire = new AbortController();
-  let stopped = false;
-  const end = followRun({
-    api,
-    chatId,
-    runId,
-    ...(ask ? { ask } : {}),
-    signal: wire.signal,
-    onLink: (up) => {
-      if (!stopped) dispatch({ type: "link", turn, up });
-    },
-    onEvent: (event) => {
-      if (wire.signal.aborted) return;
-      // The server may still withdraw or mask text the person can already see.
-      if (stopped && event.type !== "retract" && event.type !== "redact") return;
-      dispatch({ type: "stream-event", turn, event });
-    },
-  });
-  if (!signal) return end;
-  const aborted = new Promise<"left" | "stopped">((resolve) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopping = false;
+  let heard = false;
+  let replayLost = false;
+
+  const follow = async (): Promise<RunEnd> => {
+    let end: RunEnd;
+    try {
+      end = await followRun({
+        api,
+        chatId,
+        runId,
+        ...(ask ? { ask } : {}),
+        mayAsk: () => !stopping,
+        signal: wire.signal,
+        onLink: (up) => dispatch({ type: "link", turn, up }),
+        onEvent: (event) => {
+          if (wire.signal.aborted) return;
+          heard = true;
+          replayLost = event.type === "failed" && event.reason === REPLAY_LOST;
+          if (!replayLost) dispatch({ type: "stream-event", turn, event });
+        },
+      });
+    } catch (err) {
+      if (!stopping || !wire.signal.aborted) throw err;
+      end = "gone";
+    } finally {
+      clearTimeout(timer);
+    }
+    if (replayLost) return "gone";
+    if (end !== "gone" || !stopping || heard) return end;
+    // Stopped before the server had the question: the chat holds nothing to read back.
+    dispatch({ type: "stopped", turn });
+    return "cancelled";
+  };
+
+  const left = new Promise<"left">((resolve) => {
     const onAbort = () => {
-      if (signal.reason === LEFT_CHAT) {
+      if (isLeaving(signal)) {
         wire.abort();
         return resolve("left");
       }
-      stopped = true;
-      dispatch({ type: "stopped", turn });
-      resolve("stopped");
-      setTimeout(() => wire.abort(), STOP_LINGER_MS);
+      stopping = true;
+      dispatch({ type: "stopping", turn });
+      timer = setTimeout(() => wire.abort(), STOP_WAIT_MS);
       void cancelRun(api, chatId, runId).then((status) => {
-        if (status === null) dispatch({ type: "notice", turn, message: STOP_FAILED });
-        // The answer was finished first, so the whole of it was kept.
-        else if (status === "completed") return reloadChat(api, chatId, turn, dispatch);
+        if (status !== null || wire.signal.aborted) return;
+        // An answer that is arriving goes on, so it is followed to its own end.
+        if (heard) clearTimeout(timer);
+        dispatch({ type: "notice", turn, message: STOP_FAILED });
       });
     };
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
   });
-  // Once the person has left or stopped, a broken connection no longer matters.
-  end.then(
-    (how) => {
-      if (stopped && how === "cancelled") onStopped?.();
-    },
-    () => undefined,
-  );
-  return Promise.race([end, aborted]);
+  return Promise.race([follow(), left]);
 }
 
 /**
@@ -187,9 +203,9 @@ export async function runChatTurn(
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
   dispatch({ type: "user-sent", turn, text: input.text, attachments: input.attachments });
-  // Stop lands at once, also while the chat is still being created.
+  // While the chat is still being created nothing has been asked, so Stop lands at once.
   const onAbort = () => {
-    if (signal?.reason !== LEFT_CHAT) dispatch({ type: "stopped", turn });
+    if (!isLeaving(signal)) dispatch({ type: "stopped", turn });
   };
   signal?.addEventListener("abort", onAbort, { once: true });
   const runId = newRunId();
@@ -212,18 +228,19 @@ export async function runChatTurn(
         ...(input.projectId ? { projectId: input.projectId } : {}),
         ...(input.agentId ? { agentId: input.agentId } : {}),
       });
-      const left = signal?.reason === LEFT_CHAT;
+      const left = isLeaving(signal);
       dispatch({ type: "chat-created", turn, chat: created });
       onChatCreated?.(created, left);
       chatId = created.id;
-      if (left) {
+      if (signal?.reason === LEFT_CHAT) {
         // Leaving before the chat existed must not lose the question: it is still asked, unwatched.
         await api.sendChatMessageStream(chatId, question, () => undefined);
         return created;
       }
-      // Stopped before the question went out; `onAbort` has already settled the thread.
+      // Stopped or signed out before the question went out; there is nothing to watch.
       if (signal?.aborted) return created;
     }
+    signal?.removeEventListener("abort", onAbort);
     const target = chatId;
     const end = await watchRun(
       api,
@@ -257,8 +274,7 @@ export async function rejoinChatRun(
   // The frames carry no uploaded files; the stored question does.
   const reload = () => reloadChat(api, run.chatId, turn, dispatch);
   try {
-    const onStopped = () => void reload();
-    const end = await watchRun(api, { ...run, turn, onStopped }, dispatch, signal);
+    const end = await watchRun(api, { ...run, turn }, dispatch, signal);
     if (end === "done" || end === "cancelled" || end === "gone") await reload();
   } catch {
     dispatch({ type: "lost", turn });

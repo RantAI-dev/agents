@@ -41,6 +41,8 @@ export interface FollowOptions {
   onEvent: (event: ChatStreamEvent) => void;
   /** False while the connection is down, true once frames flow again. */
   onLink: (up: boolean) => void;
+  /** False once the person pressed Stop: a question that may not have arrived stays unasked. */
+  mayAsk?: () => boolean;
   signal?: AbortSignal | undefined;
   wait?: Wait;
 }
@@ -56,6 +58,7 @@ export async function followRun({
   ask,
   onEvent,
   onLink,
+  mayAsk = () => true,
   signal,
   wait = pause,
 }: FollowOptions): Promise<RunEnd> {
@@ -73,6 +76,7 @@ export async function followRun({
     onEvent(event);
   };
   for (;;) {
+    if (tries > 0 && !mayAsk()) asking = undefined;
     const attempt = asking;
     let failure: unknown = null;
     try {
@@ -85,7 +89,7 @@ export async function followRun({
       if (signal?.aborted) throw err;
       const status = err instanceof ApiRequestError ? err.status : 0;
       // The earlier attempt did arrive, only its answer got lost.
-      if (attempt && status === 409 && tries > 0) {
+      if (attempt && status === 409 && (tries > 0 || !mayAsk())) {
         asking = undefined;
         continue;
       }

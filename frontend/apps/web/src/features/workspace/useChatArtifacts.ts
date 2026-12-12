@@ -154,7 +154,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       }
       if (!live.current.has(m.id) || handled.current.has(m.id)) continue;
       handled.current.add(m.id);
-      if (incognito || !chatId) {
+      // An answer that broke off was never cleared by the server; the person can still open it.
+      if (incognito || !chatId || m.status !== "done") {
         setTarget((t) => (t?.type === "draft" ? null : t));
         continue;
       }

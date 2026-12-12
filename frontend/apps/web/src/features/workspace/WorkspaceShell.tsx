@@ -32,7 +32,7 @@ import {
   threadReducer,
   withCreatedChat,
 } from "./chatThread";
-import { LEFT_CHAT, type TurnInput, rejoinChatRun, runChatTurn } from "./chatTurn";
+import { LEFT_CHAT, SIGNED_OUT, type TurnInput, rejoinChatRun, runChatTurn } from "./chatTurn";
 import { useCurrentUser } from "./currentUser";
 import { type ChatMode, PRIMARY_NAV, type RecentChat } from "./data";
 import {
@@ -134,8 +134,8 @@ export function WorkspaceShell({
   ]);
 
   /** Stops watching the answer on screen; unlike Stop, it goes on and is there on the way back. */
-  const leaveStream = () => {
-    streamRef.current?.abort(LEFT_CHAT);
+  const leaveStream = (reason = LEFT_CHAT) => {
+    streamRef.current?.abort(reason);
     streamRef.current = null;
   };
 
@@ -321,7 +321,7 @@ export function WorkspaceShell({
   }, [api]);
 
   const signOut = async () => {
-    leaveStream();
+    leaveStream(SIGNED_OUT);
     await api.logout().catch(() => undefined);
     onNavigatePath?.("/login", true);
   };
@@ -397,6 +397,7 @@ export function WorkspaceShell({
       onToggleKb={toggleKb}
       docked={hasThread}
       busy={thread.streaming}
+      stopping={thread.stopping}
       agents={liveExtras.agents}
       selectedAgentId={selectedAgentId}
       onSelectAgent={selectAgent}

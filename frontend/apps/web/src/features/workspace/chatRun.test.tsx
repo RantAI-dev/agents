@@ -14,7 +14,7 @@ import {
   threadFromDetail,
   threadReducer,
 } from "./chatThread";
-import { LEFT_CHAT, rejoinChatRun, runChatTurn } from "./chatTurn";
+import { LEFT_CHAT, SIGNED_OUT, rejoinChatRun, runChatTurn } from "./chatTurn";
 
 const CHAT = "0193b5c2-0000-7000-8000-0000000000d1";
 const RUN = "0193b5c2-0000-7000-8000-0000000000f1";
@@ -24,6 +24,7 @@ const TURN = { chatId: CHAT, incognito: false, text: "hi", model: "auto" };
 const delta = (seq: number, text: string) =>
   `id: ${RUN}:${seq}\nevent: delta\ndata: ${JSON.stringify({ text })}\n\n`;
 const DONE = "event: done\ndata: {}\n\n";
+const NO_IDS = { id: null, userMessageId: null, assistantMessageId: null };
 const CANCELLED = "event: cancelled\ndata: {}\n\n";
 
 function detail(
@@ -156,6 +157,23 @@ describe("following a run", () => {
     expect(r.seen[2]?.headers.get("Last-Event-ID")).toBeNull();
   });
 
+  test("every attempt of one turn names the same run", async () => {
+    const answers = [
+      offline,
+      () => refused("conflict", 409),
+      () => sse([delta(1, "hi"), delta(2, "Yes"), DONE]),
+    ];
+    const { api, seen } = mockApi(() => (answers.shift() ?? offline)());
+    const t = thread();
+    await runChatTurn(api, TURN, t.dispatch);
+    expect(t.lines()).toEqual(["user: hi", "assistant: Yes"]);
+    const [first, again, replay] = seen;
+    const { runId } = first?.body as { runId: string };
+    expect(runId).toBeTruthy();
+    expect((again?.body as { runId: string }).runId).toBe(runId);
+    expect(replay?.path).toBe(`/v1/chats/${CHAT}/runs/${runId}/stream`);
+  });
+
   test("offline from the start reports the network after a short while", async () => {
     const r = await follow([]);
     expect(r.end).toBeInstanceOf(ApiRequestError);
@@ -214,30 +232,100 @@ describe("Stop", () => {
     return { ...server, stream, t, stop, turn };
   }
 
-  test("ends the run it asked for, and still takes back what the server withdraws", async () => {
+  test("ends the run, and the answer settles only after the server's last corrections", async () => {
     const r = running(() => json({ id: RUN, status: "cancelled" }));
-    r.stream.push(delta(1, "hi") + delta(2, "Half 0812"));
-    await until(() => r.t.lines().at(-1) === "assistant: Half 0812");
+    r.stream.push(delta(1, "hi") + delta(2, "Half 08"));
+    await until(() => r.t.lines().at(-1) === "assistant: Half 08");
     r.stop.abort();
-    expect(r.t.current().streaming).toBe(false);
-    expect(r.t.lines()).toEqual(["user: hi", "assistant: Half 0812 (stopped)"]);
-    await r.turn;
+    await until(() => r.seen.some(isCancel));
+    expect(r.t.current().stopping).toBe(true);
+    // Still provisional, so nothing may save or copy it as a finished answer.
+    expect(r.t.current().messages.at(-1)?.status).toBe("streaming");
+    expect(renderToStaticMarkup(<ChatThreadView thread={r.t.current()} />)).toContain("Stopping…");
     const asked = r.seen.find(isAsk)?.body as { runId: string };
     expect(r.seen.filter(isCancel).map((s) => s.path)).toEqual([
       `/v1/chats/${CHAT}/runs/${asked.runId}/cancel`,
     ]);
 
-    r.stream.push(delta(3, " more"));
+    // The masked span reaches into text that arrived after the Stop.
     r.stream.push(
-      `id: ${RUN}:4\nevent: redact\ndata: {"start":5,"end":9,"label":"PHONE","slot":0}\n\n${CANCELLED}`,
+      `${delta(3, "12")}id: ${RUN}:4\nevent: redact\ndata: {"start":5,"end":9,"label":"PHONE","slot":0}\n\n${CANCELLED}`,
     );
-    await until(() => r.t.lines().at(-1) === "assistant: Half [PHONE] (stopped)");
+    r.stream.end();
+    await r.turn;
+    expect(r.t.lines()).toEqual(["user: hi", "assistant: Half [PHONE] (stopped)"]);
+    expect(r.t.current()).toMatchObject({ streaming: false, stopping: false, error: null });
+  });
+
+  test("a withdrawal that comes after the Stop still removes the text", async () => {
+    const r = running(() => json({ id: RUN, status: "cancelled" }));
+    r.stream.push(delta(1, "hi") + delta(2, "Secret"));
+    await until(() => r.t.lines().at(-1) === "assistant: Secret");
+    r.stop.abort();
+    r.stream.push(
+      `id: ${RUN}:3\nevent: retract\ndata: {"reason_code":"policy","slot":0}\n\n${CANCELLED}`,
+    );
+    r.stream.end();
+    await r.turn;
+    expect(r.t.lines().join()).not.toContain("Secret");
+    expect(r.t.current().messages.at(-1)?.retracted).toEqual({ reasonCode: "policy" });
+  });
+
+  test("a question that never arrived is not asked after a Stop", async () => {
+    const stop = new AbortController();
+    const { api, seen } = mockApi((req) => {
+      if (isAsk(req)) {
+        stop.abort();
+        throw new TypeError("offline");
+      }
+      return refused("not_found", 404);
+    });
+    const t = thread();
+    await runChatTurn(api, TURN, t.dispatch, stop.signal);
+    expect(seen.filter(isAsk)).toHaveLength(1);
+    expect(t.lines()).toEqual(["user: hi (stopped)"]);
+    expect(t.current().streaming).toBe(false);
+  });
+
+  test("signing out while the chat is being created sends nothing", async () => {
+    const ways = [
+      [LEFT_CHAT, 1],
+      [SIGNED_OUT, 0],
+    ] as const;
+    for (const [reason, asks] of ways) {
+      const leave = new AbortController();
+      const { api, seen } = mockApi((req) => {
+        if (isAsk(req)) return sse([DONE]);
+        leave.abort(reason);
+        return json(detail([]).session);
+      });
+      const t = thread();
+      await runChatTurn(api, { ...TURN, chatId: null }, t.dispatch, leave.signal);
+      expect(seen.filter(isAsk)).toHaveLength(asks);
+    }
+  });
+
+  test("frames that are gone send the reader to the stored chat", async () => {
+    const stored = detail([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "The whole answer" },
+    ]);
+    const r = running(() => json({}), stored);
+    r.stream.push(
+      `${delta(1, "hi")}${delta(2, "The")}event: failed\ndata: {"reason":"replay_lost"}\n\n`,
+    );
+    r.stream.end();
+    await r.turn;
+    expect(r.t.lines()).toEqual(["user: hi", "assistant: The whole answer"]);
+    expect(r.t.current().error).toBeNull();
   });
 
   test("before any text, the question itself says it was stopped", async () => {
     const r = running(() => json({ id: RUN, status: "cancelled" }));
     await until(() => r.seen.some(isAsk));
     r.stop.abort();
+    r.stream.push(delta(1, "hi") + CANCELLED);
+    r.stream.end();
     await r.turn;
     expect(r.t.lines()).toEqual(["user: hi (stopped)"]);
     const html = renderToStaticMarkup(<ChatThreadView thread={r.t.current()} />);
@@ -245,15 +333,13 @@ describe("Stop", () => {
   });
 
   test("too late: the finished answer is shown whole", async () => {
-    const stored = detail([
-      { role: "user", content: "hi" },
-      { role: "assistant", content: "Half an answer, and the rest." },
-    ]);
-    const r = running(() => json({ id: RUN, status: "completed" }), stored);
+    const r = running(() => json({ id: RUN, status: "completed" }));
     r.stream.push(delta(1, "hi") + delta(2, "Half"));
     await until(() => r.t.lines().at(-1) === "assistant: Half");
     r.stop.abort();
-    await until(() => r.t.actions.includes("reloaded"));
+    r.stream.push(delta(3, " an answer, and the rest.") + DONE);
+    r.stream.end();
+    await r.turn;
     expect(r.t.lines()).toEqual(["user: hi", "assistant: Half an answer, and the rest."]);
   });
 
@@ -263,6 +349,10 @@ describe("Stop", () => {
     await until(() => r.t.lines().at(-1) === "assistant: Half");
     r.stop.abort();
     await until(() => r.t.current().error === STOP_FAILED);
+    r.stream.push(delta(3, " and more") + DONE);
+    r.stream.end();
+    await r.turn;
+    expect(r.t.lines().at(-1)).toBe("assistant: Half and more");
   });
 
   test("leaving the chat is not a Stop", async () => {
@@ -273,7 +363,7 @@ describe("Stop", () => {
     await r.turn;
     await new Promise((done) => setTimeout(done, 10));
     expect(r.seen.filter(isCancel)).toEqual([]);
-    expect(r.t.actions).not.toContain("stopped");
+    expect(r.t.actions).not.toContain("stopping");
   });
 });
 
@@ -330,6 +420,27 @@ describe("opening a chat that is still being answered", () => {
     t.dispatch({ type: "user-sent", turn: { userId: "u2", assistantId: "a2" }, text: "new" });
     t.dispatch({ type: "reloaded", turn: old, thread: threadFromDetail(STORED) });
     expect(t.lines()).toEqual(["user: old (stopped)", "user: new", "assistant: "]);
+  });
+
+  test("a late report about an older turn does not end the newer one", () => {
+    const old = { userId: "u1", assistantId: "a1" };
+    const half = { type: "delta", id: null } as const;
+    const late: ThreadAction[] = [
+      { type: "lost", turn: old },
+      { type: "turn-failed", turn: old, message: "No." },
+      { type: "stream-event", turn: old, event: { type: "failed", id: null, reason: "x" } },
+      { type: "stream-event", turn: old, event: { type: "done", ...NO_IDS } },
+    ];
+    for (const action of late) {
+      const t = thread();
+      t.dispatch({ type: "user-sent", turn: old, text: "old" });
+      t.dispatch({ type: "stream-event", turn: old, event: { ...half, text: "old" } });
+      t.dispatch({ type: "stream-event", turn: old, event: { ...half, text: "Half" } });
+      t.dispatch({ type: "stopped", turn: old });
+      t.dispatch({ type: "user-sent", turn: { userId: "u2", assistantId: "a2" }, text: "new" });
+      t.dispatch(action);
+      expect(t.current()).toMatchObject({ streaming: true, error: null });
+    }
   });
 
   test("a stopped turn still says so after a reload", () => {

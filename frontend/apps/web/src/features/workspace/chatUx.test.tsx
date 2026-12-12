@@ -284,6 +284,22 @@ describe("stop generating", () => {
     expect(stopped).toBe(0);
   });
 
+  test("once pressed, Stop waits for the server", () => {
+    const html = renderToStaticMarkup(
+      <Composer
+        incognito={false}
+        firstName="Ana"
+        model="auto"
+        onModelChange={() => 0}
+        busy
+        stopping
+        docked
+        onStop={() => undefined}
+      />,
+    );
+    expect(html).toMatch(/<button[^>]*aria-label="Stopping"[^>]*disabled/);
+  });
+
   test("a stop keeps the partial answer, ends streaming, and shows no error", () => {
     const turn = { userId: "u1", assistantId: "a1" };
     const live = thread(
@@ -305,99 +321,6 @@ describe("stop generating", () => {
     // A stop for a turn that is no longer in the thread changes nothing.
     const other = thread([user], { streaming: true });
     expect(threadReducer(other, { type: "stopped", turn })).toBe(other);
-  });
-
-  test("aborting a live stream dispatches a quiet stop that keeps streamed text", async () => {
-    const controller = new AbortController();
-    const enc = new TextEncoder();
-    const chat: ChatSessionDto = {
-      id: "c1",
-      title: "x",
-      isIncognito: false,
-      routingMode: "fixed",
-      createdAt: T,
-      updatedAt: T,
-      projectId: null,
-      expiresAt: null,
-    };
-    const { api } = mockApi((req) => {
-      if (req.path === "/v1/chats") return json(chat, 201);
-      const body = new ReadableStream<Uint8Array>({
-        start(c) {
-          c.enqueue(enc.encode('event: delta\ndata: {"kind":"message_delta","text":"hi"}\n\n'));
-          c.enqueue(
-            enc.encode('event: delta\ndata: {"kind":"message_delta","text":"Half an"}\n\n'),
-          );
-          controller.signal.addEventListener("abort", () =>
-            c.error(new DOMException("Aborted", "AbortError")),
-          );
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
-    });
-    let state = emptyThread();
-    const actions: ThreadAction["type"][] = [];
-    const dispatch = (a: ThreadAction) => {
-      actions.push(a.type);
-      state = threadReducer(state, a);
-      const last = state.messages[state.messages.length - 1];
-      if (last?.content === "Half an") controller.abort();
-    };
-    await runChatTurn(
-      api,
-      { chatId: null, incognito: false, text: "hi", model: "auto" },
-      dispatch,
-      controller.signal,
-    );
-    expect(actions.at(-1)).toBe("stopped");
-    expect(state.streaming).toBe(false);
-    expect(state.error).toBeNull();
-    expect(state.messages.map((m) => [m.role, m.content, m.status])).toEqual([
-      ["user", "hi", "done"],
-      ["assistant", "Half an", "done"],
-    ]);
-  });
-});
-
-describe("stop on a stream that ignores the abort", () => {
-  test("Stop lands at once and later chunks are dropped", async () => {
-    const controller = new AbortController();
-    const enc = new TextEncoder();
-    let push: (text: string) => void = () => undefined;
-    const { api } = mockApi(() => {
-      const body = new ReadableStream<Uint8Array>({
-        start(c) {
-          push = (text) =>
-            c.enqueue(
-              enc.encode(
-                `event: delta\ndata: ${JSON.stringify({ kind: "message_delta", text })}\n\n`,
-              ),
-            );
-          push("hi");
-          push("Half");
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
-    });
-    let state = emptyThread();
-    const dispatch = (a: ThreadAction) => {
-      state = threadReducer(state, a);
-    };
-    void runChatTurn(
-      api,
-      { chatId: "c1", incognito: false, text: "hi", model: "auto" },
-      dispatch,
-      controller.signal,
-    );
-    for (let i = 0; i < 20 && state.messages[1]?.content !== "Half"; i++) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    controller.abort();
-    expect(state.streaming).toBe(false);
-    push(" more");
-    await new Promise((r) => setTimeout(r, 20));
-    expect(state.messages[1]).toMatchObject({ content: "Half", status: "done" });
-    expect(state.error).toBeNull();
   });
 });
 

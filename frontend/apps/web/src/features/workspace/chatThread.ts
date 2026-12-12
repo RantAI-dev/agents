@@ -40,6 +40,8 @@ export interface ChatThread {
   error: string | null;
   /** The connection to the running answer is down and being restored. */
   reconnecting: boolean;
+  /** Stop was pressed; the server is ending the answer and may still mask or withdraw it. */
+  stopping: boolean;
 }
 
 export interface Turn {
@@ -68,7 +70,9 @@ export type ThreadAction =
   /** Says something about the turn without changing it. */
   | { type: "notice"; turn: Turn; message: string }
   | { type: "turn-failed"; turn: Turn; message: string }
-  /** The user pressed Stop: keep whatever streamed so far, with no error banner. */
+  /** The person pressed Stop. The answer settles once the server has ended and checked it. */
+  | { type: "stopping"; turn: Turn }
+  /** Nothing reached the server, so there is nothing left to wait for. */
   | { type: "stopped"; turn: Turn };
 
 export function emptyThread(incognito = false): ChatThread {
@@ -79,7 +83,15 @@ export function emptyThread(incognito = false): ChatThread {
     streaming: false,
     error: null,
     reconnecting: false,
+    stopping: false,
   };
+}
+
+/** The thread-wide end of a turn. A late report about an older turn must not end a newer one. */
+function ended(state: ChatThread, turn: Turn, error = state.error): ChatThread {
+  return isLatest(state, turn)
+    ? { ...state, streaming: false, reconnecting: false, stopping: false, error }
+    : state;
 }
 
 export const STREAM_FAILED = "Agents couldn't finish this response. Try sending it again.";
@@ -165,9 +177,7 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
       };
     case "failed":
       return {
-        ...state,
-        streaming: false,
-        error: STREAM_FAILED,
+        ...ended(state, turn, STREAM_FAILED),
         messages: patch(state.messages, turn.assistantId, (m) =>
           settled({ ...m, status: "failed" }),
         ),
@@ -193,10 +203,10 @@ function stop(state: ChatThread, turn: Turn): ChatThread {
   // An answer stopped before its first token leaves only the question, which then says so.
   const empty = answer.content === "" && !answer.retracted;
   const marked = empty ? turn.userId : turn.assistantId;
-  const ended = finish(state, turn);
+  const over = finish(state, turn);
   return {
-    ...ended,
-    messages: patch(ended.messages, marked, (m) => ({ ...m, stopped: true })).filter(
+    ...over,
+    messages: patch(over.messages, marked, (m) => ({ ...m, stopped: true })).filter(
       (m) => !(empty && m.id === turn.assistantId),
     ),
   };
@@ -204,8 +214,7 @@ function stop(state: ChatThread, turn: Turn): ChatThread {
 
 function finish(state: ChatThread, turn: Turn): ChatThread {
   return {
-    ...state,
-    streaming: false,
+    ...ended(state, turn),
     messages: state.messages.map((m) =>
       m.id === turn.userId || m.id === turn.assistantId
         ? settled({ ...m, status: m.status === "failed" ? "failed" : "done" })
@@ -240,6 +249,7 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
         streaming: true,
         error: null,
         reconnecting: false,
+        stopping: false,
         messages: [
           ...state.messages,
           {
@@ -264,6 +274,7 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
         streaming: true,
         error: null,
         reconnecting: false,
+        stopping: false,
         messages: [
           ...state.messages,
           // Empty until the first frame, which carries the question as it was asked.
@@ -279,22 +290,20 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
       return isLatest(state, action.turn) ? action.thread : state;
     case "lost":
       return {
-        ...state,
-        streaming: false,
-        error: STREAM_LOST,
+        ...ended(state, action.turn, STREAM_LOST),
         messages: patch(state.messages, action.turn.assistantId, (m) =>
           settled({ ...m, status: "failed" }),
         ),
       };
     case "notice":
       return isLatest(state, action.turn) ? { ...state, error: action.message } : state;
+    case "stopping":
+      return state.streaming && isLatest(state, action.turn) ? { ...state, stopping: true } : state;
     case "stopped":
       return stop(state, action.turn);
     case "turn-failed":
       return {
-        ...state,
-        streaming: false,
-        error: action.message,
+        ...ended(state, action.turn, action.message),
         messages: state.messages.filter((m) => m.id !== action.turn.assistantId),
       };
   }

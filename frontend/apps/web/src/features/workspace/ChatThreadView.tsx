@@ -307,7 +307,7 @@ export function ChatThreadView({
                           <span>{retractionNotice(m.retracted.reasonCode)}</span>
                         </output>
                       ) : m.status === "streaming" && !m.content ? (
-                        thread.reconnecting ? null : (
+                        thread.reconnecting || thread.stopping ? null : (
                           <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
                         )
                       ) : (
@@ -322,8 +322,10 @@ export function ChatThreadView({
                           }}
                         />
                       )}
-                      {m.status === "streaming" && thread.reconnecting ? (
-                        <output className="msg__status">Reconnecting…</output>
+                      {m.status === "streaming" && (thread.stopping || thread.reconnecting) ? (
+                        <output className="msg__status">
+                          {thread.stopping ? "Stopping…" : "Reconnecting…"}
+                        </output>
                       ) : m.status === "streaming" && m.content && !m.retracted ? (
                         <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
                       ) : null}
