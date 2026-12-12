@@ -691,6 +691,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/{id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_feedback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agents/{id}/grants": {
         parameters: {
             query?: never;
@@ -1155,6 +1171,22 @@ export interface paths {
         put?: never;
         post: operations["post_chat_message"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/messages/{message_id}/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["score_answer"];
+        post?: never;
+        delete: operations["remove_score"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3384,6 +3416,19 @@ export interface components {
             publishCheck: components["schemas"]["PublishCheckDto"];
             recentRuns: components["schemas"]["AgentEvalRunDto"][];
         };
+        /** @description Counts only: who scored and what was said are not part of it. */
+        AgentFeedbackDto: {
+            /** @description Newest first; versions without a score are absent. */
+            byVersion: components["schemas"]["FeedbackVersionDto"][];
+            /** Format: int32 */
+            days: number;
+            /** Format: int64 */
+            helpful: number;
+            /** Format: int64 */
+            notHelpful: number;
+            /** @description Most common first. */
+            reasons: components["schemas"]["FeedbackReasonDto"][];
+        };
         AgentGrantDto: {
             accessLevel: string;
             label: string;
@@ -3530,6 +3575,10 @@ export interface components {
             defaults: components["schemas"]["DefaultPromptDto"][];
             personas: components["schemas"]["PersonaPromptDto"][];
             platformRules: components["schemas"]["PlatformRuleDto"][];
+        };
+        AnswerScoreDto: {
+            helpful: boolean;
+            reason?: null | components["schemas"]["ScoreReason"];
         };
         ApiErrorBody: {
             code: string;
@@ -3707,6 +3756,8 @@ export interface components {
         };
         ChatMessageDto: {
             attachments?: components["schemas"]["ChatAttachmentDto"][];
+            /** @description Whether the reader can say if this answer helped. */
+            canScore?: boolean;
             citations?: components["schemas"]["ChatCitationDto"][];
             /** @description Empty for a retracted message: its text is never returned or replayed. */
             content: string;
@@ -3727,6 +3778,7 @@ export interface components {
             routedAgentId?: string | null;
             /** @description That agent's published name, so history can say who answered. */
             routedAgentName?: string | null;
+            score?: null | components["schemas"]["AnswerScoreDto"];
             /** Format: int64 */
             seq: number;
             /** @description `active`, `retracted` or `superseded`. A retracted answer is a tombstone. */
@@ -4255,6 +4307,23 @@ export interface components {
             /** Format: uuid */
             agentId?: string | null;
             kind: string;
+        };
+        FeedbackReasonDto: {
+            /** Format: int64 */
+            count: number;
+            reason?: null | components["schemas"]["ScoreReason"];
+        };
+        FeedbackVersionDto: {
+            /** Format: int64 */
+            helpful: number;
+            isLive: boolean;
+            /** Format: int64 */
+            notHelpful: number;
+            /**
+             * Format: int32
+             * @description `null` when the version no longer exists.
+             */
+            version?: number | null;
         };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
@@ -5982,6 +6051,8 @@ export interface components {
             webImage: string;
             webImageReady: boolean;
         };
+        /** @enum {string} */
+        ScoreReason: "inaccurate" | "wrong_language" | "too_long" | "other";
         /**
          * Format: uuid
          * @description Unique session or chat session identifier (UUID v7).
@@ -8830,6 +8901,52 @@ export interface operations {
             };
         };
     };
+    agent_feedback: {
+        parameters: {
+            query?: {
+                /** @description How many days back to count, 1 to 365; 30 when absent. */
+                days?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts of scores and reasons, without chats or raters */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentFeedbackDto"];
+                };
+            };
+            /** @description days is out of range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found, or the caller may not edit it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_grants: {
         parameters: {
             query?: never;
@@ -10032,6 +10149,82 @@ export interface operations {
             };
             /** @description `runId` was already used in this chat. Nothing is asked again: rejoin the run, or read the chat */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    score_answer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+                /** @description The answer's message UUID v7 */
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerScoreDto"];
+            };
+        };
+        responses: {
+            /** @description Scored; a second score replaces the first */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A reason only goes with an answer that did not help */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not an answer in the caller's chats that can be scored */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_score: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+                /** @description The answer's message UUID v7 */
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No score is left; repeating it changes nothing */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

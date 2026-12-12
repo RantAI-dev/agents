@@ -2694,6 +2694,68 @@
         ]
       }
     },
+    "/v1/agents/{id}/feedback": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "agent_feedback",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many days back to count, 1 to 365; 30 when absent.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Counts of scores and reasons, without chats or raters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentFeedbackDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "days is out of range"
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": "Agent not found, or the caller may not edit it"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/agents/{id}/grants": {
       "get": {
         "tags": [
@@ -4146,6 +4208,112 @@
           },
           "409": {
             "description": "`runId` was already used in this chat. Nothing is asked again: rejoin the run, or read the chat"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/chats/{id}/messages/{message_id}/score": {
+      "put": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "score_answer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "description": "The answer's message UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerScoreDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Scored; a second score replaces the first"
+          },
+          "400": {
+            "description": "A reason only goes with an answer that did not help"
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": "Not an answer in the caller's chats that can be scored"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "remove_score",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "description": "The answer's message UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No score is left; repeating it changes nothing"
+          },
+          "401": {
+            "description": ""
           }
         },
         "security": [
@@ -12773,6 +12941,45 @@
         },
         "additionalProperties": false
       },
+      "AgentFeedbackDto": {
+        "type": "object",
+        "description": "Counts only: who scored and what was said are not part of it.",
+        "required": [
+          "days",
+          "helpful",
+          "notHelpful",
+          "reasons",
+          "byVersion"
+        ],
+        "properties": {
+          "byVersion": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeedbackVersionDto"
+            },
+            "description": "Newest first; versions without a score are absent."
+          },
+          "days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "helpful": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "notHelpful": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeedbackReasonDto"
+            },
+            "description": "Most common first."
+          }
+        }
+      },
       "AgentGrantDto": {
         "type": "object",
         "required": [
@@ -13296,6 +13503,29 @@
             "items": {
               "$ref": "#/components/schemas/PlatformRuleDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnswerScoreDto": {
+        "type": "object",
+        "required": [
+          "helpful"
+        ],
+        "properties": {
+          "helpful": {
+            "type": "boolean"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScoreReason",
+                "description": "Why not; only with `helpful: false`."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -13923,6 +14153,10 @@
               "$ref": "#/components/schemas/ChatAttachmentDto"
             }
           },
+          "canScore": {
+            "type": "boolean",
+            "description": "Whether the reader can say if this answer helped."
+          },
           "citations": {
             "type": "array",
             "items": {
@@ -13971,6 +14205,17 @@
               "null"
             ],
             "description": "That agent's published name, so history can say who answered."
+          },
+          "score": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnswerScoreDto",
+                "description": "What the reader said about it."
+              }
+            ]
           },
           "seq": {
             "type": "integer",
@@ -16025,6 +16270,58 @@
           }
         },
         "additionalProperties": false
+      },
+      "FeedbackReasonDto": {
+        "type": "object",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScoreReason",
+                "description": "`null` counts the answers marked not helpful without a reason."
+              }
+            ]
+          }
+        }
+      },
+      "FeedbackVersionDto": {
+        "type": "object",
+        "required": [
+          "isLive",
+          "helpful",
+          "notHelpful"
+        ],
+        "properties": {
+          "helpful": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "isLive": {
+            "type": "boolean"
+          },
+          "notHelpful": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`null` when the version no longer exists."
+          }
+        }
       },
       "FieldError": {
         "type": "object",
@@ -22285,6 +22582,15 @@
             "type": "boolean"
           }
         }
+      },
+      "ScoreReason": {
+        "type": "string",
+        "enum": [
+          "inaccurate",
+          "wrong_language",
+          "too_long",
+          "other"
+        ]
       },
       "SessionId": {
         "type": "string",
