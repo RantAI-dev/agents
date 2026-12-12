@@ -26,8 +26,8 @@ use agents_auth::sessions::Principal;
 use agents_core::ai_policy::{AiPolicy, GuardMode, RouterEngine, RoutingPolicy};
 use agents_core::decision::{
     Candidate, Decision, DecisionInput, Role, RouteContext, build_decisions_request,
-    build_messages, parse_decision, parse_decisions_response, questions_revs, resolve_route,
-    response_schema, system_prompt_rev,
+    build_messages, complete_abstention, parse_decision, parse_decisions_response, questions_revs,
+    resolve_route, response_schema, system_prompt_rev,
 };
 use agents_kernel::AgentId;
 use agents_llm::TokenUsage;
@@ -303,7 +303,14 @@ pub(crate) async fn decide_turn_with_options(
         Some(engine) => engine,
         None => effective_engine(state, routing),
     };
-    let answer = run_engine(state, input, configured, decision_budget(state)).await;
+    let answer = run_engine(
+        state,
+        input,
+        configured,
+        decision_budget(state),
+        default_agent_id,
+    )
+    .await;
     record_engine_usage(state, principal, is_incognito, options.purpose, &answer).await;
     let (answer, engine, fell_back) = match (configured, answer) {
         (RouterEngine::DecisionModel, answer) if options.allow_failover && !answer.answered => {
@@ -316,7 +323,7 @@ pub(crate) async fn decide_turn_with_options(
             // none, and the turn then takes the §3.1 fallback rather than waiting twice.
             let remaining = decision_budget(state).saturating_sub(started.elapsed());
             let fallback = if remaining >= MIN_RETRY_BUDGET {
-                run_engine(state, input, RouterEngine::Llm, remaining).await
+                run_engine(state, input, RouterEngine::Llm, remaining, default_agent_id).await
             } else {
                 EngineAnswer::unanswered(RouterEngine::Llm)
             };
@@ -371,10 +378,11 @@ async fn run_engine(
     input: &DecisionInput<'_>,
     engine: RouterEngine,
     budget: Duration,
+    default_agent_id: AgentId,
 ) -> EngineAnswer {
     match engine {
         RouterEngine::Llm => run_llm(state, input, budget).await,
-        RouterEngine::DecisionModel => run_decision_model(state, input).await,
+        RouterEngine::DecisionModel => run_decision_model(state, input, default_agent_id).await,
     }
 }
 
@@ -429,7 +437,11 @@ async fn run_llm(state: &AppState, input: &DecisionInput<'_>, budget: Duration) 
 }
 
 /// The decision-model half of §5.1: typed questions out, probabilities back.
-async fn run_decision_model(state: &AppState, input: &DecisionInput<'_>) -> EngineAnswer {
+async fn run_decision_model(
+    state: &AppState,
+    input: &DecisionInput<'_>,
+    default_agent_id: AgentId,
+) -> EngineAnswer {
     let Some(platform) = state.decision_model.as_deref() else {
         return EngineAnswer {
             engine: RouterEngine::DecisionModel,
@@ -450,16 +462,25 @@ async fn run_decision_model(state: &AppState, input: &DecisionInput<'_>) -> Engi
     let result = client.decide(&request.body).await;
     let latency_ms = elapsed_ms(started);
     let (decision, usage, cost) = match &result {
-        Ok(response) => (
-            parse_decisions_response(
+        Ok(response) => {
+            let mut decision = parse_decisions_response(
                 &response.value,
                 &request.options,
                 input.current_agent,
                 &input.policy.topics,
-            ),
-            Some(response.usage.usage),
-            response.usage.cost_micro_usd.unwrap_or(0),
-        ),
+            );
+            // F2: only a complete decision-model distribution sets abstention; the language
+            // model path never does, so its behaviour cannot change.
+            if let Some(decision) = decision.as_mut() {
+                decision.route.abstain =
+                    complete_abstention(&response.value, &request.options, default_agent_id);
+            }
+            (
+                decision,
+                Some(response.usage.usage),
+                response.usage.cost_micro_usd.unwrap_or(0),
+            )
+        }
         Err(error) => {
             warn!(error = ?error, "decision model call failed");
             (None, None, 0)
@@ -607,7 +628,14 @@ impl ComparisonJob {
             user_text: &user_text,
             policy: &policy,
         };
-        let answer = run_engine(&state, &input, engine, decision_budget(&state)).await;
+        let answer = run_engine(
+            &state,
+            &input,
+            engine,
+            decision_budget(&state),
+            default_agent_id,
+        )
+        .await;
         record_engine_usage(&state, &principal, is_incognito, purpose, &answer).await;
         let primary = answer.decision.as_ref().map(|decision| {
             resolve_route(

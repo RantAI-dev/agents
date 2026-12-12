@@ -125,6 +125,7 @@ mod tests {
             standalone_query: "hi".to_owned(),
             route: RouteRanking {
                 choices: vec![],
+                abstain: None,
                 switch: false,
             },
             policy: None,
@@ -236,6 +237,7 @@ mod tests {
             standalone_query: String::new(),
             route: RouteRanking {
                 choices: vec![],
+                abstain: None,
                 switch: false,
             },
             policy: Some(ModelPolicy {
