@@ -388,8 +388,8 @@ async fn stop(app: &Router, token: &str, chat: Uuid, run: Uuid) -> TestResult<St
     Ok(str_at(&body, "/status")?.to_owned())
 }
 
-async fn messages(app: &Router, token: &str, chat: Uuid) -> TestResult<Vec<Value>> {
-    let detail = json_expect(
+async fn detail(app: &Router, token: &str, chat: Uuid) -> TestResult<Value> {
+    json_expect(
         app,
         Method::GET,
         &format!("/v1/chats/{chat}"),
@@ -397,8 +397,15 @@ async fn messages(app: &Router, token: &str, chat: Uuid) -> TestResult<Vec<Value
         None,
         StatusCode::OK,
     )
-    .await?;
-    arr(&detail, "messages")
+    .await
+}
+
+async fn messages(app: &Router, token: &str, chat: Uuid) -> TestResult<Vec<Value>> {
+    arr(&detail(app, token, chat).await?, "messages")
+}
+
+async fn active_run(app: &Router, token: &str, chat: Uuid) -> TestResult<Value> {
+    Ok(at(&detail(app, token, chat).await?, "/activeRunId")?.clone())
 }
 
 fn str_at<'a>(value: &'a Value, pointer: &str) -> TestResult<&'a str> {
@@ -702,6 +709,7 @@ async fn a_stop_that_overtakes_the_question_keeps_the_question_alone() -> TestRe
     assert_eq!(stub.routed.load(Ordering::SeqCst), 0);
     let stored = messages(&app, &fx.me.token, chat).await?;
     assert_eq!(shown(&stored), ["user: Too early (stopped)"]);
+    assert_eq!(active_run(&app, &fx.me.token, chat).await?, Value::Null);
     let last = frames.last().ok_or("no frames")?;
     assert_eq!(
         at(&last.data, "/user_message_id")?,
@@ -1104,6 +1112,8 @@ async fn rejoins_mid_answer(redis_url: Option<&str>) -> TestResult {
     let body = json!({"content": "Question", "runId": run});
     let mut whole = Frames::of(ask(&app, &fx.me.token, chat, body).await?);
     let mut uninterrupted = whole.until("word05").await?;
+    // A client that opens the chat now learns which run to follow.
+    assert_eq!(active_run(&app, &fx.me.token, chat).await?, json!(run));
     let cursor = uninterrupted
         .last()
         .and_then(|frame| frame.id.clone())
@@ -1136,6 +1146,7 @@ async fn rejoins_mid_answer(redis_url: Option<&str>) -> TestResult {
     // After the end there is nothing left to follow, and the stream says so by ending.
     let (again, _) = rejoin(None).await?;
     assert_eq!(again, all);
+    assert_eq!(active_run(&app, &fx.me.token, chat).await?, Value::Null);
     Ok(())
 }
 

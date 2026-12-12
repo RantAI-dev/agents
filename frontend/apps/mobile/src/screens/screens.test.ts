@@ -296,6 +296,21 @@ describe("ChatThreadController", () => {
     expect(view.state.streaming).toBe("idle");
   });
 
+  test("Stop ends the run on the server, not only the socket", async () => {
+    const { view, cloud, id, streams } = await thread();
+    const sent = view.send("count");
+    await until(() => streams.length === 1, "POST stream");
+    streams[0]?.frame(id(0), "start");
+    streams[0]?.frame(id(1), "delta", { text: "one " });
+    await until(() => view.state.messages.at(-1)?.text === "one ", "first delta");
+    view.stop();
+    await sent;
+    await view.idle();
+    const path = `/v1/chats/${CHAT}/runs/${id(0).split(":")[0]}/cancel`;
+    expect(cloud.server.requestsTo(path).map((r) => r.method)).toEqual(["POST"]);
+    expect(view.state.streaming).toBe("idle");
+  });
+
   test("a send that fails before any frame offers retry without duplicate rows", async () => {
     const { view, cloud, id, streams } = await thread();
     cloud.failMessages = 1;

@@ -7,13 +7,12 @@ import { ChatThreadView } from "./ChatThreadView";
 import { ModePicker } from "./ComposerContext";
 import {
   type ChatThread,
-  LEFT_CHAT,
   type ThreadAction,
   emptyThread,
-  runChatTurn,
   threadFromDetail,
   threadReducer,
 } from "./chatThread";
+import { LEFT_CHAT, runChatTurn } from "./chatTurn";
 import { agentModel } from "./useAgentModel";
 import { ChatOpening, pendingChatId } from "./useRouteChat";
 
@@ -115,12 +114,11 @@ describe("a chat that is still being created", () => {
     const t = thread();
     t.dispatch({ type: "user-sent", turn: { userId: "u2", assistantId: "a2" }, text: "new" });
     t.dispatch({
-      type: "stream-ended",
+      type: "stream-event",
       turn: { userId: "u1", assistantId: "a1" },
-      result: { runId: "old", lastEventId: null, outcome: "done" },
+      event: { type: "done", id: null, userMessageId: null, assistantMessageId: null },
     });
     expect(t.current().streaming).toBe(true);
-    expect(t.current().runId).toBeNull();
   });
 });
 

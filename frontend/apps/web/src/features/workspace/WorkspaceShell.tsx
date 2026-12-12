@@ -26,15 +26,13 @@ import { WorkspaceHeader } from "./WorkspaceHeader";
 import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
-  LEFT_CHAT,
-  type TurnInput,
   emptyThread,
   loadSidebar,
-  runChatTurn,
   threadFromDetail,
   threadReducer,
   withCreatedChat,
 } from "./chatThread";
+import { LEFT_CHAT, type TurnInput, rejoinChatRun, runChatTurn } from "./chatTurn";
 import { useCurrentUser } from "./currentUser";
 import { type ChatMode, PRIMARY_NAV, type RecentChat } from "./data";
 import {
@@ -135,7 +133,7 @@ export function WorkspaceShell({
     ...live.recents.filter((r) => !created.some((c) => c.id === r.id)),
   ]);
 
-  /** Drops the stream on screen; unlike Stop, a question still being set up is asked anyway. */
+  /** Stops watching the answer on screen; unlike Stop, it goes on and is there on the way back. */
   const leaveStream = () => {
     streamRef.current?.abort(LEFT_CHAT);
     streamRef.current = null;
@@ -145,8 +143,7 @@ export function WorkspaceShell({
   useEffect(() => {
     if (!routeView) return;
     if (routeView !== view) {
-      streamRef.current?.abort(LEFT_CHAT);
-      streamRef.current = null;
+      // Back and Forward keep the thread, so an answer on its way keeps streaming into it.
       dispatch({ type: "navigate", view: routeView });
     }
   }, [routeView, view]);
@@ -170,6 +167,12 @@ export function WorkspaceShell({
     setSelectedProjectId(detail.session.projectId ?? null);
     restoreAgent(detail.session.agentId ?? null);
     threadDispatch({ type: "load", thread: threadFromDetail(detail) });
+    if (detail.activeRunId) {
+      const controller = new AbortController();
+      streamRef.current = controller;
+      const run = { chatId: detail.session.id, runId: detail.activeRunId };
+      void rejoinChatRun(api, run, threadDispatch, controller.signal);
+    }
   });
 
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
@@ -232,6 +235,8 @@ export function WorkspaceShell({
   const openRecent = (id: string) => {
     if (activeView === "chat" && thread.chatId === id) return;
     leaveStream();
+    // A thread nobody watches would stay half-written; opening its chat again loads it afresh.
+    if (thread.streaming) threadDispatch({ type: "reset", incognito: false });
     dispatch({ type: "new-chat" });
     onNavigatePath?.(pathForChat(id));
   };
@@ -316,7 +321,7 @@ export function WorkspaceShell({
   }, [api]);
 
   const signOut = async () => {
-    streamRef.current?.abort();
+    leaveStream();
     await api.logout().catch(() => undefined);
     onNavigatePath?.("/login", true);
   };
@@ -338,7 +343,7 @@ export function WorkspaceShell({
     onRetry: retry,
   });
 
-  /** Stop keeps the partial answer; the reducer turns the abort into a quiet stop. */
+  /** Stop ends the answer on the server too and keeps what was written so far. */
   const stop = () => streamRef.current?.abort();
 
   const toggleKb = (kb: KbDto) =>

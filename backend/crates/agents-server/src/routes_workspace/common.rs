@@ -204,6 +204,10 @@ pub struct ChatCitationDto {
 pub struct ChatDetailDto {
     pub session: ChatSessionDto,
     pub messages: Vec<ChatMessageDto>,
+    /// The turn still being answered. Neither its question nor its answer is in `messages` yet:
+    /// follow `GET /v1/chats/{id}/runs/{runId}/stream` from the start to get both.
+    #[serde(default)]
+    pub active_run_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

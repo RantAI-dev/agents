@@ -5,7 +5,12 @@
 //! `GET .../runs/{runId}/stream` with `Last-Event-ID`. Frames are de-duplicated by their
 //! `{run_id}:{seq}` id, so a replay that overlaps what was already rendered never doubles text.
 
-import { ApiRequestError, type ChatDetailDto, type ChatStreamEvent } from "@rantai/api-client";
+import {
+  ApiRequestError,
+  type ChatDetailDto,
+  type ChatStreamEvent,
+  type ChatStreamResult,
+} from "@rantai/api-client";
 import {
   type AppStateStatus,
   type CursorStore,
@@ -19,6 +24,7 @@ import { type ChatEventHandler, type MobileApi, StaleSessionError } from "./mobi
 
 export const RUN_TERMINAL_EVENTS: readonly string[] = Object.freeze([
   ...DEFAULT_TERMINAL_EVENTS,
+  "cancelled",
   "failed",
 ]);
 
@@ -92,8 +98,8 @@ export class ChatRunSession {
       open: (runId, lastEventId) => this.open(runId, lastEventId),
       close: () => this.abortActive(),
       refetchMessages: (_runId, reason) => this.refetch(reason),
-      // No cancel endpoint exists yet; closing the socket is the whole local effect.
-      cancelRun: async () => undefined,
+      // The thread already shows the Stop; an unreachable server lets the run finish by itself.
+      cancelRun: (runId) => config.api.cancelRun(config.chatId, runId).catch(() => undefined),
       setTimer: config.setTimer ?? defaultSetTimer,
     };
     this.controller = new SseResumeController({
@@ -235,7 +241,7 @@ export class ChatRunSession {
     this.controller.dispatch({ type: "event", id: event.id, event: event.type });
   }
 
-  private ended(ac: AbortController, outcome: "done" | "failed" | "incomplete"): void {
+  private ended(ac: AbortController, outcome: ChatStreamResult["outcome"]): void {
     if (ac !== this.active) return;
     this.active = null;
     if (outcome === "incomplete" && !this.disposed) {

@@ -13778,6 +13778,14 @@
           "messages"
         ],
         "properties": {
+          "activeRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The turn still being answered. Neither its question nor its answer is in `messages` yet:\nfollow `GET /v1/chats/{id}/runs/{runId}/stream` from the start to get both."
+          },
           "messages": {
             "type": "array",
             "items": {

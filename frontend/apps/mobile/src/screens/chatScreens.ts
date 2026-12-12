@@ -303,7 +303,8 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
           return { ...m, text: "", toolCalls: [], retracted: true };
         }
         if (event.type === "tool_call") return { ...m, toolCalls: [...m.toolCalls, event.name] };
-        if (event.type === "done") return { ...m, status: "complete" };
+        if (event.type === "done" || event.type === "cancelled")
+          return { ...m, status: "complete" };
         if (event.type === "failed") return { ...m, status: "failed" };
         return m;
       }),

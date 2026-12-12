@@ -176,6 +176,11 @@ export class MobileApi {
     );
   }
 
+  /** Stops a run on the server; leaving the stream alone lets it finish. */
+  async cancelRun(chatId: string, runId: string): Promise<void> {
+    await this.call(() => this.api.cancelChatRun(chatId, runId));
+  }
+
   /** Replays a run after `lastEventId` via the `Last-Event-ID` header (never a query string). */
   resumeRunStream(
     chatId: string,

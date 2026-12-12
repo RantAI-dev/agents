@@ -1,0 +1,266 @@
+// One chat turn from the person's side: ask it, watch it, stop it, or pick it up again later.
+import {
+  type ChatAttachmentDto,
+  type ChatSessionDto,
+  type PostMessageRequest,
+  newRunId,
+} from "@rantai/api-client";
+import type { RantaiApi } from "../../lib/api";
+import { failureOf } from "../../lib/resource";
+import { type FollowOptions, type RunEnd, cancelRun, followRun } from "./chatRun";
+import { STOP_FAILED, type ThreadAction, type Turn, threadFromDetail } from "./chatThread";
+
+let localSeq = 0;
+function localId(prefix: string): string {
+  localSeq += 1;
+  // Globally unique per streaming turn so reloaded chats never collide with an earlier `a-2`
+  // occurrence key in localStorage or `chat_prism_occurrences`.
+  const unique =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${unique}-${localSeq}`;
+}
+
+/**
+ * Chat titles come from the first message, trimmed to one readable line; a files-only first
+ * turn is named after its first file.
+ */
+export function titleFrom(
+  text: string,
+  attachments: readonly Pick<ChatAttachmentDto, "filename">[] = [],
+): string {
+  const line = text.trim().split("\n")[0] || attachments[0]?.filename || "";
+  return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line;
+}
+
+export interface TurnInput {
+  chatId: string | null;
+  incognito: boolean;
+  text: string;
+  /** Underlying LLM picker id; `auto` leaves routing to the server. */
+  model: string;
+  /** Built-in default chat mode (`just-chat` | `knowledge-chat`), separate from `model`. */
+  mode?: "just-chat" | "knowledge-chat" | null;
+  /** Optional project binding for new chats. */
+  projectId?: string | null;
+  /** Optional agent binding for new chats & turns. */
+  agentId?: string | null;
+  /** `auto`: the server picks the agent for each turn (only for a new chat with no agent). */
+  routing?: "auto" | null;
+  /** Optional explicit KB IDs to ground this turn (ignored in Incognito). */
+  kbIds?: readonly string[];
+  /** Uploaded files for this turn; their ids go out as `attachmentIds`. */
+  attachments?: readonly ChatAttachmentDto[];
+  /** Explicit file ids; defaults to the ids of `attachments`. */
+  attachmentIds?: readonly string[];
+  /** Prisms attached from the workspace as context for this turn. */
+  prismIds?: readonly string[];
+  /** MCP tools explicitly enabled for this turn. */
+  toolIds?: readonly string[];
+  /** Design system the answer should follow. */
+  designSystemId?: string | null;
+  /** Whether saved memories may inform this turn; always off in Incognito. */
+  useMemory?: boolean;
+}
+
+/** The optional context fields of `PostMessageRequest`, omitted when empty. */
+export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
+  const list = (ids: readonly string[] | undefined) => (ids && ids.length > 0 ? [...ids] : null);
+  const kbIds = input.incognito ? null : list(input.kbIds);
+  const prismIds = list(input.prismIds);
+  const toolIds = list(input.toolIds);
+  const attachmentIds = list(input.attachmentIds ?? input.attachments?.map((a) => a.id));
+  return {
+    ...(attachmentIds ? { attachmentIds } : {}),
+    ...(kbIds ? { kbIds } : {}),
+    ...(prismIds ? { prismIds } : {}),
+    ...(toolIds ? { toolIds } : {}),
+    ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
+    ...(input.useMemory !== undefined ? { useMemory: input.useMemory && !input.incognito } : {}),
+  };
+}
+
+/** Abort reason for opening another chat, as opposed to pressing Stop. */
+export const LEFT_CHAT = new DOMException("The person opened another chat.", "AbortError");
+
+/** Asks for the chat once more and shows it in place of the turn. */
+async function reloadChat(
+  api: RantaiApi,
+  chatId: string,
+  turn: Turn,
+  dispatch: (action: ThreadAction) => void,
+): Promise<void> {
+  try {
+    const detail = await api.getChat(chatId);
+    dispatch(
+      detail.activeRunId
+        ? { type: "lost", turn }
+        : { type: "reloaded", turn, thread: threadFromDetail(detail) },
+    );
+  } catch {
+    dispatch({ type: "lost", turn });
+  }
+}
+
+/** After a Stop the last corrections to the text are still read, for at most this long. */
+const STOP_LINGER_MS = 5000;
+
+interface WatchedRun {
+  chatId: string;
+  runId: string;
+  turn: Turn;
+  ask?: FollowOptions["ask"];
+  /** The run wound down after a Stop and stored what it keeps. */
+  onStopped?: () => void;
+}
+
+/**
+ * Shows a run until it ends. Aborting `signal` with `LEFT_CHAT` only stops watching; any other
+ * abort is the person pressing Stop, which ends the run on the server. Resolves at the Stop.
+ */
+async function watchRun(
+  api: RantaiApi,
+  { chatId, runId, turn, ask, onStopped }: WatchedRun,
+  dispatch: (action: ThreadAction) => void,
+  signal?: AbortSignal,
+): Promise<RunEnd | "left" | "stopped"> {
+  const wire = new AbortController();
+  let stopped = false;
+  const end = followRun({
+    api,
+    chatId,
+    runId,
+    ...(ask ? { ask } : {}),
+    signal: wire.signal,
+    onLink: (up) => {
+      if (!stopped) dispatch({ type: "link", turn, up });
+    },
+    onEvent: (event) => {
+      if (wire.signal.aborted) return;
+      // The server may still withdraw or mask text the person can already see.
+      if (stopped && event.type !== "retract" && event.type !== "redact") return;
+      dispatch({ type: "stream-event", turn, event });
+    },
+  });
+  if (!signal) return end;
+  const aborted = new Promise<"left" | "stopped">((resolve) => {
+    const onAbort = () => {
+      if (signal.reason === LEFT_CHAT) {
+        wire.abort();
+        return resolve("left");
+      }
+      stopped = true;
+      dispatch({ type: "stopped", turn });
+      resolve("stopped");
+      setTimeout(() => wire.abort(), STOP_LINGER_MS);
+      void cancelRun(api, chatId, runId).then((status) => {
+        if (status === null) dispatch({ type: "notice", turn, message: STOP_FAILED });
+        // The answer was finished first, so the whole of it was kept.
+        else if (status === "completed") return reloadChat(api, chatId, turn, dispatch);
+      });
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  // Once the person has left or stopped, a broken connection no longer matters.
+  end.then(
+    (how) => {
+      if (stopped && how === "cancelled") onStopped?.();
+    },
+    () => undefined,
+  );
+  return Promise.race([end, aborted]);
+}
+
+/**
+ * Sends one user turn: creates the chat on first send, then streams the run into `dispatch`.
+ * Resolves with the chat it created (if any) so callers can add it to Recents.
+ */
+export async function runChatTurn(
+  api: RantaiApi,
+  input: TurnInput,
+  dispatch: (action: ThreadAction) => void,
+  signal?: AbortSignal,
+  /** Called as soon as a new chat exists, before its answer streams, so the URL can follow. */
+  onChatCreated?: (chat: ChatSessionDto, left: boolean) => void,
+): Promise<ChatSessionDto | null> {
+  const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
+  dispatch({ type: "user-sent", turn, text: input.text, attachments: input.attachments });
+  // Stop lands at once, also while the chat is still being created.
+  const onAbort = () => {
+    if (signal?.reason !== LEFT_CHAT) dispatch({ type: "stopped", turn });
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const runId = newRunId();
+  const question: PostMessageRequest = {
+    content: input.text,
+    model: input.model === "auto" ? null : input.model,
+    runId,
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.agentId ? { agentId: input.agentId } : {}),
+    ...(input.routing ? { routing: input.routing } : {}),
+    ...contextFields(input),
+  };
+  let created: ChatSessionDto | null = null;
+  try {
+    let chatId = input.chatId;
+    if (!chatId) {
+      created = await api.createChat({
+        title: titleFrom(input.text, input.attachments),
+        isIncognito: input.incognito,
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+      });
+      const left = signal?.reason === LEFT_CHAT;
+      dispatch({ type: "chat-created", turn, chat: created });
+      onChatCreated?.(created, left);
+      chatId = created.id;
+      if (left) {
+        // Leaving before the chat existed must not lose the question: it is still asked, unwatched.
+        await api.sendChatMessageStream(chatId, question, () => undefined);
+        return created;
+      }
+      // Stopped before the question went out; `onAbort` has already settled the thread.
+      if (signal?.aborted) return created;
+    }
+    const target = chatId;
+    const end = await watchRun(
+      api,
+      {
+        chatId: target,
+        runId,
+        turn,
+        ask: (onEvent, wire) => api.sendChatMessageStream(target, question, onEvent, wire),
+      },
+      dispatch,
+      signal,
+    );
+    if (end === "gone") await reloadChat(api, chatId, turn, dispatch);
+  } catch (err) {
+    dispatch({ type: "turn-failed", turn, message: failureOf(err).message });
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+  return created;
+}
+
+/** Picks up a turn that was still being answered when its chat was opened. */
+export async function rejoinChatRun(
+  api: RantaiApi,
+  run: { chatId: string; runId: string },
+  dispatch: (action: ThreadAction) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
+  dispatch({ type: "rejoined", turn });
+  // The frames carry no uploaded files; the stored question does.
+  const reload = () => reloadChat(api, run.chatId, turn, dispatch);
+  try {
+    const onStopped = () => void reload();
+    const end = await watchRun(api, { ...run, turn, onStopped }, dispatch, signal);
+    if (end === "done" || end === "cancelled" || end === "gone") await reload();
+  } catch {
+    dispatch({ type: "lost", turn });
+  }
+}

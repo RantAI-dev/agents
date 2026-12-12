@@ -307,7 +307,9 @@ export function ChatThreadView({
                           <span>{retractionNotice(m.retracted.reasonCode)}</span>
                         </output>
                       ) : m.status === "streaming" && !m.content ? (
-                        <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
+                        thread.reconnecting ? null : (
+                          <StreamStatus knowledge={knowledgeActive && !thread.incognito} />
+                        )
                       ) : (
                         <AssistantBody
                           message={m}
@@ -320,8 +322,13 @@ export function ChatThreadView({
                           }}
                         />
                       )}
-                      {m.status === "streaming" && m.content && !m.retracted ? (
+                      {m.status === "streaming" && thread.reconnecting ? (
+                        <output className="msg__status">Reconnecting…</output>
+                      ) : m.status === "streaming" && m.content && !m.retracted ? (
                         <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
+                      ) : null}
+                      {m.stopped && !m.retracted ? (
+                        <span className="msg__stopped">Stopped</span>
                       ) : null}
                       {settled && m.retracted && canRetry && !thread.streaming ? (
                         <button
@@ -345,14 +352,15 @@ export function ChatThreadView({
                         />
                       ) : null}
                     </div>
-                  ) : (
+                  ) : m.content || m.attachments ? (
                     <UserMessage
                       content={m.content}
                       attachments={m.attachments}
                       fileUrl={fileUrl}
+                      stopped={m.stopped}
                       onEdit={onEdit && !thread.streaming ? onEdit : undefined}
                     />
-                  )}
+                  ) : null}
                 </li>
               );
             })}

@@ -26,6 +26,7 @@ use super::common::{
 use super::decision::{MODE_AUTO, MODE_FIXED};
 use super::project_access::require_project_access;
 use super::project_dto::MoveChatProjectRequest;
+use super::run_store;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
@@ -211,6 +212,9 @@ async fn get_chat(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        // Before the messages: a turn that ends in between then shows up twice for a moment instead
+        // of not at all, and a client following the run reads the chat again at its end.
+        let active_run_id = run_store::active(&mut tx, id).await?;
         type MessageRow = (
             Uuid,
             i64,
@@ -265,6 +269,7 @@ async fn get_chat(
         Ok(Json(ChatDetailDto {
             session: chat_dto(session),
             messages,
+            active_run_id,
         })
         .into_response())
     }

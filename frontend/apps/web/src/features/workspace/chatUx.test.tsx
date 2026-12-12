@@ -21,11 +21,10 @@ import {
   type ChatThread,
   type ThreadAction,
   type ThreadMessage,
-  contextFields,
   emptyThread,
-  runChatTurn,
   threadReducer,
 } from "./chatThread";
+import { contextFields, runChatTurn } from "./chatTurn";
 import { grownHeight, isUploadShortcut } from "./composerInput";
 import { findPrismBlock } from "./openInPrism";
 import { isNearBottom } from "./useStickToBottom";
@@ -426,7 +425,7 @@ describe("context forwarding", () => {
       },
       () => undefined,
     );
-    expect(seen[1]?.body).toEqual({
+    expect(seen[1]?.body).toMatchObject({
       content: "Build it",
       model: null,
       kbIds: ["kb1"],

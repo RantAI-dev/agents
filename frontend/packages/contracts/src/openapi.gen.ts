@@ -3664,6 +3664,12 @@ export interface components {
             title: string;
         };
         ChatDetailDto: {
+            /**
+             * Format: uuid
+             * @description The turn still being answered. Neither its question nor its answer is in `messages` yet:
+             *     follow `GET /v1/chats/{id}/runs/{runId}/stream` from the start to get both.
+             */
+            activeRunId?: string | null;
             messages: components["schemas"]["ChatMessageDto"][];
             session: components["schemas"]["ChatSessionDto"];
         };

@@ -168,6 +168,9 @@ export class FakeRantaiServer {
       this.chats.push(chat);
       return json(201, chat);
     }
+    if (seen.method === "POST" && path.endsWith("/cancel")) {
+      return json(200, { id: path.split("/")[5], status: "cancelled" });
+    }
     if (seen.method === "GET" && path.startsWith("/v1/chats/")) {
       const session = this.chats.find((c) => c.id === path.split("/")[3]);
       if (session === undefined) return json(404, {});

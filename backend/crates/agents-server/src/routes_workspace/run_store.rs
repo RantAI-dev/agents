@@ -174,6 +174,24 @@ pub(crate) async fn state_of(
     }))
 }
 
+/// The chat's newest turn whose messages are not stored yet. A stopped turn counts until it has
+/// stored what it keeps, which is when `last_seq` is set.
+pub(super) async fn active(
+    tx: &mut TenantTx<'_>,
+    session_id: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar(
+        "SELECT id FROM chat_runs \
+         WHERE session_id = $1 AND claimed_at IS NOT NULL AND lease_until > now() \
+           AND (status = 'running' OR (status = 'cancelled' AND last_seq = 0)) \
+         ORDER BY claimed_at DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())
+}
+
 /// Extends the lease. A cancelled run keeps its lease too: it still has an answer to check and store.
 pub(super) async fn renew(
     state: &AppState,
