@@ -785,10 +785,10 @@ async fn pin_agent(
     agent: Uuid,
     corrects_latest: Option<bool>,
 ) -> TestResult<()> {
-    let mut body = json!({"agentId": agent});
-    if let Some(corrects) = corrects_latest {
-        body["correctsLatest"] = json!(corrects);
-    }
+    let body = match corrects_latest {
+        Some(corrects) => json!({"agentId": agent, "correctsLatest": corrects}),
+        None => json!({"agentId": agent}),
+    };
     let res = app
         .clone()
         .oneshot(request_json(

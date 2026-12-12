@@ -23,12 +23,23 @@ pub(super) const POOL_PREFILTER_OVER: usize = 12;
 /// How many candidates the prefiltered pool keeps.
 pub(super) const POOL_PREFILTER_KEEP: usize = 8;
 
-/// The agents the caller may run, narrowed to the published ones the router may pick (§3.3).
+/// The agents the caller may run for one message, narrowed by the lexical prefilter (§3.3).
 pub(super) async fn candidate_pool(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     default_agent_id: Uuid,
     query: &str,
+) -> Result<(Vec<Candidate>, HashMap<Uuid, String>), ApiError> {
+    let (cards, names) = pool_cards(tx, principal, default_agent_id).await?;
+    Ok((prefilter(query, cards), names))
+}
+
+/// The caller's full routable pool, unfiltered: every published agent they may run, plus the
+/// default. Routing tests read the cards once per run and prefilter per message from this list.
+pub(super) async fn pool_cards(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    default_agent_id: Uuid,
 ) -> Result<(Vec<Candidate>, HashMap<Uuid, String>), ApiError> {
     let mut visible = visible_resource_ids(tx, principal.user_id, "agents", "agent", &[]).await?;
     // The fallback must be answerable even when nobody granted it explicitly, and even when its
@@ -118,7 +129,13 @@ pub(super) async fn candidate_pool(
             is_default: agent_id == default_agent_id,
         });
     }
-    Ok((prefilter(query, cards), names))
+    Ok((cards, names))
+}
+
+/// Narrows a full pool for one message (§3.3). Routing tests prefilter each message from cards
+/// read once, so this is the same narrowing chat applies.
+pub(super) fn prefilter_cards(query: &str, cards: Vec<Candidate>) -> Vec<Candidate> {
+    prefilter(query, cards)
 }
 
 /// The single card a fixed session offers the call: the agent that will answer anyway.
@@ -271,7 +288,8 @@ fn capabilities_line(
         }
     } else if !folded.is_empty() {
         let shown = folded.len().min(3);
-        let mut part = format!("knowledge: {}", folded[..shown].join(", "));
+        let shown_names: Vec<&str> = folded.iter().take(shown).map(String::as_str).collect();
+        let mut part = format!("knowledge: {}", shown_names.join(", "));
         let unnamed = kb_count.saturating_sub(shown);
         if unnamed > 0 {
             part.push_str(&format!(" (+{unnamed} more)"));

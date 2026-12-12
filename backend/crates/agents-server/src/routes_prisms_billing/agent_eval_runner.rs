@@ -15,10 +15,9 @@ use agents_auth::sessions::ActorRef;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
-use agents_worker::queue::{
-    QueuedJob, complete_job, complete_locked_job, dequeue_next_fair, lock_job_for_finish,
-    renew_job_lease,
-};
+use agents_worker::queue::{QueuedJob, complete_job, dequeue_next_fair, renew_job_lease};
+
+use super::eval_finish::finish_job_run;
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::types::Json as Jsonb;
@@ -48,6 +47,9 @@ use crate::routes_workspace::chat_grounding::load_user_context;
 use crate::routes_workspace::kb_tools::kb_tool_definitions;
 use crate::routes_workspace::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
+};
+use crate::routes_workspace::routing_test_runner::{
+    ROUTING_JOB_KIND, execute_routing_job, reconcile_stale_routing_runs,
 };
 
 pub const EVAL_JOB_KIND: &str = "agent_eval_run";
@@ -105,6 +107,10 @@ async fn reconcile_all_tenants(state: &AppState) {
             warn!(error = ?error, "eval stale-run reconcile failed");
             continue;
         }
+        if let Err(error) = reconcile_stale_routing_runs(&mut tx).await {
+            warn!(error = ?error, "routing stale-run reconcile failed");
+            continue;
+        }
         if let Err(error) = tx.commit().await {
             warn!(error = ?error, "eval stale-run reconcile commit failed");
         }
@@ -148,12 +154,18 @@ pub async fn run_consumer(state: AppState, token: CancellationToken) {
     let mut last_reconcile = Instant::now() - IDLE_RECONCILE_EVERY;
     while !token.is_cancelled() {
         while in_flight.len() < cap && !token.is_cancelled() {
-            match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND], None).await {
+            match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND, ROUTING_JOB_KIND], None)
+                .await
+            {
                 Ok(Some(job)) => {
                     let state = state.clone();
                     let token = token.clone();
                     in_flight.spawn(async move {
-                        execute_job(&state, job, token).await;
+                        if job.kind == ROUTING_JOB_KIND {
+                            execute_routing_job(&state, job, token).await;
+                        } else {
+                            execute_job(&state, job, token).await;
+                        }
                     });
                 }
                 Ok(None) => break,
@@ -209,37 +221,26 @@ async fn finish_run_error(
     job: &QueuedJob,
     error_code: &str,
 ) {
-    let Ok(mut tx) = tenant_tx_for_actor(state, actor).await else {
-        warn!(%run_id, "eval finish transaction unavailable");
-        return;
-    };
-    // F6: lock the job and check the lease fence before the run row is touched; abandoning the
-    // transaction uncommitted is what makes a fenced-out finish write nothing.
-    let locked = lock_job_for_finish(&mut tx, job).await.unwrap_or(false);
-    if !locked {
-        warn!(%run_id, "eval error finish fenced out (lease, attempts or job state)");
-        return;
-    }
-    let updated = sqlx::query(
-        "UPDATE agent_eval_runs \
-         SET status = 'error', error_code = $1, finished_at = now(), heartbeat_at = now() \
-         WHERE id = $2 AND status IN ('queued', 'running') AND job_id = $3",
-    )
-    .bind(error_code)
-    .bind(run_id)
-    .bind(job.id)
-    .execute(tx.conn())
+    let error_code = error_code.to_owned();
+    let job_id = job.id;
+    let finished = finish_job_run(state, actor, job, |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE agent_eval_runs \
+                 SET status = 'error', error_code = $1, finished_at = now(), heartbeat_at = now() \
+                 WHERE id = $2 AND status IN ('queued', 'running') AND job_id = $3",
+            )
+            .bind(error_code)
+            .bind(run_id)
+            .bind(job_id)
+            .execute(&mut *conn)
+            .await
+            .map(|result| result.rows_affected())
+        })
+    })
     .await;
-    match updated {
-        Ok(result) if result.rows_affected() > 0 => {
-            if complete_locked_job(&mut tx, job).await.unwrap_or(false) && tx.commit().await.is_ok()
-            {
-                return;
-            }
-            warn!(%run_id, "eval error finish commit failed");
-        }
-        Ok(_) => warn!(%run_id, "eval error finish matched no active run"),
-        Err(error) => warn!(error = ?error, %run_id, "eval error finish failed"),
+    if !finished {
+        warn!(%run_id, "eval error finish fenced out (lease, attempts or run state)");
     }
 }
 
@@ -564,46 +565,33 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
             .push_str(&agents_prompts::prompt(agents_prompts::PromptId::EvalJudge).provenance());
     }
     let rate = pass_rate(total_passes, total_graded);
-    let Ok(mut tx) = tenant_tx_for_actor(state, &actor).await else {
-        warn!(%run_id, "eval finish transaction unavailable");
-        return;
-    };
-    // F6: the job lock and lease fence come first, in this transaction; a cancelled or otherwise
-    // inactive run matches no row, and the uncommitted transaction writes nothing.
-    if !lock_job_for_finish(&mut tx, &job).await.unwrap_or(false) {
-        warn!(%run_id, "eval finish fenced out (lease, attempts or job state)");
-        return;
-    }
-    let updated = sqlx::query(
-        "UPDATE agent_eval_runs \
-         SET status = $1, passed_cases = $2, total_cases = $3, \
-             completed_trials = $4, total_trials = $5, pass_rate = $6, \
-             results_json = $7, prompt_revs = $8, finished_at = now(), heartbeat_at = now() \
-         WHERE id = $9 AND status = 'running' AND job_id = $10",
-    )
-    .bind(status)
-    .bind(passed_cases)
-    .bind(total_cases)
-    .bind(total_trials)
-    .bind(total_trials)
-    .bind(rate)
-    .bind(Jsonb(case_outcomes))
-    .bind(Some(prompt_revs))
-    .bind(run_id)
-    .bind(job.id)
-    .execute(tx.conn())
+    let finished = finish_job_run(state, &actor, &job, |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE agent_eval_runs \
+                 SET status = $1, passed_cases = $2, total_cases = $3, \
+                     completed_trials = $4, total_trials = $5, pass_rate = $6, \
+                     results_json = $7, prompt_revs = $8, finished_at = now(), heartbeat_at = now() \
+                 WHERE id = $9 AND status = 'running' AND job_id = $10",
+            )
+            .bind(status)
+            .bind(passed_cases)
+            .bind(total_cases)
+            .bind(total_trials)
+            .bind(total_trials)
+            .bind(rate)
+            .bind(Jsonb(case_outcomes))
+            .bind(Some(prompt_revs))
+            .bind(run_id)
+            .bind(job.id)
+            .execute(&mut *conn)
+            .await
+            .map(|result| result.rows_affected())
+        })
+    })
     .await;
-    match updated {
-        Ok(result) if result.rows_affected() > 0 => {
-            if complete_locked_job(&mut tx, &job).await.unwrap_or(false)
-                && tx.commit().await.is_ok()
-            {
-                return;
-            }
-            warn!(%run_id, "eval finish commit failed");
-        }
-        Ok(_) => warn!(%run_id, "eval finish matched no active run"),
-        Err(error) => warn!(error = ?error, %run_id, "eval finish failed"),
+    if !finished {
+        warn!(%run_id, "eval finish fenced out (lease, attempts or run state)");
     }
 }
 

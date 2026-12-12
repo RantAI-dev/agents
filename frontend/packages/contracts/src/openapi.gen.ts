@@ -224,6 +224,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/routing/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_routing_runs"];
+        put?: never;
+        post: operations["start_routing_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_routing_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_routing_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_routing_tests"];
+        put?: never;
+        post: operations["create_routing_tests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/tests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_routing_test"];
+        options?: never;
+        head?: never;
+        patch: operations["update_routing_test"];
+        trace?: never;
+    };
+    "/v1/admin/routing/try": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["try_routing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/sso": {
         parameters: {
             query?: never;
@@ -3659,6 +3755,10 @@ export interface components {
             permissions: string[];
             slug: string;
         };
+        CreateRoutingTestsRequest: {
+            expected: components["schemas"]["ExpectedDto"];
+            messages: string[];
+        };
         CreditsResponse: {
             /** Format: int64 */
             includedRemaining: number;
@@ -3877,6 +3977,12 @@ export interface components {
             sectionId?: string | null;
             tableReceipt?: unknown;
             title: string;
+        };
+        /** @description What a case expects: the default assistant, or one named agent. */
+        ExpectedDto: {
+            /** Format: uuid */
+            agentId?: string | null;
+            kind: string;
         };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
@@ -5320,6 +5426,84 @@ export interface components {
              */
             tieMargin: number;
         };
+        /** @description One evaluated message's result, as shown for a try, a case's latest result, or a run detail. */
+        RoutingResultDto: {
+            /** @description L0, the topic policy or the safety model refused the message. */
+            blocked: boolean;
+            /** Format: uuid */
+            caseId?: string | null;
+            /** Format: float */
+            confidence?: number | null;
+            /** @description The engine that actually answered (`llm` or `decision_model`), after any failover. */
+            engine: string;
+            /** Format: int32 */
+            latencyMs?: number | null;
+            model: string;
+            /** @description `passed`, `wrong_agent`, `blocked`, `no_answer` or `unavailable`; `null` for a try,
+             *     which has no expectation to judge against. */
+            outcome?: string | null;
+            /** Format: uuid */
+            pickedAgentId?: string | null;
+            pickedAgentName?: string | null;
+            /** Format: uuid */
+            runnerUpAgentId?: string | null;
+            runnerUpAgentName?: string | null;
+            /** Format: float */
+            runnerUpConfidence?: number | null;
+            /** @description Whether the expected agent survived the prefilter; `null` for a try (no expectation). */
+            shortlisted?: boolean | null;
+        };
+        RoutingTestCaseDto: {
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            expected: components["schemas"]["ExpectedDto"];
+            expectedAgentName?: string | null;
+            /** Format: uuid */
+            id: string;
+            latestResult?: null | components["schemas"]["RoutingResultDto"];
+            message: string;
+            updatedAt: string;
+            /** Format: uuid */
+            updatedBy?: string | null;
+        };
+        RoutingTestCasesPage: {
+            data: components["schemas"]["RoutingTestCaseDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        RoutingTestRunDto: {
+            /** Format: int32 */
+            completedCases: number;
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            /** @description The engine the caller asked for; `null` means the workspace's configured engine. */
+            engine?: string | null;
+            errorCode?: string | null;
+            finishedAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: float */
+            passRate?: number | null;
+            /** Format: int32 */
+            passedCases: number;
+            /** Format: int32 */
+            policyVersion: number;
+            results: components["schemas"]["RoutingResultDto"][];
+            startedAt?: string | null;
+            status: string;
+            suiteSha256?: string | null;
+            /** Format: int32 */
+            totalCases: number;
+            /** Format: int32 */
+            unavailableCases: number;
+        };
+        RoutingTestRunsPage: {
+            data: components["schemas"]["RoutingTestRunDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
         RunAgentEvalsRequest: {
             /** Format: int32 */
             trials?: number | null;
@@ -5480,6 +5664,9 @@ export interface components {
             reasonCode?: string | null;
             state?: string | null;
         };
+        StartRoutingRunRequest: {
+            engine?: null | components["schemas"]["RouterEngine"];
+        };
         /** @enum {string} */
         Strictness: "strict" | "loose";
         SubscriptionDto: {
@@ -5540,6 +5727,10 @@ export interface components {
         TriggerKbSyncRequest: {
             idempotencyKey?: string | null;
             items?: components["schemas"]["SyncItemInput"][] | null;
+        };
+        TryRoutingRequest: {
+            engine?: null | components["schemas"]["RouterEngine"];
+            message: string;
         };
         /**
          * @description What happens when a guard that is enabled cannot be reached.
@@ -5682,6 +5873,10 @@ export interface components {
             /** Format: uuid */
             orgUnitId?: string | null;
             useAccountMemory?: boolean | null;
+        };
+        UpdateRoutingTestRequest: {
+            expected?: null | components["schemas"]["ExpectedDto"];
+            message?: string | null;
         };
         UpdateWorkspaceFeaturesRequest: {
             allowMemberAgentsPage?: boolean | null;
@@ -6597,6 +6792,402 @@ export interface operations {
             };
             /** @description Role slug already exists in this tenant */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_routing_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The latest 20 routing test runs, without results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestRunsPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_routing_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRoutingRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Routing test run queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestRunDto"];
+                };
+            };
+            /** @description No cases, or an engine this deployment cannot run */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A routing test run is already active for this tenant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_routing_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing test run UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing test run with results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestRunDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_routing_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing test run UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing test run cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestRunDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The run has already finished */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_routing_tests: {
+        parameters: {
+            query?: {
+                /** @description Page size */
+                limit?: number;
+                /** @description Next page cursor */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved routing test cases with their latest finished result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestCasesPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_routing_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRoutingTestsRequest"];
+            };
+        };
+        responses: {
+            /** @description Created routing test cases */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestCasesPage"];
+                };
+            };
+            /** @description Invalid message, duplicate, or the 200-case cap is reached */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_routing_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing test case UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing test case deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Case not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_routing_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing test case UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRoutingTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Routing test case updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTestCaseDto"];
+                };
+            };
+            /** @description Invalid message or duplicate */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Case not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    try_routing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TryRoutingRequest"];
+            };
+        };
+        responses: {
+            /** @description One routing evaluation without an expectation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingResultDto"];
+                };
+            };
+            /** @description Invalid message or an engine this deployment cannot run */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Two try evaluations are already in flight for this tenant */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

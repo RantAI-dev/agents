@@ -43,7 +43,8 @@ use super::chat_context::load_agent;
 use super::chat_guard::{compiled_policy, scan_input};
 use super::common::{ApiResult, ChatRow, PinAgentRequest, PostMessageRequest, chat_dto, internal};
 use super::decision_engine::{
-    ComparisonAnswer, DecisionComparison, DecisionOutcome, decide_turn, effective_engine,
+    ComparisonAnswer, DecideOptions, DecisionComparison, DecisionOutcome, decide_turn_with_options,
+    effective_engine,
 };
 use super::decision_pool::{candidate_pool, single_card};
 use super::safety_guard::{
@@ -72,24 +73,25 @@ pub(crate) const STEP_FALLBACK: &str = "fallback";
 /// Turns the decision call sees. The same bound `agents-core` enforces.
 const DECISION_HISTORY_TURNS: usize = 4;
 
-/// Everything [`prepare`] read, before any model call.
-struct PreparedTurn {
-    mode: &'static str,
-    is_incognito: bool,
-    ai_policy: TenantAiPolicy,
+/// Everything [`prepare`] read, before any model call. Also built synthetically by routing tests,
+/// which evaluate a message against a fresh Auto read half with no session behind it.
+pub(crate) struct PreparedTurn {
+    pub(crate) mode: &'static str,
+    pub(crate) is_incognito: bool,
+    pub(crate) ai_policy: TenantAiPolicy,
     /// Auto sessions always ask; fixed sessions only when there is a topic layer to apply.
-    needs_decision: bool,
+    pub(crate) needs_decision: bool,
     /// An agent the caller named for this turn only.
-    named_agent: Option<Uuid>,
-    bound_agent: Option<Uuid>,
+    pub(crate) named_agent: Option<Uuid>,
+    pub(crate) bound_agent: Option<Uuid>,
     /// The agent that answered the previous turn, for stickiness.
-    current_agent: Option<Uuid>,
-    default_agent_id: Uuid,
-    candidates: Vec<Candidate>,
-    names: HashMap<Uuid, String>,
-    history: Vec<(Role, String)>,
+    pub(crate) current_agent: Option<Uuid>,
+    pub(crate) default_agent_id: Uuid,
+    pub(crate) candidates: Vec<Candidate>,
+    pub(crate) names: HashMap<Uuid, String>,
+    pub(crate) history: Vec<(Role, String)>,
     /// The tenant's own safety-model endpoint, read in the same transaction as the policy.
-    guard_endpoint: Option<TenantGuardEndpoint>,
+    pub(crate) guard_endpoint: Option<TenantGuardEndpoint>,
 }
 
 /// The outcome of one turn's routing and policy check.
@@ -198,13 +200,56 @@ pub(crate) async fn route_turn(
     content: &str,
 ) -> Result<RoutedTurn, ApiError> {
     let prepared = prepare(state, principal, session_id, body).await?;
+    let evaluation = evaluate_turn(
+        state,
+        principal,
+        &prepared,
+        content,
+        &DecideOptions::default(),
+    )
+    .await?;
+    Ok(evaluation.routed)
+}
+
+/// What one evaluated message produced, beyond the [`RoutedTurn`] chat itself consumes: routing
+/// tests read the same facts to classify an outcome, and no second engine path exists.
+pub(crate) struct TurnEvaluation {
+    pub routed: RoutedTurn,
+    pub l0_blocked: bool,
+    /// An engine produced a well-formed route answer (including "no agent fits", which routes to
+    /// the default). False when every engine failed or answered nothing usable (`no_answer`).
+    pub has_route_answer: bool,
+    /// The decision ranking's second agent choice, when the answer carried one.
+    pub runner_up: Option<(Uuid, f32)>,
+}
+
+/// The shared evaluation half of a turn (`routing-tests.md`): L0 scan, the decision call with its
+/// configured budget and failover, the safety model in parallel, the policy verdict and
+/// `resolve_route`. Chat supplies a session-backed read half; routing tests supply a fresh Auto
+/// one with no history and no current agent. Nothing here writes a chat, message or decision row.
+///
+/// # Errors
+/// Returns `Internal` when the tenant policy cannot be compiled.
+#[instrument(skip_all)]
+pub(crate) async fn evaluate_turn(
+    state: &AppState,
+    principal: &Principal,
+    prepared: &PreparedTurn,
+    content: &str,
+    options: &DecideOptions,
+) -> Result<TurnEvaluation, ApiError> {
     // Resolved before the early returns: an attachments-only turn still runs the answer model, so
     // its answer is checked even though there is no text to route on.
     let resolved = resolve_guard(state, principal.tenant_id, prepared.guard_endpoint.as_ref());
     if content.trim().is_empty() {
         // An attachments-only turn has no text to route on: asking would spend a call to learn
         // nothing, so the session's current agent answers.
-        return Ok(skipped_turn(&prepared, &resolved, state));
+        return Ok(TurnEvaluation {
+            routed: skipped_turn(prepared, &resolved, state),
+            l0_blocked: false,
+            has_route_answer: false,
+            runner_up: None,
+        });
     }
     // The L0 policy is compiled here as well as in the chat path because this call reads the user's
     // text too: a personal identifier must not reach the router any more than it reaches the answer.
@@ -214,10 +259,23 @@ pub(crate) async fn route_turn(
     if input.blocked {
         // The chat stream refuses this turn before any model call; routing it would cost a call
         // whose answer could never be used.
-        return Ok(skipped_turn(&prepared, &resolved, state));
+        return Ok(TurnEvaluation {
+            routed: skipped_turn(prepared, &resolved, state),
+            l0_blocked: true,
+            has_route_answer: false,
+            runner_up: None,
+        });
     }
 
     // The decision call and the safety model run in parallel, so L2 adds no serial latency (§4).
+    // For routing tests both calls file as `eval`, so they never distort routing cost; chat keeps
+    // its decision and guard purposes distinct.
+    let purpose = options.purpose;
+    let safety_purpose = if purpose == super::usage::UsagePurpose::Eval {
+        super::usage::UsagePurpose::Eval
+    } else {
+        super::usage::UsagePurpose::Guard
+    };
     let call = async {
         if prepared.needs_decision {
             let decision = DecisionInput {
@@ -227,12 +285,13 @@ pub(crate) async fn route_turn(
                 user_text: input.masked.as_str(),
                 policy: &prepared.ai_policy.policy,
             };
-            decide_turn(
+            decide_turn_with_options(
                 state,
                 principal,
                 prepared.is_incognito,
                 &decision,
                 AgentId::from_uuid(prepared.default_agent_id),
+                options,
             )
             .await
         } else {
@@ -246,12 +305,33 @@ pub(crate) async fn route_turn(
         safety_check(
             state,
             principal,
-            &prepared,
+            prepared,
             &resolved,
+            safety_purpose,
             input.masked.as_str()
         ),
     );
-    Ok(assemble(&prepared, outcome, &safety, &resolved))
+    let has_route_answer = outcome
+        .answer
+        .as_ref()
+        .is_some_and(|answer| answer.answered && answer.decision.is_some());
+    let runner_up = outcome
+        .answer
+        .as_ref()
+        .and_then(|answer| answer.decision.as_ref())
+        .and_then(|decision| decision.route.choices.get(1))
+        .and_then(|choice| match choice.choice {
+            agents_core::decision::RouteChoice::Agent(agent_id) => {
+                Some((agent_id.as_uuid(), f64_to_f32(choice.confidence)))
+            }
+            agents_core::decision::RouteChoice::Default => None,
+        });
+    Ok(TurnEvaluation {
+        routed: assemble(prepared, outcome, &safety, &resolved),
+        l0_blocked: false,
+        has_route_answer,
+        runner_up,
+    })
 }
 
 /// The L2 half of the parallel join. Never fatal: an unreachable guard becomes the tenant's
@@ -261,12 +341,14 @@ async fn safety_check(
     principal: &Principal,
     prepared: &PreparedTurn,
     resolved: &ResolvedGuard,
+    purpose: super::usage::UsagePurpose,
     text: &str,
 ) -> SafetyCheck {
     check_turn(
         state,
         principal,
         prepared.is_incognito,
+        purpose,
         &prepared.ai_policy.policy.safety,
         resolved,
         text,
@@ -408,7 +490,7 @@ async fn last_routed_agent(
 }
 
 /// `routing.defaultAgentId`, or the seeded Just Chat agent (§6).
-async fn resolve_default_agent(
+pub(crate) async fn resolve_default_agent(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     ai_policy: &TenantAiPolicy,

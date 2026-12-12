@@ -30,3 +30,4 @@ approval_required	409	This action requires explicit approval before it can run.
 guard_not_configured	503	No safety model is installed for this workspace.
 guard_unavailable	502	The safety model could not be reached.
 eval_run_active	409	An eval run is already active for this agent.
+routing_run_active	409	A routing test run is already active for this tenant.
