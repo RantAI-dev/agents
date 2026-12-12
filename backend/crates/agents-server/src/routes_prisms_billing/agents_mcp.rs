@@ -109,7 +109,12 @@ pub(super) struct AgentRow {
     pub(super) created_at: DateTime<Utc>,
 }
 
-pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> AgentDto {
+pub(super) fn agent_dto(
+    row: AgentRow,
+    tenant_id: Uuid,
+    viewer_id: Uuid,
+    avatar_url: Option<String>,
+) -> AgentDto {
     let owned_by_me =
         row.owner_user_id == viewer_id && !default_agents::is_default_agent(tenant_id, row.id);
     let uses_default_prompt = agents_prompts::uses_default_prompt(
@@ -144,6 +149,7 @@ pub(super) fn agent_dto(row: AgentRow, tenant_id: Uuid, viewer_id: Uuid) -> Agen
         created_at: format_iso_utc(row.created_at),
         owned_by_me,
         uses_default_prompt,
+        avatar_url,
     }
 }
 
@@ -235,9 +241,19 @@ async fn list_agents(
     };
     let tenant_id = principal.tenant_id.as_uuid();
     let viewer_id = principal.user_id.as_uuid();
+    // One query for the whole page: a per-agent lookup would be N+1 on every list.
+    let agent_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let avatar_urls = match super::avatars::agent_avatar_urls(&mut tx, tenant_id, &agent_ids).await
+    {
+        Ok(urls) => urls,
+        Err(err) => return err.into_response(&req_id),
+    };
     let data = rows
         .into_iter()
-        .map(|row| agent_dto(row, tenant_id, viewer_id))
+        .map(|row| {
+            let url = avatar_urls.get(&row.id).cloned();
+            agent_dto(row, tenant_id, viewer_id, url)
+        })
         .collect();
     match tx.commit().await {
         Ok(()) => Json(AgentsPage { data, next_cursor }).into_response(),
@@ -393,6 +409,7 @@ async fn create_agent(
             row,
             principal.tenant_id.as_uuid(),
             principal.user_id.as_uuid(),
+            None,
         ))
         .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
@@ -456,11 +473,17 @@ async fn get_agent(
     {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
+    let avatar_url =
+        match super::avatars::agent_avatar_url(&mut tx, principal.tenant_id.as_uuid(), id).await {
+            Ok(url) => url,
+            Err(err) => return err.into_response(&req_id),
+        };
     match tx.commit().await {
         Ok(()) => Json(agent_dto(
             row,
             principal.tenant_id.as_uuid(),
             principal.user_id.as_uuid(),
+            avatar_url,
         ))
         .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
@@ -690,11 +713,18 @@ async fn update_agent(
                 .map_err(|_| ApiError::new(ErrorCode::Internal))?;
             row.published_version_id = Some(new_ver_id);
         }
+        let avatar_url = super::avatars::agent_avatar_url(
+            &mut tx,
+            principal.tenant_id.as_uuid(),
+            id,
+        )
+        .await?;
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(agent_dto(
             row,
             principal.tenant_id.as_uuid(),
             principal.user_id.as_uuid(),
+            avatar_url,
         ))
         .into_response())
     }.await;
