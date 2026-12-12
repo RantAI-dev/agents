@@ -890,17 +890,28 @@ async fn a_verdict_covers_only_the_tests_and_agent_that_still_exist() -> TestRes
     )
     .await?;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    // Another changes what it expects, so the answer it got judges nothing.
+    let edited = cases.get(1).ok_or("no second case")?;
+    let (status, body) = call_status(
+        app,
+        Method::PATCH,
+        &format!("/v1/admin/routing/tests/{edited}"),
+        &owner.token,
+        Some(json!({"message": "Soal dua?", "expected": {"kind": "default"}})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     create_case(app, &owner.token, "Soal baru?", json!({"kind": "default"})).await?;
     assert!(running.await?);
     let path = format!("/v1/admin/routing/previews/{id}");
     let (_, preview) = call_status(app, Method::GET, &path, &owner.token, None).await?;
     for (pointer, expected) in [
         ("/status", json!("passed")),
-        ("/summary/checked", json!(3)),
-        ("/summary/fixed", json!(3)),
+        ("/summary/checked", json!(2)),
+        ("/summary/fixed", json!(2)),
         ("/summary/broken", json!(0)),
-        ("/totalCases", json!(3)),
-        ("/completedCases", json!(3)),
+        ("/totalCases", json!(2)),
+        ("/completedCases", json!(2)),
     ] {
         assert_eq!(
             preview.pointer(pointer),
@@ -949,14 +960,13 @@ async fn a_cancelled_preview_stops_asking_and_only_its_tenant_can_cancel_it() ->
         json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
     )
     .await?;
-    // Slow enough that the second side is being asked when the two-second heartbeat looks.
-    let (id, _) = slow_preview(&fixture, &stub, &owner, hr.id, 1200).await?;
-    let running = run_in_background(&fixture, &stub).await?;
-    let cancel = format!("/v1/admin/routing/previews/{id}/cancel");
-
     let other_stub = Stub::spawn().await?;
     let other = Fixture::new(&migrator_url, &app_url, &other_stub).await?;
     let stranger = other.member("stranger", true).await?;
+    let (id, _) = slow_preview(&fixture, &stub, &owner, hr.id, 400).await?;
+    let running = run_in_background(&fixture, &stub).await?;
+    let cancel = format!("/v1/admin/routing/previews/{id}/cancel");
+
     let (status, _) = call_status(&other.app, Method::POST, &cancel, &stranger.token, None).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
@@ -967,8 +977,43 @@ async fn a_cancelled_preview_stops_asking_and_only_its_tenant_can_cancel_it() ->
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(
         stub.decision_requests().len(),
-        8,
+        4,
         "a cancelled check kept asking the model"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queued_preview_refuses_an_agent_that_became_the_default() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    let owner = fixture.member("owner", true).await?;
+    let app = &fixture.app;
+    let hr = create_agent(
+        app,
+        &owner.token,
+        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
+    )
+    .await?;
+    create_case(app, &owner.token, "Halo umum", json!({"kind": "default"})).await?;
+    let (status, started) =
+        start_preview(app, &owner.token, hr.id, "Bon taksi diganti?", None).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    fixture.make_default(&owner, hr.id).await?;
+    assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
+
+    let id = started.get("id").and_then(Value::as_str).ok_or("id")?;
+    let path = format!("/v1/admin/routing/previews/{id}");
+    let (_, preview) = call_status(app, Method::GET, &path, &owner.token, None).await?;
+    assert_eq!(
+        preview.pointer("/errorCode"),
+        Some(&json!("unavailable")),
+        "{preview}"
+    );
+    assert_eq!(stub.decision_requests().len(), 0);
     Ok(())
 }

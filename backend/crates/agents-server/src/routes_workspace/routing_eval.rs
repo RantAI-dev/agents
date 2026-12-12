@@ -171,7 +171,7 @@ pub(crate) fn classify(
 }
 
 /// One saved routing test case as the runner and the handlers read it.
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct RoutingCaseRow {
     pub id: Uuid,
     pub message: String,

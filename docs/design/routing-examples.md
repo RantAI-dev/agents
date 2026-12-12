@@ -88,14 +88,15 @@ with the proposal added to the target's card. Same policy, engine, model and per
   language model misses its deadline on 3–19 of 72 messages per run. The same goes for a pair answered
   by two different routers after a failover.
 - **A new block is damage.** `blocked` is an answer: a test that passed and is now refused is `broken`.
-- **Only what still exists counts.** Tests deleted during the check leave the totals, and a deleted or
-  unpublished agent ends it with `unavailable`.
+- **Only what still exists counts.** Tests deleted or edited during the check leave the totals, and a
+  deleted or unpublished agent, or one that became the default, ends it with `unavailable`.
 - An expected agent outside the pool is `unavailable`, with no model call.
 - `checked` counts the tests where the same router answered both sides. Status is `passed` when nothing broke, `failed`
   when something did, `error` with a null code when nothing could be checked. With no saved tests
   besides the source, only the source is evaluated and the status is `passed` with `checked: 0`.
 
-Four tests run at a time, the sides of one test in order. Cancelling drops the calls in flight.
+Four tests run at a time, the sides of one test in order. The run is checked before every
+model call, so a cancelled one asks nothing more; calls in flight finish, because their cost is recorded.
 
 The job reuses the routing job kind, lease, heartbeat, cancel and fenced finish. An add does not require a
 preview, and the server does not pretend it does.

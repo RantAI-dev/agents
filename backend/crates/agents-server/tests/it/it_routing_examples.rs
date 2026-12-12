@@ -109,6 +109,28 @@ impl Fixture {
         })
     }
 
+    /// Writes the policy row directly, so the agent need not pass the save's own checks.
+    pub(crate) async fn make_default(&self, owner: &Member, agent: Uuid) -> TestResult {
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant, Some(owner.user_id))
+            .await?;
+        let mut policy = serde_json::to_value(agents_core::ai_policy::AiPolicy::default())?;
+        *policy
+            .pointer_mut("/routing/defaultAgentId")
+            .ok_or("no default agent field")? = json!(agent);
+        sqlx::query(
+            "INSERT INTO tenant_ai_policies (tenant_id, version, policy) VALUES ($1, 1, $2) \
+         ON CONFLICT (tenant_id) DO UPDATE SET policy = EXCLUDED.policy",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(&policy)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub(crate) async fn default_agent_id(&self) -> TestResult<Uuid> {
         let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
         let id: Uuid = sqlx::query_scalar(
@@ -1171,23 +1193,7 @@ async fn a_default_agent_keeps_its_examples_from_people_it_is_not_granted_to() -
     let (status, body) = add_example(app, &owner.token, hr.id, marker).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     // The state a revoked tenant-wide grant leaves behind: still the default, no longer shared.
-    let mut tx = fixture
-        .pool
-        .begin_tenant(fixture.tenant, Some(owner.user_id))
-        .await?;
-    let mut policy = serde_json::to_value(agents_core::ai_policy::AiPolicy::default())?;
-    *policy
-        .pointer_mut("/routing/defaultAgentId")
-        .ok_or("no default agent field")? = json!(hr.id);
-    sqlx::query(
-        "INSERT INTO tenant_ai_policies (tenant_id, version, policy) VALUES ($1, 1, $2) \
-         ON CONFLICT (tenant_id) DO UPDATE SET policy = EXCLUDED.policy",
-    )
-    .bind(fixture.tenant.as_uuid())
-    .bind(&policy)
-    .execute(tx.conn())
-    .await?;
-    tx.commit().await?;
+    fixture.make_default(&owner, hr.id).await?;
 
     for (label, token, sees) in [
         ("owner", &owner.token, true),

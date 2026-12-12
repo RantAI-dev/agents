@@ -41,6 +41,9 @@ pub(super) async fn pool_cards(
     principal: &Principal,
     default_agent_id: Uuid,
 ) -> Result<(Vec<Candidate>, HashMap<Uuid, String>), ApiError> {
+    // Read before the grants on purpose: an example added after a grant is revoked is then either
+    // not read, or read and dropped. The other order could pair an old grant with new text.
+    let workspace_examples = workspace_examples(tx).await?;
     let mut visible = visible_resource_ids(tx, principal.user_id, "agents", "agent", &[]).await?;
     let granted: HashSet<Uuid> = visible.iter().copied().collect();
     // The fallback must be answerable even when nobody granted it explicitly, and even when its
@@ -88,21 +91,16 @@ pub(super) async fn pool_cards(
     let legacy_tool_ids: Vec<Uuid> = rows.iter().flat_map(|row| row.5.iter().copied()).collect();
     let legacy = tool_classifications(tx, &legacy_tool_ids).await?;
     let profile_tools = profile_tool_classifications(tx, &agent_ids).await?;
-    // Workspace examples (`routing-examples.md`): appended to the owner's published examples in
-    // creation order, case-insensitive repeats skipped. Only agents granted to the caller are read:
-    // the default is in the pool even without a grant, and its examples must not follow it there.
-    let granted_ids: Vec<Uuid> = agent_ids
-        .iter()
-        .copied()
-        .filter(|id| granted.contains(id))
-        .collect();
-    let workspace_examples: HashMap<Uuid, Vec<String>> =
-        workspace_examples_for(tx, &granted_ids).await?;
     let mut names = HashMap::with_capacity(rows.len());
     let mut cards = Vec::with_capacity(rows.len());
     for (agent_id, name, description, mut examples, kb_ids, tool_ids, pipeline_ids) in rows {
         names.insert(agent_id, name.clone());
-        if let Some(extra) = workspace_examples.get(&agent_id) {
+        // Workspace examples (`routing-examples.md`) follow the owner's published ones, repeats
+        // skipped, and only for agents granted to the caller: the default is in the pool even
+        // without a grant, and its examples must not follow it there.
+        if granted.contains(&agent_id)
+            && let Some(extra) = workspace_examples.get(&agent_id)
+        {
             let mut seen: HashSet<String> = examples
                 .iter()
                 .map(|example| example.trim().to_lowercase())
@@ -154,16 +152,11 @@ pub(super) async fn pool_cards(
     Ok((cards, names))
 }
 
-/// The workspace examples for the given agents, oldest first per agent.
-async fn workspace_examples_for(
-    tx: &mut TenantTx<'_>,
-    agent_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<String>>, ApiError> {
+/// Every workspace example in the tenant by agent, oldest first. At most eight per agent.
+async fn workspace_examples(tx: &mut TenantTx<'_>) -> Result<HashMap<Uuid, Vec<String>>, ApiError> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT agent_id, text FROM routing_examples \
-         WHERE agent_id = ANY($1) ORDER BY created_at ASC, id ASC",
+        "SELECT agent_id, text FROM routing_examples ORDER BY created_at ASC, id ASC",
     )
-    .bind(agent_ids)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;

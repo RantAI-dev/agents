@@ -24,6 +24,7 @@ use super::routing_eval::{
     ROUTING_CASE_COLUMNS, RoutingCaseRow, RoutingEvalContext, StoredRoutingResult, TestOutcome,
     evaluate_message, in_pool, load_context, routing_suite_sha256,
 };
+use super::routing_examples::proposal_card;
 use super::routing_test_runner::{
     CASES_IN_FLIGHT, classify_case, complete_job_if_pool, current_run_status, finish_run_error,
     parse_engine, principal_for_job, shortlisted_for, unavailable_result,
@@ -212,8 +213,6 @@ pub(crate) async fn execute_preview_job(
             card.examples.push(proposal_text.clone());
         }
     }
-    let before_context = Arc::new(context);
-    let after_context = Arc::new(after_context);
 
     let completed = Arc::new(AtomicI32::new(0));
     let stop = token.child_token();
@@ -273,6 +272,17 @@ pub(crate) async fn execute_preview_job(
         })
     };
 
+    let asker = Arc::new(PreviewAsker {
+        state: state.clone(),
+        principal,
+        actor,
+        run_id,
+        job_id: job.id,
+        stop: stop.clone(),
+        before: context,
+        after: after_context,
+        engine_override,
+    });
     let proposal_key = proposal_text.trim().to_lowercase();
     let mut tasks = tokio::task::JoinSet::new();
     let mut reports: Vec<(usize, CaseReport)> = Vec::new();
@@ -290,38 +300,25 @@ pub(crate) async fn execute_preview_job(
                 completed.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            let state = state.clone();
-            let before = Arc::clone(&before_context);
-            let after = Arc::clone(&after_context);
+            let asker = Arc::clone(&asker);
             let case = case.clone();
             tasks.spawn(async move {
-                evaluate_case(
-                    &state,
-                    &principal,
-                    &before,
-                    &after,
-                    &case,
-                    engine_override,
-                    !is_source,
-                )
-                .await
-                .map(|report| (index, report))
+                asker
+                    .evaluate_case(&case, !is_source)
+                    .await
+                    .map(|report| (index, report))
             });
         }
-        let joined = tokio::select! {
-            biased;
-            _ = stop.cancelled() => {
-                cancelled = true;
-                break;
-            }
-            joined = tasks.join_next() => joined,
-        };
-        match joined {
+        match tasks.join_next().await {
             Some(Ok(Ok(report))) => {
                 reports.push(report);
                 completed.fetch_add(1, Ordering::Relaxed);
             }
-            Some(Ok(Err(()))) => {
+            Some(Ok(Err(Halt::Stopped))) => {
+                cancelled = true;
+                break;
+            }
+            Some(Ok(Err(Halt::Internal))) => {
                 internal_failure = true;
                 break;
             }
@@ -334,9 +331,10 @@ pub(crate) async fn execute_preview_job(
             None => {}
         }
     }
-    // Nothing is reported after a stop or a failure, so calls still in flight are dropped: a
-    // cancelled check must not keep asking the model.
-    tasks.shutdown().await;
+    // Nothing more is asked, but calls already in flight finish: dropping one would lose the record
+    // of what it cost.
+    stop.cancel();
+    while tasks.join_next().await.is_some() {}
     heartbeat.abort();
 
     if internal_failure {
@@ -366,7 +364,7 @@ pub(crate) async fn execute_preview_job(
         &job,
         PreviewOutcome {
             reports,
-            asked: cases.iter().map(|case| case.id).collect(),
+            asked: cases,
             proposal_agent_id,
             source_case_id,
         },
@@ -374,69 +372,100 @@ pub(crate) async fn execute_preview_job(
     .await;
 }
 
-/// One case: both sides, asked once more when `may_repeat` and they disagree, because a single
-/// flip can be the model's own noise.
-async fn evaluate_case(
-    state: &AppState,
-    principal: &Principal,
-    before: &RoutingEvalContext,
-    after: &RoutingEvalContext,
-    case: &RoutingCaseRow,
-    engine_override: Option<RouterEngine>,
-    may_repeat: bool,
-) -> Result<CaseReport, ()> {
-    let (first_before, first_after) =
-        evaluate_pair(state, principal, before, after, case, engine_override).await?;
-    let verdict = verdict_of(&first_before, &first_after);
-    let repeat = if may_repeat && matches!(verdict, PairVerdict::Fixed | PairVerdict::Broken) {
-        Some(evaluate_pair(state, principal, before, after, case, engine_override).await?)
-    } else {
-        None
-    };
-    Ok(CaseReport {
-        before: first_before,
-        after: first_after,
-        verdict,
-        repeat,
-    })
+/// Why a case was given up.
+enum Halt {
+    /// The preview was cancelled, lost its lease, or the worker is shutting down.
+    Stopped,
+    Internal,
 }
 
-/// Both sides of one case. `Err(())` is an internal failure, as in the run consumer.
-async fn evaluate_pair(
-    state: &AppState,
-    principal: &Principal,
-    before: &RoutingEvalContext,
-    after: &RoutingEvalContext,
-    case: &RoutingCaseRow,
+/// Everything a case needs to be judged, shared by the cases in flight.
+struct PreviewAsker {
+    state: AppState,
+    principal: Principal,
+    actor: ActorRef,
+    run_id: Uuid,
+    job_id: Uuid,
+    stop: CancellationToken,
+    before: RoutingEvalContext,
+    after: RoutingEvalContext,
     engine_override: Option<RouterEngine>,
-) -> Result<(StoredRoutingResult, StoredRoutingResult), ()> {
-    let expected_unavailable = case.expected_kind == "agent"
-        && case
-            .expected_agent_id
-            .is_none_or(|agent_id| !in_pool(before, agent_id));
-    if expected_unavailable {
-        return Ok((
-            unavailable_result(case, state, before, engine_override),
-            unavailable_result(case, state, after, engine_override),
-        ));
+}
+
+impl PreviewAsker {
+    /// One case: both sides, asked once more when `may_repeat` and they disagree, because a single
+    /// flip can be the model's own noise.
+    async fn evaluate_case(
+        &self,
+        case: &RoutingCaseRow,
+        may_repeat: bool,
+    ) -> Result<CaseReport, Halt> {
+        let (before, after) = self.evaluate_pair(case).await?;
+        let verdict = verdict_of(&before, &after);
+        let repeat = if may_repeat && matches!(verdict, PairVerdict::Fixed | PairVerdict::Broken) {
+            Some(self.evaluate_pair(case).await?)
+        } else {
+            None
+        };
+        Ok(CaseReport {
+            before,
+            after,
+            verdict,
+            repeat,
+        })
     }
-    let shortlisted = shortlisted_for(before, case);
-    let before_eval = evaluate_message(state, principal, before, &case.message, engine_override)
+
+    async fn evaluate_pair(
+        &self,
+        case: &RoutingCaseRow,
+    ) -> Result<(StoredRoutingResult, StoredRoutingResult), Halt> {
+        let expected_unavailable = case.expected_kind == "agent"
+            && case
+                .expected_agent_id
+                .is_none_or(|agent_id| !in_pool(&self.before, agent_id));
+        if expected_unavailable {
+            let missing = |side| unavailable_result(case, &self.state, side, self.engine_override);
+            return Ok((missing(&self.before), missing(&self.after)));
+        }
+        let before = self.ask(case, &self.before).await?;
+        let after = self.ask(case, &self.after).await?;
+        Ok((before, after))
+    }
+
+    /// One model call. The run row is read first, so nothing is asked after a cancellation has been
+    /// answered, however long the next heartbeat is away.
+    async fn ask(
+        &self,
+        case: &RoutingCaseRow,
+        side: &RoutingEvalContext,
+    ) -> Result<StoredRoutingResult, Halt> {
+        if self.stop.is_cancelled()
+            || current_run_status(&self.state, &self.actor, self.run_id, self.job_id)
+                .await
+                .as_deref()
+                != Some("running")
+        {
+            return Err(Halt::Stopped);
+        }
+        let evaluation = evaluate_message(
+            &self.state,
+            &self.principal,
+            side,
+            &case.message,
+            self.engine_override,
+        )
         .await
-        .map_err(|_| ())?;
-    let before_result = classify_case(case, &before_eval, before, shortlisted);
-    let after_eval = evaluate_message(state, principal, after, &case.message, engine_override)
-        .await
-        .map_err(|_| ())?;
-    let after_result = classify_case(case, &after_eval, after, shortlisted_for(after, case));
-    Ok((before_result, after_result))
+        .map_err(|_| Halt::Internal)?;
+        let shortlisted = shortlisted_for(side, case);
+        Ok(classify_case(case, &evaluation, side, shortlisted))
+    }
 }
 
 /// What the workers found, before the suite as it is now has been consulted.
 struct PreviewOutcome {
     reports: Vec<CaseReport>,
     /// Every case the preview covered, including the ones it had no need to ask.
-    asked: Vec<Uuid>,
+    asked: Vec<RoutingCaseRow>,
     proposal_agent_id: Uuid,
     source_case_id: Option<Uuid>,
 }
@@ -540,23 +569,27 @@ async fn finish_preview(
     let tenant_id = job.tenant_id.as_uuid();
     let finished = finish_job_run(state, actor, job, |conn| {
         Box::pin(async move {
-            // The verdict covers what still exists: a case deleted during the preview counts
-            // nowhere, and an agent that is gone has no example to judge.
-            let surviving: Vec<Uuid> =
-                sqlx::query_scalar("SELECT id FROM routing_test_cases WHERE tenant_id = $1")
-                    .bind(tenant_id)
-                    .fetch_all(&mut *conn)
-                    .await?;
-            reports.retain(|report| surviving.contains(&report.before.case_id));
-            asked.retain(|id| surviving.contains(id));
-            let target_live: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM agents WHERE tenant_id = $1 AND id = $2 \
-                   AND deleted_at IS NULL AND status = 'published')",
+            // The verdict covers what is still there unchanged. The rows are locked before any run
+            // row is written: a deletion takes the same order (its `SET NULL` reaches previews), and
+            // nothing can change between this check and the commit.
+            let target_live = sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM agents WHERE tenant_id = $1 AND id = $2 \
+                   AND deleted_at IS NULL AND status = 'published' FOR SHARE",
             )
             .bind(tenant_id)
             .bind(proposal_agent_id)
-            .fetch_one(&mut *conn)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some();
+            let current: Vec<RoutingCaseRow> = sqlx::query_as(&format!(
+                "SELECT {ROUTING_CASE_COLUMNS} FROM routing_test_cases \
+                 WHERE tenant_id = $1 ORDER BY id FOR SHARE"
+            ))
+            .bind(tenant_id)
+            .fetch_all(&mut *conn)
             .await?;
+            asked.retain(|case| current.contains(case));
+            reports.retain(|report| asked.iter().any(|case| case.id == report.before.case_id));
             let (status, error_code, stored) = if target_live {
                 let (status, stored) = summarize(reports, source_case_id);
                 (status, None, Some(Jsonb(stored)))
@@ -679,7 +712,8 @@ async fn load_prepared_preview(
     let context = load_context(&mut tx, principal)
         .await
         .map_err(|_| "internal")?;
-    if !in_pool(&context, proposal_agent_id) {
+    // The same rule as at the start: the agent may have become the default while this was queued.
+    if proposal_card(&context, proposal_agent_id).is_err() {
         drop(tx);
         return Err("unavailable");
     }
