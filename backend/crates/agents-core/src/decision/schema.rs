@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use super::{Candidate, MAX_ROUTE_CHOICES, MAX_STANDALONE_QUERY_CHARS};
+use agents_kernel::AgentId;
 
 /// The enum value that means "no specialist fits, let the default assistant answer" (§6). It is a
 /// word rather than an agent id because it must be answerable even when the default agent is not in
@@ -79,13 +80,22 @@ pub fn response_schema(candidates: &[Candidate]) -> Value {
     })
 }
 
+/// The short name one offered agent goes by in the call: `a1…aN`, in pool order. Real ids share most
+/// of their characters, and with a large pool the model copied a neighbour's id instead of the one
+/// it meant ("promo copy" went to the fleet agent at 0.93).
+pub(crate) fn agent_label(candidates: &[Candidate], id: AgentId) -> Option<String> {
+    let position = candidates.iter().position(|card| card.agent_id == id)?;
+    Some(format!("a{}", position.saturating_add(1)))
+}
+
 /// The agent enum the schema sends, built in one place so the schema and its test cannot drift.
 pub(crate) fn agent_enum(candidates: &[Candidate]) -> Vec<String> {
     let mut values: Vec<String> = Vec::with_capacity(candidates.len() + 1);
     for candidate in candidates {
-        let id = candidate.agent_id.to_string();
-        if !values.contains(&id) {
-            values.push(id);
+        if let Some(label) = agent_label(candidates, candidate.agent_id)
+            && !values.contains(&label)
+        {
+            values.push(label);
         }
     }
     values.push(AGENT_DEFAULT.to_owned());
@@ -106,14 +116,10 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_enum_is_the_candidate_ids_plus_default() {
+    fn the_agent_enum_is_short_labels_plus_default() {
         let candidates = [agent("Contract reviewer"), default_agent("Just Chat")];
         let schema = response_schema(&candidates);
-        let wanted: Vec<String> = candidates
-            .iter()
-            .map(|c| c.agent_id.to_string())
-            .chain(std::iter::once(AGENT_DEFAULT.to_owned()))
-            .collect();
+        let wanted = ["a1", "a2", AGENT_DEFAULT].map(str::to_owned).to_vec();
         assert_eq!(enum_of(&schema), wanted);
         assert_eq!(agent_enum(&candidates), wanted);
     }

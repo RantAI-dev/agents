@@ -53,28 +53,12 @@ It is never written back by itself; stored documents are not migrated. `STEP_TIE
 assistant. That rule existed so two writers never ran together. Only one agent runs, so the more
 confident one now answers. `decision-engine.md` §3.5 gets a note that side-by-side is not built.
 
-### F2. Rescue two close specialists on the decision model
+### F2. Rescue two close specialists on the decision model (built, measured, removed)
 
-Raw probabilities, the 0.5 floor and the switch threshold stay as they are. One narrow rule is added
-for the case in gap 2. When the top choice misses the floor, the turn is treated as a **tie** between
-the top two (and the tenant's tie setting applies) only if all of these hold:
-
-- the answer came from the decision model with a complete distribution (every offered option has a
-  value and they sum to 0.98–1.02);
-- the chat has no current agent, so stickiness cannot be affected;
-- the top two are both agents and neither is the default agent;
-- together they hold at least 0.80;
-- each beats abstention, which is `p(default option) + p(default agent's card)`, because the default
-  agent is currently offered both ways;
-- their gap is within the tie margin.
-
-`RouteRanking` gains `abstain: Option<f64>`, set only for a complete distribution. The language model
-never sets it, so its behaviour cannot change. Anything else keeps today's result.
-
-0.45 / 0.40 / 0.15 is rescued. Seven agents at 0.14, or 0.40 against 0.60 of combined abstention,
-still go to the default assistant. F2 is its own commit and ships only if the benchmark supports it.
-An earlier draft rescaled confidence to `p/(p + p(default))`; review showed that it turns weak
-evidence into certainty when `default` is near zero.
+When the top choice missed the 0.5 floor but two specialists held at least 0.80 between them, the turn
+was to count as a tie. It never applied in 720 benchmark answers: the decision model spreads its
+probability onto the default agent, not onto a second specialist. A rule that changes nothing
+measurable is not worth its code, so it was removed. See the results below.
 
 ### F3. Record switches
 
@@ -201,14 +185,28 @@ A second card under Agent routing, "Test routing":
 
 The tie setting shows two options: More confident, Default agent.
 
-## Benchmark for F2
+## Benchmark
 
-A fixture checked in with the eval crate: 14 agents (so the prefilter runs), some overlapping (HR
-policy vs leave approval, billing vs sales), and about 80 messages in Indonesian, English and mixed,
-including about 15 that no agent should take. The lead writes it, seeds it on the dev workspace, and
-runs it on both engines before and after F2, 3 runs each. F2 ships if overlapping messages improve on
-the decision model, correct abstention does not drop, and the language model is unchanged. 80 messages
-can show large errors, not differences of a few points, and the report says so.
+`backend/crates/agents-eval/routing/benchmark.json`: 14 agents, some overlapping (HR policy vs leave
+approval, billing vs sales), and 72 messages in Indonesian, English and mixed, 17 of which belong to
+the default agent. Labels were written before any router ran. 72 messages show large errors, not
+differences of a few points.
+
+Results, 2026-12-12, from a developer machine (correct out of 72; "silent" = no answer in time):
+
+| Router | Change | 16 agents | 40 agents |
+|---|---|---|---|
+| Decision model | before | 64 | |
+| Decision model | every agent on the list | 69–71 | 69–70 |
+| Language model | before | 0 (all silent) | |
+| Language model | + reasoning off, 3 s limit, every agent on the list | 58–65 | 47–49 |
+| Language model | + short agent labels instead of ids | 62 (one run) | 58–63 |
+
+- The word-match shortlist caused 7 of the decision model's 8 misses, and all 7 of the language
+  model's once it had time to answer.
+- With ids that share most characters, the language model copied a neighbour's id: 17–21 wrong picks
+  at 40 agents, 4–6 with labels.
+- Most of what the language model still loses is silence at the 3 s limit (3–12 per run).
 
 ## Tests that must be seen failing first
 
@@ -218,8 +216,6 @@ can show large errors, not differences of a few points, and the report says so.
 - An agent that is non-routable, unpublished or in another tenant is never picked by a test.
 - `no_answer` is not a pass when the expectation is the default assistant.
 - A stored `onTie: "both"` loads, and exactly one agent is recorded as answering.
-- F2: 0.45 / 0.40 / 0.15 is rescued; seven at 0.14, combined abstention of 0.60, an incomplete
-  distribution, and any chat with a current agent are not.
 - A knowledge base the caller may not read is never named on a card.
 - A message the topic policy or the safety model blocks is `blocked`, not `passed`.
 - A switch on the newest routed reply records one row; incognito, fixed chats and

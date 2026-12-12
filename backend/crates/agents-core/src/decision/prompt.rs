@@ -8,6 +8,7 @@
 //! the shape of the prompt.
 
 use super::candidate::card;
+use super::schema::agent_label;
 use super::{Candidate, DecisionInput, MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, Role, truncate_chars};
 
 use crate::ai_policy::TopicPolicy;
@@ -70,7 +71,7 @@ fn user_prompt(input: &DecisionInput<'_>) -> String {
         out.push_str("None.\n");
     }
     for candidate in input.candidates {
-        out.push_str(&card_block(candidate));
+        out.push_str(&card_block(input.candidates, candidate));
     }
     out.push_str("\n## Default assistant\n");
     out.push_str(&default_line(input));
@@ -123,13 +124,13 @@ fn deny_topics(topics: &TopicPolicy) -> String {
     out
 }
 
-fn card_block(candidate: &Candidate) -> String {
+fn card_block(candidates: &[Candidate], candidate: &Candidate) -> String {
     let mut out = String::new();
     out.push_str("\n### ");
     out.push_str(&one_line(&candidate.name));
     out.push('\n');
     out.push_str("id: ");
-    out.push_str(&candidate.agent_id.to_string());
+    out.push_str(&agent_label(candidates, candidate.agent_id).unwrap_or_default());
     out.push('\n');
     out.push_str(&card_text(candidate));
     out
@@ -175,7 +176,7 @@ fn default_line(input: &DecisionInput<'_>) -> String {
         Some(candidate) => format!(
             "{} (id: {}). It answers only when no specialist fits: use `default` for it.\n",
             one_line(&candidate.name),
-            candidate.agent_id
+            agent_label(input.candidates, candidate.agent_id).unwrap_or_default()
         ),
         None => "The tenant's default assistant, not listed above. It answers only when no \
                  specialist fits: use `default` for it.\n"
@@ -187,14 +188,14 @@ fn current_line(input: &DecisionInput<'_>) -> String {
     match input.current_agent {
         Some(id) => match card(input.candidates, id) {
             Some(candidate) => format!(
-                "{} (id: {id}). It keeps this turn unless another agent's confidence clears the \
+                "{} (id: {}). It keeps this turn unless another agent's confidence clears the \
                  tenant's switch threshold.\n",
-                one_line(&candidate.name)
+                one_line(&candidate.name),
+                agent_label(input.candidates, id).unwrap_or_default()
             ),
-            None => format!(
-                "{id}. It keeps this turn unless another agent's confidence clears the tenant's \
-                 switch threshold.\n"
-            ),
+            None => "An agent that is not listed above. It keeps this turn unless another agent's \
+                     confidence clears the tenant's switch threshold.\n"
+                .to_owned(),
         },
         None => "None. This is a new conversation.\n".to_owned(),
     }
@@ -368,7 +369,8 @@ mod tests {
         let (_, user) = build_messages(&input);
         let id = candidate.agent_id.to_string();
         assert!(user.contains("### Contract reviewer"));
-        assert!(user.contains(&format!("id: {id}")));
+        assert!(user.contains("id: a1\n"));
+        assert!(!user.contains(&id), "the model only sees short labels");
         assert!(user.contains("description: Reviews contracts for risky clauses."));
         assert!(user.contains("Periksa kontrak ini"));
         assert!(user.contains("Check this contract"));
