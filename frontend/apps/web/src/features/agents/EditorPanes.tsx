@@ -1,11 +1,11 @@
 import type { KbDto, McpServerDto } from "@rantai/api-client";
 import { Badge, EmptyState, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import type { ReactNode } from "react";
-import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { InstructionsField } from "./InstructionsField";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
 import { PhraseListField } from "./PhraseListField";
+import { ToolPicker, pickableTools } from "./ToolPicker";
 import { ANSWER_LENGTHS, type AgentDraft, MAX_ROUTE_EXAMPLES, toggleId } from "./agentDraft";
 import type { DefaultPromptState } from "./defaultPrompt";
 
@@ -187,8 +187,7 @@ export function ToolsPane({
   servers,
   embedded = false,
 }: PaneProps & { servers: readonly McpServerDto[]; embedded?: boolean }) {
-  const tools = servers.flatMap((s) => s.tools.map((t) => ({ server: s, tool: t })));
-  if (tools.length === 0) {
+  if (servers.every((s) => pickableTools(s, draft.toolIds).length === 0)) {
     return embedded ? null : (
       <div className="ag-pane">
         <EmptyState
@@ -201,41 +200,11 @@ export function ToolsPane({
   }
   return (
     <div className={embedded ? "tl-section" : "ag-pane"}>
-      {servers.map((server) =>
-        server.tools.length === 0 ? null : (
-          <div key={server.id} className="ag-field">
-            <span>
-              {server.name}
-              {server.isEnabled ? null : <span className="ag-muted"> · disabled</span>}
-            </span>
-            <ul className="ag-list" aria-label={`${server.name} tools`}>
-              {server.tools.map((tool) => {
-                const policy = policyInfo(tool.approvalPolicy);
-                return (
-                  <li key={tool.id} className="ag-list__row">
-                    <label className="ag-check">
-                      <input
-                        type="checkbox"
-                        checked={draft.toolIds.includes(tool.id)}
-                        onChange={() =>
-                          onChange({ ...draft, toolIds: toggleId(draft.toolIds, tool.id) })
-                        }
-                      />
-                      <span className="ag-list__text">
-                        <b className="ag-mono">{tool.toolName}</b>
-                        {tool.description ? <span>{tool.description}</span> : null}
-                      </span>
-                    </label>
-                    <Badge tone={policy.tone} data-policy={tool.approvalPolicy}>
-                      {policy.label}
-                    </Badge>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ),
-      )}
+      <ToolPicker
+        servers={servers}
+        toolIds={draft.toolIds}
+        onChange={(toolIds) => onChange({ ...draft, toolIds })}
+      />
     </div>
   );
 }

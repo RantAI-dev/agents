@@ -313,7 +313,8 @@ describe("create agent (chat-first)", () => {
     );
     expect(html).toContain("Knowledge bases");
     expect(html).toContain("Clause library");
-    expect(html).toContain("search_tickets");
+    expect(html).toContain("1 of 1 selected");
+    expect(html).not.toContain("search_tickets");
     expect(html).toContain("1 attached");
     expect(html).toContain(">1 KB<");
     expect(html).toContain(">1 tool<");
@@ -362,8 +363,9 @@ describe("agent editor", () => {
     expect(kb).toMatch(/type="checkbox" checked=""/);
     expect(kb).toContain("Answer only from these sources");
     const tools = editor("tools");
-    expect(tools).toContain("search_tickets");
-    expect(tools).not.toMatch(/type="checkbox" checked=""/);
+    expect(tools).toContain('aria-label="Integrations"');
+    expect(tools).not.toContain("search_tickets");
+    expect(tools).toContain("Direct tool bindings (0 selected)");
     expect(editor("access")).toContain("Delete agent");
     expect(editor("advanced")).toContain("Refused topics");
   });

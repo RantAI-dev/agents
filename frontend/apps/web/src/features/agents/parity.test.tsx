@@ -5,7 +5,8 @@ import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
 import { AccessPane } from "./AccessPane";
 import { ToolsPane } from "./EditorPanes";
 import { PipelinePane } from "./PipelinePane";
-import { draftFromAgent, emptyDraft } from "./agentDraft";
+import { ToolPicker, pickableTools } from "./ToolPicker";
+import { draftFromAgent, emptyDraft, setIds } from "./agentDraft";
 import {
   createAgentFromDraft,
   grantAccess,
@@ -235,10 +236,44 @@ describe("tools and pipeline tabs", () => {
     steps: [{ index: 0, name: "Fetch", toolName: "echo", requiresApproval: true }],
   };
 
-  test("each tool shows its approval policy", () => {
-    const html = renderToStaticMarkup(
+  const picker = (toolIds: string[], open: string[] = [], server = SERVER) =>
+    renderToStaticMarkup(
+      <ToolPicker
+        servers={[server]}
+        toolIds={toolIds}
+        onChange={() => undefined}
+        defaultOpenIds={open}
+      />,
+    );
+
+  test("an integration lists its tools only after it is opened", () => {
+    const closed = renderToStaticMarkup(
       <ToolsPane draft={emptyDraft()} onChange={() => undefined} servers={[SERVER]} />,
     );
+    expect(closed).toContain("Linear");
+    expect(closed).toContain("2 tools");
+    expect(closed).not.toContain(">search<");
+    expect(picker(["t1"])).toContain("1 of 2 selected");
+    const open = picker([], ["srv-1"]);
+    expect(open).toContain(">search<");
+    expect(open).toContain('aria-label="Select all Linear tools"');
+  });
+
+  test("select all covers one integration and keeps the rest", () => {
+    expect(setIds(["other", "t1"], ["t1", "t2"], true)).toEqual(["other", "t1", "t2"]);
+    expect(setIds(["other", "t1", "t2"], ["t1", "t2"], false)).toEqual(["other"]);
+  });
+
+  test("a removed tool shows only while it is picked", () => {
+    const tools = SERVER.tools.map((t) => (t.id === "t2" ? { ...t, catalogState: "removed" } : t));
+    const server = { ...SERVER, tools };
+    expect(pickableTools(server, []).map((t) => t.id)).toEqual(["t1"]);
+    expect(pickableTools(server, ["t2"]).map((t) => t.id)).toEqual(["t1", "t2"]);
+    expect(picker(["t2"], ["srv-1"], server)).toContain(">Removed<");
+  });
+
+  test("each tool shows its approval policy", () => {
+    const html = picker([], ["srv-1"]);
     expect(html).toContain('data-policy="automatic"');
     expect(html).toContain(">Automatic<");
     expect(html).toContain(">Disabled<");
