@@ -37,6 +37,7 @@ use super::mcp_dispatch::{
 use super::output_guard::AnswerWatch;
 use crate::AppState;
 use crate::http::request_id;
+use crate::routes_kb_mcp::agent_binding::AgentBindings;
 use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
@@ -180,6 +181,7 @@ async fn test_agent(
                 .await?;
             authorize_agent_write(&mut tx, principal.user_id, id).await?;
 
+            let bindings = AgentBindings::read(&mut tx, Some(id)).await?;
             let row: DraftAgentRow = sqlx::query_as(
                 "SELECT intended_purpose, system_prompt, model_id, kb_ids, tool_ids, pipeline_ids, \
                         cite_sources, only_from_sources, memory_enabled, answer_length, refused_topics \
@@ -244,7 +246,7 @@ async fn test_agent(
             let mcp_runtime = load_mcp_runtime(
                 &mut tx,
                 principal.user_id,
-                Some(agent.agent_id),
+                &bindings,
                 &agent.tool_ids,
             )
             .await?;

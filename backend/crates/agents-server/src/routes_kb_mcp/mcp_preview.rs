@@ -179,6 +179,7 @@ async fn preview_tool(
             description: live.description.clone(),
             input_schema: live.input_schema.clone(),
             policy_override: None,
+            agent: None,
         };
         let origin = Uuid::now_v7().to_string();
         match dispatch_mcp_tool_for_origin(

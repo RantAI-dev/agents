@@ -40,6 +40,8 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+mod detached_calls;
+
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 // -----------------------------------------------------------------------------
@@ -49,6 +51,26 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 #[derive(Default)]
 struct MockMcp {
     calls: AtomicUsize,
+    handshakes: Gate,
+    lists: Gate,
+}
+
+/// Counts requests of one kind, and keeps their answers back while a test holds it.
+#[derive(Default)]
+struct Gate {
+    seen: AtomicUsize,
+    hold: tokio::sync::Mutex<()>,
+}
+
+impl Gate {
+    async fn pass(&self) {
+        self.seen.fetch_add(1, Ordering::SeqCst);
+        drop(self.hold.lock().await);
+    }
+
+    fn seen(&self) -> usize {
+        self.seen.load(Ordering::SeqCst)
+    }
 }
 
 fn mock_tools() -> Value {
@@ -91,18 +113,22 @@ async fn mcp_handler(
 ) -> Response {
     let id = req.get("id").cloned().unwrap_or_else(|| json!(1));
     match req.get("method").and_then(Value::as_str).unwrap_or("") {
-        "initialize" => AxumJson(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "skills-mock", "version": "1.0.0" }
-            }
-        }))
-        .into_response(),
+        "initialize" => {
+            state.handshakes.pass().await;
+            AxumJson(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "skills-mock", "version": "1.0.0" }
+                }
+            }))
+            .into_response()
+        }
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
         "tools/list" => {
+            state.lists.pass().await;
             AxumJson(json!({ "jsonrpc": "2.0", "id": id, "result": mock_tools() })).into_response()
         }
         "tools/call" => {
@@ -140,17 +166,22 @@ async fn spawn_mcp() -> TestResult<(String, Arc<MockMcp>)> {
 
 type LlmRequests = Arc<Mutex<Vec<Value>>>;
 
-async fn spawn_llm() -> TestResult<(String, LlmRequests)> {
+/// The returned lock holds every answer back while a test keeps it.
+async fn spawn_llm() -> TestResult<(String, LlmRequests, Arc<tokio::sync::Mutex<()>>)> {
     let requests: LlmRequests = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&requests);
+    let hold = Arc::new(tokio::sync::Mutex::new(()));
+    let held = Arc::clone(&hold);
     let stub = Router::new().route(
         "/v1/chat/completions",
         axum::routing::post(move |AxumJson(payload): AxumJson<Value>| {
             let sink = Arc::clone(&sink);
+            let held = Arc::clone(&held);
             async move {
                 if let Ok(mut guard) = sink.lock() {
                     guard.push(payload.clone());
                 }
+                drop(held.lock().await);
                 let messages = payload
                     .get("messages")
                     .and_then(Value::as_array)
@@ -230,7 +261,7 @@ async fn spawn_llm() -> TestResult<(String, LlmRequests)> {
     tokio::spawn(async move {
         let _ = axum::serve(listener, stub).await;
     });
-    Ok((format!("http://{addr}/v1"), requests))
+    Ok((format!("http://{addr}/v1"), requests, hold))
 }
 
 // -----------------------------------------------------------------------------
@@ -246,6 +277,7 @@ struct Fixture {
     admin: String,
     member: String,
     llm: LlmRequests,
+    llm_hold: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Fixture {
@@ -263,7 +295,7 @@ impl Fixture {
         let migrator = DbPool::connect(&migrator_url, 2).await?;
         migrator.migrate().await?;
         let pool = DbPool::connect(&app_url, 8).await?;
-        let (llm_url, llm) = spawn_llm().await?;
+        let (llm_url, llm, llm_hold) = spawn_llm().await?;
         let tenant = TenantId::new();
         let admin_id = UserId::new();
         let member_id = UserId::new();
@@ -327,6 +359,7 @@ impl Fixture {
             admin,
             member,
             llm,
+            llm_hold,
         }))
     }
 

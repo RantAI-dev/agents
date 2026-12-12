@@ -184,6 +184,7 @@ async fn resolve_mcp_tool(
             description,
             input_schema,
             policy_override: None,
+            agent: None,
         },
     ))
 }

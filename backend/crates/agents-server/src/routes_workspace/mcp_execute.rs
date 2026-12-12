@@ -19,9 +19,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::routes_kb_mcp::agent_binding::{AgentBinding, check_agent_binding};
 use crate::routes_kb_mcp::mcp_connections::resolve_mcp_credentials;
 use crate::routes_kb_mcp::mcp_live_cache;
-use crate::routes_kb_mcp::mcp_policy::McpToolLiveState;
+use crate::routes_kb_mcp::mcp_policy::{McpPolicyRefusal, McpToolLiveState};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 /// Result of one outbound call, already shaped for a tool result payload.
@@ -76,11 +77,15 @@ async fn record_drift(
 }
 
 /// Executes one authorized, validated tool call with the caller's resolved credentials.
+///
+/// `consented` says a person approved this very call.
 pub(crate) async fn execute_prepared_call(
     state: &AppState,
     principal: &Principal,
     live: &McpToolLiveState,
     prepared_args: Value,
+    agent: Option<AgentBinding>,
+    consented: bool,
 ) -> PreparedCallOutcome {
     let credential = match resolve_mcp_credentials(state, principal, live.server_id).await {
         Ok(value) => value,
@@ -197,6 +202,22 @@ pub(crate) async fn execute_prepared_call(
         );
     }
 
+    // The handshake and the listing wait on the other side, long enough for the server to be
+    // detached. A cached listing skipped the handshake, so it happens here and not after the check.
+    if let Some(agent) = agent {
+        if let Err(err) = client.initialize().await {
+            client.close_session().await;
+            return PreparedCallOutcome::failure(
+                "mcp_call_failed",
+                format!("MCP call failed: {err}"),
+            );
+        }
+        if let Err(refusal) = still_allowed(state, principal, agent, live, consented).await {
+            client.close_session().await;
+            return PreparedCallOutcome::failure(refusal.code, refusal.message);
+        }
+    }
+
     let outcome = match client.call_tool(&live.tool_name, prepared_args).await {
         Ok(out) => {
             let ok = !out.is_error;
@@ -231,6 +252,33 @@ pub(crate) async fn execute_prepared_call(
     mcp_live_cache::invalidate_server(tenant, live.server_id);
     client.close_session().await;
     outcome
+}
+
+async fn still_allowed(
+    state: &AppState,
+    principal: &Principal,
+    agent: AgentBinding,
+    live: &McpToolLiveState,
+    consented: bool,
+) -> Result<(), McpPolicyRefusal> {
+    let checked = async {
+        let mut tx = tenant_tx(state, principal).await?;
+        check_agent_binding(&mut tx, agent, live.server_id, live.tool_id).await
+    };
+    match checked.await {
+        Ok(Ok(choice)) if !consented && live.requires_approval_with(false, choice) => {
+            Err(McpPolicyRefusal {
+                code: "mcp_approval_changed",
+                message: "This tool now needs approval for this agent; call it again to ask"
+                    .to_owned(),
+            })
+        }
+        Ok(verdict) => verdict.map(|_| ()),
+        Err(_) => Err(McpPolicyRefusal {
+            code: "mcp_authz_internal",
+            message: "Could not confirm that this agent still has the server".to_owned(),
+        }),
+    }
 }
 
 /// Builds the schema pin for a live tool state. Server-pinned parameters stay authoritative.
