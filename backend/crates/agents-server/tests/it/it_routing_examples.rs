@@ -2,12 +2,14 @@
 //! from the agent, merged into the cards the router reads, tenancy and permission negative
 //! controls with the owner as positive control, the 8-example cap race fired concurrently, and
 //! previews judged pairwise with a repeat rule. The stub streams every reply over several frames,
-//! like a real provider, and answers decisions from a FIFO queue.
+//! like a real provider, answers decisions from a FIFO queue, and can script replies per message for
+//! previews, whose cases run side by side.
 
 use crate::common::*;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -155,7 +157,24 @@ impl Fixture {
 struct Stub {
     base_url: String,
     requests: Arc<Mutex<Vec<String>>>,
-    decisions: Arc<Mutex<VecDeque<(String, u64)>>>,
+    decisions: Arc<Mutex<Replies>>,
+    scripted: Arc<Mutex<HashMap<String, Replies>>>,
+    /// The most decision calls that were ever open at once.
+    peak: Arc<AtomicUsize>,
+}
+
+/// Reply and delay in milliseconds, in the order they are served.
+type Replies = VecDeque<(String, u64)>;
+
+/// The scripted reply for the message this request asks about. The cards can carry the same text
+/// as an example, but the message always comes last in the prompt, so the latest match wins.
+fn scripted_reply(scripted: &Mutex<HashMap<String, Replies>>, body: &str) -> Option<(String, u64)> {
+    let mut scripted = scripted.lock().ok()?;
+    scripted
+        .iter_mut()
+        .filter_map(|(message, replies)| Some((body.rfind(message.as_str())?, replies)))
+        .max_by_key(|(position, _)| *position)
+        .and_then(|(_, replies)| replies.pop_front())
 }
 
 impl Stub {
@@ -164,76 +183,98 @@ impl Stub {
         let addr = listener.local_addr()?;
         let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&requests);
-        let decisions: Arc<Mutex<VecDeque<(String, u64)>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let decisions: Arc<Mutex<Replies>> = Arc::new(Mutex::new(VecDeque::new()));
         let queue = Arc::clone(&decisions);
+        let scripted: Arc<Mutex<HashMap<String, Replies>>> = Arc::new(Mutex::new(HashMap::new()));
+        let script = Arc::clone(&scripted);
+        let peak = Arc::new(AtomicUsize::new(0));
+        let highest = Arc::clone(&peak);
+        let open = Arc::new(AtomicUsize::new(0));
         tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
-                let Some(body) = read_http_body(&mut stream).await else {
-                    continue;
-                };
-                if let Ok(mut bodies) = sink.lock() {
-                    bodies.push(body.clone());
-                }
-                let is_decision = body.contains("\"response_format\"");
-                let (payload, delay_ms) = if is_decision {
-                    queue
-                        .lock()
-                        .ok()
-                        .and_then(|mut queue| queue.pop_front())
-                        .unwrap_or_else(|| ("{}".to_owned(), 0))
-                } else {
-                    ("stub answer".to_owned(), 0)
-                };
-                if delay_ms > 0 {
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                }
-                let chars: Vec<char> = payload.chars().collect();
-                let mut frame = String::new();
-                if chars.is_empty() {
-                    let envelope = json!({"choices": [{"index": 0, "delta": {"content": ""}}]});
-                    frame.push_str(&format!("data: {envelope}\n\n"));
-                } else {
-                    let third = chars.len().div_ceil(3);
-                    for chunk in chars.chunks(third) {
-                        let piece: String = chunk.iter().collect();
-                        let envelope =
-                            json!({"choices": [{"index": 0, "delta": {"content": piece}}]});
-                        frame.push_str(&format!("data: {envelope}\n\n"));
+                let (sink, queue) = (Arc::clone(&sink), Arc::clone(&queue));
+                let (script, highest) = (Arc::clone(&script), Arc::clone(&highest));
+                let open = Arc::clone(&open);
+                tokio::spawn(async move {
+                    let Some(body) = read_http_body(&mut stream).await else {
+                        return;
+                    };
+                    if let Ok(mut bodies) = sink.lock() {
+                        bodies.push(body.clone());
                     }
-                }
-                frame.push_str(
-                    "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n\
+                    let is_decision = body.contains("\"response_format\"");
+                    let (payload, delay_ms) = if is_decision {
+                        highest
+                            .fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        scripted_reply(&script, &body)
+                            .or_else(|| queue.lock().ok().and_then(|mut queue| queue.pop_front()))
+                            .unwrap_or_else(|| ("{}".to_owned(), 0))
+                    } else {
+                        ("stub answer".to_owned(), 0)
+                    };
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    if is_decision {
+                        open.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    let chars: Vec<char> = payload.chars().collect();
+                    let mut frame = String::new();
+                    if chars.is_empty() {
+                        let envelope = json!({"choices": [{"index": 0, "delta": {"content": ""}}]});
+                        frame.push_str(&format!("data: {envelope}\n\n"));
+                    } else {
+                        let third = chars.len().div_ceil(3);
+                        for chunk in chars.chunks(third) {
+                            let piece: String = chunk.iter().collect();
+                            let envelope =
+                                json!({"choices": [{"index": 0, "delta": {"content": piece}}]});
+                            frame.push_str(&format!("data: {envelope}\n\n"));
+                        }
+                    }
+                    frame.push_str(
+                        "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n\
                      data: [DONE]\n\n",
-                );
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    frame.len(),
-                    frame
-                );
-                if stream.write_all(response.as_bytes()).await.is_ok() {
-                    let _ = stream.flush().await;
-                }
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        frame.len(),
+                        frame
+                    );
+                    if stream.write_all(response.as_bytes()).await.is_ok() {
+                        let _ = stream.flush().await;
+                    }
+                });
             }
         });
         Ok(Self {
             base_url: format!("http://{addr}"),
             requests,
             decisions,
+            scripted,
+            peak,
         })
+    }
+
+    /// Replies for one message, in the order its sides are asked: before, after, repeats.
+    fn script(&self, message: &str, replies: &[String], delay_ms: u64) {
+        if let Ok(mut scripted) = self.scripted.lock() {
+            scripted.insert(
+                message.to_owned(),
+                replies
+                    .iter()
+                    .map(|reply| (reply.clone(), delay_ms))
+                    .collect(),
+            );
+        }
     }
 
     fn enqueue_decision(&self, value: &Value, delay_ms: u64) {
         if let Ok(mut queue) = self.decisions.lock() {
             queue.push_back((value.to_string(), delay_ms));
-        }
-    }
-
-    fn enqueue_raw_decision(&self, raw: &str, delay_ms: u64) {
-        if let Ok(mut queue) = self.decisions.lock() {
-            queue.push_back((raw.to_owned(), delay_ms));
         }
     }
 
@@ -745,7 +786,7 @@ async fn an_unusable_agents_example_never_reaches_another_admins_prompt() -> Tes
 }
 
 #[tokio::test]
-async fn two_simultaneous_adds_at_seven_of_eight_admit_exactly_one() -> TestResult {
+async fn simultaneous_adds_at_seven_of_eight_admit_exactly_one() -> TestResult {
     let Some((migrator_url, app_url)) = pg_urls() else {
         assert!(std::env::var("CI").is_err(), "database URLs required in CI");
         return Ok(());
@@ -771,9 +812,19 @@ async fn two_simultaneous_adds_at_seven_of_eight_admit_exactly_one() -> TestResu
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
 
-    let barrier = Arc::new(Barrier::new(2));
+    // An insert needs this agent row, so holding it lets every add finish counting before any can
+    // write. Without that the window is too small to hit, and the test passes with no guard.
+    let mut holder = fixture
+        .pool
+        .begin_tenant(fixture.tenant, Some(owner.user_id))
+        .await?;
+    sqlx::query("SELECT id FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(hr.id)
+        .execute(holder.conn())
+        .await?;
+    let barrier = Arc::new(Barrier::new(4));
     let mut handles = Vec::new();
-    for index in 0..2 {
+    for index in 0..4 {
         let app = app.clone();
         let token = owner.token.clone();
         let barrier = Arc::clone(&barrier);
@@ -789,6 +840,8 @@ async fn two_simultaneous_adds_at_seven_of_eight_admit_exactly_one() -> TestResu
             .map_err(|error| error.to_string())
         }));
     }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    holder.commit().await?;
     let mut results = Vec::new();
     for handle in handles {
         let joined = handle
@@ -1180,19 +1233,20 @@ async fn a_preview_judges_pairs_writes_no_example_and_stays_out_of_runs() -> Tes
     .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Sequential pairs in case-creation order: source, fixable (+repeat), unchanged, still wrong.
-    stub.enqueue_decision(&default_allow(), 0); // source before: wrong
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0); // source after: right
-    stub.enqueue_decision(&default_allow(), 0); // fixable before: wrong
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0); // fixable after: right
-    stub.enqueue_decision(&default_allow(), 0); // fixable repeat before: wrong
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0); // fixable repeat after: right
-    stub.enqueue_decision(&default_allow(), 0); // unchanged before: default
-    stub.enqueue_decision(&default_allow(), 0); // unchanged after: default
-    stub.enqueue_decision(&default_allow(), 0); // still-wrong before
-    stub.enqueue_decision(&default_allow(), 0); // still-wrong after
+    let wrong = default_allow().to_string();
+    let right = allow_naming(hr.id, 0.9).to_string();
+    let flip = [wrong.clone(), right.clone()];
+    stub.script(source_text, &flip, 50);
+    stub.script("Soal cuti tahunan?", &[flip.clone(), flip].concat(), 50);
+    stub.script("Halo umum", &[wrong.clone(), wrong.clone()], 50);
+    stub.script("Soal lembur?", &[wrong.clone(), wrong], 50);
     assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
 
+    let peak = stub.peak.load(Ordering::SeqCst);
+    assert!(
+        (2..=4).contains(&peak),
+        "cases ran {peak} at a time; a long suite needs them side by side, at most four"
+    );
     let (status, preview) = call_status(
         app,
         Method::GET,
@@ -1431,19 +1485,19 @@ async fn a_change_must_repeat_and_silence_is_never_broken() -> TestResult {
         .unwrap_or_default()
         .to_owned();
 
-    // Flaky: wrong -> right, but the repeat's before side is right too, so no fix is reported.
-    stub.enqueue_decision(&default_allow(), 0);
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    // Silent: right before, no answer after.
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    stub.enqueue_raw_decision("not json at all", 0);
-    // Breakable: right -> wrong, and the repeat agrees.
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    stub.enqueue_decision(&default_allow(), 0);
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    stub.enqueue_decision(&default_allow(), 0);
+    let wrong = default_allow().to_string();
+    let right = allow_naming(hr.id, 0.9).to_string();
+    let silence = "not json at all".to_owned();
+    // Wrong -> right, but asked again the old cards are right too, so no fix is reported.
+    stub.script(
+        "Soal yang berfluktuasi?",
+        &[wrong.clone(), right.clone(), right.clone(), right.clone()],
+        0,
+    );
+    stub.script("Soal yang sunyi?", &[right.clone(), silence], 0);
+    // Right -> wrong, and asked again it is still so.
+    let flip = [right, wrong];
+    stub.script("Soal yang rusak?", &[flip.clone(), flip].concat(), 0);
     assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
 
     let (status, preview) = call_status(

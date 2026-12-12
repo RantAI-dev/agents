@@ -785,14 +785,14 @@ async fn cancel_routing_run(
             tx.commit().await.map_err(|_| internal())?;
             return Ok(Json(dto).into_response());
         }
-        let exists: bool =
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM routing_test_runs                  WHERE id = $1 AND proposal_agent_id IS NULL)",
-            )
-                .bind(id)
-                .fetch_one(tx.conn())
-                .await
-                .map_err(|_| internal())?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routing_test_runs \
+                 WHERE id = $1 AND proposal_agent_id IS NULL)",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         if exists {
             Err(ApiError::new(ErrorCode::Conflict))
         } else {

@@ -4,8 +4,8 @@
 //! proposal on the target's card — repeat any one-sided change once, and finish fenced like a
 //! run. A preview writes no example and never touches live cards.
 //!
-//! Evaluation is sequential: a pair (and its repeat) must be attributable to its case, and the
-//! repeat rule reads cleaner when the two sides of one case stay adjacent.
+//! Cases run a few at a time, like a run's; within one case the two sides and the repeat stay in
+//! order, so every answer is attributable to its case and side.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -25,8 +25,8 @@ use super::routing_eval::{
     evaluate_message, in_pool, load_context, routing_suite_sha256,
 };
 use super::routing_test_runner::{
-    classify_case, complete_job_if_pool, current_run_status, finish_run_error, parse_engine,
-    principal_for_job, shortlisted_for, unavailable_result,
+    CASES_IN_FLIGHT, classify_case, complete_job_if_pool, current_run_status, finish_run_error,
+    parse_engine, principal_for_job, shortlisted_for, unavailable_result,
 };
 use crate::AppState;
 use crate::routes_kb_mcp::ai_policy::can_change_ai_policy;
@@ -91,8 +91,55 @@ fn answered_by(results: &[StoredRoutingResult]) -> (Option<String>, Option<Strin
     }
 }
 
-fn answered(outcome: &str) -> bool {
-    matches!(outcome, "passed" | "wrong_agent")
+/// What one asked pair says about the proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairVerdict {
+    Unavailable,
+    /// The router gave no answer on at least one side, so the pair proves nothing.
+    Silent,
+    StillRight,
+    StillWrong,
+    Fixed,
+    Broken,
+}
+
+/// A block is an answer: a message that passed and is now refused was broken by the proposal.
+fn judge_pair(before: &str, after: &str) -> PairVerdict {
+    let either = |outcome: TestOutcome| before == outcome.label() || after == outcome.label();
+    if either(TestOutcome::Unavailable) {
+        return PairVerdict::Unavailable;
+    }
+    if either(TestOutcome::NoAnswer) {
+        return PairVerdict::Silent;
+    }
+    let passed = TestOutcome::Passed.label();
+    match (before == passed, after == passed) {
+        (true, true) => PairVerdict::StillRight,
+        (true, false) => PairVerdict::Broken,
+        (false, true) => PairVerdict::Fixed,
+        (false, false) => PairVerdict::StillWrong,
+    }
+}
+
+/// One evaluated case: its first pair, and whether a change showed up again when asked again.
+struct CaseReport {
+    before: StoredRoutingResult,
+    after: StoredRoutingResult,
+    verdict: PairVerdict,
+    repeat: Option<(StoredRoutingResult, StoredRoutingResult)>,
+}
+
+impl CaseReport {
+    fn change(&self) -> Option<&'static str> {
+        let repeated = self.repeat.as_ref().is_some_and(|(before, after)| {
+            judge_pair(&before.outcome, &after.outcome) == self.verdict
+        });
+        match self.verdict {
+            PairVerdict::Fixed if repeated => Some("fixed"),
+            PairVerdict::Broken if repeated => Some("broken"),
+            _ => None,
+        }
+    }
 }
 
 struct PreparedPreview {
@@ -214,130 +261,65 @@ pub(crate) async fn execute_preview_job(
         })
     };
 
-    let mut summary = StoredPreviewSummary {
-        checked: 0,
-        fixed: 0,
-        broken: 0,
-        still_wrong: 0,
-        silent: 0,
-        unavailable: 0,
-    };
-    let mut changes: Vec<StoredPreviewChange> = Vec::new();
-    let mut source: Option<StoredPreviewSource> = None;
-    let mut all_results: Vec<StoredRoutingResult> = Vec::new();
-    let mut evaluated_for_totals: i32 = 0;
+    let proposal_key = proposal_text.trim().to_lowercase();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut reports: Vec<(usize, CaseReport)> = Vec::new();
     let mut cancelled = false;
     let mut internal_failure = false;
-
-    for case in &cases {
+    let mut case_iter = cases.iter().enumerate().peekable();
+    while case_iter.peek().is_some() || !tasks.is_empty() {
         if token.is_cancelled() || stop.load(Ordering::Relaxed) {
             cancelled = true;
             break;
         }
-        let is_source = source_case_id == Some(case.id);
-        let equals_proposal =
-            case.message.trim().to_lowercase() == proposal_text.trim().to_lowercase();
-        if equals_proposal && !is_source {
-            // Counted nowhere and never asked: the message the example was made from.
-            completed.fetch_add(1, Ordering::Relaxed);
-            continue;
+        while tasks.len() < CASES_IN_FLIGHT {
+            let Some((index, case)) = case_iter.next() else {
+                break;
+            };
+            let is_source = source_case_id == Some(case.id);
+            if !is_source && case.message.trim().to_lowercase() == proposal_key {
+                // Counted nowhere and never asked: the message the example was made from.
+                completed.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            let state = state.clone();
+            let before = Arc::clone(&before_context);
+            let after = Arc::clone(&after_context);
+            let case = case.clone();
+            tasks.spawn(async move {
+                evaluate_case(
+                    &state,
+                    &principal,
+                    &before,
+                    &after,
+                    &case,
+                    engine_override,
+                    !is_source,
+                )
+                .await
+                .map(|report| (index, report))
+            });
         }
-        let pair = match evaluate_pair(
-            state,
-            &principal,
-            &before_context,
-            &after_context,
-            case,
-            engine_override,
-        )
-        .await
-        {
-            Ok(pair) => pair,
-            Err(()) => {
+        match tasks.join_next().await {
+            Some(Ok(Ok(report))) => {
+                reports.push(report);
+                completed.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(Ok(Err(()))) => {
                 internal_failure = true;
                 break;
             }
-        };
-        let (before, after) = pair;
-        all_results.push(before.clone());
-        all_results.push(after.clone());
-        if is_source {
-            source = Some(StoredPreviewSource {
-                case_id: case.id,
-                before,
-                after,
-            });
-            completed.fetch_add(1, Ordering::Relaxed);
-            continue;
-        }
-        evaluated_for_totals += 1;
-        if before.outcome == TestOutcome::Unavailable.label() {
-            summary.unavailable += 1;
-            completed.fetch_add(1, Ordering::Relaxed);
-            continue;
-        }
-        if !answered(&before.outcome) || !answered(&after.outcome) {
-            // Silence (or a block) on either side is never a fix or a break.
-            summary.silent += 1;
-            completed.fetch_add(1, Ordering::Relaxed);
-            continue;
-        }
-        summary.checked += 1;
-        let before_passed = before.outcome == TestOutcome::Passed.label();
-        let after_passed = after.outcome == TestOutcome::Passed.label();
-        let candidate = match (before_passed, after_passed) {
-            (false, true) => Some("fixed"),
-            (true, false) => Some("broken"),
-            (false, false) => {
-                summary.still_wrong += 1;
-                None
+            Some(Err(error)) => {
+                warn!(error = ?error, "routing preview case task failed");
+                internal_failure = true;
+                break;
             }
-            (true, true) => None,
-        };
-        if let Some(kind) = candidate {
-            // A change must repeat: both sides are asked once more and must agree.
-            let repeated = match evaluate_pair(
-                state,
-                &principal,
-                &before_context,
-                &after_context,
-                case,
-                engine_override,
-            )
-            .await
-            {
-                Ok(pair) => pair,
-                Err(()) => {
-                    internal_failure = true;
-                    break;
-                }
-            };
-            all_results.push(repeated.0.clone());
-            all_results.push(repeated.1.clone());
-            let repeat_agrees = answered(&repeated.0.outcome)
-                && answered(&repeated.1.outcome)
-                && ((kind == "fixed"
-                    && repeated.0.outcome != TestOutcome::Passed.label()
-                    && repeated.1.outcome == TestOutcome::Passed.label())
-                    || (kind == "broken"
-                        && repeated.0.outcome == TestOutcome::Passed.label()
-                        && repeated.1.outcome != TestOutcome::Passed.label()));
-            if repeat_agrees {
-                if kind == "fixed" {
-                    summary.fixed += 1;
-                } else {
-                    summary.broken += 1;
-                }
-                changes.push(StoredPreviewChange {
-                    case_id: case.id,
-                    kind: kind.to_owned(),
-                    before,
-                    after,
-                });
-            }
+            // Every remaining case was skipped above.
+            None => {}
         }
-        completed.fetch_add(1, Ordering::Relaxed);
     }
+    // Nothing is reported after a stop or a failure, so answers still in flight are not waited for.
+    tasks.shutdown().await;
     heartbeat.abort();
 
     if internal_failure {
@@ -358,8 +340,66 @@ pub(crate) async fn execute_preview_job(
         return;
     }
 
+    reports.sort_by_key(|(index, _)| *index);
+    let all_results: Vec<StoredRoutingResult> = reports
+        .iter()
+        .flat_map(|(_, report)| {
+            [&report.before, &report.after].into_iter().chain(
+                report
+                    .repeat
+                    .iter()
+                    .flat_map(|(before, after)| [before, after]),
+            )
+        })
+        .cloned()
+        .collect();
     let (answered_engine, answered_model) = answered_by(&all_results);
-    let nothing_checked = summary.checked == 0 && evaluated_for_totals > 0;
+    let mut summary = StoredPreviewSummary {
+        checked: 0,
+        fixed: 0,
+        broken: 0,
+        still_wrong: 0,
+        silent: 0,
+        unavailable: 0,
+    };
+    let mut changes: Vec<StoredPreviewChange> = Vec::new();
+    let mut source: Option<StoredPreviewSource> = None;
+    for (_, report) in reports {
+        let case_id = report.before.case_id;
+        if source_case_id == Some(case_id) {
+            source = Some(StoredPreviewSource {
+                case_id,
+                before: report.before,
+                after: report.after,
+            });
+            continue;
+        }
+        match report.verdict {
+            PairVerdict::Unavailable => summary.unavailable += 1,
+            PairVerdict::Silent => summary.silent += 1,
+            PairVerdict::StillWrong => {
+                summary.checked += 1;
+                summary.still_wrong += 1;
+            }
+            PairVerdict::StillRight | PairVerdict::Fixed | PairVerdict::Broken => {
+                summary.checked += 1;
+            }
+        }
+        if let Some(kind) = report.change() {
+            if report.verdict == PairVerdict::Fixed {
+                summary.fixed += 1;
+            } else {
+                summary.broken += 1;
+            }
+            changes.push(StoredPreviewChange {
+                case_id,
+                kind: kind.to_owned(),
+                before: report.before,
+                after: report.after,
+            });
+        }
+    }
+    let nothing_checked = summary.checked == 0 && summary.silent + summary.unavailable > 0;
     let status = if nothing_checked {
         // Nothing could be checked: error with no code (the preview itself did not fail).
         "error"
@@ -376,6 +416,33 @@ pub(crate) async fn execute_preview_job(
         answered_model,
     };
     finish_preview_success(state, &actor, run_id, &job, status, stored).await;
+}
+
+/// One case: both sides, asked once more when `may_repeat` and they disagree, because a single
+/// flip can be the model's own noise.
+async fn evaluate_case(
+    state: &AppState,
+    principal: &Principal,
+    before: &RoutingEvalContext,
+    after: &RoutingEvalContext,
+    case: &RoutingCaseRow,
+    engine_override: Option<RouterEngine>,
+    may_repeat: bool,
+) -> Result<CaseReport, ()> {
+    let (first_before, first_after) =
+        evaluate_pair(state, principal, before, after, case, engine_override).await?;
+    let verdict = judge_pair(&first_before.outcome, &first_after.outcome);
+    let repeat = if may_repeat && matches!(verdict, PairVerdict::Fixed | PairVerdict::Broken) {
+        Some(evaluate_pair(state, principal, before, after, case, engine_override).await?)
+    } else {
+        None
+    };
+    Ok(CaseReport {
+        before: first_before,
+        after: first_after,
+        verdict,
+        repeat,
+    })
 }
 
 /// Both sides of one case. `Err(())` is an internal failure, as in the run consumer.
@@ -591,4 +658,27 @@ async fn load_prepared_preview(
         source_case_id,
         engine_override,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PairVerdict, judge_pair};
+
+    #[test]
+    fn a_new_block_is_damage_and_only_silence_is_silent() {
+        for (before, after, expected) in [
+            ("passed", "passed", PairVerdict::StillRight),
+            ("passed", "wrong_agent", PairVerdict::Broken),
+            ("passed", "blocked", PairVerdict::Broken),
+            ("passed", "no_answer", PairVerdict::Silent),
+            ("wrong_agent", "passed", PairVerdict::Fixed),
+            ("blocked", "passed", PairVerdict::Fixed),
+            ("no_answer", "passed", PairVerdict::Silent),
+            ("wrong_agent", "blocked", PairVerdict::StillWrong),
+            ("blocked", "blocked", PairVerdict::StillWrong),
+            ("unavailable", "unavailable", PairVerdict::Unavailable),
+        ] {
+            assert_eq!(judge_pair(before, after), expected, "{before} -> {after}");
+        }
+    }
 }

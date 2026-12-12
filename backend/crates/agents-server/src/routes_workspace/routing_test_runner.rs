@@ -33,23 +33,23 @@ use crate::routes_prisms_billing::shared::tenant_tx_for_actor;
 
 pub const ROUTING_JOB_KIND: &str = "routing_test_run";
 const LEASE_SECS: i64 = 120;
-const CASES_IN_FLIGHT: usize = 4;
+pub(super) const CASES_IN_FLIGHT: usize = 4;
 // A run takes seconds, not minutes, and the heartbeat is also what moves the progress bar.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
-async fn is_preview_run(state: &AppState, actor: &ActorRef, run_id: Uuid) -> bool {
-    let Ok(mut tx) = tenant_tx_for_actor(state, actor).await else {
-        return false;
-    };
+/// Whether the run row is a preview; a missing row is not one. A failed read is an error, never
+/// "no": a preview taken for a run would be judged and stored as one.
+async fn is_preview_run(state: &AppState, actor: &ActorRef, run_id: Uuid) -> Result<bool, ()> {
+    let mut tx = tenant_tx_for_actor(state, actor).await.map_err(|_| ())?;
     let flag: Option<bool> = sqlx::query_scalar(
         "SELECT proposal_agent_id IS NOT NULL FROM routing_test_runs WHERE id = $1",
     )
     .bind(run_id)
     .fetch_optional(tx.conn())
     .await
-    .unwrap_or(None);
+    .map_err(|_| ())?;
     let _ = tx.commit().await;
-    flag.unwrap_or(false)
+    Ok(flag.unwrap_or(false))
 }
 
 pub(super) fn principal_for_job(job: &QueuedJob) -> Principal {
@@ -196,9 +196,16 @@ pub(crate) async fn execute_routing_job(
     };
 
     // A preview shares this job kind: dispatch by the run row's proposal, never by payload.
-    if is_preview_run(state, &actor, run_id).await {
-        super::routing_preview_runner::execute_preview_job(state, job, run_id, token).await;
-        return;
+    match is_preview_run(state, &actor, run_id).await {
+        Ok(false) => {}
+        Ok(true) => {
+            super::routing_preview_runner::execute_preview_job(state, job, run_id, token).await;
+            return;
+        }
+        Err(()) => {
+            finish_run_error(state, &actor, run_id, &job, "internal").await;
+            return;
+        }
     }
 
     // 1. Identity from the job row: the run must be this job's, the actor still a member with
