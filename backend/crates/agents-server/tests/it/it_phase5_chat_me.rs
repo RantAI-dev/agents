@@ -592,6 +592,13 @@ async fn me_profile_sessions_and_usage_summary_read_real_rows() -> Result<(), Bo
             .iter()
             .any(|row| row["model"] == "stub-model")
     );
+    // Both calls ran on `stub-model`; the routing one is reported by what it did.
+    assert!(
+        after
+            .by_model
+            .iter()
+            .any(|row| row["model"] == "decision" && row["requests"] == decision.0)
+    );
     assert_eq!(after.by_day.len(), 1);
 
     let incognito: Chat = json_call(

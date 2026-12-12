@@ -2,6 +2,7 @@
 
 import type { CapabilitiesResponse, MeProfileDto, UsageSummaryDto } from "@rantai/api-client";
 import type { Resource } from "../../lib/resource";
+import { modelName } from "../settings/usage";
 import { ADMIN_PERMISSIONS } from "./live";
 
 export type AdminGate = "loading" | "denied" | "error" | "ok";
@@ -56,7 +57,7 @@ export function usageCsv(summary: UsageSummaryDto): string {
     ]),
     ...summary.byModel.map((m) => [
       "model",
-      m.model,
+      modelName(m.model),
       m.requests,
       m.inputTokens,
       m.outputTokens,
