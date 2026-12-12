@@ -33,8 +33,14 @@ describe("turn target", () => {
       agentId: "legal",
       mode: null,
       routing: null,
-      model: "nano",
+      model: null,
     });
+  });
+
+  test("a named agent runs on its own model until the person picks one", () => {
+    const named = { ...base, chatMode: "auto" as const, selectedAgentId: "legal", model: "prime" };
+    expect(turnTarget(named).model).toBeNull();
+    expect(turnTarget({ ...named, modelChosen: true }).model).toBe("prime");
   });
 
   test("Just Chat and Knowledge Chat keep sending their default agents", () => {

@@ -294,6 +294,7 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
         &admin_tok,
         Some(json!({
             "systemPrompt": "BETA_UNPUBLISHED_DRAFT",
+            "modelId": "prime",
             "publish": false,
             "expectedDraftRevision": 1
         })),
@@ -304,6 +305,12 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
     assert_eq!(saved_draft.get("draftRevision"), Some(&json!(2)));
     assert_eq!(saved_draft.get("hasUnpublishedChanges"), Some(&json!(true)));
     assert_eq!(saved_draft.get("status"), Some(&json!("published")));
+    // The picker shows what live chats run on, so a draft model must not stand in for it.
+    assert_eq!(saved_draft.get("modelId"), Some(&json!("prime")));
+    assert_eq!(
+        saved_draft.get("publishedModelId"),
+        Some(&json!("hy4-flash"))
+    );
 
     // Stale revision must return 409 Conflict.
     let conflict = call(
@@ -436,6 +443,7 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
     )
     .await?;
     assert_eq!(published_v2.get("version"), Some(&json!(2)));
+    assert_eq!(published_v2.get("publishedModelId"), Some(&json!("prime")));
     assert_eq!(
         published_v2.get("hasUnpublishedChanges"),
         Some(&json!(false))
@@ -475,6 +483,7 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
     .await?;
     assert_eq!(rolled.get("version"), Some(&json!(3)));
     assert_eq!(rolled.get("systemPrompt"), Some(&json!("ALPHA_LIVE_V1")));
+    assert_eq!(rolled.get("publishedModelId"), Some(&json!("hy4-flash")));
 
     // 7. Fail-closed bound chat after peer's access is revoked.
     // Remove tenant-wide grant first so peer only has their direct user grant, create a bound

@@ -3255,6 +3255,8 @@ export interface components {
             openingQuestions: string[];
             ownedByMe?: boolean;
             pipelineIds?: string[];
+            /** @description The model live chats run on; `modelId` is the draft's. `null` until first published. */
+            publishedModelId?: string | null;
             /** Format: uuid */
             publishedVersionId?: string | null;
             refusedTopics: string;
@@ -3649,6 +3651,8 @@ export interface components {
              *     what the chat is bound to (§3.4). `null` for user rows and for answers with no agent.
              */
             routedAgentId?: string | null;
+            /** @description That agent's published name, so history can say who answered. */
+            routedAgentName?: string | null;
             /** Format: int64 */
             seq: number;
             /** @description `active`, `retracted` or `superseded`. A retracted answer is a tombstone. */

@@ -27,6 +27,7 @@ import {
   runTestTurn,
   saveAgentDraft,
 } from "./agentsApi";
+import { mergeDraft } from "./aiDraft";
 import { applyBuildRequest } from "./buildRequest";
 
 const noop = () => undefined;
@@ -51,6 +52,7 @@ function agent(over: Partial<AgentDto> = {}): AgentDto {
     answerLength: "balanced",
     refusedTopics: "",
     status: "published",
+    publishedVersionId: "0193b5c2-0000-7000-8000-00000000b001",
     version: 3,
     createdAt: "2026-11-28T08:00:00.000Z",
     ...over,
@@ -62,6 +64,7 @@ const DRAFT = agent({
   name: "Web designer",
   description: "Turns briefs into landing pages.",
   status: "draft",
+  publishedVersionId: null,
   riskTier: "high",
   kbIds: [],
   toolIds: ["t1", "t2"],
@@ -143,8 +146,10 @@ describe("agents list", () => {
     expect(html.match(/rai-badge--warning/g)).toHaveLength(1);
     expect(html.match(/rai-badge--danger/g)).toHaveLength(1);
     expect(html).not.toContain("rai-badge--success");
-    expect(html.match(/>Chat</g)).toHaveLength(2);
-    expect(html.match(/>Edit</g)).toHaveLength(2);
+    // A chat runs the published version, so the draft offers editing instead.
+    expect(html.match(/>Chat</g)).toHaveLength(1);
+    expect(html.match(/>Continue editing</g)).toHaveLength(1);
+    expect(html.match(/>Edit</g)).toHaveLength(1);
     expect(html).toContain('aria-label="Delete Web designer"');
     for (const t of STARTER_TEMPLATES) expect(html).toContain(esc(t.label));
   });
@@ -539,5 +544,19 @@ describe("agent editor", () => {
     );
     expect(accessHtml).toContain("Workspace default");
     expect(accessHtml).not.toContain("Delete agent");
+  });
+});
+
+describe("a drafting answer that arrives late", () => {
+  test("changes what it was asked to, and keeps what the person edited meanwhile", () => {
+    const asked = draftFromAgent(agent());
+    const answer = { ...asked, systemPrompt: "From the model", answerLength: "short" as const };
+    const now = { ...asked, systemPrompt: "Typed by hand", name: "My reviewer" };
+    expect(mergeDraft(asked, answer, now)).toEqual({
+      ...asked,
+      name: "My reviewer",
+      systemPrompt: "Typed by hand",
+      answerLength: "short",
+    });
   });
 });

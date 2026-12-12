@@ -259,12 +259,21 @@ function AgentCard({
           />
         )}
         <span className="ag-spacer" />
-        <Button variant="ghost" size="sm" onClick={onEdit}>
-          Edit
-        </Button>
-        <Button variant="primary" size="sm" onClick={onChat}>
-          Chat
-        </Button>
+        {agent.publishedVersionId ? (
+          <>
+            <Button variant="ghost" size="sm" onClick={onEdit}>
+              Edit
+            </Button>
+            <Button variant="primary" size="sm" onClick={onChat}>
+              Chat
+            </Button>
+          </>
+        ) : (
+          // Chats run the published version, so a draft has nothing to chat with yet.
+          <Button variant="primary" size="sm" onClick={onEdit}>
+            Continue editing
+          </Button>
+        )}
       </div>
     </li>
   );

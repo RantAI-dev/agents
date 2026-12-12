@@ -269,7 +269,8 @@ export function ChatThreadView({
                         {m.answeredBy &&
                         m.answeredBy.step !== "named" &&
                         onSwitchAgent &&
-                        settled ? (
+                        settled &&
+                        !thread.streaming ? (
                           <>
                             <span aria-hidden="true">·</span>
                             <button

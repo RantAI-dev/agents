@@ -7,7 +7,7 @@ import { type BuilderLine, BuilderStudio } from "./BuilderStudio";
 import { CreateManualForm } from "./CreateManualForm";
 import { type AgentDraft, BUILDER_STEPS, applyBuilderAnswer } from "./agentDraft";
 import { type EditorSources, loadEditorSources } from "./agentsApi";
-import { agentGlyph, diffDrafts, draftWithAi } from "./aiDraft";
+import { agentGlyph, diffDrafts, draftWithAi, mergeDraft } from "./aiDraft";
 import type { DraftChange } from "./buildRequest";
 import "./agentCreate.css";
 
@@ -108,7 +108,7 @@ export function CreateAgentView({
       const local =
         result.source === "offline" && asked ? applyBuilderAnswer(draft, asked.id, t) : null;
       const next = local ?? result.draft;
-      setDraft(next);
+      setDraft((now) => mergeDraft(draft, next, now));
       const changes = local ? diffDrafts(draft, local) : result.changes;
       if (asked) {
         say(t, nextPrompt(step + 1), changes);
@@ -172,7 +172,7 @@ export function CreateAgentView({
           ) : null}
           <Button
             size="sm"
-            disabled={saving !== null || photoBusy}
+            disabled={saving !== null || photoBusy || thinking}
             aria-busy={saving === "draft"}
             onClick={() => save(false)}
           >
@@ -181,7 +181,7 @@ export function CreateAgentView({
           <Button
             variant="primary"
             size="sm"
-            disabled={saving !== null || photoBusy}
+            disabled={saving !== null || photoBusy || thinking}
             aria-busy={saving === "publish"}
             onClick={() => save(true)}
           >

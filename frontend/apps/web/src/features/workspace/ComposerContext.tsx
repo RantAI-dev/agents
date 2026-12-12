@@ -57,7 +57,8 @@ export function ModePicker({
   const rootRef = useRef<HTMLDivElement>(null);
   useDismiss(rootRef, open && !locked, () => onOpenChange(false));
   const builtInDefaults = agents.filter(isBuiltInDefaultAgent);
-  const customAgents = agents.filter((a) => !isBuiltInDefaultAgent(a));
+  // A chat runs the published version, so an agent that was never published cannot answer one.
+  const customAgents = agents.filter((a) => !isBuiltInDefaultAgent(a) && a.publishedVersionId);
   const defaultJustChat =
     builtInDefaults.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
   const defaultKnowledge =

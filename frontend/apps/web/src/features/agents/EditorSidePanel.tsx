@@ -1,9 +1,9 @@
 import type { AgentDto, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
-import { type FormEvent, useState } from "react";
+import { type Dispatch, type FormEvent, type SetStateAction, useState } from "react";
 import { TestPanel } from "./TestPanel";
 import type { AgentDraft } from "./agentDraft";
-import { type AiDraftResult, draftWithAi } from "./aiDraft";
+import { type AiDraftResult, draftWithAi, mergeDraft } from "./aiDraft";
 import type { DraftChange } from "./buildRequest";
 
 type SideTab = "build" | "test";
@@ -19,7 +19,7 @@ export interface EditorSidePanelProps {
   api: RantaiApi;
   agent: AgentDto;
   draft: AgentDraft;
-  onDraftChange: (draft: AgentDraft) => void;
+  onDraftChange: Dispatch<SetStateAction<AgentDraft>>;
   hasUnsaved: boolean;
   initialTab?: SideTab;
   /** Test cases the agent already has; Save as test case stops at the limit. */
@@ -99,7 +99,7 @@ function BuildPanel({
 }: {
   api: RantaiApi;
   draft: AgentDraft;
-  onDraftChange: (draft: AgentDraft) => void;
+  onDraftChange: Dispatch<SetStateAction<AgentDraft>>;
 }) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<BuildEntry[]>([]);
@@ -113,7 +113,7 @@ function BuildPanel({
     setInput("");
     setBusy(true);
     void draftWithAi(api, draft, request).then((result) => {
-      onDraftChange(result.draft);
+      onDraftChange((now) => mergeDraft(draft, result.draft, now));
       setLog((l) => l.map((entry) => (entry.id === id ? { ...entry, result } : entry)));
       setBusy(false);
     });

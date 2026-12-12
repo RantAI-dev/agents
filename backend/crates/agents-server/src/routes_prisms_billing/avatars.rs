@@ -24,7 +24,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::agents_mcp::{AGENT_COLUMNS, AgentRow, agent_dto};
+use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::AgentDto;
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
