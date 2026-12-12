@@ -50,6 +50,11 @@ export function EvalRunResults({
         </p>
       ) : null}
       {latest.status === "cancelled" ? <p className="ag-muted">This run was cancelled.</p> : null}
+      {latest.detailsHidden ? (
+        <p className="ag-muted">
+          Only the person who ran this can see replies and notes. Run it yourself to see yours.
+        </p>
+      ) : null}
       {latest.results.length > 0 ? (
         <ul className="ag-eval-results" aria-label="Results by test case">
           {latest.results.map((r) => (
@@ -115,7 +120,7 @@ function TrialDetail({ index, trial: t }: { index: number; trial: EvalTrialOutco
               <Icon name={c.met ? "check" : "x"} size={13} aria-hidden="true" />
               <span>
                 <span className="sr-only">{c.met ? "Met: " : "Not met: "}</span>
-                {c.reason}
+                {c.reason || `Point ${c.index + 1}`}
               </span>
             </li>
           ))}

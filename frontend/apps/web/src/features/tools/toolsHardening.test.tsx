@@ -411,6 +411,22 @@ describe("Tools hardening & anti-slop regressions", () => {
     expect(profileHtml).toContain("Use Linear only for P0 triage.");
     expect(profileHtml).toContain("Reset to default");
     expect(profileHtml).not.toContain("<select");
+    expect(profileHtml).not.toContain("have access to");
+
+    const hiddenServers = (count: number) =>
+      renderToStaticMarkup(
+        <AgentMcpProfilesPane
+          api={api}
+          agentId="ag-1"
+          servers={[]}
+          initialProfiles={[]}
+          initialHiddenCount={count}
+        />,
+      );
+    expect(hiddenServers(1)).toContain("1 more MCP server is attached.");
+    expect(hiddenServers(2)).toContain("2 more MCP servers are attached.");
+    expect(hiddenServers(2)).not.toContain("No enabled MCP servers");
+    expect(hiddenServers(0)).toContain("No enabled MCP servers");
 
     const lockedFeatures = {
       allowMemberAgentsPage: false,
