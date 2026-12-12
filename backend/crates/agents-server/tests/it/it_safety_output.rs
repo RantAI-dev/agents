@@ -18,6 +18,7 @@
 //! |---|---|
 //! | skip the final check (`finish` returns `Allow`) | `the_final_check_catches_a_violation_past_the_last_window` fails |
 //! | window checks awaited inline in the token loop | `a_delta_reaches_the_client_before_the_slow_verdict` fails |
+//! | a stopped turn skips the final check | `a_stopped_answer_is_judged_like_a_finished_one` fails |
 //! | `verdict_for` treats `Monitor` as `Block` | `a_monitored_answer_is_kept_and_recorded` fails |
 use crate::common::*;
 
@@ -590,6 +591,74 @@ async fn the_final_check_catches_a_violation_past_the_last_window() -> TestResul
     let assistant = last_assistant(&app, &f.token, session).await?;
     assert_eq!(assistant.status, "retracted");
     assert_eq!(assistant.content, "");
+    Ok(())
+}
+
+/// The person presses Stop while the answer is still shorter than one window, so the final check is
+/// the only one that can see the marker.
+#[tokio::test]
+async fn a_stopped_answer_is_judged_like_a_finished_one() -> TestResult {
+    let Some((migrator, app_url)) = pg_urls() else {
+        return Ok(());
+    };
+    let f = Fx::new(&migrator, &app_url).await?;
+    f.seed_policy(GuardMode::Enforce, UnavailableAction::Block)
+        .await?;
+    let partial = format!("{TAIL_MARKER} {}", "and so on ".repeat(15));
+    assert!(partial.chars().count() < WINDOW_CHARS);
+    for (verdict, status) in [(UNSAFE_VERDICT, "retracted"), (SAFE_VERDICT, "active")] {
+        let guard = spawn_stub(guard_reply(SAFE_VERDICT, verdict, Duration::ZERO)).await?;
+        let chat = spawn_stub(chat_reply(vec![
+            (sse_delta(&partial), Duration::ZERO),
+            (sse_delta("the end"), Duration::from_secs(6)),
+        ]))
+        .await?;
+        let app = f.app(&chat.base_url);
+        install_endpoint(&app, &f.token, &guard.base_url, 2000).await?;
+        let session = create_chat(&app, &f.token).await?;
+        let run = Uuid::now_v7();
+        let (answer, stopped) = tokio::join!(
+            send(
+                &app,
+                request_with_body(
+                    Method::POST,
+                    &format!("/v1/chats/{session}/messages"),
+                    &f.token,
+                    Some(&json!({"content": "explain the thing", "runId": run})),
+                )?,
+            ),
+            async {
+                while chat.count()? == 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                send(
+                    &app,
+                    request(
+                        Method::POST,
+                        &format!("/v1/chats/{session}/runs/{run}/cancel"),
+                        &f.token,
+                    )?,
+                )
+                .await
+            }
+        );
+        let (_, sse) = answer?;
+        assert_eq!(stopped?.0, StatusCode::OK);
+        assert!(sse.contains("event: cancelled"), "{sse}");
+        assert!(
+            sse.contains(TAIL_MARKER) && !sse.contains("the end"),
+            "{sse}"
+        );
+        assert_eq!(
+            sse.contains("event: retract"),
+            status == "retracted",
+            "{sse}"
+        );
+        let assistant = last_assistant(&app, &f.token, session).await?;
+        assert_eq!(assistant.status, status);
+        assert_eq!(assistant.content.contains(TAIL_MARKER), status == "active");
+    }
     Ok(())
 }
 

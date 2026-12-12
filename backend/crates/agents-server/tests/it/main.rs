@@ -17,6 +17,7 @@ mod it_auth_admin;
 mod it_avatars;
 mod it_chat_attachments;
 mod it_chat_pii_guard;
+mod it_chat_run_lifecycle;
 mod it_data_exposure;
 mod it_decision_model;
 mod it_decision_routing;
