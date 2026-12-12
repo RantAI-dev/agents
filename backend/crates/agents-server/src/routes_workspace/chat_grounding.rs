@@ -42,6 +42,8 @@ impl UserPromptContext {
         if let Some(block) = self.memory_block.as_mut() {
             *block = mask_history_message(rules, "user", block);
         }
+        // An agent's prompt can carry the name through `{{user_name}}`.
+        self.display_name = mask_history_message(rules, "user", &self.display_name);
     }
 }
 

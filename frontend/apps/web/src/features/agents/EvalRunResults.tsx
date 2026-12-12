@@ -120,7 +120,7 @@ function TrialDetail({ index, trial: t }: { index: number; trial: EvalTrialOutco
               <Icon name={c.met ? "check" : "x"} size={13} aria-hidden="true" />
               <span>
                 <span className="sr-only">{c.met ? "Met: " : "Not met: "}</span>
-                {c.reason || `Point ${c.index + 1}`}
+                {c.reason || `Point ${c.index}`}
               </span>
             </li>
           ))}

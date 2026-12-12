@@ -50,6 +50,7 @@ mod routing_tests_read;
 pub mod safety_guard;
 pub(crate) mod sse_emitter;
 mod stream_store;
+pub(crate) mod tool_call_masking;
 pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;

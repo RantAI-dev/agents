@@ -143,6 +143,8 @@ describe("saving a Test panel exchange as a test case", () => {
     expect(prefillFromExchange([user("q"), reply("a", { stopped: true })], 1)).toBeNull();
     expect(prefillFromExchange([user("q"), reply("a", { failed: true })], 1)).toBeNull();
     expect(prefillFromExchange([user("q"), reply("a", { pending: true })], 1)).toBeNull();
+    const withdrawn = reply("a", { retracted: { reasonCode: "pii_output" } });
+    expect(prefillFromExchange([user("q"), withdrawn], 1)).toBeNull();
   });
 
   test("history keeps the newest whole pairs inside the turn and character limits", () => {
@@ -335,7 +337,7 @@ describe("Evals tab", () => {
       />,
     );
     expect(html).toContain("Only the person who ran this can see replies and notes.");
-    expect(html).toContain("Point 2");
+    expect(html).toContain("Point 1");
   });
 
   test("a legacy case with no checks is flagged", () => {

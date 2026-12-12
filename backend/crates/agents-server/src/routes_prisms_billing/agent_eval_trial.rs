@@ -271,14 +271,7 @@ pub(crate) async fn run_trial(
     outcome.tools_called = tools_called.clone();
     outcome.tool_statuses = tool_statuses;
 
-    if failed {
-        outcome.status = "error".to_owned();
-        outcome
-            .failure_reasons
-            .push("Model stream returned an error".to_owned());
-        return finish(&mut outcome, started);
-    }
-
+    // A withdrawn answer is a result of its own, also when the stream broke off.
     if let Some(reason) = answer.retraction_reason() {
         outcome.status = "failed".to_owned();
         outcome.failure_reasons.push(
@@ -289,6 +282,14 @@ pub(crate) async fn run_trial(
             }
             .to_owned(),
         );
+        return finish(&mut outcome, started);
+    }
+
+    if failed {
+        outcome.status = "error".to_owned();
+        outcome
+            .failure_reasons
+            .push("Model stream returned an error".to_owned());
         return finish(&mut outcome, started);
     }
 

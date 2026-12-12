@@ -16,7 +16,7 @@ use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::chat_guard::{OutputGuard, mask_input_json};
+use super::chat_guard::OutputGuard;
 use agents_runtime::stream::StreamEventKind;
 
 use super::common::ChatCitationDto;
@@ -28,6 +28,7 @@ use super::mcp_dispatch::{
 };
 use super::memory_tools::{execute_memory_tool, is_memory_tool};
 use super::output_guard::AnswerWatch;
+use super::tool_call_masking::{mask_input_json, mask_search_args, transcript_arguments};
 use crate::AppState;
 use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
@@ -77,16 +78,6 @@ fn tool_error(summary: &str, error: &str) -> ToolExecOutput {
         summary: summary.to_owned(),
         payload: json!({ "error": error }),
         new_citations: Vec::new(),
-    }
-}
-
-/// The free text a model puts in a knowledge search, table query or pipeline input. It leaves for a
-/// search or embedding provider, and the model may have read the original in a document.
-fn mask_search_args(rules: &CompiledPolicy, args: &mut Value) {
-    for key in ["query", "section", "input"] {
-        if let Some(value) = args.get_mut(key) {
-            mask_input_json(rules, value);
-        }
     }
 }
 
@@ -764,7 +755,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     "type": "function",
                     "function": {
                         "name": c.name,
-                        "arguments": if c.arguments.trim().is_empty() { "{}" } else { &c.arguments },
+                        "arguments": transcript_arguments(ctx.policy, &c.arguments),
                     }
                 })
             })
@@ -787,7 +778,7 @@ pub(crate) async fn run_agentic_llm_loop(
             if let Some(rules) = ctx.policy
                 && knowledge_bound
             {
-                mask_search_args(rules, &mut parsed_args);
+                mask_search_args(rules, &call.name, &mut parsed_args);
             }
             let mut approval_request: Option<Value> = None;
             let mut approval_required = false;

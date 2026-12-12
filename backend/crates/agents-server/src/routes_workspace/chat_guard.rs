@@ -18,8 +18,6 @@ use agents_db::ai_policy::TenantAiPolicy;
 use agents_guard::{CompiledPolicy, Direction, Finding, StreamMasker, mask, utf16_span};
 use agents_kernel::TenantId;
 use agents_runtime::stream::StreamEventKind;
-use chrono::DateTime;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::answer_outcome::{ANSWER_SLOT, AppliedRedaction, RunAnswer};
@@ -130,25 +128,6 @@ pub(crate) fn mask_history_message(policy: &CompiledPolicy, role: &str, text: &s
         text.to_owned()
     } else {
         mask(text, &findings)
-    }
-}
-
-/// Applies the input rules to every text in a JSON value about to leave for a model or a search
-/// provider. Ids and timestamps are left alone: a digit rule must not break a reference.
-pub(crate) fn mask_input_json(policy: &CompiledPolicy, value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            if Uuid::parse_str(text).is_err() && DateTime::parse_from_rfc3339(text).is_err() {
-                *text = mask_history_message(policy, "user", text);
-            }
-        }
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| mask_input_json(policy, item)),
-        Value::Object(fields) => fields
-            .values_mut()
-            .for_each(|field| mask_input_json(policy, field)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 

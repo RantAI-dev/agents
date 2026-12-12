@@ -236,7 +236,10 @@ async fn text_added_after_the_prompt_is_masked_too() -> TestResult {
         &f.owner,
         Method::PATCH,
         "/v1/me/personalization",
-        Some(json!({"sensitiveTopicsEnabled": true, "referencePastChatsEnabled": true})),
+        Some(json!({
+            "sensitiveTopicsEnabled": true, "referencePastChatsEnabled": true,
+            "nickname": format!("NICKTEXT {NIK}")
+        })),
         StatusCode::OK,
     )
     .await?;
@@ -253,10 +256,12 @@ async fn text_added_after_the_prompt_is_masked_too() -> TestResult {
     .await?;
     let kb = f.knowledge_base().await?;
     let agent = f
-        .agent(json!({"name": "Desk", "systemPrompt": "Be brief.", "kbIds": [kb]}))
+        .agent(json!({
+            "name": "Desk", "systemPrompt": "PROMPTFOR {{user_name}}.", "kbIds": [kb]
+        }))
         .await?;
 
-    // Saved cards, in a chat and in the author's test panel.
+    // Saved cards and the member's own name, in a chat and in the author's test panel.
     let old = f.chat("langsat plan").await?;
     f.turn(old, json!({"content": format!("langsat owner {NIK}")}))
         .await?;
@@ -272,6 +277,8 @@ async fn text_added_after_the_prompt_is_masked_too() -> TestResult {
         assert!(body.contains("CARDTEXT [NIK]"), "{body}");
         assert!(!body.contains(NIK), "a saved card left unmasked: {body}");
     }
+    let named = |body: &String| body.contains("PROMPTFOR NICKTEXT [NIK]");
+    assert!(sent.iter().any(named), "{sent:?}");
 
     // A past chat the search tool brings back.
     let found = f.search_past_chats("langsat").await?;
@@ -297,7 +304,12 @@ async fn text_added_after_the_prompt_is_masked_too() -> TestResult {
         json!({"content": "siapa pemiliknya?"}),
     )
     .await?;
-    assert!(!tool_replies(&f.llm.sent(is_chat_call))?.is_empty());
+    let sent = f.llm.sent(is_chat_call);
+    assert!(!tool_replies(&sent)?.is_empty());
+    // The next model step reads the call back; the NIK came from the model, not from the question.
+    let sent = sent.join("\n");
+    assert!(sent.contains("MODELQUERY [NIK]"), "{sent}");
+    assert!(!sent.contains(NIK), "the call came back unmasked: {sent}");
     let queries = f.take_kb_queries().join("\n");
     assert!(queries.contains("MODELQUERY [NIK]"), "{queries}");
     assert!(
@@ -602,6 +614,44 @@ async fn tools_on_hidden_servers_are_counted_but_not_named() -> TestResult {
         assert_eq!(sent.contains("ledger_tool"), named, "{sent}");
         assert_eq!(sent.contains("(+2 more)"), !named, "{sent}");
     }
+    Ok(())
+}
+
+/// 6b: a server shared with a member who has a role stays in their list behind more than one page
+/// of newer servers they cannot see.
+#[tokio::test]
+async fn a_shared_server_is_not_pushed_out_by_hidden_ones() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let viewer = f.member("viewer", &["mcp_server.view"]).await?;
+    let shared = f.mcp_server(&f.owner, "calendar").await?;
+    f.plant_grant("mcp_server", shared, ("user", viewer.id.as_uuid()))
+        .await?;
+    let mut tx = f.pool.begin_tenant(f.tenant, None).await?;
+    sqlx::query(
+        "INSERT INTO mcp_servers \
+           (id, tenant_id, name, endpoint_url, credential_mode, owner_user_id) \
+         SELECT ('ffffffff' || substr(gen_random_uuid()::text, 9))::uuid, $1, 'hidden ' || n, \
+                'https://hidden' || n || '.example.test/mcp', 'shared_individual', $2 \
+         FROM generate_series(1, 501) AS n",
+    )
+    .bind(f.tenant.as_uuid())
+    .bind(f.owner.id.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let page = f
+        .call(
+            &viewer,
+            Method::GET,
+            "/v1/mcp/servers",
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(arr(&page, "data")?.len(), 1, "{page}");
+    assert_eq!(at(&page, "/data/0/id")?, &json!(shared));
     Ok(())
 }
 
