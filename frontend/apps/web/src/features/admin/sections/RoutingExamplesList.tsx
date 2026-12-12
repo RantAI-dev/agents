@@ -32,8 +32,8 @@ export function RoutingExamplesList({
   };
 
   return (
-    <section className="aip-sub" aria-label="Examples you added">
-      <h3 className="aip-sub__title">Examples you added</h3>
+    <section className="aip-sub" aria-label="Workspace examples">
+      <h3 className="aip-sub__title">Workspace examples</h3>
       {error ? (
         <p className="rt-note is-bad" role="alert">
           {error}
