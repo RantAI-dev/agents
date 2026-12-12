@@ -82,12 +82,15 @@ async fn start_routing_preview(
             ));
         }
         if let Some(source_case_id) = body.source_case_id {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routing_test_cases WHERE id = $1)")
-                    .bind(source_case_id)
-                    .fetch_one(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
+            // Locked before retention prunes old previews, the order a deletion of this test takes.
+            let exists = sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM routing_test_cases WHERE id = $1 FOR KEY SHARE",
+            )
+            .bind(source_case_id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?
+            .is_some();
             if !exists {
                 return Err(invalid_field(
                     "/sourceCaseId",

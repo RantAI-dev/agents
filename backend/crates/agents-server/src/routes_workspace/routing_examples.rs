@@ -399,6 +399,16 @@ async fn list_agent_routing_examples(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        // Read before the access checks on purpose, as in `pool_cards`: whatever is added after an
+        // editor loses access is then either not read, or read and refused below.
+        let rows: Vec<ExampleRow> = sqlx::query_as(&format!(
+            "SELECT {EXAMPLE_COLUMNS} FROM routing_examples WHERE agent_id = $1 \
+             ORDER BY created_at ASC, id ASC"
+        ))
+        .bind(id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         let req = crate::routes_prisms_billing::shared::resource_request(
             principal.user_id,
@@ -419,14 +429,6 @@ async fn list_agent_routing_examples(
         if !live {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
-        let rows: Vec<ExampleRow> = sqlx::query_as(&format!(
-            "SELECT {EXAMPLE_COLUMNS} FROM routing_examples WHERE agent_id = $1 \
-             ORDER BY created_at ASC, id ASC"
-        ))
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| internal())?;
         let data: Vec<AgentRoutingExampleDto> = rows
             .into_iter()
             .map(|row| AgentRoutingExampleDto {

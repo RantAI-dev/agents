@@ -347,7 +347,9 @@ pub(crate) async fn execute_preview_job(
         return;
     }
     if cancelled || token.is_cancelled() {
-        if run_status_now.as_deref() == Some("running") {
+        // An unreadable status may still be a live run; the finish is fenced, so trying is safe, and
+        // completing the job instead would leave that run holding the workspace's one slot.
+        if matches!(run_status_now.as_deref(), None | Some("running")) {
             finish_run_error(state, &actor, run_id, &job, "worker_interrupted").await;
         } else {
             complete_job_if_pool(state, &job).await;
