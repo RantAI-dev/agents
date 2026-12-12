@@ -27,6 +27,9 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::grant_principals::{
+    active_members, member_or_unknown, resolve_grant_principal,
+};
 
 /// Upper bound on how long one delegation may live without renewal.
 const MAX_DELEGATION_DAYS: i64 = 365;
@@ -118,18 +121,15 @@ async fn list_mcp_delegations(
             Uuid,
             String,
             Uuid,
-            Option<String>,
-            Option<String>,
             Option<DateTime<Utc>>,
             Option<DateTime<Utc>>,
             DateTime<Utc>,
         );
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT d.id, d.tool_id, d.owner_user_id, d.grantee_principal_kind, \
-                    d.grantee_principal_id, u.display_name, u.email, d.expires_at, \
+                    d.grantee_principal_id, d.expires_at, \
                     d.revoked_at, d.created_at \
              FROM mcp_delegations d \
-             LEFT JOIN users u ON d.grantee_principal_kind = 'user' AND u.id = d.grantee_principal_id \
              WHERE d.tenant_id = $1 AND d.server_id = $2 \
              ORDER BY d.created_at DESC LIMIT 200",
         )
@@ -138,6 +138,12 @@ async fn list_mcp_delegations(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
+        let people: Vec<Uuid> = rows
+            .iter()
+            .filter(|row| row.3 == "user")
+            .map(|row| row.4)
+            .collect();
+        let members = active_members(&mut tx, &people).await?;
         tx.commit().await.map_err(|_| internal())?;
         let now = Utc::now();
         let data = rows
@@ -149,21 +155,19 @@ async fn list_mcp_delegations(
                     owner_user_id,
                     principal_kind,
                     principal_id,
-                    display_name,
-                    email,
                     expires_at,
                     revoked_at,
                     created_at,
                 )| {
-                    let active = revoked_at.is_none()
-                        && expires_at.is_none_or(|expires| expires > now);
-                    let label = match principal_kind.as_str() {
-                        "user" => display_name
-                            .filter(|value| !value.trim().is_empty())
-                            .or_else(|| email.clone())
-                            .unwrap_or_else(|| "Workspace member".to_owned()),
-                        "org_unit" => "Group".to_owned(),
-                        _ => "Everyone in workspace".to_owned(),
+                    let active =
+                        revoked_at.is_none() && expires_at.is_none_or(|expires| expires > now);
+                    let (label, email) = match principal_kind.as_str() {
+                        "user" => {
+                            let person = member_or_unknown(&members, principal_id);
+                            (person.label, person.email)
+                        }
+                        "org_unit" => ("Group".to_owned(), None),
+                        _ => ("Everyone in workspace".to_owned(), None),
                     };
                     McpDelegationDto {
                         id: delegation_id,
@@ -247,63 +251,9 @@ async fn create_mcp_delegation(
                 return Err(not_found());
             }
         }
-        let (target_id, label, email_out) = match kind {
-            PrincipalKind::Tenant => (tenant_uuid, "Everyone in workspace".to_owned(), None),
-            PrincipalKind::OrgUnit => {
-                let unit_id = body
-                    .principal_id
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
-                let name: Option<String> =
-                    sqlx::query_scalar("SELECT name FROM org_units WHERE tenant_id = $1 AND id = $2")
-                        .bind(tenant_uuid)
-                        .bind(unit_id)
-                        .fetch_optional(tx.conn())
-                        .await
-                        .map_err(|_| internal())?;
-                let Some(name) = name else {
-                    return Err(not_found());
-                };
-                (unit_id, name, None)
-            }
-            PrincipalKind::User => {
-                let row: Option<(Uuid, String, String)> = if let Some(uid) = body.principal_id {
-                    sqlx::query_as(
-                        "SELECT u.id, u.display_name, u.email FROM users u \
-                         JOIN tenant_memberships tm ON tm.user_id = u.id \
-                         WHERE tm.tenant_id = $1 AND tm.status = 'active' AND u.id = $2",
-                    )
-                    .bind(tenant_uuid)
-                    .bind(uid)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?
-                } else if let Some(email) = body.email.as_deref().map(str::trim)
-                    && !email.is_empty()
-                {
-                    sqlx::query_as(
-                        "SELECT u.id, u.display_name, u.email FROM users u \
-                         JOIN tenant_memberships tm ON tm.user_id = u.id \
-                         WHERE tm.tenant_id = $1 AND tm.status = 'active' AND lower(u.email) = lower($2)",
-                    )
-                    .bind(tenant_uuid)
-                    .bind(email)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?
-                } else {
-                    return Err(invalid());
-                };
-                let Some((uid, name, email)) = row else {
-                    return Err(not_found());
-                };
-                let label = if name.trim().is_empty() {
-                    email.clone()
-                } else {
-                    name
-                };
-                (uid, label, Some(email))
-            }
-        };
+        let target =
+            resolve_grant_principal(&mut tx, kind, body.principal_id, body.email.as_deref())
+                .await?;
         let owner_user_id = server_owner.unwrap_or(principal.user_id.as_uuid());
         // `UNIQUE (…, tool_id, …)` treats NULLs as distinct, so a server-wide delegation is
         // upserted with an explicit `IS NOT DISTINCT FROM` update before the insert.
@@ -318,7 +268,7 @@ async fn create_mcp_delegation(
         .bind(&body.principal_kind)
         .bind(expires_at)
         .bind(owner_user_id)
-        .bind(target_id)
+        .bind(target.id)
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?
@@ -337,7 +287,7 @@ async fn create_mcp_delegation(
             .bind(body.tool_id)
             .bind(owner_user_id)
             .bind(&body.principal_kind)
-            .bind(target_id)
+            .bind(target.id)
             .bind(expires_at)
             .execute(tx.conn())
             .await
@@ -353,7 +303,7 @@ async fn create_mcp_delegation(
             .bind(id)
             .bind(body.tool_id)
             .bind(&body.principal_kind)
-            .bind(target_id)
+            .bind(target.id)
             .fetch_one(tx.conn())
             .await
             .map_err(|_| internal())?
@@ -371,7 +321,7 @@ async fn create_mcp_delegation(
                 metadata: json!({
                     "delegationId": delegation_id,
                     "principalKind": body.principal_kind,
-                    "principalId": target_id,
+                    "principalId": target.id,
                     "toolId": body.tool_id,
                 }),
             },
@@ -385,9 +335,9 @@ async fn create_mcp_delegation(
             tool_id: body.tool_id,
             owner_user_id,
             principal_kind: body.principal_kind,
-            principal_id: target_id,
-            label,
-            email: email_out,
+            principal_id: target.id,
+            label: target.label,
+            email: target.email,
             expires_at: expires_at.map(format_iso_utc),
             revoked_at: None,
             active: true,

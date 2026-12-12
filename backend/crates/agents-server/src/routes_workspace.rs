@@ -18,6 +18,7 @@ pub mod decision_engine;
 mod decision_pool;
 pub(crate) mod file_extract;
 pub mod files;
+pub(crate) mod grant_principals;
 mod kb_tool_output;
 mod kb_tool_schemas;
 pub(crate) mod kb_tools;

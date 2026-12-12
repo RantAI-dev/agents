@@ -1413,3 +1413,221 @@ async fn writing_to_an_agent_needs_view_as_well_as_edit() -> TestResult {
         .await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// D. Grants name only people of this organization
+// ---------------------------------------------------------------------------
+
+async fn org_unit(pool: &DbPool, tenant: TenantId, name: &str) -> TestResult<Uuid> {
+    let unit = Uuid::now_v7();
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    sqlx::query("INSERT INTO org_units (id, tenant_id, name) VALUES ($1, $2, $3)")
+        .bind(unit)
+        .bind(tenant.as_uuid())
+        .bind(name)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    Ok(unit)
+}
+
+impl Fixture {
+    async fn former_member(&self) -> TestResult<Member> {
+        let former = self.member("FORMER_NAME", &["agent.view"]).await?;
+        let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
+        sqlx::query("UPDATE tenant_memberships SET status = 'suspended' WHERE user_id = $1")
+            .bind(former.id.as_uuid())
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+        Ok(former)
+    }
+}
+
+#[tokio::test]
+async fn agent_grants_accept_only_this_organizations_principals() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let agent = f
+        .agent(json!({"name": "Desk", "systemPrompt": "Be brief."}))
+        .await?;
+    let colleague = f.member("COLLEAGUE_NAME", &["agent.view"]).await?;
+    let former = f.former_member().await?;
+    let unit = org_unit(&f.pool, f.tenant, "OUR_UNIT").await?;
+    let other_tenant = new_tenant(&f.pool, "STRANGER_TENANT").await?;
+    let stranger = member(&f.pool, other_tenant, "STRANGER_NAME", &["*"]).await?;
+    let foreign_unit = org_unit(&f.pool, other_tenant, "STRANGER_UNIT").await?;
+    let path = format!("/v1/agents/{agent}/grants");
+    let body = |kind: &str, principal: Uuid| json!({"principalKind": kind, "principalId": principal, "accessLevel": "view"});
+
+    for (kind, principal, label) in [
+        ("user", colleague.id.as_uuid(), "COLLEAGUE_NAME"),
+        ("org_unit", unit, "OUR_UNIT"),
+        ("tenant", f.tenant.as_uuid(), "exposure"),
+    ] {
+        let granted = f
+            .call(
+                &f.owner,
+                Method::POST,
+                &path,
+                Some(body(kind, principal)),
+                StatusCode::OK,
+            )
+            .await?;
+        let got = at(&granted, "/label")?.as_str().unwrap_or_default();
+        assert!(got.contains(label), "{kind}: {granted}");
+    }
+
+    let mut answers = Vec::new();
+    for (kind, principal) in [
+        ("user", Uuid::now_v7()),
+        ("user", stranger.id.as_uuid()),
+        ("user", former.id.as_uuid()),
+        ("org_unit", Uuid::now_v7()),
+        ("org_unit", foreign_unit),
+        ("tenant", Uuid::now_v7()),
+        ("tenant", other_tenant.as_uuid()),
+    ] {
+        let denied = f
+            .call(
+                &f.owner,
+                Method::POST,
+                &path,
+                Some(body(kind, principal)),
+                StatusCode::NOT_FOUND,
+            )
+            .await?;
+        answers.push((
+            at(&denied, "/error/code")?.clone(),
+            at(&denied, "/error/message")?.clone(),
+        ));
+    }
+    answers.dedup();
+    assert_eq!(
+        answers.len(),
+        1,
+        "an answer tells strangers apart: {answers:?}"
+    );
+    let listed = f
+        .call(&f.owner, Method::GET, &path, None, StatusCode::OK)
+        .await?;
+    for planted in [stranger.id.as_uuid(), former.id.as_uuid(), foreign_unit] {
+        assert!(!listed.to_string().contains(&planted.to_string()));
+    }
+
+    // Rows written before the check existed.
+    for principal in [
+        ("user", stranger.id.as_uuid()),
+        ("org_unit", foreign_unit),
+        ("tenant", other_tenant.as_uuid()),
+    ] {
+        f.plant_grant("agent", agent, principal).await?;
+    }
+    let listed = f
+        .call(&f.owner, Method::GET, &path, None, StatusCode::OK)
+        .await?
+        .to_string();
+    assert!(listed.contains("COLLEAGUE_NAME") && listed.contains("OUR_UNIT"));
+    assert!(!listed.contains("STRANGER"), "{listed}");
+    Ok(())
+}
+
+/// The other share lists already validate what they store, but named any user id a row carries.
+#[tokio::test]
+async fn share_lists_do_not_name_people_outside_the_organization() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let colleague = f.member("COLLEAGUE_NAME", &["agent.view"]).await?;
+    let former = f.former_member().await?;
+    let other_tenant = new_tenant(&f.pool, "elsewhere").await?;
+    let stranger = member(&f.pool, other_tenant, "STRANGER_NAME", &["*"]).await?;
+
+    let project = id(&f
+        .call(
+            &f.owner,
+            Method::POST,
+            "/v1/projects",
+            Some(json!({"name": "Harvest"})),
+            StatusCode::CREATED,
+        )
+        .await?)?;
+    let kb = f.knowledge_base().await?;
+    let server = f.mcp_server(&f.owner, "calendar").await?;
+    let prism = id(&f
+        .call(
+            &f.owner,
+            Method::POST,
+            "/v1/prisms",
+            Some(json!({
+                "kind": "html", "title": "Report", "entryFile": "index.html",
+                "bodyContent": "<p>R</p>",
+                "files": [{
+                    "path": "index.html", "contentType": "text/html", "sizeBytes": 8,
+                    "sha256Hex": agents_mcp::jcs::sha256_hex("<p>R</p>"),
+                }],
+            })),
+            StatusCode::OK,
+        )
+        .await?)?;
+    for (kind, resource, path) in [
+        ("project", project, format!("/v1/projects/{project}/grants")),
+        ("kb", kb, format!("/v1/kb/{kb}/grants")),
+        (
+            "mcp_server",
+            server,
+            format!("/v1/mcp/servers/{server}/grants"),
+        ),
+        ("prism", prism, format!("/v1/prisms/{prism}/grants")),
+    ] {
+        for person in [&colleague, &former, &stranger] {
+            f.plant_grant(kind, resource, ("user", person.id.as_uuid()))
+                .await?;
+        }
+        let listed = f
+            .call(&f.owner, Method::GET, &path, None, StatusCode::OK)
+            .await?
+            .to_string();
+        assert!(
+            listed.contains("COLLEAGUE_NAME") && listed.contains("COLLEAGUE_NAME-"),
+            "{path} lost a colleague's name or email: {listed}"
+        );
+        assert!(
+            listed.contains(&stranger.id.to_string()),
+            "{path}: {listed}"
+        );
+        assert!(!listed.contains("STRANGER_NAME"), "{path}: {listed}");
+        assert!(!listed.contains("FORMER_NAME"), "{path}: {listed}");
+    }
+
+    let mut tx = f.pool.begin_tenant(f.tenant, None).await?;
+    for person in [&colleague, &stranger] {
+        sqlx::query(
+            "INSERT INTO mcp_delegations \
+               (id, tenant_id, server_id, owner_user_id, grantee_principal_kind, grantee_principal_id) \
+             VALUES ($1, $2, $3, $4, 'user', $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(f.tenant.as_uuid())
+        .bind(server)
+        .bind(f.owner.id.as_uuid())
+        .bind(person.id.as_uuid())
+        .execute(tx.conn())
+        .await?;
+    }
+    tx.commit().await?;
+    let listed = f
+        .call(
+            &f.owner,
+            Method::GET,
+            &format!("/v1/mcp/servers/{server}/delegations"),
+            None,
+            StatusCode::OK,
+        )
+        .await?
+        .to_string();
+    assert!(listed.contains("COLLEAGUE_NAME"), "{listed}");
+    assert!(!listed.contains("STRANGER_NAME"), "{listed}");
+    Ok(())
+}
