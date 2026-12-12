@@ -164,15 +164,16 @@ export class MobileApi {
     );
   }
 
-  /** Posts a message and streams the run. Abort with `signal`, or by closing the facade. */
+  /** Posts a message and streams the run, named by the caller so that it can be stopped at once. Abort with `signal`, or by closing the facade. */
   sendMessageStream(
     chatId: string,
     content: string,
+    runId: string,
     onEvent: ChatEventHandler,
     signal?: AbortSignal,
   ): Promise<ChatStreamResult> {
     return this.stream(signal, onEvent, (guarded, s) =>
-      this.api.sendChatMessageStream(chatId, { content }, guarded, s),
+      this.api.sendChatMessageStream(chatId, { content, runId }, guarded, s),
     );
   }
 

@@ -1,7 +1,7 @@
 //! One chat run streamed through the live API and driven by the `SseResumeController` reducer.
 //!
-//! The first connection is the `POST .../messages` stream; once a frame reveals the run id the
-//! reducer takes over, so backgrounding closes the socket and foregrounding reopens
+//! The first connection is the `POST .../messages` stream, under a run id made here: Stop and the
+//! reducer work before the first frame, and a repeated question is asked once. Backgrounding closes the socket and foregrounding reopens
 //! `GET .../runs/{runId}/stream` with `Last-Event-ID`. Frames are de-duplicated by their
 //! `{run_id}:{seq}` id, so a replay that overlaps what was already rendered never doubles text.
 
@@ -10,12 +10,15 @@ import {
   type ChatDetailDto,
   type ChatStreamEvent,
   type ChatStreamResult,
+  REPLAY_LOST,
+  newRunId,
 } from "@rantai/api-client";
 import {
   type AppStateStatus,
   type CursorStore,
   DEFAULT_TERMINAL_EVENTS,
   type RefetchReason,
+  STREAM_GAP_EVENT,
   SseResumeController,
   type StreamEffectsAdapter,
   type StreamState,
@@ -90,6 +93,8 @@ export class ChatRunSession {
   private withdrawn = false;
   private disposed = false;
   private failure: unknown = null;
+  /** Nothing has come back yet, so the question itself may not have arrived. */
+  private asking = false;
 
   constructor(config: ChatRunSessionConfig) {
     this.config = config;
@@ -98,7 +103,7 @@ export class ChatRunSession {
       open: (runId, lastEventId) => this.open(runId, lastEventId),
       close: () => this.abortActive(),
       refetchMessages: (_runId, reason) => this.refetch(reason),
-      // The thread already shows the Stop; an unreachable server lets the run finish by itself.
+      // An unreachable server lets the run finish by itself, and its frames still arrive.
       cancelRun: (runId) => config.api.cancelRun(config.chatId, runId).catch(() => undefined),
       setTimer: config.setTimer ?? defaultSetTimer,
     };
@@ -120,11 +125,20 @@ export class ChatRunSession {
     return this.text;
   }
 
+  /** The question as the server kept it, from the run's first delta. */
+  get question(): string {
+    return this.text.slice(0, this.echoLength ?? 0);
+  }
+
+  get answer(): string {
+    return this.text.slice(this.echoLength ?? 0);
+  }
+
   get currentRunId(): string | null {
     return this.runId;
   }
 
-  /** Last non-abort error that ended the stream (auth, network before the run id was known). */
+  /** Last non-abort error that ended the stream (auth, or a question that got no reply at all). */
   get error(): unknown {
     return this.failure;
   }
@@ -134,18 +148,39 @@ export class ChatRunSession {
     return this.connection;
   }
 
-  /** Starts the run with `POST /v1/chats/{id}/messages`; resolves when that connection ends. */
-  send(content: string): Promise<void> {
+  /**
+   * Starts the run with `POST /v1/chats/{id}/messages`; resolves when that connection ends.
+   * `repeatOf` is the run id of an earlier attempt whose fate is unknown.
+   */
+  send(content: string, repeatOf?: string): Promise<void> {
     if (this.disposed) return Promise.reject(new StaleSessionError("run session was disposed"));
+    const runId = repeatOf ?? newRunId();
     const ac = this.replaceActive();
+    this.adopt(runId);
+    this.asking = true;
+    this.controller.dispatch({ type: "start", runId, lastEventId: null });
     const done = this.config.api
-      .sendMessageStream(this.config.chatId, content, (e) => this.receive(e, ac), ac.signal)
+      .sendMessageStream(this.config.chatId, content, runId, (e) => this.receive(e, ac), ac.signal)
       .then(
         (result) => this.ended(ac, result.outcome),
-        (err: unknown) => this.failed(ac, err),
+        (err: unknown) => {
+          // The earlier attempt did arrive, only its answer got lost.
+          const arrived = err instanceof ApiRequestError && err.status === 409;
+          if (repeatOf === undefined || !arrived || ac !== this.active) return this.failed(ac, err);
+          this.active = null;
+          this.open(runId, null);
+          return this.connection;
+        },
       );
     this.connection = done;
     return done;
+  }
+
+  /** Follows a run that was already going on when its chat was opened, from its first frame. */
+  join(runId: string): void {
+    if (this.disposed) return;
+    this.adopt(runId);
+    this.controller.dispatch({ type: "start", runId, lastEventId: null });
   }
 
   /** Cold-start resume of a run whose cursor was persisted before the app was killed. */
@@ -191,9 +226,10 @@ export class ChatRunSession {
 
   private open(runId: string, lastEventId: string | null): void {
     if (this.disposed) return;
-    // The POST stream that revealed this run id is still live; the reducer is only catching up.
+    // The POST stream of this run is already open; the reducer is only catching up.
     if (this.active !== null && !this.active.signal.aborted && this.runId === runId) return;
     this.adopt(runId);
+    this.asking = false;
     const ac = this.replaceActive();
     this.connection = this.config.api
       .resumeRunStream(
@@ -211,11 +247,12 @@ export class ChatRunSession {
 
   private receive(event: ChatStreamEvent, ac: AbortController): void {
     if (this.disposed || ac !== this.active) return;
-    const cursor = parseEventId(event.id);
-    if (cursor !== null && this.runId === null) {
-      this.adopt(cursor.runId);
-      this.controller.dispatch({ type: "start", runId: cursor.runId, lastEventId: null });
+    this.asking = false;
+    if (event.type === "failed" && event.reason === REPLAY_LOST) {
+      this.controller.dispatch({ type: "event", id: null, event: STREAM_GAP_EVENT });
+      return;
     }
+    const cursor = parseEventId(event.id);
     if (cursor !== null) {
       if (cursor.runId !== this.runId || cursor.seq <= this.lastSeq) return;
       this.lastSeq = cursor.seq;
@@ -258,7 +295,7 @@ export class ChatRunSession {
     }
     if (err instanceof Error && err.name === "AbortError") return;
     const auth = err instanceof ApiRequestError && err.isUnauthenticated;
-    if (auth || this.runId === null) {
+    if (auth || this.asking) {
       this.failure = err;
       if (auth) this.dispose();
       return;

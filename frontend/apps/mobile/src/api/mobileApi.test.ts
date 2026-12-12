@@ -196,7 +196,7 @@ describe("MobileApi.close fences late results", () => {
     const { server, store, api, pair } = setup();
     await store.setSession(pair);
     const events: string[] = [];
-    const run = api.sendMessageStream("c1", "hi", (e) => events.push(e.type));
+    const run = api.sendMessageStream("c1", "hi", "r1", (e) => events.push(e.type));
     await until(() => server.streams.length === 1, "stream");
     server.streams[0]?.frame(`${server.runId}:0`, "start");
     await until(() => events.length === 1, "start event");

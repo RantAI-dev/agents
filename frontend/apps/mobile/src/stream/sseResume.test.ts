@@ -70,20 +70,13 @@ describe("transition", () => {
     );
   });
 
-  test("explicit stop cancels immediately", () => {
+  test("stop ends the run on the server and keeps listening for its last frames", () => {
     const { state, effects } = run([
       [{ type: "start", runId: RUN }, 0],
-      [{ type: "app_state", status: "background" }, 10],
       [{ type: "stop" }, 20],
     ]);
-    expect(effects).toEqual([
-      "open:-",
-      "close_stream",
-      "close_stream",
-      "cancel_run",
-      "clear_cursor",
-    ]);
-    expect(state.phase.kind).toBe("cancelled");
+    expect(effects).toEqual(["open:-", "cancel_run"]);
+    expect(state.phase.kind).toBe("streaming");
   });
 
   test("terminal event finishes and clears the cursor", () => {

@@ -76,7 +76,10 @@ describe("ChatRunSession background suspension", () => {
     const post = server.streams[0];
     expect(post?.request.method).toBe("POST");
     expect(post?.request.url.pathname).toBe(`/v1/chats/${CHAT}/messages`);
-    expect(JSON.parse(post?.request.body ?? "")).toEqual({ content: "Say hello world" });
+    expect(JSON.parse(post?.request.body ?? "")).toEqual({
+      content: "Say hello world",
+      runId: run.currentRunId,
+    });
 
     post?.frame(id(0), "start");
     post?.frame(id(1), "delta", { text: "Hel" });
@@ -188,6 +191,28 @@ describe("ChatRunSession background suspension", () => {
     await run.idle();
     expect(run.transcript).toBe("new");
     expect(events.map((e) => e.id)).toEqual([id(4), null]);
+  });
+
+  test("a repeated question that had arrived is followed, not asked again", async () => {
+    const { server, run, id } = await setup();
+    server.askedRunIds.add(server.runId);
+    await Promise.race([run.send("hi", server.runId), until(() => server.streams.length === 1)]);
+    expect(run.error).toBeNull();
+    expect(server.streams[0]?.request.url.pathname).toBe(
+      `/v1/chats/${CHAT}/runs/${server.runId}/stream`,
+    );
+    server.streams[0]?.frame(id(1), "delta", { text: "hi" });
+    server.streams[0]?.frame(id(2), "delta", { text: "Yes" });
+    server.streams[0]?.frame(null, "done");
+    server.streams[0]?.end();
+    await run.idle();
+    expect([run.question, run.answer]).toEqual(["hi", "Yes"]);
+
+    // Under a new run id a conflict is the server's refusal, and is reported.
+    const other = await setup();
+    other.server.askedRunIds.has = () => true;
+    await other.run.send("hi");
+    expect(other.run.error).toMatchObject({ status: 409 });
   });
 
   test("a failed run is terminal and does not reconnect", async () => {
