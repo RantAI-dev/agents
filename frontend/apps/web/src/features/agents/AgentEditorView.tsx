@@ -14,7 +14,6 @@ import { base64Of } from "../../lib/photo";
 import { failureOf } from "../../lib/resource";
 import { AccessPane } from "./AccessPane";
 import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
-import { AnalyticsPane } from "./AnalyticsPane";
 import {
   AdvancedPane,
   EDITOR_TABS,
@@ -25,6 +24,7 @@ import {
 } from "./EditorPanes";
 import { EditorSidePanel } from "./EditorSidePanel";
 import { EvalsPane } from "./EvalsPane";
+import { FeedbackPane } from "./FeedbackPane";
 import { HistoryPane } from "./HistoryPane";
 import { PipelinePane } from "./PipelinePane";
 import { ConflictBanner, PublishButton, PublishStatus } from "./PublishControls";
@@ -352,8 +352,8 @@ export function AgentEditorView({
                 {...(evals ? { initialEvals: evals } : {})}
               />
             ) : null}
-            {tab === "analytics" ? (
-              <AnalyticsPane
+            {tab === "feedback" ? (
+              <FeedbackPane
                 api={api}
                 agentId={agent.id}
                 {...(initialAnalytics ? { initialAnalytics } : {})}

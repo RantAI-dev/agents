@@ -1,6 +1,8 @@
 import { Icon } from "@rantai/ui";
 import { useEffect, useState } from "react";
+import { ScoreButtons } from "./AnswerScore";
 import { copyText } from "./MarkdownBody";
+import type { Score } from "./answerScores";
 import { Glyph } from "./glyphs";
 import { type PrismBlock, findPrismBlock } from "./openInPrism";
 
@@ -13,6 +15,9 @@ export interface MessageActionsProps {
   onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
   /** Where to look for that block; the answer without its artifact cards. */
   prismSource?: string | undefined;
+  score?: Score | undefined;
+  /** Says whether the answer helped; absent when it cannot be scored. */
+  onScore?: ((score: Score) => void) | undefined;
 }
 
 /** Copy / Retry / Open in Prism under a finished assistant turn. */
@@ -21,6 +26,8 @@ export function MessageActions({
   onRetry,
   onSaveAsPrism,
   prismSource,
+  score = null,
+  onScore,
 }: MessageActionsProps) {
   const [copied, setCopied] = useState(false);
   const block = onSaveAsPrism ? findPrismBlock(prismSource ?? markdown) : null;
@@ -58,6 +65,7 @@ export function MessageActions({
           <span>Open in Prism</span>
         </button>
       ) : null}
+      {onScore ? <ScoreButtons score={score} onScore={onScore} /> : null}
     </div>
   );
 }

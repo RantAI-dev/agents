@@ -104,7 +104,7 @@ export function WorkspaceShell({
   const [extras, reloadExtras] = useResource(() => loadWorkspaceExtras(api), api);
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
-  const answer = useAnswerStream();
+  const answer = useAnswerStream(api, threadDispatch);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const chatCtx = useChatContext();
@@ -505,6 +505,7 @@ export function WorkspaceShell({
               return executed;
             }}
             onDenyTool={(req) => denyToolRequest(api, req)}
+            onScore={answer.scorerIn(thread)}
             onSwitchAgent={agentSwitch.onSwitchAgent}
             offSwitch={(id) => offSwitchFor(off, id, defaultJustChat?.id)}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}

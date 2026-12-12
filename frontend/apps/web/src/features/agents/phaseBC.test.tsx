@@ -358,12 +358,12 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
         onBack={noop}
         onSaved={noop}
         onDelete={noopAsync}
-        initialTab="analytics"
+        initialTab="feedback"
         initialSources={{ kbs: [], servers: [] }}
         initialAnalytics={analytics}
       />,
     );
     expect(editorHtml).toContain("Evals");
-    expect(editorHtml).toContain("Analytics");
+    expect(editorHtml).toContain("Feedback");
   });
 });

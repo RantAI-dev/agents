@@ -353,7 +353,7 @@ describe("agent editor", () => {
       "tools",
       "pipeline",
       "evals",
-      "analytics",
+      "feedback",
       "access",
       "history",
       "advanced",

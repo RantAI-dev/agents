@@ -51,4 +51,5 @@ export {
   decodeChatFrame,
 } from "./chatStream";
 export { newRunId } from "./runId";
+export * from "./feedbackApi";
 export * from "./rantai";
