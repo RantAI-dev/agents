@@ -76,13 +76,12 @@ describe("ownership scope tabs and filtering", () => {
         onCreate={noop}
         onChat={noop}
         onEdit={noop}
-        onDelete={noopAsync}
         initialScope="yours"
       />,
     );
     expect(agentsYours).toContain("My Custom Agent");
     expect(agentsYours).not.toContain("Team Shared Agent");
-    expect(agentsYours).toContain("Shared with you");
+    expect(agentsYours).toMatch(/aria-label="Show agents".*>Yours</);
 
     const prismsShared = renderToStaticMarkup(
       <PrismsGallery

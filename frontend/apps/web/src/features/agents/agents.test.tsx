@@ -11,14 +11,14 @@ import type { EditorTab } from "./EditorPanes";
 import {
   BUILDER_STEPS,
   STARTER_TEMPLATES,
-  agentMeta,
   applyBuilderAnswer,
   draftFromAgent,
   draftFromTemplate,
   emptyDraft,
-  filterAgents,
   insertVariable,
   isDirty,
+  listSections,
+  searchAgents,
 } from "./agentDraft";
 import {
   createAgentFromDraft,
@@ -111,7 +111,6 @@ function list(agents: AgentDto[]) {
       onCreate={noop}
       onChat={noop}
       onEdit={noop}
-      onDelete={noopAsync}
     />,
   );
 }
@@ -128,59 +127,64 @@ describe("agents list", () => {
     expect(seen.map((r) => r.path)).toEqual(["/v1/agents", `/v1/agents?cursor=${DRAFT.id}`]);
   });
 
-  test("filters by status and search text", () => {
+  test("searches names and descriptions", () => {
     const all = [agent(), DRAFT];
-    expect(filterAgents(all, "all", "").length).toBe(2);
-    expect(filterAgents(all, "published", "").map((a) => a.name)).toEqual(["Contract reviewer"]);
-    expect(filterAgents(all, "drafts", "").map((a) => a.name)).toEqual(["Web designer"]);
-    expect(filterAgents(all, "all", "CLAUSES").map((a) => a.name)).toEqual(["Contract reviewer"]);
-    expect(filterAgents(all, "drafts", "clauses")).toEqual([]);
+    expect(searchAgents(all, " ").length).toBe(2);
+    expect(searchAgents(all, "CLAUSES").map((a) => a.name)).toEqual(["Contract reviewer"]);
+    expect(searchAgents(all, "nothing like it")).toEqual([]);
   });
 
-  test("cards show quiet metadata and a pill only for drafts or high risk", () => {
-    expect(agentMeta(agent())).toEqual(["prime", "v3", "1 KB", "0 tools"]);
+  test("workspace defaults come first and never-published agents are apart", () => {
+    const justChat = agent({ name: "Just Chat", intendedPurpose: "default:just-chat" });
+    const { live, drafts } = listSections([agent(), DRAFT, justChat]);
+    expect(live.map((a) => a.name)).toEqual(["Just Chat", "Contract reviewer"]);
+    expect(drafts.map((a) => a.name)).toEqual(["Web designer"]);
+  });
+
+  test("a row offers chat only once published, and deleting is not one slip away", () => {
     const html = list([agent(), DRAFT]);
-    expect(html).toContain("Contract reviewer");
-    expect(html).toContain("prime");
-    expect(html).toContain("2 tools");
-    expect(html.match(/rai-badge--warning/g)).toHaveLength(1);
-    expect(html.match(/rai-badge--danger/g)).toHaveLength(1);
-    expect(html).not.toContain("rai-badge--success");
+    expect(html).toContain("Flags unusual clauses.");
+    expect(html.match(/>High risk</g)).toHaveLength(1);
     // A chat runs the published version, so the draft offers editing instead.
     expect(html.match(/>Chat</g)).toHaveLength(1);
-    expect(html.match(/>Continue editing</g)).toHaveLength(1);
-    expect(html.match(/>Edit</g)).toHaveLength(1);
-    expect(html).toContain('aria-label="Delete Web designer"');
-    for (const t of STARTER_TEMPLATES) expect(html).toContain(esc(t.label));
+    expect(html).toContain('aria-label="Continue editing Web designer"');
+    expect(html).toMatch(/>Drafts<\/h2>.*Web designer/s);
+    expect(html).not.toContain("Delete");
+    expect(list([agent()])).not.toContain("Drafts");
   });
 
-  test("initial filter narrows the rendered grid", () => {
+  test("a search without results can be undone", () => {
     const html = renderToStaticMarkup(
       <AgentsList
-        agents={{ kind: "ready", data: [agent(), DRAFT] }}
+        agents={{ kind: "ready", data: [agent()] }}
         onRetry={noop}
         onCreate={noop}
         onChat={noop}
         onEdit={noop}
-        onDelete={noopAsync}
-        initialFilter="drafts"
+        initialQuery="zzz"
       />,
     );
-    expect(html).toContain("Web designer");
-    expect(html).not.toContain("Contract reviewer");
+    expect(html).toContain("No matching agents");
+    expect(html).toContain("Show all agents");
+  });
+
+  test("creating can start from a template", () => {
+    const html = renderToStaticMarkup(
+      <CreateAgentView
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        initialDraft={emptyDraft()}
+        onBack={noop}
+        onCreate={noopAsync}
+        initialSources={{ kbs: [], servers: [] }}
+      />,
+    );
+    for (const t of STARTER_TEMPLATES) expect(html).toContain(esc(t.label));
   });
 
   test("loading, error and empty states", () => {
     const render = (agents: Parameters<typeof AgentsList>[0]["agents"]) =>
       renderToStaticMarkup(
-        <AgentsList
-          agents={agents}
-          onRetry={noop}
-          onCreate={noop}
-          onChat={noop}
-          onEdit={noop}
-          onDelete={noopAsync}
-        />,
+        <AgentsList agents={agents} onRetry={noop} onCreate={noop} onChat={noop} onEdit={noop} />,
       );
     expect(render({ kind: "loading" })).toContain('aria-busy="true"');
     const failed = render({ kind: "error", reason: "offline", message: "x" });
@@ -535,7 +539,7 @@ describe("agent editor", () => {
     ]);
   });
 
-  test("built-in default agents show Default badge, remain editable, and hide Delete controls", () => {
+  test("built-in default agents remain editable and hide Delete controls", () => {
     const justChat = agent({
       id: "0193b5c2-0000-5000-8000-000000000001",
       name: "Just Chat",
@@ -546,24 +550,6 @@ describe("agent editor", () => {
       name: "Knowledge Chat",
       intendedPurpose: "default:knowledge-chat",
     });
-    const custom = agent({ id: "0193b5c2-0000-7000-8000-000000000003", name: "Custom Helper" });
-    const listHtml = renderToStaticMarkup(
-      <AgentsList
-        agents={{ kind: "ready", data: [justChat, knowledgeChat, custom] }}
-        onRetry={noop}
-        onCreate={noop}
-        onChat={noop}
-        onEdit={noop}
-        onDelete={noopAsync}
-      />,
-    );
-    expect(listHtml).toContain("Just Chat");
-    expect(listHtml).toContain("Knowledge Chat");
-    expect(listHtml).toContain(">Default<");
-    expect(listHtml).not.toContain('aria-label="Delete Just Chat"');
-    expect(listHtml).not.toContain('aria-label="Delete Knowledge Chat"');
-    expect(listHtml).toContain('aria-label="Delete Custom Helper"');
-
     const generalHtml = renderToStaticMarkup(
       <AgentEditorView
         api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
