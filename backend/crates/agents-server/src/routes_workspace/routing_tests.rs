@@ -77,7 +77,10 @@ fn invalid_field(field: &str, code: &'static str, message: &str) -> ApiError {
     ApiError::invalid(vec![FieldError::new(field, code, message)])
 }
 
-async fn require_permission(tx: &mut TenantTx<'_>, principal: &Principal) -> Result<(), ApiError> {
+pub(super) async fn require_permission(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+) -> Result<(), ApiError> {
     if can_change_ai_policy(tx, principal.user_id).await? {
         Ok(())
     } else {
@@ -85,7 +88,10 @@ async fn require_permission(tx: &mut TenantTx<'_>, principal: &Principal) -> Res
     }
 }
 
-fn validate_engine(state: &AppState, engine: Option<RouterEngine>) -> Result<(), ApiError> {
+pub(super) fn validate_engine(
+    state: &AppState,
+    engine: Option<RouterEngine>,
+) -> Result<(), ApiError> {
     if engine == Some(RouterEngine::DecisionModel) && state.decision_model.is_none() {
         return Err(invalid_field(
             "/engine",
@@ -169,7 +175,7 @@ async fn resolve_expected(
     }
 }
 
-fn db_code(error: &sqlx::Error) -> Option<String> {
+pub(super) fn db_code(error: &sqlx::Error) -> Option<String> {
     error
         .as_database_error()
         .and_then(|db| db.code())
@@ -679,6 +685,7 @@ async fn list_routing_runs(
             .map_err(|_| internal())?;
         let rows: Vec<RunRow> = sqlx::query_as(&format!(
             "SELECT {RUN_ROW_COLUMNS} FROM routing_test_runs \
+             WHERE proposal_agent_id IS NULL \
              ORDER BY created_at DESC, id DESC LIMIT 20"
         ))
         .fetch_all(tx.conn())
@@ -724,7 +731,8 @@ async fn get_routing_run(
             .await
             .map_err(|_| internal())?;
         let row: RunRow = sqlx::query_as(&format!(
-            "SELECT {RUN_ROW_COLUMNS} FROM routing_test_runs WHERE id = $1"
+            "SELECT {RUN_ROW_COLUMNS} FROM routing_test_runs \
+             WHERE id = $1 AND proposal_agent_id IS NULL"
         ))
         .bind(id)
         .fetch_optional(tx.conn())
@@ -765,7 +773,8 @@ async fn cancel_routing_run(
         let row: Option<RunRow> = sqlx::query_as(&format!(
             "UPDATE routing_test_runs \
              SET status = 'cancelled', finished_at = now(), updated_at = now() \
-             WHERE id = $1 AND status IN ('queued', 'running') RETURNING {RUN_ROW_COLUMNS}"
+             WHERE id = $1 AND proposal_agent_id IS NULL \
+               AND status IN ('queued', 'running') RETURNING {RUN_ROW_COLUMNS}"
         ))
         .bind(id)
         .fetch_optional(tx.conn())
@@ -776,12 +785,14 @@ async fn cancel_routing_run(
             tx.commit().await.map_err(|_| internal())?;
             return Ok(Json(dto).into_response());
         }
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routing_test_runs WHERE id = $1)")
-                .bind(id)
-                .fetch_one(tx.conn())
-                .await
-                .map_err(|_| internal())?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routing_test_runs \
+                 WHERE id = $1 AND proposal_agent_id IS NULL)",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         if exists {
             Err(ApiError::new(ErrorCode::Conflict))
         } else {

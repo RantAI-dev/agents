@@ -5,7 +5,7 @@
 //! This module is data gathering only: it reads within the caller's `TenantTx`, and the model's
 //! answer is still bounded by `agents_core::decision` before it can route anywhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agents_auth::sessions::Principal;
 use agents_core::decision::Candidate;
@@ -41,7 +41,11 @@ pub(super) async fn pool_cards(
     principal: &Principal,
     default_agent_id: Uuid,
 ) -> Result<(Vec<Candidate>, HashMap<Uuid, String>), ApiError> {
+    // Read before the grants on purpose: an example added after a grant is revoked is then either
+    // not read, or read and dropped. The other order could pair an old grant with new text.
+    let workspace_examples = workspace_examples(tx).await?;
     let mut visible = visible_resource_ids(tx, principal.user_id, "agents", "agent", &[]).await?;
+    let granted: HashSet<Uuid> = visible.iter().copied().collect();
     // The fallback must be answerable even when nobody granted it explicitly, and even when its
     // owner switched `routable` off: it is where the router abstains to.
     if !visible.contains(&default_agent_id) {
@@ -89,8 +93,24 @@ pub(super) async fn pool_cards(
     let profile_tools = profile_tool_classifications(tx, &agent_ids).await?;
     let mut names = HashMap::with_capacity(rows.len());
     let mut cards = Vec::with_capacity(rows.len());
-    for (agent_id, name, description, examples, kb_ids, tool_ids, pipeline_ids) in rows {
+    for (agent_id, name, description, mut examples, kb_ids, tool_ids, pipeline_ids) in rows {
         names.insert(agent_id, name.clone());
+        // Workspace examples (`routing-examples.md`) follow the owner's published ones, repeats
+        // skipped, and only for agents granted to the caller: the default is in the pool even
+        // without a grant, and its examples must not follow it there.
+        if granted.contains(&agent_id)
+            && let Some(extra) = workspace_examples.get(&agent_id)
+        {
+            let mut seen: HashSet<String> = examples
+                .iter()
+                .map(|example| example.trim().to_lowercase())
+                .collect();
+            for example in extra {
+                if seen.insert(example.trim().to_lowercase()) {
+                    examples.push(example.clone());
+                }
+            }
+        }
         let mut tool_names: Vec<String> = tool_ids
             .iter()
             .filter_map(|id| legacy.get(id).map(|(name, _)| name.clone()))
@@ -130,6 +150,21 @@ pub(super) async fn pool_cards(
         });
     }
     Ok((cards, names))
+}
+
+/// Every workspace example in the tenant by agent, oldest first. At most eight per agent.
+async fn workspace_examples(tx: &mut TenantTx<'_>) -> Result<HashMap<Uuid, Vec<String>>, ApiError> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT agent_id, text FROM routing_examples ORDER BY created_at ASC, id ASC",
+    )
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let mut by_agent: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for (agent_id, text) in rows {
+        by_agent.entry(agent_id).or_default().push(text);
+    }
+    Ok(by_agent)
 }
 
 /// Narrows a full pool for one message (§3.3). Routing tests prefilter each message from cards

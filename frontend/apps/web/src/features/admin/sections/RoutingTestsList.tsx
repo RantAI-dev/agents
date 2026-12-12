@@ -5,6 +5,7 @@ import type { RantaiApi } from "../../../lib/api";
 import {
   type DefaultAgent,
   MAX_MESSAGE,
+  canFix,
   choiceOf,
   groupCases,
   resultCopy,
@@ -19,6 +20,7 @@ interface ListProps {
   fallback: DefaultAgent;
   choices: ReadonlyArray<SelectMenuOption<string>>;
   onChanged: () => void;
+  onFix: (test: RoutingTestCase) => void;
 }
 
 /** Saved tests under the agent each one expects; agents with a miss start open. */
@@ -52,6 +54,7 @@ function TestRow({
   fallback,
   choices,
   onChanged,
+  onFix,
 }: Omit<ListProps, "cases"> & { test: RoutingTestCase }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -101,6 +104,17 @@ function TestRow({
             {result.label}
           </Badge>
           <div className="aip-row__actions">
+            {canFix(test) ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                aria-label={`Fix routing for: ${test.message}`}
+                onClick={() => onFix(test)}
+              >
+                Fix
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="ghost"

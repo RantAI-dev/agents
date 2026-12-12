@@ -67,7 +67,7 @@ export function RoutingRunSummary({
               </li>
             ))}
           </ul>
-          <p>Add example prompts to the agent that should have answered, then run again.</p>
+          <p>Use Fix on a missed test below, then run again.</p>
         </div>
       ) : null}
     </>

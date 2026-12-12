@@ -7,6 +7,7 @@ import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
 import type { ApiClientConfig } from "./index";
 import { createProjectMethods } from "./projectApi";
+import { createRoutingMethods } from "./routingApi";
 import { readSseStream } from "./sse";
 
 type Schemas = components["schemas"];
@@ -356,23 +357,7 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id, runId } },
         }),
       ),
-    tryRouting: (body: AdminTypes.TryRoutingRequest) =>
-      unwrap(client.POST("/v1/admin/routing/try", { body })),
-    listRoutingTests: (cursor?: string) =>
-      unwrap(client.GET("/v1/admin/routing/tests", { params: { query: pageQuery(cursor) } })),
-    createRoutingTests: (body: AdminTypes.CreateRoutingTestsRequest) =>
-      unwrap(client.POST("/v1/admin/routing/tests", { body })),
-    updateRoutingTest: (id: string, body: AdminTypes.UpdateRoutingTestRequest) =>
-      unwrap(client.PATCH("/v1/admin/routing/tests/{id}", { params: { path: { id } }, body })),
-    deleteRoutingTest: (id: string) =>
-      unwrapEmpty(client.DELETE("/v1/admin/routing/tests/{id}", { params: { path: { id } } })),
-    startRoutingRun: (body?: AdminTypes.StartRoutingRunRequest) =>
-      unwrap(client.POST("/v1/admin/routing/runs", { body: body ?? {} })),
-    listRoutingRuns: () => unwrap(client.GET("/v1/admin/routing/runs")),
-    getRoutingRun: (id: string) =>
-      unwrap(client.GET("/v1/admin/routing/runs/{id}", { params: { path: { id } } })),
-    cancelRoutingRun: (id: string) =>
-      unwrap(client.POST("/v1/admin/routing/runs/{id}/cancel", { params: { path: { id } } })),
+    ...createRoutingMethods(client, unwrap, unwrapEmpty, pageQuery),
     getAgentAnalytics: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
     testAgentStream: (

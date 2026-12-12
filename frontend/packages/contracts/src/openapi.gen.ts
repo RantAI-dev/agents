@@ -58,6 +58,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/ai-policy/default-agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The agents the policy save would accept as the default agent: published and granted to the
+         *     whole tenant, exactly the rule [`is_tenant_published_agent`] enforces on save, so the picker
+         *     never offers an agent the save would reject (`routing-examples.md`). */
+        get: operations["list_default_agents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/ai-policy/prompt-preview": {
         parameters: {
             query?: never;
@@ -218,6 +237,86 @@ export interface paths {
         get: operations["list_admin_roles"];
         put?: never;
         post: operations["create_admin_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_routing_examples"];
+        put?: never;
+        post: operations["create_routing_example"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/examples/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_routing_example"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["start_routing_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/previews/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_routing_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/routing/previews/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_routing_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -635,6 +734,27 @@ export interface paths {
         put: operations["upsert_agent_mcp_profile"];
         post?: never;
         delete: operations["delete_agent_mcp_profile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agents/{id}/routing-examples": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The examples on one agent, for whoever may open its editor, so owners can see what was added.
+         * @description The gates are the editor's own, not the AI-policy permission: the workspace's Agents feature, an
+         *     edit grant, and an agent that still exists, because deleting one keeps its grants.
+         */
+        get: operations["list_agent_routing_examples"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3202,6 +3322,16 @@ export interface components {
             approvalPolicy?: string | null;
             enabled?: boolean | null;
         };
+        /** @description One row of `GET /v1/agents/{id}/routing-examples`, for the agent's editors. */
+        AgentRoutingExampleDto: {
+            createdAt: string;
+            /** Format: uuid */
+            id: string;
+            text: string;
+        };
+        AgentRoutingExamplesPage: {
+            data: components["schemas"]["AgentRoutingExampleDto"][];
+        };
         AgentVersionDto: {
             /** Format: uuid */
             agentId: string;
@@ -3755,6 +3885,11 @@ export interface components {
             permissions: string[];
             slug: string;
         };
+        CreateRoutingExampleRequest: {
+            /** Format: uuid */
+            agentId: string;
+            text: string;
+        };
         CreateRoutingTestsRequest: {
             expected: components["schemas"]["ExpectedDto"];
             messages: string[];
@@ -3851,6 +3986,15 @@ export interface components {
             /** Format: int32 */
             slideNumber: number;
             speakerNotes?: string | null;
+        };
+        /** @description One agent the policy save would accept as the default agent (`routing-examples.md`). */
+        DefaultAgentChoiceDto: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        DefaultAgentChoicesPage: {
+            data: components["schemas"]["DefaultAgentChoiceDto"][];
         };
         /** @description Per-organization overrides of overridable house defaults (`default-behaviour.md`). */
         DefaultOverrides: {
@@ -5401,6 +5545,21 @@ export interface components {
          * @enum {string}
          */
         RouterEngine: "llm" | "decision_model";
+        /** @description One workspace routing example on an agent (`GET/POST /v1/admin/routing/examples`). */
+        RoutingExampleDto: {
+            /** Format: uuid */
+            agentId: string;
+            agentName?: string | null;
+            createdAt: string;
+            /** Format: uuid */
+            createdBy?: string | null;
+            /** Format: uuid */
+            id: string;
+            text: string;
+        };
+        RoutingExamplesPage: {
+            data: components["schemas"]["RoutingExampleDto"][];
+        };
         RoutingPolicy: {
             autoEnabled: boolean;
             /** @description Run the other backend beside the tenant's own and record what it would have said (§5.1).
@@ -5425,6 +5584,65 @@ export interface components {
              * @description Top-two confidence gap at or below which the turn counts as a tie.
              */
             tieMargin: number;
+        };
+        /** @description One test whose verdict changed and repeated: `fixed` (wrong, then right) or `broken`. */
+        RoutingPreviewChangeDto: {
+            after: components["schemas"]["RoutingResultDto"];
+            before: components["schemas"]["RoutingResultDto"];
+            /** Format: uuid */
+            caseId: string;
+            kind: string;
+        };
+        RoutingPreviewDto: {
+            /** Format: uuid */
+            agentId: string;
+            agentName?: string | null;
+            /** @description The engine and model behind every answer, null when mixed or nothing answered. */
+            answeredEngine?: string | null;
+            answeredModel?: string | null;
+            changes: components["schemas"]["RoutingPreviewChangeDto"][];
+            /** Format: int32 */
+            completedCases: number;
+            createdAt: string;
+            /** @description The engine the caller asked for; `null` means the workspace's configured engine. */
+            engine?: string | null;
+            errorCode?: string | null;
+            finishedAt?: string | null;
+            /** Format: uuid */
+            id: string;
+            source?: null | components["schemas"]["RoutingPreviewSourceDto"];
+            status: string;
+            summary?: null | components["schemas"]["RoutingPreviewSummaryDto"];
+            text: string;
+            /** Format: int32 */
+            totalCases: number;
+        };
+        /** @description The source test judged with today's pool (`before`) and with the proposal (`after`). */
+        RoutingPreviewSourceDto: {
+            after: components["schemas"]["RoutingResultDto"];
+            before: components["schemas"]["RoutingResultDto"];
+        };
+        /** @description The paired totals of a finished preview. The source test (and any test whose message equals
+         *     the proposal) is in none of these counts; it is reported in `source` instead. */
+        RoutingPreviewSummaryDto: {
+            /** Format: int32 */
+            broken: number;
+            /**
+             * Format: int32
+             * @description Tests where both sides answered.
+             */
+            checked: number;
+            /** Format: int32 */
+            fixed: number;
+            /**
+             * Format: int32
+             * @description A side gave no answer, so nothing can be said about the change.
+             */
+            silent: number;
+            /** Format: int32 */
+            stillWrong: number;
+            /** Format: int32 */
+            unavailable: number;
         };
         /** @description One evaluated message's result, as shown for a try, a case's latest result, or a run detail. */
         RoutingResultDto: {
@@ -5667,6 +5885,14 @@ export interface components {
              *     `provider_requires_app`, or `open_public`. Absent for `oauth_redirect`. */
             reasonCode?: string | null;
             state?: string | null;
+        };
+        StartRoutingPreviewRequest: {
+            /** Format: uuid */
+            agentId: string;
+            engine?: null | components["schemas"]["RouterEngine"];
+            /** Format: uuid */
+            sourceCaseId?: string | null;
+            text: string;
         };
         StartRoutingRunRequest: {
             engine?: null | components["schemas"]["RouterEngine"];
@@ -6207,6 +6433,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionModelsDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_default_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agents acceptable as the routing default agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultAgentChoicesPage"];
                 };
             };
             401: {
@@ -6795,6 +7053,262 @@ export interface operations {
                 content?: never;
             };
             /** @description Role slug already exists in this tenant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_routing_examples: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace routing examples, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingExamplesPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_routing_example: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRoutingExampleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created routing example */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingExampleDto"];
+                };
+            };
+            /** @description Invalid text, duplicate, agent not usable, or the 8-example cap is reached */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_routing_example: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing example UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing example deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Example not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_routing_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRoutingPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Routing preview queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingPreviewDto"];
+                };
+            };
+            /** @description Invalid text, duplicate, agent not usable, the 8-example cap, or an unknown source case */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A routing test run or preview is already active for this tenant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_routing_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing preview UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingPreviewDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_routing_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Routing preview UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routing preview cancelled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingPreviewDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preview not found for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The preview has already finished */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8279,6 +8793,42 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_agent_routing_examples: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace routing examples on this agent, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRoutingExamplesPage"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Agent not found, or the caller may not edit it */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type AgentDto,
   ApiRequestError,
+  type RoutingPreview,
   type RoutingResult,
   type RoutingTestCase,
   type RoutingTestRun,
@@ -11,17 +12,22 @@ import type { RantaiApi } from "../../lib/api";
 import { isNewestAnswer } from "../workspace/SwitchAgent";
 import type { ThreadMessage } from "../workspace/chatThread";
 import {
+  canFix,
   defaultAgentOf,
   expectedChoices,
   groupCases,
   mixUps,
   parseLines,
+  previewCopy,
   resultCopy,
   resultNote,
   runChange,
+  sourceCopy,
   tryCopy,
+  uncheckedCopy,
 } from "./routingTests";
 import { testFailure } from "./routingTestsApi";
+import { PreviewResult } from "./sections/RoutingFix";
 import { RoutingRunSummary } from "./sections/RoutingRunSummary";
 import { RoutingTestsList } from "./sections/RoutingTestsList";
 
@@ -146,6 +152,7 @@ describe("saved tests", () => {
         fallback={FALLBACK}
         choices={[]}
         onChanged={() => {}}
+        onFix={() => {}}
       />,
     );
     expect(html.match(/<details open="">/g)).toHaveLength(1);
@@ -209,4 +216,75 @@ test("switching an older answer is not a correction of the newest one", () => {
   expect(isNewestAnswer(thread, 3)).toBe(true);
   expect(isNewestAnswer(thread, 1)).toBe(false);
   expect(isNewestAnswer(thread, -1)).toBe(false);
+});
+
+describe("improving routing", () => {
+  const summary = { checked: 10, fixed: 0, broken: 0, stillWrong: 1, silent: 0, unavailable: 0 };
+  const preview = (extra: Partial<RoutingPreview> = {}) =>
+    ({
+      id: "p",
+      status: "passed",
+      agentId: "hr",
+      agentName: "HR assistant",
+      summary,
+      source: { before: result({ outcome: "wrong_agent" }), after: result() },
+      changes: [],
+      errorCode: null,
+      ...extra,
+    }) as RoutingPreview;
+
+  test("only a message that reached the wrong agent can be taught", () => {
+    const wrong = result({ outcome: "wrong_agent" });
+    expect(canFix(saved("1", "pay", wrong))).toBe(true);
+    expect(canFix(saved("1", null, wrong))).toBe(false);
+    expect(canFix(saved("1", "pay", result({ outcome: "no_answer" })))).toBe(false);
+    expect(canFix(saved("1", "gone", wrong))).toBe(false);
+  });
+
+  test("damage is never hidden behind what the example fixes", () => {
+    const copy = previewCopy(preview({ summary: { ...summary, fixed: 3, broken: 1 } }));
+    expect(copy).toEqual({ tone: "danger", label: "Breaks 1 and fixes 3 of 10 other tests" });
+    expect(previewCopy(preview({ summary: { ...summary, fixed: 2 } })).label).toContain(
+      "breaks none",
+    );
+  });
+
+  test("nothing compared is never shown as safe, and silence is counted out loud", () => {
+    const silent = preview({ summary: { ...summary, checked: 0, silent: 4 } });
+    expect(previewCopy(silent).tone).toBe("neutral");
+    expect(uncheckedCopy(silent)).toContain("4 tests got no answer");
+    expect(previewCopy(preview({ summary: { ...summary, checked: 0 } })).label).toContain(
+      "Save a few",
+    );
+  });
+
+  test("an example that does not fix its own message says so", () => {
+    const source = { before: result(), after: result({ outcome: "wrong_agent" }) };
+    expect(sourceCopy(preview({ source }), FALLBACK)).toEqual({
+      tone: "warning",
+      label: "This message still goes to HR assistant",
+    });
+  });
+
+  test("each changed test shows where it went before and after", () => {
+    const html = renderToStaticMarkup(
+      <PreviewResult
+        preview={preview({
+          summary: { ...summary, broken: 1 },
+          changes: [
+            {
+              caseId: "9",
+              kind: "broken",
+              before: result(),
+              after: result({ pickedAgentId: "pay", pickedAgentName: "Payroll" }),
+            },
+          ],
+        })}
+        cases={[saved("9", "hr", null)]}
+        fallback={FALLBACK}
+      />,
+    );
+    expect(html).toContain("message 9");
+    expect(html).toContain("HR assistant → Payroll");
+  });
 });

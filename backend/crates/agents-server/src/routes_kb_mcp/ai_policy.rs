@@ -115,6 +115,20 @@ impl DecisionModelsDto {
     }
 }
 
+/// One agent the policy save would accept as the default agent (`routing-examples.md`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DefaultAgentChoiceDto {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DefaultAgentChoicesPage {
+    pub data: Vec<DefaultAgentChoiceDto>,
+}
+
 /// Tri-state patch field: outer `None` is absent (keep stored), `Some(None)` is explicit `null`
 /// (reset), `Some(Some(value))` is set. Deserialised by [`double_option`].
 type Patch<T> = Option<Option<T>>;
@@ -837,6 +851,59 @@ async fn post_admin_ai_policy_prompt_preview(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+/// The agents the policy save would accept as the default agent: published and granted to the
+/// whole tenant, exactly the rule [`is_tenant_published_agent`] enforces on save, so the picker
+/// never offers an agent the save would reject (`routing-examples.md`).
+#[utoipa::path(
+    get, path = "/v1/admin/ai-policy/default-agents", tag = "admin",
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "Agents acceptable as the routing default agent", body = DefaultAgentChoicesPage),
+        (status = 401),
+        (status = 403)
+    )
+)]
+async fn list_default_agents(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let result: ApiResult = async {
+        let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut tx = tenant_tx(&state, &principal).await?;
+        if !can_change_ai_policy(&mut tx, principal.user_id).await? {
+            return Err(ApiError::new(ErrorCode::PermissionDenied));
+        }
+        let tenant_id = principal.tenant_id.as_uuid();
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT a.id, v.name FROM agents a \
+             JOIN agent_versions v ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
+             WHERE a.tenant_id = $1 AND a.deleted_at IS NULL \
+               AND a.published_version_id IS NOT NULL \
+               AND EXISTS (SELECT 1 FROM resource_grants g \
+                           WHERE g.tenant_id = a.tenant_id AND g.resource_kind = 'agent' \
+                             AND g.resource_id = a.id AND g.principal_kind = 'tenant' \
+                             AND g.principal_id = $1) \
+             ORDER BY v.name ASC, a.id ASC",
+        )
+        .bind(tenant_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(Json(DefaultAgentChoicesPage {
+            data: rows
+                .into_iter()
+                .map(|(id, name)| DefaultAgentChoiceDto { id, name })
+                .collect(),
+        })
+        .into_response())
+    }
+    .await;
+    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     // One `routes!` per path: the macro combines handlers into one method router, so two paths in
     // one call would collide on their shared method.
@@ -845,4 +912,5 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_decision_models))
         .routes(routes!(get_admin_ai_policy_prompts))
         .routes(routes!(post_admin_ai_policy_prompt_preview))
+        .routes(routes!(list_default_agents))
 }

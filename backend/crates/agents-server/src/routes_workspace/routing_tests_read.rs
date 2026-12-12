@@ -18,7 +18,7 @@ use super::routing_tests_dto::{
 use crate::routes_kb_mcp::visible_resource_ids;
 
 /// Agent names for agents the reader may use; anything else stays absent (rendered `null`).
-async fn resolve_names(
+pub(super) async fn resolve_names(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     ids: &[Uuid],
@@ -45,7 +45,10 @@ async fn resolve_names(
     Ok(rows.into_iter().collect())
 }
 
-fn stored_to_dto(result: &StoredRoutingResult, names: &HashMap<Uuid, String>) -> RoutingResultDto {
+pub(super) fn stored_to_dto(
+    result: &StoredRoutingResult,
+    names: &HashMap<Uuid, String>,
+) -> RoutingResultDto {
     RoutingResultDto {
         case_id: Some(result.case_id),
         outcome: Some(result.outcome.clone()),
@@ -90,7 +93,7 @@ async fn latest_finished_results(
     type FinishedRun = (Option<DateTime<Utc>>, Jsonb<Vec<StoredRoutingResult>>);
     let row: Option<FinishedRun> = sqlx::query_as(
         "SELECT started_at, results FROM routing_test_runs \
-         WHERE status IN ('passed', 'failed') \
+         WHERE proposal_agent_id IS NULL AND status IN ('passed', 'failed') \
          ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC LIMIT 1",
     )
     .fetch_optional(tx.conn())

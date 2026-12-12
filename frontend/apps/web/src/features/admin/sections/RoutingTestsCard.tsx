@@ -5,9 +5,11 @@ import type { RantaiApi } from "../../../lib/api";
 import { failureCopy, useResource } from "../../../lib/resource";
 import { loadAgents } from "../../agents/agentsApi";
 import { ENGINE_LABEL, type EngineChoice, engineOf } from "../routing";
-import { defaultAgentOf, expectedChoices, isActive } from "../routingTests";
+import { choiceOf, defaultAgentOf, expectedChoices, isActive } from "../routingTests";
 import { loadSuite, testFailure } from "../routingTestsApi";
 import { Skeleton } from "./LiveState";
+import { RoutingExamplesList } from "./RoutingExamplesList";
+import { RoutingFix } from "./RoutingFix";
 import { RoutingRunSummary } from "./RoutingRunSummary";
 import { RoutingTestsAdd } from "./RoutingTestsAdd";
 import { RoutingTestsList } from "./RoutingTestsList";
@@ -24,6 +26,7 @@ export function RoutingTestsCard({ api, dto }: { api: RantaiApi; dto: AiPolicyDt
   const [live, setLive] = useState<RoutingTestRun | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [fixing, setFixing] = useState<RoutingTestCase | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const runs = suite.kind === "ready" ? suite.data.runs : [];
@@ -82,11 +85,12 @@ export function RoutingTestsCard({ api, dto }: { api: RantaiApi; dto: AiPolicyDt
 
   const failed = suite.kind === "error" ? suite : agents.kind === "error" ? agents : null;
   const cases: RoutingTestCase[] = suite.kind === "ready" ? suite.data.cases : [];
+  const examples = suite.kind === "ready" ? suite.data.examples : [];
   return (
     <Card
       headingLevel="h2"
       title="Test routing"
-      description="See which agent Auto picks. Tests use the agents you can use."
+      description="See which agent Auto picks for a new chat. Tests use the agents you can use."
       actions={
         dto.capabilities.decisionModel ? (
           <SelectMenu<EngineChoice>
@@ -133,6 +137,7 @@ export function RoutingTestsCard({ api, dto }: { api: RantaiApi; dto: AiPolicyDt
             fallback={fallback}
             choices={choices}
             onSaved={reload}
+            onFix={setFixing}
           />
           <section className="aip-sub" aria-label="Saved tests">
             <div className="aip-sub__head">
@@ -183,10 +188,25 @@ export function RoutingTestsCard({ api, dto }: { api: RantaiApi; dto: AiPolicyDt
                   fallback={fallback}
                   choices={choices}
                   onChanged={reload}
+                  onFix={setFixing}
                 />
               </>
             )}
           </section>
+          <RoutingExamplesList api={api} examples={examples} onChanged={reload} />
+          {fixing ? (
+            <RoutingFix
+              key={fixing.id}
+              api={api}
+              test={fixing}
+              engine={engine}
+              agentName={choices.find((c) => c.value === choiceOf(fixing.expected))?.label ?? ""}
+              fallback={fallback}
+              cases={cases}
+              onClose={() => setFixing(null)}
+              onAdded={reload}
+            />
+          ) : null}
           <RoutingTestsAdd
             api={api}
             open={adding}

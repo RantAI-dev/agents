@@ -244,7 +244,7 @@
 }
 .rt-add textarea {
   height: auto;
-  min-height: 12rem;
+  min-height: 5.5rem;
   padding: 10px 12px;
   line-height: 1.55;
   resize: vertical;
@@ -273,4 +273,55 @@
   .rt-groups .aip-list {
     padding-left: 0;
   }
+}
+
+/* What an example would change, inside the Improve routing dialog. */
+.rt-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.rt-preview strong {
+  font-weight: 550;
+}
+.rt-preview [data-tone="success"] {
+  color: var(--rai-success);
+}
+.rt-preview [data-tone="warning"] {
+  color: var(--rai-warning);
+}
+.rt-preview [data-tone="danger"] {
+  color: var(--rai-danger);
+}
+.rt-preview ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: stretch;
+  max-height: 14rem;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.rt-preview li {
+  overflow-wrap: anywhere;
+}
+.rt-preview li b {
+  font-weight: 600;
+  color: var(--rai-success);
+}
+.rt-preview li[data-kind="broken"] b {
+  color: var(--rai-danger);
+}
+.rt-preview li span {
+  display: block;
+  color: var(--rai-text-muted);
+}
+.rt-preview p {
+  margin: 0;
+  color: var(--rai-text-muted);
 }

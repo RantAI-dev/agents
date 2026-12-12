@@ -1,5 +1,6 @@
 import type { KbDto, McpServerDto } from "@rantai/api-client";
 import { Badge, EmptyState, Segmented, SelectMenu, Switch } from "@rantai/ui";
+import type { ReactNode } from "react";
 import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { InstructionsField } from "./InstructionsField";
@@ -43,7 +44,13 @@ export function GeneralPane({
   onChange,
   isDefault = false,
   defaults,
-}: PaneProps & { isDefault?: boolean; defaults?: DefaultPromptState | undefined }) {
+  workspaceExamples,
+}: PaneProps & {
+  isDefault?: boolean;
+  defaults?: DefaultPromptState | undefined;
+  /** Examples admins added for this agent, shown under its own. */
+  workspaceExamples?: ReactNode;
+}) {
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
   return (
@@ -100,6 +107,7 @@ export function GeneralPane({
           max={MAX_ROUTE_EXAMPLES}
         />
       ) : null}
+      {draft.routable ? workspaceExamples : null}
     </div>
   );
 }
