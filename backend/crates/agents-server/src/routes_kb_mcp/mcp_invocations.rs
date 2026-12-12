@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::http::request_id;
 use crate::oauth_config::{open_stored_secret, seal_stored_secret};
+use crate::routes_kb_mcp::agent_binding::{AgentBinding, check_agent_binding};
 use crate::routes_kb_mcp::mcp_policy::{evaluate_dispatch_policy, load_live_tool_state};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal, next_cursor, page_limit};
@@ -262,6 +263,7 @@ pub(crate) struct PendingInvocation<'a> {
     pub jcs_args_hash: &'a str,
     pub args_preview: Value,
     pub args_sealed_envelope: Option<Value>,
+    pub agent: Option<AgentBinding>,
 }
 
 /// Identity of one pending consent as stored, returned to the caller for the consent UI.
@@ -285,9 +287,10 @@ pub(crate) async fn ensure_pending_invocation(
         "INSERT INTO mcp_invocations \
            (id, tenant_id, actor_user_id, server_id, tool_id, tool_name, origin_kind, \
             origin_call_id, security_revision, approved_schema_sha256, jcs_args_hash, \
-            args_preview_json, args_sealed_envelope, decision, execution_state, expires_at) \
+            args_preview_json, args_sealed_envelope, decision, execution_state, expires_at, \
+            agent_id, agent_detached_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', \
-                 'awaiting_decision', $14) \
+                 'awaiting_decision', $14, $15, $16) \
          ON CONFLICT (tenant_id, origin_kind, origin_call_id) DO NOTHING \
          RETURNING id, security_revision",
     )
@@ -305,6 +308,8 @@ pub(crate) async fn ensure_pending_invocation(
     .bind(&invocation.args_preview)
     .bind(invocation.args_sealed_envelope.as_ref())
     .bind(expires_at)
+    .bind(invocation.agent.map(|agent| agent.agent_id))
+    .bind(invocation.agent.and_then(|agent| agent.detached_at))
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -730,12 +735,15 @@ async fn execute_approved_invocation(
         expires_at: DateTime<Utc>,
         jcs_args_hash: String,
         args_sealed_envelope: Option<Value>,
+        agent_id: Option<Uuid>,
+        agent_detached_at: Option<DateTime<Utc>>,
     }
     let row = {
         let mut tx = tenant_tx(state, principal).await?;
         let row: Option<ExecuteRow> = sqlx::query_as(
             "SELECT server_id, tool_id, security_revision, decision, execution_state, \
-                    consumed_at, expires_at, jcs_args_hash, args_sealed_envelope \
+                    consumed_at, expires_at, jcs_args_hash, args_sealed_envelope, agent_id, \
+                    agent_detached_at \
              FROM mcp_invocations WHERE id = $1 AND actor_user_id = $2",
         )
         .bind(invocation_id)
@@ -772,18 +780,32 @@ async fn execute_approved_invocation(
             ApiError::new(ErrorCode::Conflict).message("sealed arguments cannot be opened")
         })?;
 
-    let live = {
+    let agent = row.agent_id.map(|agent_id| AgentBinding {
+        agent_id,
+        detached_at: row.agent_detached_at,
+    });
+    let (live, refused) = {
         let mut tx = tenant_tx(state, principal).await?;
         let loaded =
             load_live_tool_state(&mut tx, principal.user_id, row.server_id, row.tool_id).await?;
+        // The approval says yes to the call, not to an agent that no longer has the server.
+        let refused = match agent {
+            Some(agent) => check_agent_binding(&mut tx, agent, row.server_id, row.tool_id)
+                .await?
+                .err(),
+            None => None,
+        };
         tx.commit().await.map_err(|_| internal())?;
-        loaded.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
+        (
+            loaded.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?,
+            refused,
+        )
     };
     if live.security_revision != row.security_revision {
         return Err(ApiError::new(ErrorCode::Conflict)
             .message("the server security revision changed; a fresh approval is required"));
     }
-    if let Some(refusal) = evaluate_dispatch_policy(&live) {
+    if let Some(refusal) = evaluate_dispatch_policy(&live).or(refused) {
         return Err(ApiError::new(ErrorCode::PermissionDenied)
             .message(format!("{}: {}", refusal.code, refusal.message)));
     }

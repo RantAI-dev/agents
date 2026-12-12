@@ -1,5 +1,6 @@
 //! Tenant-scoped knowledge, MCP configuration, pipeline runs, and deck validation.
 
+pub(crate) mod agent_binding;
 pub(crate) mod ai_policy;
 pub(crate) mod decision_models;
 pub(crate) mod dto;

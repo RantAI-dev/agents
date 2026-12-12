@@ -27,6 +27,7 @@ use super::mcp_dispatch::{
 use super::memory_tools::memory_tool_definitions;
 use super::project_access::require_project_access;
 use super::project_grounding::{ProjectGrounding, load_project_grounding};
+use crate::routes_kb_mcp::agent_binding::AgentBindings;
 use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use crate::routes_prisms_billing::default_agents::{
@@ -184,6 +185,7 @@ impl ChatContext {
         };
         // Fail closed if a bound agent was revoked, unpublished, or deleted: never silently
         // degrade a bound session into an unguarded generic chat.
+        let bindings = AgentBindings::read(tx, bound_agent.or(body.agent_id)).await?;
         let agent = match (bound_agent, body.agent_id) {
             (Some(bound_id), _) => Some(load_agent(tx, user, bound_id).await?),
             (None, Some(explicit_id)) => Some(load_agent(tx, user, explicit_id).await?),
@@ -304,13 +306,7 @@ impl ChatContext {
         let mcp_runtime = if is_incognito {
             McpRuntimeTools::default()
         } else {
-            load_mcp_runtime(
-                tx,
-                user,
-                agent.as_ref().map(|config| config.agent_id),
-                &combined_tools,
-            )
-            .await?
+            load_mcp_runtime(tx, user, &bindings, &combined_tools).await?
         };
         let mcp_tools = mcp_runtime.tools;
         let mcp_skills = render_mcp_skills_block(&mcp_runtime.skills);

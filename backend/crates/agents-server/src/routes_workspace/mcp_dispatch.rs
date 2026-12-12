@@ -21,6 +21,9 @@ use uuid::Uuid;
 
 use super::mcp_execute::{PreparedCallOutcome, execute_prepared_call, prepare_arguments};
 use crate::AppState;
+use crate::routes_kb_mcp::agent_binding::{
+    AgentBinding, AgentBindings, ProfileVerdict, check_agent_binding, profile_verdict,
+};
 use crate::routes_kb_mcp::mcp_invocations::{
     InvocationBinding, PendingInvocation, consume_approved_invocation, ensure_pending_invocation,
     finish_invocation, redact_args_preview, seal_pending_args,
@@ -50,6 +53,8 @@ pub(crate) struct AuthorizedMcpTool {
     /// The agent profile's HITL choice for this tool in this turn, when the tool was resolved
     /// through an agent MCP profile. `None` means "use the server/tool policy".
     pub policy_override: Option<AgentToolPolicyOverride>,
+    /// The agent this call is for, as its server stood when the turn began; `None` without one.
+    pub agent: Option<AgentBinding>,
 }
 
 impl AuthorizedMcpTool {
@@ -219,6 +224,7 @@ pub(crate) async fn load_authorized_mcp_tools(
             description,
             input_schema,
             policy_override: None,
+            agent: None,
         });
     }
     Ok(out)
@@ -243,7 +249,7 @@ struct ProfileBindingRow {
 
 /// Resolves the MCP tools and `skill.md` guidance for one turn.
 ///
-/// With an `agent_id`, `agent_mcp_profiles` is authoritative for every server it covers: its enabled
+/// For an agent, `agent_mcp_profiles` is authoritative for every server it covers: its enabled
 /// flag, HITL posture and per-tool overrides decide what the model sees, and its `skill_md` (a copy
 /// of the server guidance that the author may have rewritten) is what the prompt gets. Legacy
 /// `tool_ids` keep working for every server without a profile row, so an agent saved before profiles
@@ -251,9 +257,10 @@ struct ProfileBindingRow {
 pub(crate) async fn load_mcp_runtime(
     tx: &mut TenantTx<'_>,
     user: UserId,
-    agent_id: Option<Uuid>,
+    bindings: &AgentBindings,
     legacy_tool_ids: &[Uuid],
 ) -> Result<McpRuntimeTools, ApiError> {
+    let agent_id = bindings.agent_id;
     let profiles: Vec<ProfileBindingRow> = sqlx::query_as(
         "SELECT p.server_id, s.name AS server_name, p.is_enabled, p.skill_md, p.hitl_policy, \
                 p.tool_overrides_json \
@@ -313,26 +320,17 @@ pub(crate) async fn load_mcp_runtime(
         if let Some(profile) = profile_by_server.get(&tool.server_id) {
             // Fail closed even though the candidate query already filtered these: an override read
             // from JSON must never be the only thing standing between a tool and the model.
-            if !profile.is_enabled || profile.hitl_policy == "disabled" {
-                continue;
-            }
-            if let Some(over) = profile.tool_overrides_json.0.get(&tool.tool_id) {
-                if over.enabled == Some(false)
-                    || over.approval_policy.as_deref() == Some("disabled")
-                {
-                    continue;
-                }
-                tool.policy_override = over
-                    .approval_policy
-                    .as_deref()
-                    .and_then(AgentToolPolicyOverride::parse)
-                    .filter(|policy| *policy != AgentToolPolicyOverride::Inherit);
-            }
-            if tool.policy_override.is_none() {
-                tool.policy_override = AgentToolPolicyOverride::parse(&profile.hitl_policy)
-                    .filter(|policy| *policy != AgentToolPolicyOverride::Inherit);
+            match profile_verdict(
+                profile.is_enabled,
+                &profile.hitl_policy,
+                &profile.tool_overrides_json.0,
+                tool.tool_id,
+            ) {
+                ProfileVerdict::Off => continue,
+                ProfileVerdict::On(choice) => tool.policy_override = choice,
             }
         }
+        tool.agent = bindings.of(tool.server_id);
         kept.push(tool);
     }
 
@@ -487,17 +485,22 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
     force_approval: bool,
 ) -> McpDispatchOutcome {
     // 1. Short TenantTx: re-verify actor authorization & live DB state (fail closed on revocation).
-    let live = {
+    let (live, choice) = {
         let mut tx = match tenant_tx(state, principal).await {
             Ok(tx) => tx,
             Err(_) => return internal_error(),
         };
         let loaded =
             load_live_tool_state(&mut tx, principal.user_id, tool.server_id, tool.tool_id).await;
+        // The agent may have lost the server, or tightened its approvals, since the turn began.
+        let choice = match tool.agent {
+            Some(agent) => check_agent_binding(&mut tx, agent, tool.server_id, tool.tool_id).await,
+            None => Ok(Ok(tool.policy_override)),
+        };
         let committed = tx.commit().await;
-        match (loaded, committed) {
-            (Ok(Some(live)), Ok(())) => live,
-            (Ok(None), _) => {
+        match (loaded, choice, committed) {
+            (Ok(Some(live)), Ok(choice), Ok(())) => (live, choice),
+            (Ok(None), ..) => {
                 return dispatch_error(
                     "mcp_tool_not_found",
                     "MCP tool no longer exists".to_owned(),
@@ -512,13 +515,10 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
     if let Some(refusal) = evaluate_dispatch_policy(&live) {
         return refusal_outcome(refusal);
     }
-    // A profile that disabled the tool must not be reachable through a stale alias either.
-    if tool.policy_override == Some(AgentToolPolicyOverride::Disabled) {
-        return refusal_outcome(McpPolicyRefusal {
-            code: "mcp_tool_disabled",
-            message: format!("MCP tool '{}' is disabled for this agent", live.tool_name),
-        });
-    }
+    let policy_override = match choice {
+        Ok(choice) => choice,
+        Err(refusal) => return refusal_outcome(refusal),
+    };
 
     // 3. Schema pin, pinned parameters, and real JSON Schema validation.
     let prepared_args = match prepare_arguments(&live, raw_args) {
@@ -534,7 +534,7 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
 
     // 4. Consent gate.
     let jcs_hash = sha256_hex(&canonical_json(&prepared_args));
-    if live.requires_approval_with(force_approval, tool.policy_override) {
+    if live.requires_approval_with(force_approval, policy_override) {
         let consumed = match consume_durable_consent(
             state,
             principal,
@@ -708,6 +708,7 @@ async fn request_pending_consent(
             jcs_args_hash: jcs_hash,
             args_preview: redact_args_preview(prepared_args),
             args_sealed_envelope: Some(sealed),
+            agent: tool.agent,
         },
     )
     .await;

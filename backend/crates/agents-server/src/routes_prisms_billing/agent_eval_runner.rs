@@ -37,6 +37,7 @@ use super::agent_row::{AGENT_COLUMNS, AgentRow};
 use super::default_agents::DEFAULT_KNOWLEDGE_CHAT_PURPOSE;
 use super::shared::{authorize_agent_write, tenant_tx_for_actor};
 use crate::AppState;
+use crate::routes_kb_mcp::agent_binding::AgentBindings;
 use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -623,6 +624,9 @@ async fn load_prepared(
     job: &QueuedJob,
 ) -> Result<Option<PreparedEval>, ()> {
     let mut tx = tenant_tx_for_actor(state, actor).await.map_err(|_| ())?;
+    let bindings = AgentBindings::read(&mut tx, Some(agent_id))
+        .await
+        .map_err(|_| ())?;
     let row: AgentRow = sqlx::query_as(&format!(
         "SELECT {AGENT_COLUMNS} FROM agents WHERE id = $1 AND deleted_at IS NULL"
     ))
@@ -697,14 +701,9 @@ async fn load_prepared(
     let user_ctx = load_user_context(&mut tx, actor.user_id, None, true, true, false, false)
         .await
         .map_err(|_| ())?;
-    let mcp_runtime = load_mcp_runtime(
-        &mut tx,
-        actor.user_id,
-        Some(agent_cfg.agent_id),
-        &agent_cfg.tool_ids,
-    )
-    .await
-    .map_err(|_| ())?;
+    let mcp_runtime = load_mcp_runtime(&mut tx, actor.user_id, &bindings, &agent_cfg.tool_ids)
+        .await
+        .map_err(|_| ())?;
     let mcp_tools = mcp_runtime.tools;
     let mcp_skills = render_mcp_skills_block(&mcp_runtime.skills);
     let bound_pipelines =
