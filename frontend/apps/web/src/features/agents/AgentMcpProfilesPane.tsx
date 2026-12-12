@@ -22,6 +22,8 @@ export interface AgentMcpProfilesPaneProps {
   agentId: string;
   servers: readonly McpServerDto[];
   initialProfiles?: readonly AgentMcpProfileDto[];
+  /** A server was attached or detached, which takes its tools off the saved direct bindings. */
+  onBindingChanged: (profile: AgentMcpProfileDto) => void;
 }
 
 function ProfileCard({
@@ -260,6 +262,7 @@ export function AgentMcpProfilesPane({
   agentId,
   servers,
   initialProfiles,
+  onBindingChanged,
 }: AgentMcpProfilesPaneProps) {
   const [profiles, setProfiles] = useState<AgentMcpProfileDto[]>(() => [
     ...(initialProfiles ?? []),
@@ -298,6 +301,7 @@ export function AgentMcpProfilesPane({
     try {
       const created = await api.upsertAgentMcpProfile(agentId, serverId, { isEnabled: true });
       setProfiles((prev) => [created, ...prev.filter((p) => p.serverId !== created.serverId)]);
+      onBindingChanged(created);
     } catch (err) {
       setError(failureOf(err).message);
     } finally {
@@ -338,9 +342,10 @@ export function AgentMcpProfilesPane({
                   prev.map((item) => (item.serverId === next.serverId ? next : item)),
                 )
               }
-              onDetached={(serverId) =>
-                setProfiles((prev) => prev.filter((item) => item.serverId !== serverId))
-              }
+              onDetached={(serverId) => {
+                setProfiles((prev) => prev.filter((item) => item.serverId !== serverId));
+                onBindingChanged(p);
+              }}
             />
           ))}
         </ul>

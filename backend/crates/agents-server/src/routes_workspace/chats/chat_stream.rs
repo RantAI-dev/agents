@@ -485,8 +485,12 @@ async fn persist(
     if !chat.attachments.is_empty() {
         let attached_ids: Vec<Uuid> = chat.attachments.iter().map(|a| a.id).collect();
         sqlx::query(
-            "UPDATE chat_attachments SET chat_id = $1 \
-             WHERE id = ANY($2) AND user_id = $3 AND chat_id IS NULL",
+            // A file can be uploaded before Incognito is switched on or off; the chat it is sent in
+            // decides how long it is kept.
+            "UPDATE chat_attachments f \
+             SET chat_id = s.id, is_incognito = s.is_incognito, expires_at = s.expires_at \
+             FROM chat_sessions s \
+             WHERE s.id = $1 AND f.id = ANY($2) AND f.user_id = $3 AND f.chat_id IS NULL",
         )
         .bind(session_id)
         .bind(&attached_ids)

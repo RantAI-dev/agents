@@ -389,6 +389,7 @@ describe("Tools hardening & anti-slop regressions", () => {
         api={api}
         agentId="ag-1"
         servers={[SERVER]}
+        onBindingChanged={() => undefined}
         initialProfiles={[
           {
             id: "prof-1",

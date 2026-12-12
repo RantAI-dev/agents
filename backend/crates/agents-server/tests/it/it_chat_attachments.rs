@@ -89,6 +89,12 @@ async fn call(
         .await?)
 }
 
+fn field_id(value: &Value) -> TestResult<Uuid> {
+    Ok(serde_json::from_value(
+        value.get("id").ok_or("missing id")?.clone(),
+    )?)
+}
+
 #[tokio::test]
 async fn chat_attachments_enforce_isolation_and_route_multimodal_vision() -> TestResult {
     let (Ok(migrator_url), Ok(app_url)) = (
@@ -329,6 +335,55 @@ async fn chat_attachments_enforce_isolation_and_route_multimodal_vision() -> Tes
             .and_then(|a| a.get("filename")),
         Some(&json!("architecture.png"))
     );
+
+    // A file uploaded before Incognito was switched on or off follows the chat it is sent in.
+    for incognito in [true, false] {
+        let uploaded = call(
+            &app,
+            Method::POST,
+            "/v1/files",
+            Some(&owner_token),
+            Some(json!({
+                "filename": "note.png",
+                "dataBase64": STANDARD.encode(TINY_PNG),
+                "isIncognito": !incognito
+            })),
+        )
+        .await?;
+        let uploaded: Value =
+            serde_json::from_slice(&uploaded.into_body().collect().await?.to_bytes())?;
+        let file: Uuid = serde_json::from_value(uploaded.get("id").ok_or("file id")?.clone())?;
+        let chat = call(
+            &app,
+            Method::POST,
+            "/v1/chats",
+            Some(&owner_token),
+            Some(json!({ "title": "Toggle", "isIncognito": incognito })),
+        )
+        .await?;
+        let chat: Value = serde_json::from_slice(&chat.into_body().collect().await?.to_bytes())?;
+        let chat = field_id(&chat)?;
+        let sent = call(
+            &app,
+            Method::POST,
+            &format!("/v1/chats/{chat}/messages"),
+            Some(&owner_token),
+            Some(json!({ "content": "look", "attachmentIds": [file] })),
+        )
+        .await?;
+        assert_eq!(sent.status(), StatusCode::OK);
+        sent.into_body().collect().await?;
+        let mut tx = pool.begin_tenant(tenant, Some(owner)).await?;
+        // The same moment as the chat, not merely some expiry: a file must not outlive it.
+        let kept: (Option<Uuid>, bool, bool) = sqlx::query_as(
+            "SELECT f.chat_id, f.is_incognito, f.expires_at IS NOT DISTINCT FROM s.expires_at \
+             FROM chat_attachments f JOIN chat_sessions s ON s.id = f.chat_id WHERE f.id = $1",
+        )
+        .bind(file)
+        .fetch_one(tx.conn())
+        .await?;
+        assert_eq!(kept, (Some(chat), incognito, true));
+    }
 
     // 8. Delete isolation: outsider gets 404, owner gets 204, subsequent GET gets 404.
     let del_denied = call(

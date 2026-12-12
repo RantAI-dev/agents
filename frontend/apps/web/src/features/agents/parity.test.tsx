@@ -6,7 +6,7 @@ import { AccessPane } from "./AccessPane";
 import { ToolsPane } from "./EditorPanes";
 import { PipelinePane } from "./PipelinePane";
 import { ToolPicker, pickableTools } from "./ToolPicker";
-import { draftFromAgent, emptyDraft, setIds } from "./agentDraft";
+import { draftFromAgent, emptyDraft, setIds, withoutServerTools } from "./agentDraft";
 import {
   createAgentFromDraft,
   grantAccess,
@@ -287,4 +287,11 @@ describe("tools and pipeline tabs", () => {
     expect(html).toContain("1 step · 1 need approval");
     expect(html).toContain('aria-label="Run Invoice triage"');
   });
+});
+
+test("attaching or detaching a server takes only its own tools off the draft", () => {
+  const server = { tools: [{ id: "t1" }, { id: "t2" }] } as Parameters<
+    typeof withoutServerTools
+  >[1];
+  expect(withoutServerTools(["t1", "other", "t2"], server)).toEqual(["other"]);
 });

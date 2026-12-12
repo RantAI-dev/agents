@@ -2,6 +2,7 @@ import type {
   AgentAnalyticsDto,
   AgentDto,
   AgentEvalsResponse,
+  AgentMcpProfileDto,
   AgentVersionDto,
   PipelineDto,
   RantaiApi,
@@ -10,6 +11,7 @@ import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useCallback, useEffect, useState } from "react";
 import { PhotoField } from "../../components/PhotoField";
 import { base64Of } from "../../lib/photo";
+import { failureOf } from "../../lib/resource";
 import { AccessPane } from "./AccessPane";
 import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
 import { AnalyticsPane } from "./AnalyticsPane";
@@ -33,6 +35,7 @@ import {
   isBuiltInDefaultAgent,
   isDirty,
   publishState,
+  withoutServerTools,
 } from "./agentDraft";
 import {
   type AccessData,
@@ -143,6 +146,12 @@ export function AgentEditorView({
     onSaved(next);
   };
 
+  // The API dropped these from the saved draft; sending them again would switch them back on.
+  const dropServerTools = (profile: AgentMcpProfileDto) => {
+    setAgent((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, profile) }));
+    setDraft((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, profile) }));
+  };
+
   const save = (publish: boolean, changeSummary?: string, skipEvalGate = false) => {
     setSaving(publish ? "publish" : "draft");
     setError(null);
@@ -185,8 +194,8 @@ export function AgentEditorView({
 
   const remove = () => {
     setDeleting(true);
-    onDelete(agent).catch(() => {
-      setError("Couldn't delete the agent.");
+    onDelete(agent).catch((err) => {
+      setError(`Couldn't delete the agent. ${failureOf(err).message}`);
       setDeleting(false);
     });
   };
@@ -305,7 +314,12 @@ export function AgentEditorView({
             ) : null}
             {tab === "tools" ? (
               <div className="ag-pane">
-                <AgentMcpProfilesPane api={api} agentId={agent.id} servers={sources.servers} />
+                <AgentMcpProfilesPane
+                  api={api}
+                  agentId={agent.id}
+                  servers={sources.servers}
+                  onBindingChanged={dropServerTools}
+                />
                 {sources.servers.some((s) => s.tools.length > 0) ? (
                   <details className="tl-disclosure" open={draft.toolIds.length > 0}>
                     <summary>Direct tool bindings ({draft.toolIds.length} selected)</summary>
@@ -364,6 +378,7 @@ export function AgentEditorView({
                 draft={draft}
                 hasUnsaved={dirty}
                 onRolledBack={adopt}
+                onConflict={() => setConflict(true)}
                 {...(initialVersions ? { initialVersions } : {})}
               />
             ) : null}

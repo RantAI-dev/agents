@@ -472,7 +472,31 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
             .clone(),
     )?;
 
+    // Someone else saved a draft since this editor opened History: it must not be lost.
+    let stale = call(
+        &app,
+        Method::POST,
+        &format!("/v1/agents/{agent_id}/versions/{v1_id}/rollback"),
+        &admin_tok,
+        Some(json!({ "expectedDraftRevision": 1 })),
+    )
+    .await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
     let rolled = json_expect(
+        &app,
+        Method::POST,
+        &format!("/v1/agents/{agent_id}/versions/{v1_id}/rollback"),
+        &admin_tok,
+        Some(json!({ "expectedDraftRevision": published_v2.get("draftRevision") })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(rolled.get("version"), Some(&json!(3)));
+    assert_eq!(rolled.get("systemPrompt"), Some(&json!("ALPHA_LIVE_V1")));
+    assert_eq!(rolled.get("publishedModelId"), Some(&json!("hy4-flash")));
+    // A client from before that field sends no body, and still works.
+    let bodyless = json_expect(
         &app,
         Method::POST,
         &format!("/v1/agents/{agent_id}/versions/{v1_id}/rollback"),
@@ -481,9 +505,7 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(rolled.get("version"), Some(&json!(3)));
-    assert_eq!(rolled.get("systemPrompt"), Some(&json!("ALPHA_LIVE_V1")));
-    assert_eq!(rolled.get("publishedModelId"), Some(&json!("hy4-flash")));
+    assert_eq!(bodyless.get("version"), Some(&json!(4)));
 
     // 7. Fail-closed bound chat after peer's access is revoked.
     // Remove tenant-wide grant first so peer only has their direct user grant, create a bound

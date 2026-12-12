@@ -11,7 +11,7 @@ import {
   snapshotOf,
   versionMeta,
 } from "./agentHistory";
-import { loadVersions, rollbackToVersion } from "./agentsApi";
+import { isDraftConflict, loadVersions, rollbackToVersion } from "./agentsApi";
 import "./agentHistory.css";
 
 type CompareWith = "live" | "draft";
@@ -24,6 +24,8 @@ export interface HistoryPaneProps {
   draft: AgentDraft;
   hasUnsaved: boolean;
   onRolledBack: (agent: AgentDto) => void;
+  /** Someone saved a newer draft, which this rollback would have replaced. */
+  onConflict: () => void;
   /** Preloaded versions (tests); otherwise fetched on mount and after each publish. */
   initialVersions?: AgentVersionDto[];
   /** A version expanded on first render (tests). */
@@ -37,6 +39,7 @@ export function HistoryPane({
   draft,
   hasUnsaved,
   onRolledBack,
+  onConflict,
   initialVersions,
   initialOpen,
 }: HistoryPaneProps) {
@@ -71,13 +74,16 @@ export function HistoryPane({
   const rollback = (v: AgentVersionDto) => {
     setRolling(v.id);
     setError(null);
-    rollbackToVersion(api, agent.id, v.id)
+    rollbackToVersion(api, agent.id, v.id, agent.draftRevision)
       .then((updated) => {
         setConfirming(null);
         setOpen(null);
         onRolledBack(updated);
       })
-      .catch((err) => setError(`Couldn't roll back. ${failureOf(err).message}`))
+      .catch((err) => {
+        if (isDraftConflict(err)) onConflict();
+        else setError(`Couldn't roll back. ${failureOf(err).message}`);
+      })
       .finally(() => setRolling(null));
   };
 

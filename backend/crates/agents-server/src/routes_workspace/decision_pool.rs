@@ -14,6 +14,7 @@ use agents_kernel::{AgentId, ApiError};
 use agents_runtime::routing::{AgentCard, RouteDecision as LexicalRoute, RoutingConfig, route};
 use uuid::Uuid;
 
+use super::chat_context::LIVE_TOOL_IDS;
 use super::common::internal;
 use crate::routes_kb_mcp::kb_grants::evaluate_kb_access;
 use crate::routes_kb_mcp::visible_resource_ids;
@@ -60,14 +61,15 @@ pub(super) async fn pool_cards(
         Vec<Uuid>,
         Vec<Uuid>,
     );
-    let rows: Vec<CardRow> = sqlx::query_as(
-        "SELECT a.id, v.name, v.description, v.route_examples, v.kb_ids, v.tool_ids, v.pipeline_ids \
+    let rows: Vec<CardRow> = sqlx::query_as(&format!(
+        "SELECT a.id, v.name, v.description, v.route_examples, v.kb_ids, {LIVE_TOOL_IDS}, \
+                v.pipeline_ids \
          FROM agents a \
          JOIN agent_versions v ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
          WHERE a.id = ANY($1) AND a.deleted_at IS NULL AND a.status = 'published' \
            AND (a.routable OR a.id = $2) \
          ORDER BY a.id",
-    )
+    ))
     .bind(&visible)
     .bind(default_agent_id)
     .fetch_all(tx.conn())

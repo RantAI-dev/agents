@@ -6,7 +6,7 @@ import {
   OwnershipTabs,
   filterByOwnership,
 } from "../../components/OwnershipTabs";
-import { type Resource, failureCopy } from "../../lib/resource";
+import { type Resource, failureCopy, failureOf } from "../../lib/resource";
 import {
   type AgentFilter,
   STARTER_TEMPLATES,
@@ -56,6 +56,7 @@ export function AgentsList({
   const [query, setQuery] = useState(initialQuery);
   const [confirming, setConfirming] = useState<AgentDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const all = agents.kind === "ready" ? agents.data : [];
   const scoped = filterByOwnership(all, scope);
   const shown = filterAgents(scoped, filter, query);
@@ -63,10 +64,16 @@ export function AgentsList({
   const confirmDelete = () => {
     if (!confirming) return;
     setDeleting(true);
-    void onDelete(confirming).finally(() => {
-      setDeleting(false);
-      setConfirming(null);
-    });
+    setDeleteError(null);
+    onDelete(confirming)
+      .then(() => setConfirming(null))
+      .catch((err) => setDeleteError(failureOf(err).message))
+      .finally(() => setDeleting(false));
+  };
+
+  const closeDelete = () => {
+    setConfirming(null);
+    setDeleteError(null);
   };
 
   return (
@@ -186,12 +193,17 @@ export function AgentsList({
         </ul>
       )}
 
-      <Modal open={confirming !== null} onClose={() => setConfirming(null)} title="Delete agent?">
+      <Modal open={confirming !== null} onClose={closeDelete} title="Delete agent?">
         <p className="ag-confirm">
           <b>{confirming?.name}</b> and its versions will be removed. Chats that used it stay.
         </p>
+        {deleteError ? (
+          <p className="ag-error" role="alert">
+            {deleteError}
+          </p>
+        ) : null}
         <div className="ag-confirm__actions">
-          <Button onClick={() => setConfirming(null)}>Cancel</Button>
+          <Button onClick={closeDelete}>Cancel</Button>
           <Button variant="danger" disabled={deleting} onClick={confirmDelete}>
             {deleting ? "Deleting…" : "Delete"}
           </Button>

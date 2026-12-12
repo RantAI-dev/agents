@@ -68,6 +68,18 @@ fn is_default_purpose(purpose: &str) -> bool {
     purpose == DEFAULT_JUST_CHAT_PURPOSE || purpose == DEFAULT_KNOWLEDGE_CHAT_PURPOSE
 }
 
+/// The tools a published version (`v`) of an agent (`a`) still has: a server detached after that
+/// version was published is gone at once, although the version itself cannot change.
+pub(super) const LIVE_TOOL_IDS: &str = "ARRAY( \
+                  SELECT bound.id FROM unnest(v.tool_ids) WITH ORDINALITY AS bound(id, ord) \
+                  WHERE NOT EXISTS ( \
+                    SELECT 1 FROM mcp_tools t \
+                    JOIN agent_mcp_detachments d \
+                      ON d.tenant_id = t.tenant_id AND d.server_id = t.server_id \
+                    WHERE t.tenant_id = a.tenant_id AND t.id = bound.id \
+                      AND d.agent_id = a.id AND d.through_version >= v.version) \
+                  ORDER BY bound.ord) AS tool_ids";
+
 /// Loads the immutable **published** revision of an agent for normal chat execution.
 /// Unpublished draft-only agents return `NotFound` here (editors test drafts via `/v1/agents/{id}/test`).
 pub(crate) async fn load_agent(
@@ -77,15 +89,17 @@ pub(crate) async fn load_agent(
 ) -> Result<AgentConfig, ApiError> {
     let req = resource_request(user, "agents", "agent", id, "view", AccessLevel::View);
     authorize(tx, &req, ErrorCode::NotFound).await?;
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT a.id AS agent_id, a.tenant_id AS tenant_id, v.id AS agent_version_id, v.intended_purpose, \
-                v.system_prompt, v.model_id, v.kb_ids, v.tool_ids, v.pipeline_ids, v.cite_sources, \
+                v.system_prompt, v.model_id, v.kb_ids, \
+                {LIVE_TOOL_IDS}, \
+                v.pipeline_ids, v.cite_sources, \
                 v.only_from_sources, v.memory_enabled, v.answer_length, v.refused_topics \
          FROM agents a \
          JOIN agent_versions v \
            ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
          WHERE a.id = $1 AND a.deleted_at IS NULL",
-    )
+    ))
     .bind(id)
     .fetch_optional(tx.conn())
     .await
