@@ -16,6 +16,8 @@ use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
 use agents_worker::queue::{QueuedJob, complete_job, dequeue_next_fair, renew_job_lease};
+
+use super::eval_finish::finish_job_run;
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::types::Json as Jsonb;
@@ -45,6 +47,9 @@ use crate::routes_workspace::chat_grounding::load_user_context;
 use crate::routes_workspace::kb_tools::kb_tool_definitions;
 use crate::routes_workspace::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, load_authorized_bound_pipelines, load_mcp_runtime,
+};
+use crate::routes_workspace::routing_test_runner::{
+    ROUTING_JOB_KIND, execute_routing_job, reconcile_stale_routing_runs,
 };
 
 pub const EVAL_JOB_KIND: &str = "agent_eval_run";
@@ -102,6 +107,10 @@ async fn reconcile_all_tenants(state: &AppState) {
             warn!(error = ?error, "eval stale-run reconcile failed");
             continue;
         }
+        if let Err(error) = reconcile_stale_routing_runs(&mut tx).await {
+            warn!(error = ?error, "routing stale-run reconcile failed");
+            continue;
+        }
         if let Err(error) = tx.commit().await {
             warn!(error = ?error, "eval stale-run reconcile commit failed");
         }
@@ -145,12 +154,18 @@ pub async fn run_consumer(state: AppState, token: CancellationToken) {
     let mut last_reconcile = Instant::now() - IDLE_RECONCILE_EVERY;
     while !token.is_cancelled() {
         while in_flight.len() < cap && !token.is_cancelled() {
-            match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND], None).await {
+            match dequeue_next_fair(&pool, LEASE_SECS, &[EVAL_JOB_KIND, ROUTING_JOB_KIND], None)
+                .await
+            {
                 Ok(Some(job)) => {
                     let state = state.clone();
                     let token = token.clone();
                     in_flight.spawn(async move {
-                        execute_job(&state, job, token).await;
+                        if job.kind == ROUTING_JOB_KIND {
+                            execute_routing_job(&state, job, token).await;
+                        } else {
+                            execute_job(&state, job, token).await;
+                        }
                     });
                 }
                 Ok(None) => break,
@@ -206,33 +221,27 @@ async fn finish_run_error(
     job: &QueuedJob,
     error_code: &str,
 ) {
-    let Ok(mut tx) = tenant_tx_for_actor(state, actor).await else {
-        warn!(%run_id, "eval finish transaction unavailable");
-        return;
-    };
-    let updated = sqlx::query(
-        "UPDATE agent_eval_runs \
-         SET status = 'error', error_code = $1, finished_at = now(), heartbeat_at = now() \
-         WHERE id = $2 AND status IN ('queued', 'running') AND job_id = $3",
-    )
-    .bind(error_code)
-    .bind(run_id)
-    .bind(job.id)
-    .execute(tx.conn())
+    let error_code = error_code.to_owned();
+    let job_id = job.id;
+    let finished = finish_job_run(state, actor, job, |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE agent_eval_runs \
+                 SET status = 'error', error_code = $1, finished_at = now(), heartbeat_at = now() \
+                 WHERE id = $2 AND status IN ('queued', 'running') AND job_id = $3",
+            )
+            .bind(error_code)
+            .bind(run_id)
+            .bind(job_id)
+            .execute(&mut *conn)
+            .await
+            .map(|result| result.rows_affected())
+        })
+    })
     .await;
-    match updated {
-        Ok(_) => {
-            if let Err(error) = tx.commit().await {
-                warn!(error = ?error, "eval error finish commit failed");
-                return;
-            }
-        }
-        Err(error) => {
-            warn!(error = ?error, %run_id, "eval error finish failed");
-            return;
-        }
+    if !finished {
+        warn!(%run_id, "eval error finish fenced out (lease, attempts or run state)");
     }
-    complete_job_if_pool(state, job).await;
 }
 
 async fn complete_job_if_pool(state: &AppState, job: &QueuedJob) {
@@ -555,42 +564,35 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
         prompt_revs
             .push_str(&agents_prompts::prompt(agents_prompts::PromptId::EvalJudge).provenance());
     }
-    let Ok(mut tx) = tenant_tx_for_actor(state, &actor).await else {
-        warn!(%run_id, "eval finish transaction unavailable");
-        return;
-    };
-    let updated = sqlx::query(
-        "UPDATE agent_eval_runs \
-         SET status = $1, passed_cases = $2, total_cases = $3, \
-             completed_trials = $4, total_trials = $5, pass_rate = $6, \
-             results_json = $7, prompt_revs = $8, finished_at = now(), heartbeat_at = now() \
-         WHERE id = $9 AND status = 'running' AND job_id = $10",
-    )
-    .bind(status)
-    .bind(passed_cases)
-    .bind(total_cases)
-    .bind(total_trials)
-    .bind(total_trials)
-    .bind(pass_rate(total_passes, total_graded))
-    .bind(Jsonb(case_outcomes))
-    .bind(Some(prompt_revs))
-    .bind(run_id)
-    .bind(job.id)
-    .execute(tx.conn())
+    let rate = pass_rate(total_passes, total_graded);
+    let finished = finish_job_run(state, &actor, &job, |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE agent_eval_runs \
+                 SET status = $1, passed_cases = $2, total_cases = $3, \
+                     completed_trials = $4, total_trials = $5, pass_rate = $6, \
+                     results_json = $7, prompt_revs = $8, finished_at = now(), heartbeat_at = now() \
+                 WHERE id = $9 AND status = 'running' AND job_id = $10",
+            )
+            .bind(status)
+            .bind(passed_cases)
+            .bind(total_cases)
+            .bind(total_trials)
+            .bind(total_trials)
+            .bind(rate)
+            .bind(Jsonb(case_outcomes))
+            .bind(Some(prompt_revs))
+            .bind(run_id)
+            .bind(job.id)
+            .execute(&mut *conn)
+            .await
+            .map(|result| result.rows_affected())
+        })
+    })
     .await;
-    match updated {
-        Ok(_) => {
-            if let Err(error) = tx.commit().await {
-                warn!(error = ?error, "eval finish commit failed");
-                return;
-            }
-        }
-        Err(error) => {
-            warn!(error = ?error, %run_id, "eval finish failed");
-            return;
-        }
+    if !finished {
+        warn!(%run_id, "eval finish fenced out (lease, attempts or run state)");
     }
-    complete_job_if_pool(state, &job).await;
 }
 
 async fn current_run_status(
@@ -637,17 +639,8 @@ async fn load_prepared(
     .map_err(|_| ())?;
 
     if cases.is_empty() {
-        let _ = sqlx::query(
-            "UPDATE agent_eval_runs \
-             SET status = 'error', error_code = 'no_cases', finished_at = now(), heartbeat_at = now() \
-             WHERE id = $1 AND status IN ('queued', 'running') AND job_id = $2",
-        )
-        .bind(run_id)
-        .bind(job.id)
-        .execute(tx.conn())
-        .await;
-        let _ = tx.commit().await;
-        complete_job_if_pool(state, job).await;
+        drop(tx);
+        finish_run_error(state, actor, run_id, job, "no_cases").await;
         return Ok(None);
     }
 

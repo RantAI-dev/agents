@@ -50,7 +50,7 @@ pub use candidate::{Candidate, DecisionInput, Role};
 pub use decisions_api::{
     AGENT_QUESTION, DecisionOptions, DecisionsRequest, INJECTION_QUESTION, MAX_AGENT_OPTIONS,
     MAX_CHOICE_OPTIONS, POLICY_PROBABILITY_THRESHOLD, TOPIC_NONE, TOPIC_QUESTION,
-    build_decisions_request, parse_decisions_response,
+    build_decisions_request, complete_abstention, parse_decisions_response,
 };
 pub use parse::{
     Decision, ModelPolicy, ModelVerdict, PolicyCategory, RankedChoice, RouteChoice, RouteRanking,

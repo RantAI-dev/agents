@@ -790,6 +790,442 @@
         ]
       }
     },
+    "/v1/admin/routing/runs": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "list_routing_runs",
+        "responses": {
+          "200": {
+            "description": "The latest 20 routing test runs, without results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestRunsPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "start_routing_run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRoutingRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Routing test run queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestRunDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No cases, or an engine this deployment cannot run"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "409": {
+            "description": "A routing test run is already active for this tenant"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/runs/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_routing_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing test run UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Routing test run with results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestRunDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Run not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/runs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "cancel_routing_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing test run UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Routing test run cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestRunDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Run not found for this caller"
+          },
+          "409": {
+            "description": "The run has already finished"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/tests": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "list_routing_tests",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Next page cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved routing test cases with their latest finished result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestCasesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "create_routing_tests",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRoutingTestsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created routing test cases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestCasesPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid message, duplicate, or the 200-case cap is reached"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/tests/{id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_routing_test",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing test case UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Routing test case deleted"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Case not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "update_routing_test",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Routing test case UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRoutingTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Routing test case updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingTestCaseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid message or duplicate"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": "Case not found for this caller"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/routing/try": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "try_routing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TryRoutingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One routing evaluation without an expectation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid message or an engine this deployment cannot run"
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "429": {
+            "description": "Two try evaluations are already in flight for this tenant"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/admin/sso": {
       "get": {
         "tags": [
@@ -12641,7 +13077,7 @@
               "string",
               "null"
             ],
-            "description": "Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`."
+            "description": "Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`."
           },
           "routedAgentId": {
             "type": [
@@ -13832,6 +14268,25 @@
         },
         "additionalProperties": false
       },
+      "CreateRoutingTestsRequest": {
+        "type": "object",
+        "required": [
+          "messages",
+          "expected"
+        ],
+        "properties": {
+          "expected": {
+            "$ref": "#/components/schemas/ExpectedDto"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "CreditsResponse": {
         "type": "object",
         "required": [
@@ -14611,6 +15066,26 @@
           },
           "tableReceipt": {},
           "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExpectedDto": {
+        "type": "object",
+        "description": "What a case expects: the default assistant, or one named agent.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "kind": {
             "type": "string"
           }
         },
@@ -17928,6 +18403,13 @@
           "agentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "correctsLatest": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True only when the switch is on the newest reply: records a routing correction when the\nserver-side conditions hold (F3). Absent or false records nothing."
           }
         },
         "additionalProperties": false
@@ -19916,6 +20398,298 @@
         },
         "additionalProperties": false
       },
+      "RoutingResultDto": {
+        "type": "object",
+        "description": "One evaluated message's result, as shown for a try, a case's latest result, or a run detail.",
+        "required": [
+          "engine",
+          "model",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "boolean",
+            "description": "L0, the topic policy or the safety model refused the message."
+          },
+          "caseId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "engine": {
+            "type": "string",
+            "description": "The engine that actually answered (`llm` or `decision_model`), after any failover."
+          },
+          "latencyMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "model": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`passed`, `wrong_agent`, `blocked`, `no_answer` or `unavailable`; `null` for a try,\nwhich has no expectation to judge against."
+          },
+          "pickedAgentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "pickedAgentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runnerUpAgentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "runnerUpAgentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runnerUpConfidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "shortlisted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the expected agent survived the prefilter; `null` for a try (no expectation)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingTestCaseDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "message",
+          "expected",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/ExpectedDto"
+          },
+          "expectedAgentName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "latestResult": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoutingResultDto"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingTestCasesPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingTestCaseDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingTestRunDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "policyVersion",
+          "totalCases",
+          "completedCases",
+          "passedCases",
+          "unavailableCases",
+          "results",
+          "createdAt"
+        ],
+        "properties": {
+          "completedCases": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The engine the caller asked for; `null` means the workspace's configured engine."
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "passRate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "passedCases": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "policyVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingResultDto"
+            }
+          },
+          "startedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "suiteSha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totalCases": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unavailableCases": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoutingTestRunsPage": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingTestRunDto"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "RunAgentEvalsRequest": {
         "type": "object",
         "properties": {
@@ -20483,6 +21257,22 @@
         },
         "additionalProperties": false
       },
+      "StartRoutingRunRequest": {
+        "type": "object",
+        "properties": {
+          "engine": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterEngine"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "Strictness": {
         "type": "string",
         "enum": [
@@ -20645,7 +21435,6 @@
       "TieAction": {
         "type": "string",
         "enum": [
-          "both",
           "default_agent",
           "higher_confidence"
         ]
@@ -20716,6 +21505,28 @@
             "items": {
               "$ref": "#/components/schemas/SyncItemInput"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "TryRoutingRequest": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "engine": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterEngine"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -21371,6 +22182,28 @@
           "useAccountMemory": {
             "type": [
               "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateRoutingTestRequest": {
+        "type": "object",
+        "properties": {
+          "expected": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExpectedDto"
+              }
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
               "null"
             ]
           }

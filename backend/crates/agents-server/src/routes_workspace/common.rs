@@ -175,7 +175,7 @@ pub struct ChatMessageDto {
     /// what the chat is bound to (§3.4). `null` for user rows and for answers with no agent.
     #[serde(default)]
     pub routed_agent_id: Option<Uuid>,
-    /// Which rule chose that agent: `named`, `sticky`, `decided`, `fallback` or `tie`.
+    /// Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`.
     #[serde(default)]
     pub route_step: Option<String>,
     pub created_at: String,
@@ -239,6 +239,10 @@ pub struct PostMessageRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PinAgentRequest {
     pub agent_id: Uuid,
+    /// True only when the switch is on the newest reply: records a routing correction when the
+    /// server-side conditions hold (F3). Absent or false records nothing.
+    #[serde(default)]
+    pub corrects_latest: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

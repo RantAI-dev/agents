@@ -33,6 +33,11 @@ pub struct RankedChoice {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouteRanking {
     pub choices: Vec<RankedChoice>,
+    /// Combined abstention probability of a complete decision-model distribution:
+    /// `p(default option) + p(default agent's card)` (`routing-tests.md` F2). `None` for the
+    /// language model and for any incomplete distribution, so only the decision model's
+    /// complete answers can ever trigger the rescue tie in `resolve_route`.
+    pub abstain: Option<f64>,
     /// The model's own "this needs another agent" flag. Recorded, but the route is decided by the
     /// confidence threshold; see this module's parent for why the two are not combined.
     pub switch: bool,
@@ -103,6 +108,7 @@ fn read_route(value: Option<&Value>, candidates: &[Candidate]) -> RouteRanking {
     let Some(object) = value.and_then(Value::as_object) else {
         return RouteRanking {
             choices: Vec::new(),
+            abstain: None,
             switch: false,
         };
     };
@@ -131,6 +137,7 @@ fn read_route(value: Option<&Value>, candidates: &[Candidate]) -> RouteRanking {
     choices.truncate(MAX_ROUTE_CHOICES);
     RouteRanking {
         choices,
+        abstain: None,
         switch: object.get("switch").and_then(Value::as_bool) == Some(true),
     }
 }

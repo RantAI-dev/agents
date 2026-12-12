@@ -26,8 +26,8 @@ use agents_auth::sessions::Principal;
 use agents_core::ai_policy::{AiPolicy, GuardMode, RouterEngine, RoutingPolicy};
 use agents_core::decision::{
     Candidate, Decision, DecisionInput, Role, RouteContext, build_decisions_request,
-    build_messages, parse_decision, parse_decisions_response, questions_revs, resolve_route,
-    response_schema, system_prompt_rev,
+    build_messages, complete_abstention, parse_decision, parse_decisions_response, questions_revs,
+    resolve_route, response_schema, system_prompt_rev,
 };
 use agents_kernel::AgentId;
 use agents_llm::TokenUsage;
@@ -257,27 +257,63 @@ impl ComparisonAnswer {
     }
 }
 
-/// One turn's decision work: the tenant's engine, the failover, and the optional comparison.
-///
-/// `input` borrows the read half of the turn, which is dropped before the call returns.
+/// How one decision phase may run: the chat default, or a routing test's measured call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DecideOptions {
+    /// Run exactly this engine instead of the tenant's configured one (routing tests compare the
+    /// two engines before switching). The caller validates the deployment can run it.
+    pub engine_override: Option<RouterEngine>,
+    /// Retry once on the other engine when the decision model produces no answer (§5.1). Off for
+    /// test overrides: the point is to measure the engine that was asked.
+    pub allow_failover: bool,
+    /// Run the comparison beside the turn. Always off for tests.
+    pub allow_compare: bool,
+    /// Usage purpose the calls are filed under (`decision` for chat, `eval` for routing tests).
+    pub purpose: UsagePurpose,
+}
+
+impl Default for DecideOptions {
+    fn default() -> Self {
+        Self {
+            engine_override: None,
+            allow_failover: true,
+            allow_compare: true,
+            purpose: UsagePurpose::Decision,
+        }
+    }
+}
+
+/// One turn's decision work: the tenant's engine, the failover, and the optional comparison,
+/// with explicit engine, failover, comparison and accounting choices.
 #[instrument(skip_all)]
-pub(crate) async fn decide_turn(
+pub(crate) async fn decide_turn_with_options(
     state: &AppState,
     principal: &Principal,
     is_incognito: bool,
     input: &DecisionInput<'_>,
     default_agent_id: AgentId,
+    options: &DecideOptions,
 ) -> DecisionOutcome {
     let routing = &input.policy.routing;
     let started = Instant::now();
     // A stored policy can name an engine this deployment no longer runs (an operator dropped the
     // key, or the tenant was configured on Cloud and moved on-prem). Routing that turn on the
     // language model is the §5.1 fallback, not an error.
-    let configured = effective_engine(state, routing);
-    let answer = run_engine(state, input, configured, decision_budget(state)).await;
-    record_engine_usage(state, principal, is_incognito, &answer).await;
+    let configured = match options.engine_override {
+        Some(engine) => engine,
+        None => effective_engine(state, routing),
+    };
+    let answer = run_engine(
+        state,
+        input,
+        configured,
+        decision_budget(state),
+        default_agent_id,
+    )
+    .await;
+    record_engine_usage(state, principal, is_incognito, options.purpose, &answer).await;
     let (answer, engine, fell_back) = match (configured, answer) {
-        (RouterEngine::DecisionModel, answer) if !answer.answered => {
+        (RouterEngine::DecisionModel, answer) if options.allow_failover && !answer.answered => {
             warn!(
                 model = %answer.model,
                 latency_ms = answer.latency_ms,
@@ -287,11 +323,11 @@ pub(crate) async fn decide_turn(
             // none, and the turn then takes the §3.1 fallback rather than waiting twice.
             let remaining = decision_budget(state).saturating_sub(started.elapsed());
             let fallback = if remaining >= MIN_RETRY_BUDGET {
-                run_engine(state, input, RouterEngine::Llm, remaining).await
+                run_engine(state, input, RouterEngine::Llm, remaining, default_agent_id).await
             } else {
                 EngineAnswer::unanswered(RouterEngine::Llm)
             };
-            record_engine_usage(state, principal, is_incognito, &fallback).await;
+            record_engine_usage(state, principal, is_incognito, options.purpose, &fallback).await;
             (fallback, RouterEngine::Llm, true)
         }
         (_, answer) => {
@@ -301,11 +337,12 @@ pub(crate) async fn decide_turn(
     };
     // A comparison of the engine that failed with the one that answered is not a comparison, and a
     // second call to a backend that just timed out would spend the tenant's credits to prove it.
-    let comparison = (!fell_back && routing.compare).then(|| {
+    let comparison = (!fell_back && options.allow_compare && routing.compare).then(|| {
         spawn_comparison(
             state,
             principal,
             is_incognito,
+            options.purpose,
             engine.other(),
             default_agent_id,
             input,
@@ -341,10 +378,11 @@ async fn run_engine(
     input: &DecisionInput<'_>,
     engine: RouterEngine,
     budget: Duration,
+    default_agent_id: AgentId,
 ) -> EngineAnswer {
     match engine {
         RouterEngine::Llm => run_llm(state, input, budget).await,
-        RouterEngine::DecisionModel => run_decision_model(state, input).await,
+        RouterEngine::DecisionModel => run_decision_model(state, input, default_agent_id).await,
     }
 }
 
@@ -399,7 +437,11 @@ async fn run_llm(state: &AppState, input: &DecisionInput<'_>, budget: Duration) 
 }
 
 /// The decision-model half of §5.1: typed questions out, probabilities back.
-async fn run_decision_model(state: &AppState, input: &DecisionInput<'_>) -> EngineAnswer {
+async fn run_decision_model(
+    state: &AppState,
+    input: &DecisionInput<'_>,
+    default_agent_id: AgentId,
+) -> EngineAnswer {
     let Some(platform) = state.decision_model.as_deref() else {
         return EngineAnswer {
             engine: RouterEngine::DecisionModel,
@@ -420,16 +462,25 @@ async fn run_decision_model(state: &AppState, input: &DecisionInput<'_>) -> Engi
     let result = client.decide(&request.body).await;
     let latency_ms = elapsed_ms(started);
     let (decision, usage, cost) = match &result {
-        Ok(response) => (
-            parse_decisions_response(
+        Ok(response) => {
+            let mut decision = parse_decisions_response(
                 &response.value,
                 &request.options,
                 input.current_agent,
                 &input.policy.topics,
-            ),
-            Some(response.usage.usage),
-            response.usage.cost_micro_usd.unwrap_or(0),
-        ),
+            );
+            // F2: only a complete decision-model distribution sets abstention; the language
+            // model path never does, so its behaviour cannot change.
+            if let Some(decision) = decision.as_mut() {
+                decision.route.abstain =
+                    complete_abstention(&response.value, &request.options, default_agent_id);
+            }
+            (
+                decision,
+                Some(response.usage.usage),
+                response.usage.cost_micro_usd.unwrap_or(0),
+            )
+        }
         Err(error) => {
             warn!(error = ?error, "decision model call failed");
             (None, None, 0)
@@ -474,6 +525,7 @@ pub(crate) async fn record_engine_usage(
     state: &AppState,
     principal: &Principal,
     is_incognito: bool,
+    purpose: UsagePurpose,
     answer: &EngineAnswer,
 ) {
     let Some(usage) = answer.usage else {
@@ -490,7 +542,7 @@ pub(crate) async fn record_engine_usage(
             is_incognito,
             provider_family: answer.provider_family,
             catalog_model: &answer.model,
-            purpose: UsagePurpose::Decision,
+            purpose,
             cost_micro_usd: answer.cost_micro_usd,
         },
         usage,
@@ -511,6 +563,7 @@ fn spawn_comparison(
     state: &AppState,
     principal: &Principal,
     is_incognito: bool,
+    purpose: UsagePurpose,
     engine: RouterEngine,
     default_agent_id: AgentId,
     input: &DecisionInput<'_>,
@@ -519,6 +572,7 @@ fn spawn_comparison(
         state: state.clone(),
         principal: *principal,
         is_incognito,
+        purpose,
         engine,
         candidates: input.candidates.to_vec(),
         current_agent: input.current_agent,
@@ -539,6 +593,7 @@ struct ComparisonJob {
     state: AppState,
     principal: Principal,
     is_incognito: bool,
+    purpose: UsagePurpose,
     engine: RouterEngine,
     candidates: Vec<Candidate>,
     current_agent: Option<AgentId>,
@@ -556,6 +611,7 @@ impl ComparisonJob {
             state,
             principal,
             is_incognito,
+            purpose,
             engine,
             candidates,
             current_agent,
@@ -572,8 +628,15 @@ impl ComparisonJob {
             user_text: &user_text,
             policy: &policy,
         };
-        let answer = run_engine(&state, &input, engine, decision_budget(&state)).await;
-        record_engine_usage(&state, &principal, is_incognito, &answer).await;
+        let answer = run_engine(
+            &state,
+            &input,
+            engine,
+            decision_budget(&state),
+            default_agent_id,
+        )
+        .await;
+        record_engine_usage(&state, &principal, is_incognito, purpose, &answer).await;
         let primary = answer.decision.as_ref().map(|decision| {
             resolve_route(
                 Some(decision),

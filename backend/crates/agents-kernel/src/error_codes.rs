@@ -25,6 +25,7 @@ pub enum ErrorCode {
     GuardNotConfigured,
     GuardUnavailable,
     EvalRunActive,
+    RoutingRunActive,
 }
 
 #[rustfmt::skip]
@@ -51,6 +52,7 @@ impl ErrorCode {
         ErrorCode::GuardNotConfigured,
         ErrorCode::GuardUnavailable,
         ErrorCode::EvalRunActive,
+        ErrorCode::RoutingRunActive,
     ];
 
     /// The string sent to clients.
@@ -77,6 +79,7 @@ impl ErrorCode {
             Self::GuardNotConfigured => "guard_not_configured",
             Self::GuardUnavailable => "guard_unavailable",
             Self::EvalRunActive => "eval_run_active",
+            Self::RoutingRunActive => "routing_run_active",
         }
     }
 
@@ -105,6 +108,7 @@ impl ErrorCode {
             Self::GuardNotConfigured => 503,
             Self::GuardUnavailable => 502,
             Self::EvalRunActive => 409,
+            Self::RoutingRunActive => 409,
         }
     }
 
@@ -133,6 +137,7 @@ impl ErrorCode {
             Self::GuardNotConfigured => "No safety model is installed for this workspace.",
             Self::GuardUnavailable => "The safety model could not be reached.",
             Self::EvalRunActive => "An eval run is already active for this agent.",
+            Self::RoutingRunActive => "A routing test run is already active for this tenant.",
         }
     }
 }

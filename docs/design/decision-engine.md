@@ -434,7 +434,7 @@ One versioned policy per tenant, `tenant_ai_policies`, following the
 
 | Setting | Default |
 |---|---|
-| Routing: Auto on/off · switch threshold · default agent · on tie (both / default / higher confidence) · tie margin | on · 0.75 · Just Chat · both · 0.10 |
+| Routing: Auto on/off · switch threshold · default agent · on tie (default / higher confidence) · tie margin | on · 0.75 · Just Chat · higher confidence · 0.10 |
 | L0 per PII type: allow / mask / block, per direction · custom recognizers (regex, context words, validator, deny list; Presidio import and export) | mask input and output; secrets block · none |
 | L0 deny patterns and terms · allow-list | empty |
 | L1 deny topics (plain language with examples) · injection flag | empty · on |

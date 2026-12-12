@@ -379,7 +379,7 @@ async fn get_decision_models(
 /// Changing the AI policy can switch guardrails off, so it needs full tenant administration
 /// (`owner`/`admin` membership, `tenant.admin`, or `*`), not the narrower admin permissions
 /// (`mcp.write`, `sso.write`, `users.manage`) that may read it.
-pub(super) async fn can_change_ai_policy(
+pub(crate) async fn can_change_ai_policy(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
 ) -> Result<bool, ApiError> {

@@ -35,6 +35,10 @@ pub(crate) mod project_grounding;
 mod project_knowledge;
 mod projects;
 pub(crate) mod retention;
+pub(crate) mod routing_eval;
+pub mod routing_test_runner;
+mod routing_tests;
+pub(crate) mod routing_tests_dto;
 pub mod safety_guard;
 pub(crate) mod sse_emitter;
 mod stream_store;
@@ -52,4 +56,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(files::router())
         .merge(memory::router())
         .merge(retention::router())
+        .merge(routing_tests::router())
 }
