@@ -14,7 +14,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
-use super::dto::{AgentDto, AgentVersionDto, AgentVersionsResponse};
+use super::dto::{AgentDto, AgentVersionDto, AgentVersionsResponse, RollbackAgentRequest};
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
@@ -68,6 +68,12 @@ pub(super) async fn insert_version_snapshot(
     .execute(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    // This version says which tools are bound, so the detach markers have done their job.
+    sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND detached_at IS NOT NULL")
+        .bind(row.id)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(version_id)
 }
 
@@ -207,10 +213,12 @@ async fn list_agent_versions(
         ("id" = Uuid, Path, description = "Agent UUID v7"),
         ("versionId" = Uuid, Path, description = "Target immutable version UUID")
     ),
+    request_body = RollbackAgentRequest,
     responses(
         (status = 200, description = "Agent rolled back and published as a new immutable revision", body = AgentDto),
         (status = 401, description = "Authentication required"),
-        (status = 404, description = "Agent or version not found")
+        (status = 404, description = "Agent or version not found"),
+        (status = 409, description = "The draft was saved after the caller read it")
     )
 )]
 async fn rollback_agent_version(
@@ -219,9 +227,18 @@ async fn rollback_agent_version(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        // Clients from before this field send no body at all.
+        let expected = if body.is_empty() {
+            None
+        } else {
+            serde_json::from_slice::<RollbackAgentRequest>(&body)
+                .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?
+                .expected_draft_revision
+        };
         let mut tx = tenant_tx(&state, &principal).await?;
         let req = resource_request(
             principal.user_id,
@@ -235,14 +252,16 @@ async fn rollback_agent_version(
 
         // Lock agent row before creating the new rollback revision so concurrent publishes serialize.
         let locked: Option<i32> = sqlx::query_scalar(
-            "SELECT version FROM agents WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+            "SELECT draft_revision FROM agents WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if locked.is_none() {
-            return Err(ApiError::new(ErrorCode::NotFound));
+        let draft_revision = locked.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        // Rolling back replaces the draft, so work saved since the caller looked must not vanish.
+        if expected.is_some_and(|expected| expected != draft_revision) {
+            return Err(ApiError::new(ErrorCode::Conflict));
         }
 
         let target: VersionRow = sqlx::query_as(

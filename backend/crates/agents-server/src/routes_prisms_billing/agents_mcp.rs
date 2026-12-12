@@ -1,5 +1,6 @@
 //! Agent CRUD and authenticated H8-hardened MCP approval verification.
 
+use agents_db::ai_policy::AiPolicyStore;
 use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, FieldError};
 use agents_mcp::verify_approval_binding;
@@ -675,6 +676,14 @@ async fn delete_agent(
         require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         let req = resource_request(principal.user_id, "agents", "agent", id, "delete", AccessLevel::Admin);
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let policy = AiPolicyStore::get(&mut tx)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if policy.policy.routing.default_agent_id.is_some_and(|default| default.as_uuid() == id) {
+            return Err(ApiError::new(ErrorCode::Conflict).message(
+                "This agent answers when Auto finds no better match. Choose another default agent first.",
+            ));
+        }
         let updated = sqlx::query("UPDATE agents SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL")
             .bind(id)
             .execute(tx.conn())

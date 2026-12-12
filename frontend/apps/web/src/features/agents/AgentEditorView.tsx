@@ -10,6 +10,7 @@ import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useCallback, useEffect, useState } from "react";
 import { PhotoField } from "../../components/PhotoField";
 import { base64Of } from "../../lib/photo";
+import { failureOf } from "../../lib/resource";
 import { AccessPane } from "./AccessPane";
 import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
 import { AnalyticsPane } from "./AnalyticsPane";
@@ -185,8 +186,8 @@ export function AgentEditorView({
 
   const remove = () => {
     setDeleting(true);
-    onDelete(agent).catch(() => {
-      setError("Couldn't delete the agent.");
+    onDelete(agent).catch((err) => {
+      setError(`Couldn't delete the agent. ${failureOf(err).message}`);
       setDeleting(false);
     });
   };
@@ -364,6 +365,7 @@ export function AgentEditorView({
                 draft={draft}
                 hasUnsaved={dirty}
                 onRolledBack={adopt}
+                onConflict={() => setConflict(true)}
                 {...(initialVersions ? { initialVersions } : {})}
               />
             ) : null}

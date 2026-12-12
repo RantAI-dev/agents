@@ -5596,6 +5596,13 @@ export interface components {
             permissions: string[];
             slug: string;
         };
+        RollbackAgentRequest: {
+            /**
+             * Format: int32
+             * @description The `draftRevision` the caller saw. A newer saved draft answers 409 instead of being lost.
+             */
+            expectedDraftRevision?: number | null;
+        };
         /**
          * @description Which backend answers the routing and topic question (§5.1). Both produce the same decision, so
          *     the rest of the engine does not know which one ran.
@@ -9100,7 +9107,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RollbackAgentRequest"];
+            };
+        };
         responses: {
             /** @description Agent rolled back and published as a new immutable revision */
             200: {
@@ -9120,6 +9131,13 @@ export interface operations {
             };
             /** @description Agent or version not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The draft was saved after the caller read it */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

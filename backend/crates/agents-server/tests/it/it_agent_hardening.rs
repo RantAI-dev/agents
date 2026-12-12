@@ -472,12 +472,23 @@ async fn agent_versions_draft_isolation_grants_revocation_and_live_preview() -> 
             .clone(),
     )?;
 
+    // Someone else saved a draft since this editor opened History: it must not be lost.
+    let stale = call(
+        &app,
+        Method::POST,
+        &format!("/v1/agents/{agent_id}/versions/{v1_id}/rollback"),
+        &admin_tok,
+        Some(json!({ "expectedDraftRevision": 1 })),
+    )
+    .await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
     let rolled = json_expect(
         &app,
         Method::POST,
         &format!("/v1/agents/{agent_id}/versions/{v1_id}/rollback"),
         &admin_tok,
-        None,
+        Some(json!({ "expectedDraftRevision": published_v2.get("draftRevision") })),
         StatusCode::OK,
     )
     .await?;

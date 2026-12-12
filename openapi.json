@@ -3186,6 +3186,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Agent rolled back and published as a new immutable revision",
@@ -3202,6 +3212,9 @@
           },
           "404": {
             "description": "Agent or version not found"
+          },
+          "409": {
+            "description": "The draft was saved after the caller read it"
           }
         },
         "security": [
@@ -21032,6 +21045,20 @@
           },
           "slug": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RollbackAgentRequest": {
+        "type": "object",
+        "properties": {
+          "expectedDraftRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The `draftRevision` the caller saw. A newer saved draft answers 409 instead of being lost."
           }
         },
         "additionalProperties": false

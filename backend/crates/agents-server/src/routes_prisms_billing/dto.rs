@@ -476,6 +476,14 @@ pub struct CreateAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RollbackAgentRequest {
+    /// The `draftRevision` the caller saw. A newer saved draft answers 409 instead of being lost.
+    #[serde(default)]
+    pub expected_draft_revision: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAgentRequest {
     #[serde(default)]
     pub name: Option<String>,

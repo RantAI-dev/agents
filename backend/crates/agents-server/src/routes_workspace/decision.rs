@@ -498,13 +498,20 @@ async fn last_routed_agent(
 }
 
 /// `routing.defaultAgentId`, or the seeded Just Chat agent (§6).
+///
+/// The configured agent may since have been deleted, unpublished or taken away from this caller.
+/// Every Auto turn can end on the default, so one that cannot answer them falls back here.
 pub(crate) async fn resolve_default_agent(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     ai_policy: &TenantAiPolicy,
 ) -> Result<Uuid, ApiError> {
     if let Some(agent_id) = ai_policy.policy.routing.default_agent_id {
-        return Ok(agent_id.as_uuid());
+        match load_agent(tx, principal.user_id, agent_id.as_uuid()).await {
+            Ok(agent) => return Ok(agent.agent_id),
+            Err(err) if err.code == ErrorCode::NotFound => {}
+            Err(err) => return Err(err),
+        }
     }
     let tenant_id = principal.tenant_id.as_uuid();
     ensure_default_agents(tx, tenant_id, principal.user_id.as_uuid()).await?;

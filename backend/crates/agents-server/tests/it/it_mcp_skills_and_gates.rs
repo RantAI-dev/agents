@@ -1102,6 +1102,111 @@ async fn agent_profile_lifecycle_and_runtime() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn detaching_a_server_keeps_its_tools_off_until_the_next_publish() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let (base, _mock) = spawn_mcp().await?;
+    let (server_id, _) = f.create_server(&base, "tenant_service").await?;
+    let synced = f.sync(server_id).await?;
+    let read_tool = tool_id(&synced, "notion-search")?;
+    f.patch_tool(
+        server_id,
+        read_tool,
+        json!({ "approvalPolicy": "automatic", "capabilityClassification": "read_only" }),
+    )
+    .await?;
+    // The published version lists the tool directly, as agents did before profiles existed.
+    let agent = f
+        .expect(
+            Method::POST,
+            "/v1/agents",
+            &f.admin,
+            Some(json!({
+                "name": "Direct tools",
+                "systemPrompt": "Use Notion.",
+                "toolIds": [read_tool],
+                "status": "published"
+            })),
+            StatusCode::OK,
+        )
+        .await?;
+    let agent_id = id(&agent)?;
+    let profile = format!("/v1/agents/{agent_id}/mcp-profiles/{server_id}");
+    let offered = async || -> TestResult<bool> {
+        let chat = f.create_chat(&f.admin, Some(agent_id)).await?;
+        f.expect_sse(&f.admin, &chat.to_string(), json!({ "content": "hello" }))
+            .await?;
+        Ok(tool_names(&f.last_llm_request()?)
+            .iter()
+            .any(|name| name.contains("notion_search")))
+    };
+    assert!(
+        offered().await?,
+        "the published tool is offered to start with"
+    );
+
+    f.expect(
+        Method::PUT,
+        &profile,
+        &f.admin,
+        Some(json!({ "isEnabled": false })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(!offered().await?, "switched off on the profile");
+    f.expect(
+        Method::DELETE,
+        &profile,
+        &f.admin,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    assert!(!offered().await?, "detaching must not switch it back on");
+    f.expect(
+        Method::DELETE,
+        &profile,
+        &f.admin,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await?;
+
+    // Only the published binding is off: trying the tool again in the editor still offers it.
+    let (status, text) = f
+        .request(
+            Method::POST,
+            &format!("/v1/agents/{agent_id}/test"),
+            &f.admin,
+            Some(json!({
+                "content": "hello",
+                "draftOverride": { "toolIds": [read_tool] }
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        tool_names(&f.last_llm_request()?)
+            .iter()
+            .any(|name| name.contains("notion_search")),
+        "a draft that binds the tool again can be tested"
+    );
+
+    // Publishing says which tools are bound, so binding it again works.
+    f.expect(
+        Method::PATCH,
+        &format!("/v1/agents/{agent_id}"),
+        &f.admin,
+        Some(json!({ "toolIds": [read_tool], "publish": true })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(offered().await?, "a newly published binding counts again");
+    Ok(())
+}
+
 // -----------------------------------------------------------------------------
 // 4. Workspace feature gates
 // -----------------------------------------------------------------------------
