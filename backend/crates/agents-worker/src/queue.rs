@@ -152,7 +152,7 @@ pub async fn renew_job_lease(
     }
     let affected = sqlx::query(
         "UPDATE jobs SET lease_until = now() + ($3::double precision * INTERVAL '1 second') \
-         WHERE id = $1 AND status = 'running' AND attempts = $2",
+         WHERE id = $1 AND status = 'running' AND attempts = $2 AND lease_until > now()",
     )
     .bind(job_id)
     .bind(attempts)
@@ -177,6 +177,60 @@ pub async fn complete_job(pool: &DbPool, job_id: Uuid, attempts: i32) -> Result<
     .bind(job_id)
     .bind(attempts)
     .execute(pool.raw_pool())
+    .await?
+    .rows_affected();
+    Ok(affected > 0)
+}
+
+/// Locks a claimed job's row in the caller's tenant transaction and reports whether this holder
+/// may still finish it (`routing-tests.md` F6): the job exists for this tenant, is `running` at
+/// the claimed `attempts`, and its lease has not expired.
+///
+/// The finish protocol is: lock with this, update the run while it is still active in the same
+/// transaction, then [`complete_locked_job`] and commit. If the lock check fails, or the run
+/// update matched no active run, the caller abandons the transaction uncommitted, so nothing is
+/// written — a holder that paused past its lease can never publish over a newer attempt.
+///
+/// # Errors
+/// Returns a database error if the lock query fails.
+#[instrument(skip_all, fields(job_id = %job.id))]
+pub async fn lock_job_for_finish(
+    tx: &mut TenantTx<'_>,
+    job: &QueuedJob,
+) -> Result<bool, WorkerError> {
+    let locked: Option<(Uuid, String, i32, bool)> = sqlx::query_as(
+        "SELECT tenant_id, status, attempts, COALESCE(lease_until > now(), false) FROM jobs \
+         WHERE id = $1 FOR UPDATE",
+    )
+    .bind(job.id)
+    .fetch_optional(tx.conn())
+    .await?;
+    Ok(
+        locked.is_some_and(|(tenant_id, status, attempts, lease_live)| {
+            tenant_id == job.tenant_id.as_uuid()
+                && status == "running"
+                && attempts == job.attempts
+                && lease_live
+        }),
+    )
+}
+
+/// Marks the job locked by [`lock_job_for_finish`] succeeded, inside the same transaction.
+///
+/// # Errors
+/// Returns a database error if the update fails.
+#[instrument(skip_all, fields(job_id = %job.id))]
+pub async fn complete_locked_job(
+    tx: &mut TenantTx<'_>,
+    job: &QueuedJob,
+) -> Result<bool, WorkerError> {
+    let affected = sqlx::query(
+        "UPDATE jobs SET status = 'succeeded', lease_until = NULL \
+         WHERE id = $1 AND status = 'running' AND attempts = $2 AND lease_until > now()",
+    )
+    .bind(job.id)
+    .bind(job.attempts)
+    .execute(tx.conn())
     .await?
     .rows_affected();
     Ok(affected > 0)

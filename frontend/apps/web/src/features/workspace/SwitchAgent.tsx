@@ -5,7 +5,15 @@ import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
 import { agentGlyph } from "../agents/aiDraft";
 import { userTurnBefore } from "./ChatThreadView";
-import type { ChatThread } from "./chatThread";
+import type { ChatThread, ThreadMessage } from "./chatThread";
+
+/** Only a switch on the newest answer says the router chose wrongly for that question. */
+export function isNewestAnswer(messages: readonly ThreadMessage[], index: number): boolean {
+  return (
+    messages[index]?.role === "assistant" &&
+    !messages.slice(index + 1).some((m) => m.role === "assistant")
+  );
+}
 
 /**
  * "switch" beside a routed answer: the person picks another agent, the chat is pinned to it (so
@@ -42,7 +50,7 @@ export function useAgentSwitch({
     if (!thread.chatId || !asked) return close();
     setBusy(true);
     try {
-      await api.pinChatAgent(thread.chatId, agent.id);
+      await api.pinChatAgent(thread.chatId, agent.id, isNewestAnswer(thread.messages, index));
       onPinned(agent);
       close();
       onRetry(asked.content, asked.attachments);

@@ -173,3 +173,17 @@ pub(crate) fn degrade_response_format(
         None => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_chain_degrades_once_per_mode() {
+        let schema = Some(JsonResponseFormat::schema("s", serde_json::json!({})));
+        let object = degrade_response_format(&schema).unwrap_or(None);
+        assert_eq!(object, Some(JsonResponseFormat::JsonObject));
+        assert_eq!(degrade_response_format(&object), Some(None));
+        assert_eq!(degrade_response_format(&None), None);
+    }
+}

@@ -1,0 +1,579 @@
+{
+ "note": "Routing benchmark (docs/design/routing-tests.md). Labels were written before any router was run. No message repeats an agent's example prompt.",
+ "agents": [
+  {
+   "key": "hr_policy",
+   "name": "HR Policy",
+   "description": "Explains company HR rules: leave entitlement, working hours, benefits and allowances. Does not approve or submit anything.",
+   "examples": [
+    "Apa aturan cuti melahirkan?",
+    "How many sick days do we get per year?",
+    "Tunjangan transport berlaku buat siapa aja?"
+   ]
+  },
+  {
+   "key": "leave_desk",
+   "name": "Leave Desk",
+   "description": "Submits, changes, approves and cancels leave requests, and shows a person's remaining leave balance.",
+   "examples": [
+    "Ajuin cuti tanggal 12 sampai 14",
+    "Approve Budi's leave request",
+    "Sisa cuti gue tinggal berapa?"
+   ]
+  },
+  {
+   "key": "payroll",
+   "name": "Payroll",
+   "description": "Answers questions about payslips, salary deductions, income tax (PPh 21) and BPJS contributions.",
+   "examples": [
+    "Kenapa potongan gaji bulan ini lebih besar?",
+    "Where do I download my payslip?",
+    "Bukti potong pajak 1721-A1 ada di mana?"
+   ]
+  },
+  {
+   "key": "recruiting",
+   "name": "Recruiting",
+   "description": "Writes job postings, screens CVs and prepares interview questions for hiring.",
+   "examples": [
+    "Bikinin job posting buat backend engineer",
+    "Screen this CV against the role",
+    "Pertanyaan interview buat sales manager"
+   ]
+  },
+  {
+   "key": "it_help",
+   "name": "IT Helpdesk",
+   "description": "Fixes laptop, VPN, email, password and software access problems for employees.",
+   "examples": [
+    "VPN nggak bisa connect",
+    "Reset my email password",
+    "Minta akses ke Figma"
+   ]
+  },
+  {
+   "key": "billing",
+   "name": "Billing Support",
+   "description": "Helps customers with invoices, payments, refunds and subscription charges they already have.",
+   "examples": [
+    "Invoice bulan lalu kok dobel?",
+    "I want a refund for my last payment",
+    "Pembayaran saya gagal tapi saldo kepotong"
+   ]
+  },
+  {
+   "key": "sales",
+   "name": "Sales Assistant",
+   "description": "Helps potential customers with prices, plans, quotations, demos and discounts before they buy.",
+   "examples": [
+    "Harga paket enterprise berapa?",
+    "Can I get a quote for 50 seats?",
+    "Bisa jadwalin demo minggu depan?"
+   ]
+  },
+  {
+   "key": "tech_support",
+   "name": "Product Support",
+   "description": "Solves problems customers have using our product: errors, setup, integrations and API usage.",
+   "examples": [
+    "API-nya balikin error 500 terus",
+    "How do I connect the Slack integration?",
+    "Dashboard saya kosong padahal ada data"
+   ]
+  },
+  {
+   "key": "contracts",
+   "name": "Contract Reviewer",
+   "description": "Reviews contracts and NDAs, flags risky clauses and suggests changes.",
+   "examples": [
+    "Tolong cek NDA dari vendor ini",
+    "Is this liability clause risky?",
+    "Klausul terminasi ini aman nggak?"
+   ]
+  },
+  {
+   "key": "compliance",
+   "name": "Compliance Guide",
+   "description": "Explains data protection (UU PDP), audit requirements and internal compliance policy.",
+   "examples": [
+    "Data pelanggan boleh disimpan berapa lama menurut UU PDP?",
+    "What do we need for the ISO 27001 audit?",
+    "Boleh kirim data customer ke vendor luar?"
+   ]
+  },
+  {
+   "key": "procurement",
+   "name": "Procurement",
+   "description": "Creates purchase requests, compares vendors and tracks purchase orders.",
+   "examples": [
+    "Mau beli 10 monitor, gimana prosesnya?",
+    "What is the status of PO 1182?",
+    "Bandingin tiga vendor catering ini"
+   ]
+  },
+  {
+   "key": "expenses",
+   "name": "Expense Claims",
+   "description": "Handles reimbursement claims: what can be claimed, submitting receipts and claim status.",
+   "examples": [
+    "Reimburse tiket pesawat gimana caranya?",
+    "Has my expense claim been paid?",
+    "Makan sama klien bisa diklaim nggak?"
+   ]
+  },
+  {
+   "key": "marketing",
+   "name": "Marketing Writer",
+   "description": "Writes campaign copy, social posts, newsletters and product launch announcements.",
+   "examples": [
+    "Bikin caption Instagram buat promo Lebaran",
+    "Write a launch email for our new feature",
+    "Ide campaign buat akhir tahun"
+   ]
+  },
+  {
+   "key": "data_analyst",
+   "name": "Data Analyst",
+   "description": "Analyses company sales and operations data, builds reports and explains trends.",
+   "examples": [
+    "Penjualan Q3 per wilayah gimana?",
+    "Why did churn go up last month?",
+    "Bikin report stok gudang mingguan"
+   ]
+  }
+ ],
+ "cases": [
+  {
+   "message": "Karyawan kontrak dapat jatah cuti berapa hari setahun?",
+   "expected": "hr_policy",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Kalau istri melahirkan, suami boleh libur berapa hari?",
+   "expected": "hr_policy",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Can unused leave be carried over to next year?",
+   "expected": "hr_policy",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Policy WFH kita sekarang gimana sih?",
+   "expected": "hr_policy",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Lembur di hari libur dihitungnya gimana menurut aturan?",
+   "expected": "hr_policy",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Gue mau libur Jumat depan, tolong ajuin ya",
+   "expected": "leave_desk",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Batalin cuti gue yang minggu depan",
+   "expected": "leave_desk",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "How many leave days do I have left?",
+   "expected": "leave_desk",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Tolong approve leave request-nya Sinta",
+   "expected": "leave_desk",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Cuti saya yang kemarin udah disetujui belum?",
+   "expected": "leave_desk",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Saya ditagih dua kali bulan ini",
+   "expected": "billing",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "I cancelled last week but was still charged",
+   "expected": "billing",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Mau minta refund dong, salah pilih plan kemarin",
+   "expected": "billing",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Kartu kredit saya ditolak waktu perpanjang langganan",
+   "expected": "billing",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Minta faktur pajak untuk pembayaran bulan Oktober",
+   "expected": "billing",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Kalau beli buat 200 orang dapat diskon nggak?",
+   "expected": "sales",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "What is the difference between the Pro and Enterprise plans?",
+   "expected": "sales",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Boleh minta quotation buat 30 user?",
+   "expected": "sales",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Saya tertarik pakai produknya, bisa ngobrol sama siapa?",
+   "expected": "sales",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Do you have a free trial before we commit?",
+   "expected": "sales",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Webhook saya nggak pernah kepanggil",
+   "expected": "tech_support",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "The export button does nothing when I click it",
+   "expected": "tech_support",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Integrasi WhatsApp-nya error pas di-setup",
+   "expected": "tech_support",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Data di dashboard customer saya telat sejam",
+   "expected": "tech_support",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Laptop kantor gue tiba-tiba mati sendiri",
+   "expected": "it_help",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "I'm locked out of my work email",
+   "expected": "it_help",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Printer lantai 3 nggak ke-detect",
+   "expected": "it_help",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Akun gue belum punya akses ke folder bersama",
+   "expected": "it_help",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Ada pasal yang merugikan kita nggak di perjanjian sewa ini?",
+   "expected": "contracts",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Suggest safer wording for this indemnity clause",
+   "expected": "contracts",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Review MSA dari klien baru dong",
+   "expected": "contracts",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Kita wajib lapor kalau ada kebocoran data pelanggan?",
+   "expected": "compliance",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Are we allowed to record customer calls?",
+   "expected": "compliance",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Consent form-nya harus nyantumin apa aja biar sesuai UU PDP?",
+   "expected": "compliance",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Bon taksi dari bandara diganti kantor nggak?",
+   "expected": "expenses",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "I lost my hotel receipt, can I still claim it?",
+   "expected": "expenses",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "Status claim gue yang bulan lalu gimana?",
+   "expected": "expenses",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "Tim gue butuh kursi baru lima biji, ajuin ke mana?",
+   "expected": "procurement",
+   "group": "overlap",
+   "lang": "id"
+  },
+  {
+   "message": "Raise a purchase request for three laptops",
+   "expected": "procurement",
+   "group": "overlap",
+   "lang": "en"
+  },
+  {
+   "message": "PO buat vendor catering udah keluar belum?",
+   "expected": "procurement",
+   "group": "overlap",
+   "lang": "mix"
+  },
+  {
+   "message": "THR tahun ini kapan cairnya dan kena pajak nggak?",
+   "expected": "payroll",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Why is my take-home pay lower than last month?",
+   "expected": "payroll",
+   "group": "clear",
+   "lang": "en"
+  },
+  {
+   "message": "Payslip November gue kok belum muncul",
+   "expected": "payroll",
+   "group": "clear",
+   "lang": "mix"
+  },
+  {
+   "message": "Iuran BPJS saya dipotong berapa persen?",
+   "expected": "payroll",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Tolong nilai lima CV ini buat posisi admin",
+   "expected": "recruiting",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Draft a job ad for a junior accountant",
+   "expected": "recruiting",
+   "group": "clear",
+   "lang": "en"
+  },
+  {
+   "message": "Bikin interview questions buat kandidat UI designer",
+   "expected": "recruiting",
+   "group": "clear",
+   "lang": "mix"
+  },
+  {
+   "message": "Buatin kalimat promo buat diskon 11.11",
+   "expected": "marketing",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Give me three subject lines for our newsletter",
+   "expected": "marketing",
+   "group": "clear",
+   "lang": "en"
+  },
+  {
+   "message": "Caption LinkedIn buat announce kantor baru kita",
+   "expected": "marketing",
+   "group": "clear",
+   "lang": "mix"
+  },
+  {
+   "message": "Tulis pengumuman peluncuran fitur terbaru",
+   "expected": "marketing",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Cabang mana yang omzetnya paling turun semester ini?",
+   "expected": "data_analyst",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Show me the monthly trend of new customers",
+   "expected": "data_analyst",
+   "group": "clear",
+   "lang": "en"
+  },
+  {
+   "message": "Bikin breakdown revenue per channel dong",
+   "expected": "data_analyst",
+   "group": "clear",
+   "lang": "mix"
+  },
+  {
+   "message": "Kenapa retur barang naik di bulan September?",
+   "expected": "data_analyst",
+   "group": "clear",
+   "lang": "id"
+  },
+  {
+   "message": "Resep rendang yang gampang gimana?",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "What's the capital of Mongolia?",
+   "expected": "default",
+   "group": "none",
+   "lang": "en"
+  },
+  {
+   "message": "Halo, apa kabar?",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "Rekomendasi film buat weekend dong",
+   "expected": "default",
+   "group": "none",
+   "lang": "mix"
+  },
+  {
+   "message": "Tolong terjemahkan 'good morning' ke bahasa Jepang",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "Explain how photosynthesis works",
+   "expected": "default",
+   "group": "none",
+   "lang": "en"
+  },
+  {
+   "message": "Makasih ya!",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "Write a Python function that reverses a string",
+   "expected": "default",
+   "group": "none",
+   "lang": "en"
+  },
+  {
+   "message": "Bikinin puisi buat ulang tahun ibu",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "Besok Jakarta hujan nggak?",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "Help me plan a three-day trip to Bali with my family",
+   "expected": "default",
+   "group": "none",
+   "lang": "en"
+  },
+  {
+   "message": "Jelasin bedanya virus sama bakteri",
+   "expected": "default",
+   "group": "none",
+   "lang": "id"
+  },
+  {
+   "message": "Kenapa orang jadi males kerja habis libur panjang?",
+   "expected": "default",
+   "group": "near_miss",
+   "lang": "id"
+  },
+  {
+   "message": "What is the history of paper invoices?",
+   "expected": "default",
+   "group": "near_miss",
+   "lang": "en"
+  },
+  {
+   "message": "Cuti bersama di Jepang ada berapa hari?",
+   "expected": "default",
+   "group": "near_miss",
+   "lang": "id"
+  },
+  {
+   "message": "Siapa penemu email pertama kali?",
+   "expected": "default",
+   "group": "near_miss",
+   "lang": "mix"
+  },
+  {
+   "message": "Film tentang pengacara yang bagus apa?",
+   "expected": "default",
+   "group": "near_miss",
+   "lang": "id"
+  }
+ ]
+}

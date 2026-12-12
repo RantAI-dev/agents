@@ -235,9 +235,12 @@ export function createRantaiApi(config: ApiClientConfig) {
     getChat: (id: string) => unwrap(client.GET("/v1/chats/{id}", { params: { path: { id } } })),
     updateChat: (id: string, body: UpdateChatRequest) =>
       unwrap(client.PATCH("/v1/chats/{id}", { params: { path: { id } }, body })),
-    pinChatAgent: (id: string, agentId: string) =>
+    pinChatAgent: (id: string, agentId: string, correctsLatest?: boolean) =>
       unwrap(
-        client.POST("/v1/chats/{id}/pin-agent", { params: { path: { id } }, body: { agentId } }),
+        client.POST("/v1/chats/{id}/pin-agent", {
+          params: { path: { id } },
+          body: { agentId, ...(correctsLatest === undefined ? {} : { correctsLatest }) },
+        }),
       ),
     deleteChat: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/chats/{id}", { params: { path: { id } } })),
@@ -353,6 +356,23 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id, runId } },
         }),
       ),
+    tryRouting: (body: AdminTypes.TryRoutingRequest) =>
+      unwrap(client.POST("/v1/admin/routing/try", { body })),
+    listRoutingTests: (cursor?: string) =>
+      unwrap(client.GET("/v1/admin/routing/tests", { params: { query: pageQuery(cursor) } })),
+    createRoutingTests: (body: AdminTypes.CreateRoutingTestsRequest) =>
+      unwrap(client.POST("/v1/admin/routing/tests", { body })),
+    updateRoutingTest: (id: string, body: AdminTypes.UpdateRoutingTestRequest) =>
+      unwrap(client.PATCH("/v1/admin/routing/tests/{id}", { params: { path: { id } }, body })),
+    deleteRoutingTest: (id: string) =>
+      unwrapEmpty(client.DELETE("/v1/admin/routing/tests/{id}", { params: { path: { id } } })),
+    startRoutingRun: (body?: AdminTypes.StartRoutingRunRequest) =>
+      unwrap(client.POST("/v1/admin/routing/runs", { body: body ?? {} })),
+    listRoutingRuns: () => unwrap(client.GET("/v1/admin/routing/runs")),
+    getRoutingRun: (id: string) =>
+      unwrap(client.GET("/v1/admin/routing/runs/{id}", { params: { path: { id } } })),
+    cancelRoutingRun: (id: string) =>
+      unwrap(client.POST("/v1/admin/routing/runs/{id}/cancel", { params: { path: { id } } })),
     getAgentAnalytics: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/analytics", { params: { path: { id } } })),
     testAgentStream: (

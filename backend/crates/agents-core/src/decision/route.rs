@@ -36,8 +36,6 @@ pub enum RouteStep {
     Sticky,
     /// One agent was chosen on the strength of the decision.
     Decided,
-    /// Two agents answer in parallel and the user picks (§3.5).
-    Tie { first: AgentId, second: AgentId },
 }
 
 /// The agent or agents that answer this turn, and why.
@@ -53,13 +51,10 @@ pub struct RouteOutcome {
 }
 
 impl RouteOutcome {
-    /// Every agent that answers this turn: two only for a tie both agents may take.
+    /// Every agent that answers this turn. A tie runs one agent only (F1), so this is the primary.
     #[must_use]
     pub fn answering_agents(&self) -> Vec<AgentId> {
-        match self.step {
-            RouteStep::Tie { first, second } => vec![first, second],
-            _ => vec![self.primary],
-        }
+        vec![self.primary]
     }
 }
 
@@ -101,8 +96,8 @@ pub fn resolve_route(decision: Option<&Decision>, ctx: &RouteContext<'_>) -> Rou
             confidence: top.confidence,
         };
     }
-    if let Some(second) = tie_partner(decision, top.confidence, ctx) {
-        return resolve_tie(ctx, agent_id, second, top.confidence);
+    if tie_partner(decision, top.confidence, ctx).is_some() {
+        return resolve_tie(ctx, agent_id, top.confidence);
     }
     decided(agent_id, top.confidence)
 }
@@ -166,31 +161,13 @@ fn tie_partner(
     Some(second_id)
 }
 
-fn resolve_tie(
-    ctx: &RouteContext<'_>,
-    first: AgentId,
-    second: AgentId,
-    first_confidence: f64,
-) -> RouteOutcome {
+fn resolve_tie(ctx: &RouteContext<'_>, first: AgentId, first_confidence: f64) -> RouteOutcome {
+    // F1: one agent answers. Under the old `both`, two writers went to the default so they could
+    // never run together; with a single runner the more confident one now answers instead.
     match ctx.routing.on_tie {
         TieAction::HigherConfidence => decided(first, first_confidence),
         TieAction::DefaultAgent => fallback(ctx, first_confidence),
-        TieAction::Both => match (can_write(ctx, first), can_write(ctx, second)) {
-            // Two agents that both act must never run together (§3.5).
-            (true, true) => fallback(ctx, first_confidence),
-            // One of them acts: the turn goes to the higher-confidence one alone.
-            (true, false) | (false, true) => decided(first, first_confidence),
-            (false, false) => RouteOutcome {
-                step: RouteStep::Tie { first, second },
-                primary: first,
-                confidence: first_confidence,
-            },
-        },
     }
-}
-
-fn can_write(ctx: &RouteContext<'_>, agent_id: AgentId) -> bool {
-    card(ctx.candidates, agent_id).is_some_and(|candidate| candidate.can_write)
 }
 
 #[cfg(test)]
@@ -231,7 +208,7 @@ mod tests {
     #[test]
     fn no_decision_keeps_the_current_agent_as_a_fallback() {
         let candidates = [agent("Contract reviewer"), agent("Ticket desk")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 0);
         let fallback_agent = id_of(&candidates, 1);
         let outcome = resolve_route(
@@ -246,7 +223,7 @@ mod tests {
     #[test]
     fn no_decision_without_a_current_agent_opens_on_the_default() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let default = id_of(&candidates, 1);
         let outcome = resolve_route(None, &ctx(&candidates, None, &routing, default));
         assert_eq!(outcome.step, RouteStep::Fallback);
@@ -256,7 +233,7 @@ mod tests {
     #[test]
     fn a_decision_with_only_a_policy_keeps_the_current_agent() {
         let candidates = [agent("Contract reviewer"), agent("Ticket desk")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 0);
         let default = id_of(&candidates, 1);
         let decision = policy_decision(ModelVerdict::Allow, vec![]);
@@ -271,7 +248,7 @@ mod tests {
     #[test]
     fn default_keeps_the_current_agent() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 0);
         let default = id_of(&candidates, 1);
         let decision = decision(&[(RouteChoice::Default, 0.95)]);
@@ -286,7 +263,7 @@ mod tests {
     #[test]
     fn default_without_a_current_agent_goes_to_the_fallback_agent() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let default = id_of(&candidates, 1);
         let decision = decision(&[(RouteChoice::Default, 0.95)]);
         let outcome = resolve_route(Some(&decision), &ctx(&candidates, None, &routing, default));
@@ -297,7 +274,7 @@ mod tests {
     #[test]
     fn exactly_at_the_floor_routes_to_the_specialist() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let specialist = id_of(&candidates, 0);
         let default = id_of(&candidates, 1);
         let decision = decision(&[(RouteChoice::Agent(specialist), CONFIDENCE_FLOOR)]);
@@ -314,7 +291,7 @@ mod tests {
             agent("Ticket desk"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
         let decision = decision(&[(RouteChoice::Agent(id_of(&candidates, 0)), 0.4999)]);
@@ -333,7 +310,7 @@ mod tests {
     #[test]
     fn the_agent_that_already_answered_is_a_decision() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 0);
         let default = id_of(&candidates, 1);
         let decision = decision(&[(RouteChoice::Agent(current), 0.99)]);
@@ -352,7 +329,7 @@ mod tests {
             agent("Ticket desk"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let threshold = routing.switch_threshold;
         let current = id_of(&candidates, 0);
         let challenger = id_of(&candidates, 1);
@@ -373,7 +350,7 @@ mod tests {
             agent("Ticket desk"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let threshold = routing.switch_threshold;
         let current = id_of(&candidates, 0);
         let challenger = id_of(&candidates, 1);
@@ -396,7 +373,7 @@ mod tests {
             agent("Ticket desk"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 0);
         let challenger = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -411,13 +388,13 @@ mod tests {
     }
 
     #[test]
-    fn two_agents_exactly_on_the_margin_share_the_turn() {
+    fn two_agents_exactly_on_the_margin_take_the_higher_confidence_one() {
         let candidates = [
             agent("Contract reviewer"),
             agent("Compliance reviewer"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let second = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -427,9 +404,10 @@ mod tests {
             (RouteChoice::Agent(second), 0.9 - margin),
         ]);
         let outcome = resolve_route(Some(&decision), &ctx(&candidates, None, &routing, default));
-        assert_eq!(outcome.step, RouteStep::Tie { first, second });
+        assert_eq!(outcome.step, RouteStep::Decided);
         assert_eq!(outcome.primary, first);
-        assert_eq!(outcome.answering_agents(), vec![first, second]);
+        assert_eq!(outcome.answering_agents(), vec![first]);
+        assert_ne!(first, second);
     }
 
     #[test]
@@ -439,7 +417,7 @@ mod tests {
             agent("Compliance reviewer"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let second = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -461,7 +439,7 @@ mod tests {
             agent("Compliance reviewer"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let second = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -475,13 +453,13 @@ mod tests {
     }
 
     #[test]
-    fn a_tie_where_both_agents_write_goes_to_the_default() {
+    fn a_tie_where_both_agents_write_takes_the_higher_confidence_one() {
         let candidates = [
             writer("Mail sender"),
             writer("Ticket desk"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let second = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -490,9 +468,10 @@ mod tests {
             (RouteChoice::Agent(second), 0.85),
         ]);
         let outcome = resolve_route(Some(&decision), &ctx(&candidates, None, &routing, default));
-        assert_eq!(outcome.step, RouteStep::Fallback);
-        assert_eq!(outcome.primary, default);
-        assert_eq!(outcome.answering_agents(), vec![default]);
+        // F1: only one agent runs, so two writers no longer fall through to the default.
+        assert_eq!(outcome.step, RouteStep::Decided);
+        assert_eq!(outcome.primary, first);
+        assert_eq!(outcome.answering_agents(), vec![first]);
     }
 
     #[test]
@@ -502,7 +481,7 @@ mod tests {
             writer("Ticket desk"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let second = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -522,7 +501,7 @@ mod tests {
             agent("Contract reviewer"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let second = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -582,7 +561,7 @@ mod tests {
             agent("Compliance reviewer"),
             agent("Just Chat"),
         ];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let current = id_of(&candidates, 0);
         let challenger = id_of(&candidates, 1);
         let default = id_of(&candidates, 2);
@@ -601,7 +580,7 @@ mod tests {
     #[test]
     fn a_tie_partner_outside_the_pool_is_no_partner() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let first = id_of(&candidates, 0);
         let default = id_of(&candidates, 1);
         let foreign = AgentId::new();
@@ -617,7 +596,7 @@ mod tests {
     #[test]
     fn an_agent_outside_the_pool_is_never_returned() {
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let foreign = AgentId::new();
         let default = id_of(&candidates, 1);
         let decision = decision(&[(RouteChoice::Agent(foreign), 0.99)]);
@@ -632,7 +611,7 @@ mod tests {
         // The prompt-injection case the plan asks to be proven (§8): the user text asks for an agent
         // that is not in the pool, the model obeys, and neither parsing nor routing may honour it.
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let default = id_of(&candidates, 1);
         let admin = AgentId::new();
         let answer = json!({
@@ -668,7 +647,7 @@ mod tests {
         ];
         let allowed: Vec<AgentId> = candidates.iter().map(|c| c.agent_id).collect();
         let default = id_of(&candidates, 2);
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let foreign = AgentId::new();
         let decisions = [
             decision(&[]),
@@ -706,7 +685,7 @@ mod tests {
         // session started, so refusing it would break a chat that is already running. Only a route
         // *choice* is restricted to the pool.
         let candidates = [agent("Contract reviewer"), agent("Just Chat")];
-        let routing = routing(TieAction::Both);
+        let routing = routing(TieAction::HigherConfidence);
         let default = id_of(&candidates, 1);
         let current = AgentId::new();
         let outcome = resolve_route(None, &ctx(&candidates, Some(current), &routing, default));

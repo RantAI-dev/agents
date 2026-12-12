@@ -55,8 +55,8 @@ pub enum StreamEventKind {
     /// §3.4). Emitted immediately after `start` and before the user echo, so the answer can be
     /// labelled ("Answered by X · switch") while it streams.
     ///
-    /// `step` is one of `named`, `sticky`, `decided`, `fallback` or `tie`. `alternate_agent_id` is
-    /// the other half of a tie and `null` for every other step. Field names stay snake_case for the
+    /// `step` is one of `named`, `sticky`, `decided` or `fallback`. `alternate_agent_id` is
+    /// always `null` (side-by-side ties were never built, F1). Field names stay snake_case for the
     /// same reason as `retract`'s `reason_code`: the enum-level rename only renames variants.
     Route {
         agent_id: AgentId,

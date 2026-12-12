@@ -51,7 +51,7 @@ fn matched(query: &str, cards: &[AgentCard], cfg: RoutingConfig) -> Option<Agent
     }
 }
 
-async fn auto_route_billing_specialist() -> Result<String, String> {
+async fn lexical_billing_specialist() -> Result<String, String> {
     let (default_id, billing_id, _, cards) = cards();
     let decision = route(
         "please refund invoices payments",
@@ -66,14 +66,14 @@ async fn auto_route_billing_specialist() -> Result<String, String> {
     }
 }
 
-async fn auto_route_support_specialist() -> Result<String, String> {
+async fn lexical_support_specialist() -> Result<String, String> {
     let (default_id, _, support_id, cards) = cards();
     let got = matched("customer support ticket", &cards, config(default_id));
     crate::check(got == Some(support_id), "expected support specialist")?;
     Ok("support specialist matched".to_owned())
 }
 
-async fn auto_route_default_fallback() -> Result<String, String> {
+async fn lexical_default_fallback() -> Result<String, String> {
     let (default_id, _, _, cards) = cards();
     let expected = RouteDecision::Default {
         agent_id: default_id,
@@ -85,7 +85,7 @@ async fn auto_route_default_fallback() -> Result<String, String> {
     Ok("unrelated query routed to default agent".to_owned())
 }
 
-async fn auto_route_tie_breaks_by_lowest_id() -> Result<String, String> {
+async fn lexical_tie_breaks_by_lowest_id() -> Result<String, String> {
     let default_id = AgentId::new();
     let first = AgentId::new();
     let second = AgentId::new();
@@ -111,7 +111,7 @@ async fn auto_route_tie_breaks_by_lowest_id() -> Result<String, String> {
     Ok("tie resolved by lowest agent id".to_owned())
 }
 
-async fn auto_route_is_deterministic() -> Result<String, String> {
+async fn lexical_is_deterministic() -> Result<String, String> {
     let (default_id, _, _, cards) = cards();
     let cfg = config(default_id);
     let first = route("refund invoices payments", &cards, cfg);
@@ -120,7 +120,7 @@ async fn auto_route_is_deterministic() -> Result<String, String> {
     Ok(format!("repeatable decision: {first:?}"))
 }
 
-async fn auto_route_threshold_fallback() -> Result<String, String> {
+async fn lexical_threshold_fallback() -> Result<String, String> {
     let (default_id, _, _, cards) = cards();
     let cfg = RoutingConfig {
         similarity_threshold: 1.1,
@@ -365,24 +365,15 @@ pub(super) async fn run() -> Vec<ScenarioResult> {
         };
     }
     vec![
+        case!("lexical_billing_specialist", lexical_billing_specialist()),
+        case!("lexical_support_specialist", lexical_support_specialist()),
+        case!("lexical_default_fallback", lexical_default_fallback()),
         case!(
-            "auto_route_billing_specialist",
-            auto_route_billing_specialist()
+            "lexical_tie_breaks_by_lowest_id",
+            lexical_tie_breaks_by_lowest_id()
         ),
-        case!(
-            "auto_route_support_specialist",
-            auto_route_support_specialist()
-        ),
-        case!("auto_route_default_fallback", auto_route_default_fallback()),
-        case!(
-            "auto_route_tie_breaks_by_lowest_id",
-            auto_route_tie_breaks_by_lowest_id()
-        ),
-        case!("auto_route_is_deterministic", auto_route_is_deterministic()),
-        case!(
-            "auto_route_threshold_fallback",
-            auto_route_threshold_fallback()
-        ),
+        case!("lexical_is_deterministic", lexical_is_deterministic()),
+        case!("lexical_threshold_fallback", lexical_threshold_fallback()),
         case!(
             "tool_timeout_bounds_execution",
             tool_timeout_bounds_execution()

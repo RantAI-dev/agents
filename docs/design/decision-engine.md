@@ -125,8 +125,9 @@ The card is stored on the published version (`agent_versions.route_card` JSONB, 
   - Agents whose owner sets `routable = false`. Examples: experimental agents, or agents that
     should only run when named.
   - Agents above the user's plan or capability (Cloud).
-- **Small pools** (12 or fewer): every card goes into the decision call.
-- **Large pools:** the existing `routing.rs` lexical match picks the top 8 by standalone query
+- **Pools up to 40 agents:** every card goes into the decision call. The limit was 12; on the
+  routing benchmark 7 of 8 wrong picks came from the lexical match dropping the right agent first.
+- **Large pools:** the existing `routing.rs` lexical match picks the top 40 by standalone query
   (phase 1). Phase 3 replaces it with embeddings.
 
 ### 3.4 Session model change
@@ -140,6 +141,9 @@ Today a session's bound agent always wins. Instead:
   session to it, making it `fixed`.
 
 ### 3.5 Ties: two answers side by side
+
+> **Not built.** One agent answers a tie: the more confident one, or the default agent when the
+> tenant chose that. See `routing-tests.md` F1. The rest of this section is the plan if it is built.
 
 - **Who runs.** Only the top two, never three. Three would cost 3× the credits and is hard to
   compare.
@@ -302,7 +306,9 @@ protection, runs **L0 + L1 only**. That is the minimum on-prem setup and needs n
 - **Model.** The `nano` alias (Hy4 Flash), set by `RANTAI_LLM_DECISION_MODEL`.
 - **Output.** A strict JSON schema, sent as `response_format` where the provider supports it,
   otherwise the existing extract-and-repair path.
-- **Timeout.** 1.2 s total, with a first-token deadline of 0.8 s.
+- **Timeout.** 3 s total. The decision model keeps its own 1.2 s and what is left pays for the
+  fallback. At 1.2 s the language model router missed the deadline on most benchmark messages.
+- **Reasoning.** Off where the provider allows it: `hy4-flash` reasons by default and needs 5–8 s.
 
 Prompt inputs, in this order:
 
@@ -431,7 +437,7 @@ One versioned policy per tenant, `tenant_ai_policies`, following the
 
 | Setting | Default |
 |---|---|
-| Routing: Auto on/off · switch threshold · default agent · on tie (both / default / higher confidence) · tie margin | on · 0.75 · Just Chat · both · 0.10 |
+| Routing: Auto on/off · switch threshold · default agent · on tie (default / higher confidence) · tie margin | on · 0.75 · Just Chat · higher confidence · 0.10 |
 | L0 per PII type: allow / mask / block, per direction · custom recognizers (regex, context words, validator, deny list; Presidio import and export) | mask input and output; secrets block · none |
 | L0 deny patterns and terms · allow-list | empty |
 | L1 deny topics (plain language with examples) · injection flag | empty · on |

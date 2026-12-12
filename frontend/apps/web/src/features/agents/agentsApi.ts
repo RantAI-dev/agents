@@ -18,7 +18,7 @@ import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "../workspac
 import { type AgentDraft, type SaveOptions, draftToCreate, draftToUpdate } from "./agentDraft";
 
 /** Follows `nextCursor` a bounded number of pages so a long list never spins forever. */
-async function allPages<T>(
+export async function allPages<T>(
   load: (cursor?: string) => Promise<{ data: T[]; nextCursor?: string | null }>,
   maxPages = 10,
 ): Promise<T[]> {

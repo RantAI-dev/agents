@@ -359,6 +359,7 @@ impl GuardWorker {
             &self.state,
             &self.principal,
             self.is_incognito,
+            crate::routes_workspace::usage::UsagePurpose::Guard,
             self.safety.source,
             &endpoint.model,
             usage,

@@ -6,7 +6,7 @@ pub(crate) mod dto;
 mod kb;
 mod kb_connectors;
 pub(crate) mod kb_evidence;
-mod kb_grants;
+pub(crate) mod kb_grants;
 pub(crate) mod kb_remote;
 pub(crate) mod mcp_catalog;
 mod mcp_connection_routes;

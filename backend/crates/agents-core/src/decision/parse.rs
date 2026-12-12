@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::ai_policy::TopicPolicy;
 
-use super::schema::AGENT_DEFAULT;
+use super::schema::{AGENT_DEFAULT, agent_label};
 use super::{Candidate, MAX_ROUTE_CHOICES, MAX_STANDALONE_QUERY_CHARS, truncate_chars};
 
 /// One agent the model would route to, or the abstention that means "no specialist".
@@ -135,17 +135,20 @@ fn read_route(value: Option<&Value>, candidates: &[Candidate]) -> RouteRanking {
     }
 }
 
-/// The pool check. `default` is a word rather than an agent id, so it is accepted by name; every
-/// other value must parse as an agent id **and** be one the caller offered.
+/// The pool check. `default` is accepted by name; every other value must be the label of an agent
+/// the caller offered (`agent_label`), or that agent's full id.
 fn read_choice(agent: &str, candidates: &[Candidate]) -> Option<RouteChoice> {
     if agent == AGENT_DEFAULT {
         return Some(RouteChoice::Default);
     }
-    let agent_id: AgentId = agent.trim().parse().ok()?;
+    let agent = agent.trim();
     candidates
         .iter()
-        .any(|candidate| candidate.agent_id == agent_id)
-        .then_some(RouteChoice::Agent(agent_id))
+        .map(|candidate| candidate.agent_id)
+        .find(|id| {
+            agent_label(candidates, *id).as_deref() == Some(agent) || id.to_string() == agent
+        })
+        .map(RouteChoice::Agent)
 }
 
 fn read_policy(value: Option<&Value>, topics: &TopicPolicy) -> Option<ModelPolicy> {
@@ -221,6 +224,15 @@ mod tests {
 
     fn candidates() -> Vec<Candidate> {
         vec![agent("Contract reviewer"), agent("Ticket desk")]
+    }
+
+    #[test]
+    fn a_short_label_names_its_agent_and_an_unoffered_one_names_nobody() {
+        let pool = candidates();
+        let second = pool.get(1).map(|card| RouteChoice::Agent(card.agent_id));
+        assert_eq!(read_choice("a2", &pool), second);
+        assert_eq!(read_choice("a3", &pool), None);
+        assert_eq!(read_choice("a0", &pool), None);
     }
 
     fn id_of(candidates: &[Candidate], index: usize) -> String {

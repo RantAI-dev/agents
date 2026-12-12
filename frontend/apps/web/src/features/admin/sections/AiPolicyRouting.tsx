@@ -14,13 +14,11 @@ import {
 import type { PolicyEditor } from "./AiPolicySection";
 
 const TIE_OPTIONS: { value: TieAction; label: string }[] = [
-  { value: "both", label: "Both answer" },
-  { value: "default_agent", label: "Default agent" },
   { value: "higher_confidence", label: "More confident" },
+  { value: "default_agent", label: "Default agent" },
 ];
 
 const TIE_HINT: Record<TieAction, string> = {
-  both: "The two closest agents answer side by side and the person picks one. Uses credits twice.",
   default_agent: "The default agent answers when two agents score about the same.",
   higher_confidence: "The higher-scoring agent answers, even by a small margin.",
 };

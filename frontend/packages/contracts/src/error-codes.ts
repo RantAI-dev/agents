@@ -23,6 +23,7 @@ export const ERROR_CODES = {
   guard_not_configured: { status: 503, message: "No safety model is installed for this workspace." },
   guard_unavailable: { status: 502, message: "The safety model could not be reached." },
   eval_run_active: { status: 409, message: "An eval run is already active for this agent." },
+  routing_run_active: { status: 409, message: "A routing test run is already active for this tenant." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;
