@@ -52,14 +52,9 @@ export async function loadEditorSources(api: RantaiApi): Promise<EditorSources> 
   return { kbs, servers };
 }
 
-/** `publish` creates it already published; otherwise it starts life as a draft. */
-export function createAgentFromDraft(
-  api: RantaiApi,
-  draft: AgentDraft,
-  publish = false,
-): Promise<AgentDto> {
-  const body = draftToCreate(draft);
-  return api.createAgent(publish ? { ...body, status: "published" } : body);
+/** A new agent starts unpublished, so only its editors see it. */
+export function createAgentFromDraft(api: RantaiApi, draft: AgentDraft): Promise<AgentDto> {
+  return api.createAgent(draftToCreate(draft));
 }
 
 export function saveAgentDraft(

@@ -1,32 +1,7 @@
 /* Agent editor: tabline, setting panes and the Build | Test side panel. --rai-* tokens only. */
 
 /* Editor */
-.ag-tabline,
-.ag-side__tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  height: 44px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--rai-hair);
-}
-.ag-tab[aria-selected="true"] {
-  background: var(--rai-bg-surface);
-  color: var(--rai-text-primary);
-}
-.ag-tab__count {
-  margin-left: 6px;
-  font-family: var(--rai-font-mono);
-  font-size: 11px;
-  color: var(--rai-text-muted);
-}
-.ag-cfg__scroll {
-  flex: 1;
-  overflow: auto;
-}
-.ag-pane,
-.ag-form {
+.ag-pane {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -119,6 +94,7 @@
   border-top: 1px solid var(--rai-hair);
 }
 .ag-list__text {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -236,7 +212,6 @@
 }
 .ag-profile-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--rai-hair);
@@ -255,17 +230,11 @@
   border-radius: var(--rai-radius-md);
   padding: 0 10px;
 }
-@media (max-width: 960px) {
-  .ag-profile-grid {
-    grid-template-columns: 1fr;
-  }
-}
 .ag-group {
   border: 1px solid var(--rai-hair);
   border-radius: var(--rai-radius-lg);
 }
-.ag-switch-row,
-.ag-danger {
+.ag-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -287,55 +256,8 @@
   font-size: 12px;
   color: var(--rai-text-muted);
 }
-.ag-danger {
-  border: 1px solid color-mix(in srgb, var(--rai-danger) 35%, transparent);
-  border-radius: var(--rai-radius-lg);
-}
 
 /* Side panel */
-.ag-side {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-left: 1px solid var(--rai-hair);
-  background: var(--rai-bg-surface);
-}
-.ag-side__body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 16px;
-}
-.ag-side .ag-msg--user {
-  background: var(--rai-bg-elevated);
-}
-.ag-build {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ag-diff {
-  margin: 0;
-  padding: 8px 10px;
-  list-style: none;
-  border-radius: var(--rai-radius-md);
-  background: var(--rai-bg-elevated);
-  font-size: 12.5px;
-}
-.ag-diff__label {
-  margin-right: 6px;
-  font-weight: 500;
-}
-.ag-diff__from {
-  color: var(--rai-text-muted);
-  text-decoration: line-through;
-}
-.ag-diff__to {
-  color: var(--rai-success);
-}
 .ag-note {
   margin: 0;
   padding: 8px 10px;
@@ -379,9 +301,6 @@
   justify-content: space-between;
   gap: 8px;
 }
-.ag-test__bar .ag-note {
-  margin: 0;
-}
 
 /* Access grants and pipelines */
 .ag-section {
@@ -391,6 +310,7 @@
   min-width: 0;
 }
 .ag-grant {
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 12px;
 }

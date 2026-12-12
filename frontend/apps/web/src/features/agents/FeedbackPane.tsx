@@ -29,7 +29,6 @@ export function FeedbackPane({ api, agentId, liveVersionId, initialAnalytics }: 
   return (
     <div className="ag-pane ag-fb">
       <header className="ag-fb__head">
-        <h2>Feedback</h2>
         <SelectMenu
           className="ag-fb__period"
           value={period}

@@ -22,7 +22,6 @@ export function InstructionsField({
   if (defaults && onDefault && !customising) {
     return (
       <div className="ag-field">
-        <span>Instructions</span>
         <div className="ag-default-prompt">
           <p>
             Uses RantAI's default instructions, which improve with updates. Your organization's
@@ -38,10 +37,9 @@ export function InstructionsField({
 
   return (
     <div className="ag-field">
-      <label htmlFor="ag-instructions">Instructions</label>
       <div className="ag-prompt">
         <textarea
-          id="ag-instructions"
+          aria-label="Instructions"
           rows={9}
           value={value}
           placeholder={

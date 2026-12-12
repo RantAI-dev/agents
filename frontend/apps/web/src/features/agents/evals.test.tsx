@@ -258,7 +258,7 @@ describe("Evals tab", () => {
     expect(html).toContain("Running · 3 / 9 trials");
     expect(html).toContain("Cancel");
     expect(html).toContain("Run in progress");
-    expect(html).not.toMatch(/<button[^>]*>(<svg.*?<\/svg>)?Run evals<\/button>/);
+    expect(html).not.toMatch(/<button[^>]*>(<svg.*?<\/svg>)?Run tests<\/button>/);
   });
 
   test("results show the pass rate, Flaky, the judge's reasons and who judged", () => {
@@ -399,11 +399,11 @@ describe("Test panel save action", () => {
     expect(full).toMatch(/<button[^>]*disabled[^>]*>Save as test case/);
   });
 
-  test("a saved reply says so and links to Evals", () => {
+  test("a saved reply says so and links to the saved tests", () => {
     const html = renderToStaticMarkup(
       <TestMessage entry={entry} save={save({ state: "saved", onOpenEvals: noop })} />,
     );
-    expect(html).toContain("Saved to Evals");
-    expect(html).toContain("Open Evals");
+    expect(html).toContain("</svg>Saved");
+    expect(html).toContain("View tests");
   });
 });

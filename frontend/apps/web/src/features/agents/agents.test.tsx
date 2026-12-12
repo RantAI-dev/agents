@@ -4,14 +4,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { apiWithFetch } from "../../lib/api";
 import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
 import { AgentEditorView } from "./AgentEditorView";
-import { capabilities } from "./AgentPreviewCard";
+import { AgentStart } from "./AgentStart";
 import { AgentsList } from "./AgentsList";
-import { CreateAgentView } from "./CreateAgentView";
-import type { EditorTab } from "./EditorPanes";
+import { ChangeList } from "./BuildPanel";
+import { type AttachedServers, type EditorSection, newSentences, rowValue } from "./DraftPanel";
+import { agentActions } from "./agentActions";
 import {
-  BUILDER_STEPS,
   STARTER_TEMPLATES,
-  applyBuilderAnswer,
   draftFromAgent,
   draftFromTemplate,
   emptyDraft,
@@ -27,7 +26,7 @@ import {
   runTestTurn,
   saveAgentDraft,
 } from "./agentsApi";
-import { mergeDraft } from "./aiDraft";
+import { buildStep, diffDrafts, mergeDraft } from "./aiDraft";
 import { applyBuildRequest } from "./buildRequest";
 
 const noop = () => undefined;
@@ -168,19 +167,6 @@ describe("agents list", () => {
     expect(html).toContain("Show all agents");
   });
 
-  test("creating can start from a template", () => {
-    const html = renderToStaticMarkup(
-      <CreateAgentView
-        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
-        initialDraft={emptyDraft()}
-        onBack={noop}
-        onCreate={noopAsync}
-        initialSources={{ kbs: [], servers: [] }}
-      />,
-    );
-    for (const t of STARTER_TEMPLATES) expect(html).toContain(esc(t.label));
-  });
-
   test("loading, error and empty states", () => {
     const render = (agents: Parameters<typeof AgentsList>[0]["agents"]) =>
       renderToStaticMarkup(
@@ -202,136 +188,40 @@ describe("agents list", () => {
   });
 });
 
-describe("create agent (chat-first)", () => {
-  test("one-tap answers fill the draft, and only Create agent persists it", async () => {
-    let draft = emptyDraft();
-    draft = applyBuilderAnswer(draft, "purpose", "Customer support");
-    draft = applyBuilderAnswer(draft, "length", "Short");
-    draft = applyBuilderAnswer(draft, "sources", "Only from sources");
-    expect(draft.name).toBe("Support assistant");
-    expect(draft.answerLength).toBe("short");
-    expect(draft.onlyFromSources).toBe(true);
+describe("a new agent", () => {
+  test("starts as one question, with templates and plain instructions as other ways in", () => {
+    const html = renderToStaticMarkup(
+      <AgentStart
+        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+        onBack={noop}
+        onCreate={noopAsync}
+      />,
+    );
+    expect(html).toContain("What should this agent do?");
+    expect(html).toMatch(
+      /aria-label="Create agent"[^>]*disabled=""|disabled=""[^>]*aria-label="Create agent"/,
+    );
+    expect(html).toMatch(/id="ag-start-templates" hidden=""/);
+    for (const t of STARTER_TEMPLATES) expect(html).toContain(esc(t.label));
+    expect(html).toContain("Write instructions");
+  });
 
+  test("is saved as a draft, never live", async () => {
+    const [template] = STARTER_TEMPLATES;
+    if (!template) throw new Error("no templates");
     const { api, seen } = mockApi((req) => json({ ...agent(), ...(req.body as object) }, 201));
-    expect(seen).toHaveLength(0);
-    const created = await createAgentFromDraft(api, draft);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]?.method).toBe("POST");
-    expect(seen[0]?.path).toBe("/v1/agents");
+    const created = await createAgentFromDraft(api, draftFromTemplate(template));
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /v1/agents"]);
     expect(seen[0]?.body).toMatchObject({
-      name: "Support assistant",
-      intendedPurpose: "Customer support",
-      answerLength: "short",
-      citeSources: true,
-      onlyFromSources: true,
       status: "draft",
+      answerLength: template.draft.answerLength ?? "balanced",
     });
-    expect(created.name).toBe("Support assistant");
-  });
-
-  test("freeform purpose becomes the draft's name and instructions", () => {
-    const d = applyBuilderAnswer(emptyDraft(), "purpose", "Plan team offsites");
-    expect(d.name).toBe("Plan team offsites");
-    expect(d.systemPrompt).toContain("Plan team offsites");
-  });
-
-  test("renders the builder chips and a live preview of a template", () => {
-    const template = STARTER_TEMPLATES[1] ?? null;
-    const html = renderToStaticMarkup(
-      <CreateAgentView
-        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
-        initialDraft={draftFromTemplate(template)}
-        onBack={noop}
-        onCreate={noopAsync}
-      />,
-    );
-    for (const chip of BUILDER_STEPS[0]?.chips ?? []) expect(html).toContain(esc(chip));
-    expect(html).toContain("Policy &amp; Contract Q&amp;A");
-    expect(html).toContain('aria-label="Agent preview"');
-    expect(html).toContain("Only from sources");
-    expect(html).toContain("Medium risk");
-    expect(html).toContain("What does our leave policy say?");
-    expect(html).toContain("Step 1 of 3");
-    expect(html).toContain(">Build with AI<");
-    expect(html).toContain(">Configure manually<");
-    expect(html).toMatch(/checked="" value="ai"/);
-    expect(html).toContain(">Save draft<");
-    expect(html).toContain(">Publish agent<");
-    expect(html).toContain("rai-tile--agent");
-    expect(html).not.toContain('aria-label="Agent details"');
-  });
-
-  test("manual mode is a full form with themed menus and no native select", () => {
-    const html = renderToStaticMarkup(
-      <CreateAgentView
-        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
-        initialDraft={draftFromTemplate(STARTER_TEMPLATES[0] ?? null)}
-        onBack={noop}
-        onCreate={noopAsync}
-        initialManual
-      />,
-    );
-    expect(html).toMatch(/checked="" value="manual"/);
-    expect(html).toContain('aria-label="Agent details"');
-    expect(html).not.toContain('aria-label="Builder conversation"');
-    expect(html).toContain('aria-label="Answer length"');
-    expect(html).toContain('aria-label="Model"');
-    expect(html).not.toContain("<select");
-    for (const v of ["{{user_name}}", "{{today}}", "{{project}}"]) expect(html).toContain(v);
-    expect(html).toContain('aria-label="New opening question"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("Advanced settings");
-    expect(html).toContain('aria-label="Agent preview"');
-    expect(html).toContain("Triage this ticket");
-  });
-
-  test("preview badges follow the draft and leave quiet defaults out", () => {
-    const base = emptyDraft();
-    expect(capabilities(base, "Auto").map((c) => c.label)).toEqual(["Auto", "Balanced answers"]);
-    const loud = { ...base, citeSources: true, memoryEnabled: true, riskTier: "high" as const };
-    expect(capabilities(loud, "RantAI Prime")).toEqual([
-      { label: "RantAI Prime", tone: "accent" },
-      { label: "Balanced answers", tone: "neutral" },
-      { label: "Cites sources", tone: "neutral" },
-      { label: "Memory on", tone: "neutral" },
-      { label: "High risk", tone: "danger" },
-    ]);
-    const only = capabilities({ ...loud, onlyFromSources: true }, "x").map((c) => c.label);
-    expect(only).toContain("Only from sources");
-    expect(only).not.toContain("Cites sources");
-
-    const attached = capabilities(
-      { ...base, kbIds: ["kb-1"], toolIds: ["t-1", "t-2"] },
-      "Auto",
-    ).map((c) => c.label);
-    expect(attached).toContain("1 KB");
-    expect(attached).toContain("2 tools");
-  });
-
-  test("manual mode allows attaching knowledge bases and MCP tools during creation", () => {
-    const draft = { ...emptyDraft(), kbIds: [KB.id], toolIds: ["tool-1"] };
-    const html = renderToStaticMarkup(
-      <CreateAgentView
-        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
-        initialDraft={draft}
-        onBack={noop}
-        onCreate={noopAsync}
-        initialManual
-        initialSources={{ kbs: [KB], servers: [SERVER] }}
-      />,
-    );
-    expect(html).toContain("Knowledge bases");
-    expect(html).toContain("Clause library");
-    expect(html).toContain("1 of 1 selected");
-    expect(html).not.toContain("search_tickets");
-    expect(html).toContain("1 attached");
-    expect(html).toContain(">1 KB<");
-    expect(html).toContain(">1 tool<");
+    expect(created.name).not.toBe("");
   });
 });
 
 describe("agent editor", () => {
-  const editor = (tab: EditorTab) =>
+  const editor = (section?: EditorSection) =>
     renderToStaticMarkup(
       <AgentEditorView
         api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
@@ -339,44 +229,49 @@ describe("agent editor", () => {
         onBack={noop}
         onSaved={noop}
         onDelete={noopAsync}
-        initialTab={tab}
+        {...(section ? { initialSection: section } : {})}
         initialSources={{ kbs: [KB], servers: [SERVER] }}
       />,
     );
 
-  test("has the nine tabs, live version, status and publish label", () => {
-    const html = editor("general");
-    const tabs = [...html.matchAll(/role="tab" id="ag-tab-(\w+)"/g)].map((m) => m[1]);
-    expect(tabs).toEqual([
-      "general",
-      "knowledge",
-      "tools",
-      "pipeline",
-      "evals",
-      "feedback",
-      "access",
-      "history",
-      "advanced",
-    ]);
-    expect(html).toContain("rai-tile");
-    expect(html).toContain("Published · v3");
+  test("shows the conversation beside the draft, with one row per setting", () => {
+    const html = editor();
+    const tabs = [...html.matchAll(/role="tab" id="ag-talk-(\w+)"/g)].map((m) => m[1]);
+    expect(tabs).toEqual(["build", "test"]);
+    expect(html).toContain("Live v3");
+    expect(html).toContain("Live v3 is up to date.");
     expect(html).toContain("Publish v4");
-    expect(html).toContain("Save draft");
-    expect(html).toContain("{{user_name}}");
-    expect(html).not.toContain("Unpublished edits");
+    expect(html).toContain("Same as live");
+    expect(html).toContain("Review contracts.");
+    const rows = [
+      ...html.matchAll(
+        /<button type="button" data-opens="\w+"><span>([^<]+)<\/span><span class="ag-draft__value">([^<]*)/g,
+      ),
+    ];
+    expect(rows.map((m) => [m[1], m[2]])).toEqual([
+      ["Opening questions", "1"],
+      ["Sources", "Clause library"],
+      ["Tools and pipelines", "…"],
+      ["Answer settings", "RantAI Prime, Balanced"],
+      ["Auto routing", "Allowed"],
+    ]);
   });
 
-  test("knowledge and tools tabs bind live KBs and MCP tools", () => {
-    const kb = editor("knowledge");
+  test("a section takes the draft's place and leaves a way back", () => {
+    const kb = editor("sources");
+    expect(kb).toContain('aria-label="Back to the draft"');
+    expect(kb).not.toContain('class="ag-draft"');
     expect(kb).toContain("Clause library");
     expect(kb).toMatch(/type="checkbox" checked=""/);
     expect(kb).toContain("Answer only from these sources");
     const tools = editor("tools");
     expect(tools).toContain('aria-label="Integrations"');
     expect(tools).not.toContain("search_tickets");
-    expect(tools).toContain("Direct tool bindings (0 selected)");
-    expect(editor("access")).toContain("Delete agent");
-    expect(editor("advanced")).toContain("Refused topics");
+    expect(tools).toContain("Single tools (0 selected)");
+    const answers = editor("answers");
+    for (const label of ["Model", "Answer length", "Memory", "Refused topics", "Risk tier"])
+      expect(answers).toContain(label);
+    expect(editor("instructions")).toContain("{{user_name}}");
   });
 
   test("loads KBs and MCP servers, tolerating one failing list", async () => {
@@ -419,8 +314,8 @@ describe("agent editor", () => {
     expect(draft.answerLength).toBe("short");
     expect(draft.citeSources).toBe(true);
     expect(changes).toEqual([
-      { label: "Answer length", from: "balanced", to: "short" },
-      { label: "Cite sources", from: "off", to: "on" },
+      { label: "Answer length", from: "Balanced", to: "Short" },
+      { label: "Cite sources", from: "Off", to: "On" },
     ]);
     const refined = applyBuildRequest(base, "always greet the user by name");
     expect(refined.draft.systemPrompt).toBe("Review contracts.\nAlways greet the user by name.");
@@ -539,44 +434,29 @@ describe("agent editor", () => {
     ]);
   });
 
-  test("built-in default agents remain editable and hide Delete controls", () => {
+  test("a built-in agent shows its default instructions as a state, not as text", () => {
     const justChat = agent({
       id: "0193b5c2-0000-5000-8000-000000000001",
       name: "Just Chat",
       intendedPurpose: "default:just-chat",
+      usesDefaultPrompt: true,
     });
-    const knowledgeChat = agent({
-      id: "0193b5c2-0000-5000-8000-000000000002",
-      name: "Knowledge Chat",
-      intendedPurpose: "default:knowledge-chat",
-    });
-    const generalHtml = renderToStaticMarkup(
-      <AgentEditorView
-        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
-        agent={justChat}
-        onBack={noop}
-        onSaved={noop}
-        onDelete={noopAsync}
-        initialTab="general"
-        initialSources={{ kbs: [KB], servers: [SERVER] }}
-      />,
-    );
-    expect(generalHtml).toContain(">Default<");
-    expect(generalHtml).not.toContain("Intended purpose");
-
-    const accessHtml = renderToStaticMarkup(
-      <AgentEditorView
-        api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
-        agent={knowledgeChat}
-        onBack={noop}
-        onSaved={noop}
-        onDelete={noopAsync}
-        initialTab="access"
-        initialSources={{ kbs: [KB], servers: [SERVER] }}
-      />,
-    );
-    expect(accessHtml).toContain("Workspace default");
-    expect(accessHtml).not.toContain("Delete agent");
+    const render = (section?: EditorSection) =>
+      renderToStaticMarkup(
+        <AgentEditorView
+          api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+          agent={justChat}
+          onBack={noop}
+          onSaved={noop}
+          onDelete={noopAsync}
+          {...(section ? { initialSection: section } : {})}
+          initialSources={{ kbs: [KB], servers: [SERVER] }}
+        />,
+      );
+    expect(render()).toContain("Uses RantAI&#x27;s default instructions.");
+    expect(render()).not.toContain("Review contracts.");
+    expect(render("basics")).not.toContain("Intended purpose");
+    expect(editor("basics")).toContain("Intended purpose");
   });
 });
 
@@ -591,5 +471,125 @@ describe("a drafting answer that arrives late", () => {
       systemPrompt: "Typed by hand",
       answerLength: "short",
     });
+  });
+
+  test("a save that lands late keeps an undo made while it ran", () => {
+    const before = draftFromAgent(agent());
+    const sent = { ...before, answerLength: "short" as const };
+    const undone = mergeDraft(sent, before, sent);
+    const reply = draftFromAgent(agent({ answerLength: "short", name: "Trimmed" }));
+    expect(mergeDraft(sent, reply, undone)).toEqual({ ...before, name: "Trimmed" });
+  });
+
+  test("a field the person settled first is not reported, and undo leaves it alone", () => {
+    const asked = draftFromAgent(agent());
+    const answer = { ...asked, answerLength: "short" as const, memoryEnabled: true };
+    const now = { ...asked, answerLength: "thorough" as const };
+    const step = buildStep(asked, answer, now);
+    expect(step.changes).toEqual([{ label: "Memory", from: "Off", to: "On" }]);
+    expect(step.partial).toBe(true);
+    expect(buildStep(asked, answer, asked).partial).toBe(false);
+    expect(mergeDraft(step.after, step.before, step.after)).toEqual(now);
+    // The same choice by hand is the person's too.
+    expect(buildStep(asked, answer, { ...now, answerLength: "short" }).changes).toHaveLength(1);
+  });
+
+  test("undo after a save still takes the change back, and only that change", () => {
+    const before = draftFromAgent(agent());
+    const after = { ...before, openingQuestions: ["New one"], answerLength: "short" as const };
+    // A save replaces every list with an equal one, and the person has renamed the agent since.
+    const now = { ...after, openingQuestions: ["New one"], name: "My reviewer" };
+    expect(mergeDraft(after, before, now)).toEqual({ ...before, name: "My reviewer" });
+  });
+});
+
+const editorOf = (a: AgentDto) =>
+  renderToStaticMarkup(
+    <AgentEditorView
+      api={apiWithFetch(async () => errorEnvelope(500, "x", "x"))}
+      agent={a}
+      onBack={noop}
+      onSaved={noop}
+      onDelete={noopAsync}
+      initialSources={{ kbs: [], servers: [] }}
+    />,
+  );
+
+describe("around the draft", () => {
+  test("only an agent people made can be deleted", () => {
+    const labels = (builtIn: boolean) =>
+      agentActions({ builtIn, deleting: false, onOpen: noop, onDelete: noop }).map((a) => a.label);
+    expect(labels(false)).toContain("Delete agent");
+    expect(labels(true)).toEqual(["Feedback", "Share", "History"]);
+  });
+
+  test("the tools row counts attached servers, also ones out of sight", () => {
+    const value = (attached?: AttachedServers, toolIds: string[] = []) =>
+      rowValue("tools", { ...emptyDraft(), toolIds }, { kbs: [], servers: [SERVER] }, attached);
+    const notion = { id: "n-1", name: "Notion" };
+    expect(value({ servers: [], hidden: 0 })).toBe("None");
+    expect(value({ servers: [notion], hidden: 0 })).toBe("Notion");
+    expect(value({ servers: [], hidden: 1 })).toBe("1 server");
+    expect(value({ servers: [notion], hidden: 0 }, ["tool-1"])).toBe("2 servers");
+    expect(value({ servers: [], hidden: 0 }, ["gone"])).toBe("1 tool");
+    // Two servers may share a name, and one is never counted twice.
+    expect(value({ servers: [notion, { ...notion, id: "n-2" }], hidden: 0 })).toBe("2 servers");
+    expect(value({ servers: [{ id: SERVER.id, name: "Linear" }], hidden: 0 }, ["tool-1"])).toBe(
+      "Linear",
+    );
+    // Not knowing is not "none".
+    expect(value()).toBe("…");
+    expect(value({ servers: [], hidden: 0, failed: true })).toBe("Didn't load");
+  });
+
+  test("saved tests stay reachable when their count did not load", () => {
+    expect(editorOf(agent())).toMatch(/data-opens="tests"[^>]*>Saved tests</);
+  });
+});
+
+describe("what a change says it did", () => {
+  const base = draftFromAgent(agent());
+
+  test("short values show both sides; long text only says it was rewritten", () => {
+    const long = "Answer every question about leave in full sentences and name the policy used.";
+    const changes = diffDrafts(
+      { ...base, systemPrompt: `${long} Be warm.`, openingQuestions: [] },
+      { ...base, systemPrompt: `${long} Be brief.`, modelId: "nano" },
+    );
+    expect(changes).toEqual([
+      { label: "Model", from: "RantAI Prime", to: "RantAI Nano" },
+      { label: "Instructions", from: "", to: "Rewritten" },
+      { label: "Opening questions", from: "None", to: "1" },
+    ]);
+  });
+
+  test("as many questions with other words are not shown as no change", () => {
+    expect(diffDrafts(base, { ...base, openingQuestions: ["Another one"] })).toEqual([
+      { label: "Opening questions", from: "", to: "Rewritten" },
+    ]);
+  });
+
+  test("a first draft lists only new values", () => {
+    const changes = [{ label: "Cite sources", from: "Off", to: "On" }];
+    expect(renderToStaticMarkup(<ChangeList changes={changes} />)).toContain("<del>Off</del>");
+    const first = renderToStaticMarkup(<ChangeList changes={changes} onlyNew />);
+    expect(first).not.toContain("<del>");
+    expect(first).toContain("<ins>On</ins>");
+  });
+
+  test("only sentences the saved draft lacks are marked", () => {
+    const marks = newSentences(
+      "Review contracts. Cite v1.2 clauses. Be brief.",
+      "Review contracts. Be brief.",
+    );
+    expect(marks.map((s) => s.text).join("")).toBe(
+      "Review contracts. Cite v1.2 clauses. Be brief.",
+    );
+    expect(
+      marks
+        .filter((s) => s.isNew)
+        .map((s) => s.text)
+        .join(""),
+    ).toBe("Cite v1.2 clauses. ");
   });
 });

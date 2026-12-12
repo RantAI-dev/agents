@@ -2,7 +2,8 @@ import { Button, Icon } from "@rantai/ui";
 import { useId, useState } from "react";
 
 export interface PhraseListFieldProps {
-  label: string;
+  /** Left out where the heading above already says it. */
+  label?: string;
   /** One line under the label explaining what the phrases are for. */
   hint?: string;
   placeholder: string;
@@ -35,7 +36,7 @@ export function PhraseListField({
   };
   return (
     <div className="ag-field">
-      <span>{label}</span>
+      {label ? <span>{label}</span> : null}
       {hint ? (
         <span id={hintId} className="ag-hint">
           {hint}

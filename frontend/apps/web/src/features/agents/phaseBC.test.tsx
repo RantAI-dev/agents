@@ -280,7 +280,7 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
     expect(paneHtml).toContain("Last run didn&#x27;t pass");
     expect(paneHtml).toContain("Escalate P1");
     expect(paneHtml).toContain("Expected tool not called");
-    expect(paneHtml).toContain("Run evals");
+    expect(paneHtml).toContain("Run tests");
 
     const popHtml = renderToStaticMarkup(
       <PublishButton
@@ -294,9 +294,9 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
         initialOpen
       />,
     );
-    expect(popHtml).toContain("Run and pass Evals");
-    expect(popHtml).toContain("Open Evals");
-    expect(popHtml).toContain("Admin override: skip eval gate");
+    expect(popHtml).toContain("Run and pass the saved tests");
+    expect(popHtml).toContain("Open saved tests");
+    expect(popHtml).toContain("Publish without passing the tests");
   });
 
   test("AnalyticsPane renders KPI cards, per-version table, per-tool table, and privacy note", () => {
@@ -358,12 +358,11 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
         onBack={noop}
         onSaved={noop}
         onDelete={noopAsync}
-        initialTab="feedback"
+        initialSection="feedback"
         initialSources={{ kbs: [], servers: [] }}
         initialAnalytics={analytics}
       />,
     );
-    expect(editorHtml).toContain("Evals");
-    expect(editorHtml).toContain("Feedback");
+    expect(editorHtml).toMatch(/<h2 tabindex="-1">Feedback<\/h2>/);
   });
 });

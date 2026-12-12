@@ -14,7 +14,8 @@ export interface BuildResult {
   changes: DraftChange[];
 }
 
-const onOff = (v: boolean) => (v ? "on" : "off");
+export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+export const onOff = (v: boolean) => (v ? "On" : "Off");
 
 function lengthFrom(text: string): AgentDraft["answerLength"] | null {
   if (/\b(short|shorter|brief|concise|terse)\b/.test(text)) return "short";
@@ -77,14 +78,18 @@ export function applyBuildRequest(draft: AgentDraft, request: string): BuildResu
     if (length) {
       matched = true;
       if (length !== next.answerLength) {
-        changes.push({ label: "Answer length", from: next.answerLength, to: length });
+        changes.push({
+          label: "Answer length",
+          from: capitalize(next.answerLength),
+          to: capitalize(length),
+        });
         next = { ...next, answerLength: asAnswerLength(length) };
       }
     }
     if (/\bonly (?:from|use|answer from)\b.*\b(sources?|documents?|docs|knowledge)\b/.test(text)) {
       matched = true;
       if (!next.onlyFromSources) {
-        changes.push({ label: "Answer only from sources", from: "off", to: "on" });
+        changes.push({ label: "Answer only from sources", from: "Off", to: "On" });
         next = { ...next, onlyFromSources: true };
       }
     } else {
@@ -109,7 +114,7 @@ export function applyBuildRequest(draft: AgentDraft, request: string): BuildResu
     if (risk) {
       matched = true;
       if (risk !== next.riskTier) {
-        changes.push({ label: "Risk tier", from: next.riskTier, to: risk });
+        changes.push({ label: "Risk tier", from: capitalize(next.riskTier), to: capitalize(risk) });
         next = { ...next, riskTier: risk };
       }
     }

@@ -4,13 +4,14 @@
 
 import type { AgentDraftPayload, RantaiApi } from "@rantai/api-client";
 import type { PixelGlyph } from "@rantai/ui";
+import { MODEL_OPTIONS } from "../workspace/data";
 import {
   type AgentDraft,
   DEFAULT_JUST_CHAT_PURPOSE,
   DEFAULT_KNOWLEDGE_CHAT_PURPOSE,
   asAnswerLength,
 } from "./agentDraft";
-import { type DraftChange, applyBuildRequest } from "./buildRequest";
+import { type DraftChange, applyBuildRequest, capitalize, onOff } from "./buildRequest";
 
 export function toDraftPayload(draft: AgentDraft): AgentDraftPayload {
   return {
@@ -39,31 +40,63 @@ export function mergeDraftPayload(draft: AgentDraft, payload: AgentDraftPayload)
   };
 }
 
-const onOff = (v: boolean) => (v ? "on" : "off");
-const clip = (s: string) => (s.length > 60 ? `${s.slice(0, 57)}…` : s);
+const LINE = 60;
+const clip = (s: string) => (s.length > LINE ? `${s.slice(0, LINE - 3)}…` : s);
+const count = (n: number) => (n === 0 ? "None" : String(n));
+const modelName = (id: string) => MODEL_OPTIONS.find((m) => m.id === id)?.label ?? id;
 
-/** Field-by-field difference, in the same shape the rules-based Build panel shows. */
 /**
  * Applies what the model changed between `asked` and `answer` to the draft as it is now. A field
  * the person edited while the model was thinking keeps their version.
  */
 export function mergeDraft(asked: AgentDraft, answer: AgentDraft, now: AgentDraft): AgentDraft {
   const untouched = (Object.keys(answer) as (keyof AgentDraft)[]).filter(
-    (key) => now[key] === asked[key],
+    // Lists are new objects after a save, so they are compared by what they hold.
+    (key) => JSON.stringify(now[key]) === JSON.stringify(asked[key]),
   );
   return { ...now, ...Object.fromEntries(untouched.map((key) => [key, answer[key]])) };
 }
 
+export interface BuildStep {
+  before: AgentDraft;
+  after: AgentDraft;
+  /** What really changed, without the fields the person settled first. */
+  changes: DraftChange[];
+  /** Something the answer proposed was left out, so its own summary says too much. */
+  partial: boolean;
+}
+
+/** The step an answer to `asked` takes from the draft as it is now; undo goes back through it. */
+export function buildStep(asked: AgentDraft, answer: AgentDraft, now: AgentDraft): BuildStep {
+  const after = mergeDraft(asked, answer, now);
+  const changes = diffDrafts(now, after);
+  return {
+    before: now,
+    after,
+    changes,
+    partial: changes.length < diffDrafts(asked, answer).length,
+  };
+}
+
+/** Field-by-field difference, in the same shape the rules-based Build panel shows. */
 export function diffDrafts(before: AgentDraft, after: AgentDraft): DraftChange[] {
   const out: DraftChange[] = [];
   const text = (label: string, a: string, b: string) => {
-    if (a !== b) out.push({ label, from: clip(a), to: clip(b) });
+    if (a === b) return;
+    // Two cut-off texts look the same side by side, so a long one only says that it changed.
+    if (a && b.startsWith(a)) {
+      out.push({ label, from: "", to: `+ ${clip(b.slice(a.length).trim())}` });
+      return;
+    }
+    const long = a.length > LINE || b.length > LINE;
+    if (long && a && b) out.push({ label, from: "", to: "Rewritten" });
+    else out.push({ label, from: clip(a), to: clip(b) });
   };
   text("Name", before.name, after.name);
   text("Description", before.description, after.description);
-  text("Model", before.modelId, after.modelId);
+  text("Model", modelName(before.modelId), modelName(after.modelId));
   text("Instructions", before.systemPrompt, after.systemPrompt);
-  text("Answer length", before.answerLength, after.answerLength);
+  text("Answer length", capitalize(before.answerLength), capitalize(after.answerLength));
   if (before.citeSources !== after.citeSources)
     out.push({
       label: "Cite sources",
@@ -76,12 +109,24 @@ export function diffDrafts(before: AgentDraft, after: AgentDraft): DraftChange[]
       from: onOff(before.onlyFromSources),
       to: onOff(after.onlyFromSources),
     });
-  if (before.openingQuestions.join("\n") !== after.openingQuestions.join("\n"))
+  if (before.openingQuestions.join("\n") !== after.openingQuestions.join("\n")) {
+    const [from, to] = [
+      count(before.openingQuestions.length),
+      count(after.openingQuestions.length),
+    ];
     out.push({
       label: "Opening questions",
-      from: String(before.openingQuestions.length),
-      to: String(after.openingQuestions.length),
+      ...(from === to ? { from: "", to: "Rewritten" } : { from, to }),
     });
+  }
+  if (before.memoryEnabled !== after.memoryEnabled)
+    out.push({
+      label: "Memory",
+      from: onOff(before.memoryEnabled),
+      to: onOff(after.memoryEnabled),
+    });
+  text("Risk tier", capitalize(before.riskTier), capitalize(after.riskTier));
+  text("Refused topics", before.refusedTopics, after.refusedTopics);
   return out;
 }
 

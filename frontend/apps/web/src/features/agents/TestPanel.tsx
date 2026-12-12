@@ -14,6 +14,7 @@ import { MarkdownBody } from "../workspace/MarkdownBody";
 import { ToolTrace } from "../workspace/ToolTrace";
 import { type Retraction, retractionNotice } from "../workspace/answerGuard";
 import type { ToolCallTrace } from "../workspace/toolCalls";
+import { useStickToBottom } from "../workspace/useStickToBottom";
 import { EvalCaseForm } from "./EvalCaseForm";
 import { type AgentDraft, publishState } from "./agentDraft";
 import { runTestTurn } from "./agentsApi";
@@ -43,6 +44,8 @@ export interface TestPanelProps {
   evalCaseCount?: number;
   onEvalCaseCreated?: () => void;
   onOpenEvals?: () => void;
+  /** How the saved test cases stand, above the message box. */
+  savedTests?: ReactNode;
 }
 
 /** What the sandbox is running: the published version only when nothing differs from it. */
@@ -52,9 +55,9 @@ export function testTarget(
 ): { label: string; edited: boolean } {
   const edited = hasUnsaved || agent.hasUnpublishedChanges === true;
   if (publishState(agent, false).kind === "published" && !edited) {
-    return { label: `Testing published v${agent.version}`, edited: false };
+    return { label: `Testing live v${agent.version}`, edited: false };
   }
-  return { label: "Testing live draft", edited };
+  return { label: "Testing the draft", edited };
 }
 
 /** Earlier exchanges that got a reply, in the shape the test route replays as context. */
@@ -83,6 +86,7 @@ export function TestPanel({
   evalCaseCount = 0,
   onEvalCaseCreated,
   onOpenEvals,
+  savedTests,
 }: TestPanelProps) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<TestEntry[]>([]);
@@ -92,6 +96,8 @@ export function TestPanel({
   const abort = useRef<AbortController | null>(null);
   // A turn still streaming when Reset is pressed must not write into the new conversation.
   const generation = useRef(0);
+  const end = useRef<HTMLLIElement>(null);
+  useStickToBottom(end, log);
   useEffect(() => () => abort.current?.abort(), []);
 
   const reset = () => {
@@ -157,7 +163,7 @@ export function TestPanel({
   const target = testTarget(agent, hasUnsaved);
   const starters = draft.openingQuestions.map((q) => q.trim()).filter(Boolean);
   return (
-    <div className="ag-side__body">
+    <>
       <div className="ag-test__bar">
         <span className="ag-test__target">
           <span className={cx("ag-test__dot", target.edited && "is-edited")} aria-hidden="true" />
@@ -173,7 +179,7 @@ export function TestPanel({
           Reset
         </Button>
       </div>
-      <ol className="ag-chat" aria-label="Test conversation" aria-live="polite">
+      <ol className="ag-talk__log" aria-label="Test conversation" aria-live="polite">
         {log.length === 0 ? (
           <li className="ag-test__empty">
             <span className="ag-muted">
@@ -235,12 +241,14 @@ export function TestPanel({
             onDenyTool={(req) => denyToolRequest(api, req)}
           />
         ))}
+        <li ref={end} className="ag-talk__end" aria-hidden="true" />
       </ol>
+      {savedTests}
       <form className="ag-ask" onSubmit={submit}>
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={`Message ${agent.name}`}
+          placeholder={`Message ${agent.name}…`}
           aria-label="Test message"
         />
         {busy ? (
@@ -264,7 +272,7 @@ export function TestPanel({
           />
         )}
       </form>
-    </div>
+    </>
   );
 }
 
@@ -283,10 +291,10 @@ function SaveCaseRow({ save }: { save: SaveCaseAction }) {
     return (
       <span className="ag-test__saved">
         <Icon name="check" size={13} />
-        Saved to Evals
+        Saved
         {save.onOpenEvals ? (
           <button type="button" className="ag-test__link" onClick={save.onOpenEvals}>
-            Open Evals
+            View tests
           </button>
         ) : null}
       </span>

@@ -1,4 +1,4 @@
-/* Agents: list, chat-first builder, and the 5-tab editor. Colours only from --rai-* tokens. */
+/* Agents: list, and the parts the editor shares. Colours only from --rai-* tokens. */
 
 .ag-page {
   display: flex;
@@ -22,18 +22,6 @@
   font-weight: 600;
   letter-spacing: -0.035em;
 }
-.ag-version {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: var(--rai-radius-pill);
-  border: 1px solid var(--rai-hair-strong);
-  background: var(--rai-bg-surface);
-  font-family: var(--rai-font-mono);
-  font-size: 11.5px;
-  color: var(--rai-text-muted);
-}
 .ag-spacer {
   flex: 1;
 }
@@ -46,27 +34,6 @@
   color: var(--rai-text-muted);
 }
 
-.ag-templates {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.ag-tab {
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--rai-radius-pill);
-  background: transparent;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--rai-text-muted);
-  cursor: pointer;
-}
-.ag-tab:hover {
-  color: var(--rai-text-primary);
-}
-
 .ag-state {
   display: grid;
   place-items: center;
@@ -77,10 +44,6 @@
   margin: 0;
   font-size: 12.5px;
   color: var(--rai-danger);
-}
-.ag-unsaved {
-  font-size: 12px;
-  color: var(--rai-warning);
 }
 
 /* Builder + editor frames */
@@ -100,35 +63,16 @@
   border-bottom: 1px solid var(--rai-hair);
 }
 .ag-topbar__title {
-  font-weight: 550;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ag-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 400px);
-  flex: 1;
-  min-height: 0;
-}
-.ag-cfg {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-}
 
 /* Chat transcript (Build, Test) */
-.ag-chat {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: 1;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 .ag-msg {
   display: flex;
   align-items: flex-start;
@@ -145,16 +89,6 @@
 }
 .ag-msg--failed {
   color: var(--rai-danger);
-}
-.ag-msg__tag {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--rai-radius-sm);
-  background: var(--rai-accent-subtle);
-  color: var(--rai-accent);
 }
 .ag-var {
   height: 24px;
@@ -194,12 +128,5 @@
 @media (max-width: 900px) {
   .ag-page {
     padding: 24px 16px 36px;
-  }
-  .ag-split {
-    grid-template-columns: 1fr;
-  }
-  .ag-side {
-    border-left: 0;
-    border-top: 1px solid var(--rai-hair);
   }
 }

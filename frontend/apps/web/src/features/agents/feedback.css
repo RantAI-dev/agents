@@ -6,24 +6,17 @@
 .ag-fb__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
 }
 .ag-fb__period {
   flex: none;
   width: 160px;
 }
-.ag-fb h2,
 .ag-fb h3,
 .ag-fb p,
 .ag-fb dl,
 .ag-fb dd {
   margin: 0;
-}
-.ag-fb h2 {
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
 }
 .ag-fb h3 {
   padding-bottom: 10px;

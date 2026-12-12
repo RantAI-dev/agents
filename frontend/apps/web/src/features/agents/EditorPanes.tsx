@@ -2,57 +2,28 @@ import type { KbDto, McpServerDto } from "@rantai/api-client";
 import { Badge, EmptyState, Segmented, SelectMenu, Switch } from "@rantai/ui";
 import type { ReactNode } from "react";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
-import { InstructionsField } from "./InstructionsField";
-import { OpeningQuestionsField } from "./OpeningQuestionsField";
 import { PhraseListField } from "./PhraseListField";
 import { ToolPicker, pickableTools } from "./ToolPicker";
-import { ANSWER_LENGTHS, type AgentDraft, MAX_ROUTE_EXAMPLES, toggleId } from "./agentDraft";
-import type { DefaultPromptState } from "./defaultPrompt";
-
-export type EditorTab =
-  | "general"
-  | "knowledge"
-  | "tools"
-  | "pipeline"
-  | "evals"
-  | "feedback"
-  | "access"
-  | "history"
-  | "advanced";
-
-export const EDITOR_TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
-  { id: "general", label: "General" },
-  { id: "knowledge", label: "Knowledge" },
-  { id: "tools", label: "Tools" },
-  { id: "pipeline", label: "Pipeline" },
-  { id: "evals", label: "Evals" },
-  { id: "feedback", label: "Feedback" },
-  { id: "access", label: "Access" },
-  { id: "history", label: "History" },
-  { id: "advanced", label: "Advanced" },
-];
-
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+import {
+  ANSWER_LENGTHS,
+  type AgentDraft,
+  MAX_ROUTE_EXAMPLES,
+  RISK_TIERS,
+  toggleId,
+} from "./agentDraft";
+import { capitalize } from "./buildRequest";
 
 export interface PaneProps {
   draft: AgentDraft;
   onChange: (draft: AgentDraft) => void;
 }
 
-export function GeneralPane({
+export function BasicsPane({
   draft,
   onChange,
   isDefault = false,
-  defaults,
-  workspaceExamples,
   photo,
-}: PaneProps & {
-  isDefault?: boolean;
-  defaults?: DefaultPromptState | undefined;
-  /** Examples admins added for this agent, shown under its own. */
-  workspaceExamples?: ReactNode;
-  photo?: ReactNode;
-}) {
+}: PaneProps & { isDefault?: boolean; photo?: ReactNode }) {
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
   return (
@@ -75,30 +46,28 @@ export function GeneralPane({
           />
         </label>
       )}
-      <div className="ag-field">
-        <span>Model</span>
-        <SelectMenu
-          ariaLabel="Model"
-          value={draft.modelId}
-          options={MODEL_MENU_OPTIONS}
-          onChange={(v) => set("modelId", v)}
+    </div>
+  );
+}
+
+export function RoutingPane({
+  draft,
+  onChange,
+  workspaceExamples,
+}: PaneProps & {
+  /** Examples admins added for this agent, shown under its own. */
+  workspaceExamples?: ReactNode;
+}) {
+  return (
+    <div className="ag-pane">
+      <div className="ag-group">
+        <SwitchRow
+          label="Auto can pick this agent"
+          hint="Off: it answers only when someone chooses it. Saving applies this right away."
+          checked={draft.routable}
+          onChange={(routable) => onChange({ ...draft, routable })}
         />
       </div>
-      <InstructionsField
-        value={draft.systemPrompt}
-        onChange={(v) => set("systemPrompt", v)}
-        defaults={defaults}
-      />
-      <OpeningQuestionsField
-        questions={draft.openingQuestions}
-        onChange={(qs) => set("openingQuestions", qs)}
-      />
-      <SwitchRow
-        label="Auto can pick this agent"
-        hint="Off: it answers only when someone chooses it."
-        checked={draft.routable}
-        onChange={(v) => set("routable", v)}
-      />
       {draft.routable ? (
         <PhraseListField
           label="Example prompts"
@@ -106,7 +75,7 @@ export function GeneralPane({
           placeholder="Berapa sisa cuti saya tahun ini?"
           addLabel="New example prompt"
           phrases={draft.routeExamples}
-          onChange={(examples) => set("routeExamples", examples)}
+          onChange={(routeExamples) => onChange({ ...draft, routeExamples })}
           max={MAX_ROUTE_EXAMPLES}
         />
       ) : null}
@@ -212,24 +181,33 @@ export function ToolsPane({
   );
 }
 
-export function AdvancedPane({ draft, onChange }: PaneProps) {
+export function AnswersPane({ draft, onChange }: PaneProps) {
   return (
     <div className="ag-pane">
-      <div className="ag-group">
-        <SwitchRow
-          label="Memory"
-          hint="Remembers facts across chats."
-          checked={draft.memoryEnabled}
-          onChange={(v) => onChange({ ...draft, memoryEnabled: v })}
+      <div className="ag-field">
+        <span>Model</span>
+        <SelectMenu
+          ariaLabel="Model"
+          value={draft.modelId}
+          options={MODEL_MENU_OPTIONS}
+          onChange={(modelId) => onChange({ ...draft, modelId })}
         />
       </div>
       <div className="ag-field">
         <span>Answer length</span>
         <Segmented
           label="Answer length"
-          options={ANSWER_LENGTHS.map((l) => ({ value: l, label: cap(l) }))}
+          options={ANSWER_LENGTHS.map((l) => ({ value: l, label: capitalize(l) }))}
           value={draft.answerLength}
           onChange={(v) => onChange({ ...draft, answerLength: v })}
+        />
+      </div>
+      <div className="ag-group">
+        <SwitchRow
+          label="Memory"
+          hint="Remembers facts across chats."
+          checked={draft.memoryEnabled}
+          onChange={(v) => onChange({ ...draft, memoryEnabled: v })}
         />
       </div>
       <label className="ag-field">
@@ -241,6 +219,15 @@ export function AdvancedPane({ draft, onChange }: PaneProps) {
           onChange={(e) => onChange({ ...draft, refusedTopics: e.target.value })}
         />
       </label>
+      <div className="ag-field">
+        <span>Risk tier</span>
+        <Segmented
+          label="Risk tier"
+          options={RISK_TIERS.map((t) => ({ value: t, label: capitalize(t) }))}
+          value={draft.riskTier}
+          onChange={(riskTier) => onChange({ ...draft, riskTier })}
+        />
+      </div>
     </div>
   );
 }
