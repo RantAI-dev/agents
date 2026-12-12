@@ -89,49 +89,54 @@ pub(crate) fn profile_verdict(
 }
 
 /// Reads the binding as it is now: the approval choice that applies, or why the call is refused.
+///
+/// A server detached and attached again counts as detached: what was asked before that was asked of
+/// an agent that then lost it, and a new answer or approval is one click away.
 pub(crate) async fn check_agent_binding(
     tx: &mut TenantTx<'_>,
     binding: AgentBinding,
     server_id: Uuid,
     tool_id: Uuid,
 ) -> Result<Result<Option<AgentToolPolicyOverride>, McpPolicyRefusal>, ApiError> {
-    type Profile = (bool, String, Jsonb<BTreeMap<Uuid, AgentMcpToolOverrideDto>>);
-    let profile: Option<Profile> = sqlx::query_as(
-        "SELECT is_enabled, hitl_policy, tool_overrides_json FROM agent_mcp_profiles \
-         WHERE agent_id = $1 AND server_id = $2",
-    )
-    .bind(binding.agent_id)
-    .bind(server_id)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if let Some((is_enabled, hitl_policy, overrides)) = profile {
-        return Ok(
-            match profile_verdict(is_enabled, &hitl_policy, &overrides.0, tool_id) {
-                ProfileVerdict::On(choice) => Ok(choice),
-                ProfileVerdict::Off => Err(McpPolicyRefusal {
-                    code: "mcp_tool_disabled",
-                    message: "This tool is switched off for this agent".to_owned(),
-                }),
-            },
-        );
+    #[derive(sqlx::FromRow)]
+    struct Now {
+        detached_at: Option<DateTime<Utc>>,
+        is_enabled: Option<bool>,
+        hitl_policy: Option<String>,
+        tool_overrides_json: Option<Jsonb<BTreeMap<Uuid, AgentMcpToolOverrideDto>>>,
     }
-    let detached_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT detached_at FROM agent_mcp_detachments WHERE agent_id = $1 AND server_id = $2",
+    // One statement, so a detach cannot land between its two halves.
+    let now: Now = sqlx::query_as(
+        "SELECT d.detached_at, p.is_enabled, p.hitl_policy, p.tool_overrides_json \
+         FROM (VALUES ($1::uuid, $2::uuid)) AS asked (agent_id, server_id) \
+         LEFT JOIN agent_mcp_detachments d USING (agent_id, server_id) \
+         LEFT JOIN agent_mcp_profiles p USING (agent_id, server_id)",
     )
     .bind(binding.agent_id)
     .bind(server_id)
-    .fetch_optional(tx.conn())
+    .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
-    Ok(if detached_at == binding.detached_at {
-        Ok(None)
-    } else {
-        Err(McpPolicyRefusal {
+    if now.detached_at != binding.detached_at {
+        return Ok(Err(McpPolicyRefusal {
             code: "mcp_server_detached",
             message: "This server was detached from this agent".to_owned(),
-        })
-    })
+        }));
+    }
+    let (Some(is_enabled), Some(hitl_policy), Some(overrides)) =
+        (now.is_enabled, now.hitl_policy, now.tool_overrides_json)
+    else {
+        return Ok(Ok(None));
+    };
+    Ok(
+        match profile_verdict(is_enabled, &hitl_policy, &overrides.0, tool_id) {
+            ProfileVerdict::On(choice) => Ok(choice),
+            ProfileVerdict::Off => Err(McpPolicyRefusal {
+                code: "mcp_tool_disabled",
+                message: "This tool is switched off for this agent".to_owned(),
+            }),
+        },
+    )
 }
 
 #[cfg(test)]

@@ -19,9 +19,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::routes_kb_mcp::agent_binding::{AgentBinding, check_agent_binding};
 use crate::routes_kb_mcp::mcp_connections::resolve_mcp_credentials;
 use crate::routes_kb_mcp::mcp_live_cache;
-use crate::routes_kb_mcp::mcp_policy::McpToolLiveState;
+use crate::routes_kb_mcp::mcp_policy::{McpPolicyRefusal, McpToolLiveState};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 /// Result of one outbound call, already shaped for a tool result payload.
@@ -81,6 +82,7 @@ pub(crate) async fn execute_prepared_call(
     principal: &Principal,
     live: &McpToolLiveState,
     prepared_args: Value,
+    agent: Option<AgentBinding>,
 ) -> PreparedCallOutcome {
     let credential = match resolve_mcp_credentials(state, principal, live.server_id).await {
         Ok(value) => value,
@@ -197,6 +199,14 @@ pub(crate) async fn execute_prepared_call(
         );
     }
 
+    // Connecting and listing wait on the other side, long enough for the server to be detached.
+    if let Some(agent) = agent
+        && let Err(refusal) = still_bound(state, principal, agent, live).await
+    {
+        client.close_session().await;
+        return PreparedCallOutcome::failure(refusal.code, refusal.message);
+    }
+
     let outcome = match client.call_tool(&live.tool_name, prepared_args).await {
         Ok(out) => {
             let ok = !out.is_error;
@@ -231,6 +241,25 @@ pub(crate) async fn execute_prepared_call(
     mcp_live_cache::invalidate_server(tenant, live.server_id);
     client.close_session().await;
     outcome
+}
+
+async fn still_bound(
+    state: &AppState,
+    principal: &Principal,
+    agent: AgentBinding,
+    live: &McpToolLiveState,
+) -> Result<(), McpPolicyRefusal> {
+    let checked = async {
+        let mut tx = tenant_tx(state, principal).await?;
+        check_agent_binding(&mut tx, agent, live.server_id, live.tool_id).await
+    };
+    match checked.await {
+        Ok(verdict) => verdict.map(|_| ()),
+        Err(_) => Err(McpPolicyRefusal {
+            code: "mcp_authz_internal",
+            message: "Could not confirm that this agent still has the server".to_owned(),
+        }),
+    }
 }
 
 /// Builds the schema pin for a live tool state. Server-pinned parameters stay authoritative.

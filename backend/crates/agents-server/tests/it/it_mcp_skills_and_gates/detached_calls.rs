@@ -9,6 +9,8 @@ use std::time::Duration;
 enum Change {
     Nothing,
     Detach,
+    DetachAndReattach,
+    AttachAndDetach,
     SwitchOff,
     SwitchToolOff,
     AskFirst,
@@ -106,19 +108,38 @@ impl Desk {
                 )
                 .await
             }
-            Change::Detach => {
-                let f = &self.fixture;
-                f.expect(
-                    Method::DELETE,
-                    &self.profile(agent),
-                    &f.admin,
-                    None,
-                    StatusCode::NO_CONTENT,
+            Change::DetachAndReattach => {
+                self.detach(agent).await?;
+                self.put(
+                    agent,
+                    json!({ "isEnabled": true, "hitlPolicy": "automatic" }),
                 )
-                .await?;
-                Ok(())
+                .await
             }
+            Change::AttachAndDetach => {
+                self.put(agent, json!({ "isEnabled": true })).await?;
+                self.detach(agent).await
+            }
+            Change::Detach => self.detach(agent).await,
         }
+    }
+
+    async fn detach(&self, agent: Uuid) -> TestResult<()> {
+        let f = &self.fixture;
+        f.expect(
+            Method::DELETE,
+            &self.profile(agent),
+            &f.admin,
+            None,
+            StatusCode::NO_CONTENT,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Asks the agent to use the tool, which must run at once.
+    async fn ask(&self, agent: Uuid) -> TestResult<String> {
+        self.answer_while(agent, Change::Nothing).await
     }
 
     /// Asks the agent to use the tool and makes the change once the model has been offered it.
@@ -166,6 +187,7 @@ async fn a_running_answer_stops_using_a_server_taken_off_its_agent() -> TestResu
     for (change, calls, seen) in [
         (Change::Nothing, 1, "TOOL_OK"),
         (Change::Detach, 0, "mcp_server_detached"),
+        (Change::DetachAndReattach, 0, "mcp_server_detached"),
         (Change::SwitchOff, 0, "mcp_tool_disabled"),
         (Change::SwitchToolOff, 0, "mcp_tool_disabled"),
         (Change::AskFirst, 0, "approval_request"),
@@ -179,6 +201,15 @@ async fn a_running_answer_stops_using_a_server_taken_off_its_agent() -> TestResu
             answer.contains(seen) || told.contains(seen),
             "{change:?} should show {seen}: {answer}"
         );
+        if change == Change::DetachAndReattach {
+            let before = desk.calls();
+            desk.ask(agent).await?;
+            assert_eq!(
+                desk.calls() - before,
+                1,
+                "a new answer has the server again"
+            );
+        }
     }
     Ok(())
 }
@@ -196,10 +227,12 @@ async fn a_tool_the_version_lists_is_held_to_detachments_since_the_turn_began() 
     desk.answer_while(agent, Change::Nothing).await?;
     assert_eq!(desk.calls() - before, 1, "the listed tool runs");
 
-    desk.put(agent, json!({ "isEnabled": true })).await?;
+    // No profile when the answer starts: only the mark can tell that the server went.
     let before = desk.calls();
-    desk.answer_while(agent, Change::Detach).await?;
-    assert_eq!(desk.calls() - before, 0, "detached during the answer");
+    let answer = desk.answer_while(agent, Change::AttachAndDetach).await?;
+    assert_eq!(desk.calls() - before, 0, "detached meanwhile: {answer}");
+    let told = f.last_llm_request()?.to_string();
+    assert!(told.contains("mcp_server_detached"), "{told}");
 
     let before = desk.calls();
     let (status, text) = f
@@ -219,6 +252,18 @@ async fn a_tool_the_version_lists_is_held_to_detachments_since_the_turn_began() 
         1,
         "a draft that lists it again can be tested: {text}"
     );
+
+    f.expect(
+        Method::PATCH,
+        &format!("/v1/agents/{agent}"),
+        &f.admin,
+        Some(json!({ "toolIds": [desk.tool], "publish": true })),
+        StatusCode::OK,
+    )
+    .await?;
+    let before = desk.calls();
+    desk.ask(agent).await?;
+    assert_eq!(desk.calls() - before, 1, "published again after the detach");
     Ok(())
 }
 
@@ -231,6 +276,7 @@ async fn an_approval_does_not_outlive_the_agents_server() -> TestResult {
     for (change, refusal) in [
         (Change::Nothing, None),
         (Change::Detach, Some("mcp_server_detached")),
+        (Change::DetachAndReattach, Some("mcp_server_detached")),
         (Change::SwitchOff, Some("mcp_tool_disabled")),
         (Change::SwitchToolOff, Some("mcp_tool_disabled")),
     ] {
@@ -238,6 +284,10 @@ async fn an_approval_does_not_outlive_the_agents_server() -> TestResult {
         for at_once in [true, false] {
             let case = format!("{change:?}, at once: {at_once}");
             let agent = desk.attached("ask").await?;
+            // An earlier detachment, so the approval has to keep which one it knew about.
+            desk.detach(agent).await?;
+            desk.put(agent, json!({ "isEnabled": true, "hitlPolicy": "ask" }))
+                .await?;
             let asked = desk.answer_while(agent, Change::Nothing).await?;
             assert!(asked.contains("approval_request"), "{case}: {asked}");
             let pending = f
@@ -273,8 +323,13 @@ async fn an_approval_does_not_outlive_the_agents_server() -> TestResult {
                 let (status, text) = decide().await?;
                 assert_eq!(status, StatusCode::OK, "{case}: {text}");
                 desk.apply(agent, change).await?;
-                f.request(Method::POST, &format!("{path}/execute"), &f.admin, None)
-                    .await?
+                f.request(
+                    Method::POST,
+                    &format!("{path}/execute"),
+                    &f.admin,
+                    Some(json!({})),
+                )
+                .await?
             };
             match refusal {
                 None => assert_eq!(status, StatusCode::OK, "{case}: {text}"),
@@ -285,6 +340,41 @@ async fn an_approval_does_not_outlive_the_agents_server() -> TestResult {
             }
             let expected = usize::from(refusal.is_none());
             assert_eq!(desk.calls() - before, expected, "{case}: {text}");
+        }
+    }
+    Ok(())
+}
+
+/// Before the call goes out the server is asked for its tools, and can take its time.
+#[tokio::test]
+async fn a_server_detached_while_its_tools_are_checked_is_not_called() -> TestResult {
+    let Some(desk) = Desk::new().await? else {
+        return Ok(());
+    };
+    for (change, calls) in [(Change::Nothing, 1), (Change::Detach, 0)] {
+        let agent = desk.attached("automatic").await?;
+        // A finished call empties the cached list, so the next one asks for it.
+        desk.ask(agent).await?;
+        let (before, lists) = (desk.calls(), desk.mock.lists.load(Ordering::SeqCst));
+        let held = desk.mock.list_hold.lock().await;
+        let change_once_listing = async {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while desk.mock.lists.load(Ordering::SeqCst) == lists {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+            desk.apply(agent, change).await?;
+            drop(held);
+            TestResult::Ok(())
+        };
+        let (answer, changed) = tokio::join!(desk.ask(agent), change_once_listing);
+        changed?;
+        let answer = answer?;
+        assert_eq!(desk.calls() - before, calls, "{change:?}: {answer}");
+        if change == Change::Detach {
+            let told = desk.fixture.last_llm_request()?.to_string();
+            assert!(told.contains("mcp_server_detached"), "{told}");
         }
     }
     Ok(())

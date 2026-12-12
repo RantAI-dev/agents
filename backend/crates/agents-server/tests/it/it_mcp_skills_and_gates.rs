@@ -51,6 +51,9 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 #[derive(Default)]
 struct MockMcp {
     calls: AtomicUsize,
+    lists: AtomicUsize,
+    /// Holds every `tools/list` answer back while a test keeps it.
+    list_hold: tokio::sync::Mutex<()>,
 }
 
 fn mock_tools() -> Value {
@@ -105,6 +108,8 @@ async fn mcp_handler(
         .into_response(),
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
         "tools/list" => {
+            state.lists.fetch_add(1, Ordering::SeqCst);
+            drop(state.list_hold.lock().await);
             AxumJson(json!({ "jsonrpc": "2.0", "id": id, "result": mock_tools() })).into_response()
         }
         "tools/call" => {
