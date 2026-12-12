@@ -188,8 +188,9 @@ export function createRantaiApi(config: ApiClientConfig) {
       if (frame.id) result.lastEventId = frame.id;
       const event = decodeChatFrame(frame);
       if (!event) return;
-      if (event.type === "done") result.outcome = "done";
-      if (event.type === "failed") result.outcome = "failed";
+      if (event.type === "done" || event.type === "cancelled" || event.type === "failed") {
+        result.outcome = event.type;
+      }
       onEvent(event);
     });
     return result;
@@ -271,7 +272,12 @@ export function createRantaiApi(config: ApiClientConfig) {
         }),
         onEvent,
       ),
-    /** Replays a run after `lastEventId` (or from the start when null) via `Last-Event-ID`. */
+    /** Stops a run wherever it is being answered; also works before its question has arrived. */
+    cancelChatRun: (id: string, runId: string) =>
+      unwrap(
+        client.POST("/v1/chats/{id}/runs/{runId}/cancel", { params: { path: { id, runId } } }),
+      ),
+    /** Follows a run after `lastEventId` (from the start when null) to its end. */
     resumeChatStream: (
       chatId: string,
       runId: string,

@@ -237,10 +237,10 @@ describe("ChatListController", () => {
 });
 
 describe("ChatThreadController", () => {
-  async function thread() {
+  async function thread(now: () => number = Date.now) {
     const w = await signedIn();
     w.cloud.server.chats.push(chat(CHAT, false));
-    const view = new ChatThreadController({ source: w.source, chatId: CHAT });
+    const view = new ChatThreadController({ source: w.source, chatId: CHAT, now });
     await view.load();
     const id = (seq: number) => `${w.cloud.server.runId}:${seq}`;
     return { ...w, view, id, streams: w.cloud.server.streams };
@@ -251,11 +251,12 @@ describe("ChatThreadController", () => {
     expect(view.state.status).toBe("ready");
     const sent = view.send("  hello  ");
     await until(() => streams.length === 1, "POST stream");
-    expect(JSON.parse(streams[0]?.request.body ?? "")).toEqual({ content: "hello" });
+    expect(JSON.parse(streams[0]?.request.body ?? "")).toMatchObject({ content: "hello" });
     expect(view.state.streaming).toBe("streaming");
     streams[0]?.frame(id(0), "start");
-    streams[0]?.frame(id(1), "delta", { text: "Hi " });
-    streams[0]?.frame(id(2), "delta", { text: "there" });
+    streams[0]?.frame(id(1), "delta", { text: "hello" });
+    streams[0]?.frame(id(2), "delta", { text: "Hi " });
+    streams[0]?.frame(id(3), "delta", { text: "there" });
     await until(() => view.state.messages.at(-1)?.text === "Hi there", "deltas");
     await view.send("ignored while streaming");
     streams[0]?.frame(null, "done");
@@ -275,7 +276,8 @@ describe("ChatThreadController", () => {
     const sent = view.send("count");
     await until(() => streams.length === 1, "POST stream");
     streams[0]?.frame(id(0), "start");
-    streams[0]?.frame(id(1), "delta", { text: "one " });
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one " });
     await until(() => view.state.messages.at(-1)?.text === "one ", "first delta");
     view.appState("background");
     expect(view.state.streaming).toBe("suspended");
@@ -283,17 +285,134 @@ describe("ChatThreadController", () => {
     await sent;
     view.appState("active");
     await until(() => streams.length === 2, "resume stream");
-    expect(streams[1]?.request.lastEventId).toBe(id(1));
+    expect(streams[1]?.request.lastEventId).toBe(id(2));
     expect(streams[1]?.request.url.pathname).toBe(
       `/v1/chats/${CHAT}/runs/${id(0).split(":")[0]}/stream`,
     );
-    streams[1]?.frame(id(1), "delta", { text: "one " }); // overlap replay
-    streams[1]?.frame(id(2), "delta", { text: "two" });
+    streams[1]?.frame(id(2), "delta", { text: "one " }); // overlap replay
+    streams[1]?.frame(id(3), "delta", { text: "two" });
     streams[1]?.frame(null, "done");
     streams[1]?.end();
     await view.idle();
     expect(view.state.messages.at(-1)).toMatchObject({ text: "one two", status: "complete" });
     expect(view.state.streaming).toBe("idle");
+  });
+
+  test("Stop ends the run, and the answer settles after the server's last corrections", async () => {
+    const { view, cloud, id, streams } = await thread();
+    const sent = view.send("count");
+    await until(() => streams.length === 1, "POST stream");
+    streams[0]?.frame(id(0), "start");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one 08" });
+    await until(() => view.state.messages.at(-1)?.text === "one 08", "first delta");
+    view.stop();
+    view.stop();
+    expect(view.state).toMatchObject({ stopping: true, streaming: "streaming" });
+    streams[0]?.frame(id(3), "delta", { text: "12" });
+    streams[0]?.frame(id(4), "redact", { start: 4, end: 8, label: "PHONE", slot: 0 });
+    streams[0]?.frame(null, "cancelled");
+    streams[0]?.end();
+    await sent;
+    await view.idle();
+    const path = `/v1/chats/${CHAT}/runs/${id(0).split(":")[0]}/cancel`;
+    expect(cloud.server.requestsTo(path).map((r) => r.method)).toEqual(["POST"]);
+    expect(view.state).toMatchObject({ stopping: false, streaming: "idle" });
+    expect(view.state.messages.at(-1)).toMatchObject({ text: "one [PHONE]", status: "complete" });
+  });
+
+  test("Stop works before the first frame, while the agent is still being chosen", async () => {
+    const { view, cloud, streams } = await thread();
+    void view.send("count");
+    await until(() => streams.length === 1, "POST stream");
+    view.stop();
+    const { runId } = JSON.parse(streams[0]?.request.body ?? "");
+    const path = `/v1/chats/${CHAT}/runs/${runId}/cancel`;
+    await until(() => cloud.server.requestsTo(path).length === 1, "cancel");
+    view.dispose();
+  });
+
+  test("opening a chat that is still being answered shows the question and the answer", async () => {
+    const { view, cloud, id, streams } = await thread();
+    cloud.server.activeRunId = cloud.server.runId;
+    await view.load();
+    await until(() => streams.length === 1, "joined stream");
+    expect(streams[0]?.request.method).toBe("GET");
+    expect(streams[0]?.request.lastEventId).toBeNull();
+    expect(view.state.streaming).toBe("streaming");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one" });
+    streams[0]?.frame(null, "done");
+    streams[0]?.end();
+    // The view hears of the end by itself, and the next question can be sent.
+    await until(() => view.state.streaming === "idle", "the end");
+    expect(view.state.messages.map((m) => [m.role, m.text, m.status])).toEqual([
+      ["user", "count", "complete"],
+      ["assistant", "one", "complete"],
+    ]);
+  });
+
+  test("a run that ended while its chat was being opened is not shown twice", async () => {
+    const { view, cloud, id, streams } = await thread();
+    cloud.server.activeRunId = cloud.server.runId;
+    cloud.server.storedMessages = [
+      { id: "m1", seq: 1, role: "user", content: "count" },
+      { id: "m2", seq: 2, role: "assistant", content: "one" },
+    ];
+    await view.load();
+    await until(() => streams.length === 1, "joined stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one" });
+    streams[0]?.frame(null, "done", { user_message_id: "m1", assistant_message_id: "m2" });
+    streams[0]?.end();
+    await until(() => view.state.streaming === "idle", "the end");
+    expect(view.state.messages.map((m) => m.key)).toEqual(["m1", "m2"]);
+  });
+
+  test("reloading during the second answer shows the first turn once", async () => {
+    const { view, cloud, id, streams } = await thread();
+    void view.send("count");
+    await until(() => streams.length === 1, "first stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(id(2), "delta", { text: "one" });
+    streams[0]?.frame(null, "done");
+    streams[0]?.end();
+    await until(() => view.state.streaming === "idle", "the first end");
+    void view.send("more");
+    await until(() => streams.length === 2, "second stream");
+    cloud.server.storedMessages = [
+      { id: "m1", seq: 1, role: "user", content: "count" },
+      { id: "m2", seq: 2, role: "assistant", content: "one" },
+    ];
+    await view.load();
+    expect(view.state.messages.map((m) => m.text)).toEqual(["count", "one", "more", ""]);
+    view.dispose();
+  });
+
+  test("coming back after a long pause to a finished answer frees the composer", async () => {
+    let clock = 0;
+    const { view, cloud, id, streams } = await thread(() => clock);
+    void view.send("count");
+    await until(() => streams.length === 1, "POST stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    await until(() => view.state.messages.at(0)?.text === "count", "echo");
+    view.appState("background");
+    cloud.server.storedMessages = [{ id: "m1", seq: 1, role: "user", content: "count" }];
+    clock = 120_000;
+    view.appState("active");
+    await until(() => view.state.streaming === "idle", "refetch");
+    expect(view.state.messages.map((m) => m.key)).toEqual(["m1"]);
+  });
+
+  test("frames that are gone send the reader to the stored chat", async () => {
+    const { view, cloud, id, streams } = await thread();
+    void view.send("count");
+    await until(() => streams.length === 1, "POST stream");
+    streams[0]?.frame(id(1), "delta", { text: "count" });
+    streams[0]?.frame(null, "failed", { reason: "replay_lost" });
+    await until(() => view.state.streaming === "idle", "refetch");
+    expect(cloud.server.requestsTo(`/v1/chats/${CHAT}`)).toHaveLength(2);
+    expect(view.state).toMatchObject({ messages: [], error: null });
   });
 
   test("a send that fails before any frame offers retry without duplicate rows", async () => {
@@ -305,12 +424,16 @@ describe("ChatThreadController", () => {
     expect(view.state.messages).toEqual([]);
     const retried = view.retry();
     await until(() => streams.length === 1, "retry stream");
-    streams[0]?.frame(id(0), "delta", { text: "ok" });
+    streams[0]?.frame(id(0), "delta", { text: "lost" });
+    streams[0]?.frame(id(1), "delta", { text: "ok" });
     streams[0]?.frame(null, "done");
     streams[0]?.end();
     await retried;
     await view.idle();
     expect(view.state.messages.map((m) => m.text)).toEqual(["lost", "ok"]);
     expect(view.state.retryContent).toBeNull();
+    // The same run id, so a first attempt that did arrive is not asked again.
+    const asked = cloud.server.requestsTo(`/v1/chats/${CHAT}/messages`);
+    expect(asked.map((r) => JSON.parse(r.body).runId)).toEqual(cloud.failedRunIds);
   });
 });

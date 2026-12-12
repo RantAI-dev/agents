@@ -211,7 +211,7 @@
   background: var(--rai-text-primary);
   color: var(--rai-bg-base);
 }
-.composer__stop:hover {
+.composer__stop:hover:not(:disabled) {
   background: var(--rai-text-secondary);
 }
 .composer__stop-ico {

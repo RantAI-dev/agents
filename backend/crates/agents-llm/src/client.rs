@@ -542,7 +542,7 @@ impl LlmStream {
                 continue;
             }
             match self.state {
-                StreamPhase::NeedConnect => match self.connect().await {
+                StreamPhase::NeedConnect => match self.connect_unless_cancelled().await {
                     Ok(response) => {
                         let now = Instant::now();
                         self.first_token_at = now
@@ -575,6 +575,17 @@ impl LlmStream {
                 || lower.contains("response format")
                 || lower.contains("output_config")
         })
+    }
+
+    /// A model may think for a long time before its response headers arrive, so waiting for them
+    /// has to stop on a cancellation just like reading the stream does.
+    async fn connect_unless_cancelled(&mut self) -> Result<reqwest::Response, LlmError> {
+        let cancel = self.cancel.clone();
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(LlmError::Cancelled),
+            connected = self.connect() => connected,
+        }
     }
 
     async fn connect(&mut self) -> Result<reqwest::Response, LlmError> {
@@ -950,12 +961,15 @@ impl LlmStream {
             self.client.breaker.record_failure(&key);
             self.failure_recorded = true;
         }
-        let usage = self
-            .provider_usage
-            .take()
-            .or_else(|| self.anthropic.usage())
-            .unwrap_or_else(|| self.estimated_usage());
-        self.pending.push_back(Ok(LlmDelta::Usage(usage)));
+        // Cancelled before any request left: nothing was consumed, so nothing is reported.
+        if self.admitted || error != LlmError::Cancelled {
+            let usage = self
+                .provider_usage
+                .take()
+                .or_else(|| self.anthropic.usage())
+                .unwrap_or_else(|| self.estimated_usage());
+            self.pending.push_back(Ok(LlmDelta::Usage(usage)));
+        }
         self.pending.push_back(Err(error));
         self.state = StreamPhase::Finished;
         self.finished = true;

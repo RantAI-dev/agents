@@ -1,41 +1,34 @@
 //! Chat session, message, and durable SSE replay routes (Slice P2-B).
 
-use std::convert::Infallible;
-
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode, RunId, format_iso_utc};
-use agents_memory::guard::MemoryAccessContext;
-use agents_memory::guard::{guard_memory_read, guard_memory_write};
+use agents_kernel::{ApiError, ErrorCode, FieldError, RunId, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use sqlx::types::Json as Jsonb;
-use tokio::sync::mpsc;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 mod chat_stream;
 mod message_store;
+mod turn;
+mod turn_store;
 
-use super::chat_context::{
-    ChatContext, append_sources_to_prompt, load_agent, project_instructions,
-};
-use super::chat_grounding::fetch_attachment_vision_parts;
-use super::chat_replies::resolve_model_for_turn;
+use super::chat_context::{load_agent, project_instructions};
 use super::common::{
     ApiResult, ChatAttachmentDto, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto,
     ChatPage, ChatRow, ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest,
-    UpdateChatRequest, chat_dto, memory_scope, next_cursor, page_limit, sse_stream_response,
+    UpdateChatRequest, chat_dto, next_cursor, page_limit,
 };
-use super::decision::{MODE_AUTO, MODE_FIXED, route_turn};
+use super::decision::{MODE_AUTO, MODE_FIXED};
 use super::project_access::require_project_access;
 use super::project_dto::MoveChatProjectRequest;
+use super::run_store;
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -48,6 +41,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_chat))
         .routes(routes!(post_chat_message))
         .merge(super::decision::router())
+        .merge(super::chat_cancel::router())
         .merge(super::chat_replay::router())
 }
 
@@ -218,6 +212,9 @@ async fn get_chat(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        // Before the messages: a turn that ends in between then shows up twice for a moment instead
+        // of not at all, and a client following the run reads the chat again at its end.
+        let active_run_id = run_store::active(&mut tx, id).await?;
         type MessageRow = (
             Uuid,
             i64,
@@ -231,6 +228,7 @@ async fn get_chat(
             Option<Uuid>,
             Option<String>,
             Option<String>,
+            bool,
         );
         let rows = sqlx::query_as::<_, MessageRow>(
             "SELECT id, seq, role, \
@@ -240,7 +238,8 @@ async fn get_chat(
                     attachments, status, routed_agent_id, route_step, \
                     (SELECT COALESCE(v.name, a.name) FROM agents a \
                      LEFT JOIN agent_versions v ON v.id = a.published_version_id \
-                     WHERE a.id = chat_messages.routed_agent_id) \
+                     WHERE a.id = chat_messages.routed_agent_id), \
+                    stopped IS NOT NULL \
              FROM chat_messages WHERE session_id = $1 ORDER BY seq ASC",
         )
         .bind(id)
@@ -263,12 +262,14 @@ async fn get_chat(
                 routed_agent_id: row.9,
                 routed_agent_name: row.11,
                 route_step: row.10,
+                is_stopped: row.12,
             })
             .collect();
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(ChatDetailDto {
             session: chat_dto(session),
             messages,
+            active_run_id,
         })
         .into_response())
     }
@@ -307,7 +308,7 @@ async fn update_chat(
         }
         let mut tx = tenant_tx(&state, &principal).await?;
         let row = sqlx::query_as::<_, ChatRow>(
-            "UPDATE chat_sessions SET title = $3, updated_at = now() \
+            "UPDATE chat_sessions SET title = $3, renamed_at = now(), updated_at = now() \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
                AND (expires_at IS NULL OR expires_at > now()) \
              RETURNING id, title, project_id, agent_id, is_incognito, expires_at, created_at, updated_at, \
@@ -446,10 +447,11 @@ async fn delete_chat(
     params(("id" = Uuid, Path, description = "Chat session UUID v7")),
     request_body = PostMessageRequest,
     responses(
-        (status = 200, description = "Live SSE delta frames followed by a done frame", body = String),
-        (status = 400, description = "Empty message content"),
+        (status = 200, description = "Live SSE frames, ended by one `done`, `cancelled` or `failed` frame. The run goes on when the client disconnects; GET /v1/chats/{id}/runs/{runId}/stream rejoins it", body = String),
+        (status = 400, description = "Empty message content, or `runId` is not a UUID v7"),
         (status = 401, description = "Authentication required"),
-        (status = 404, description = "Chat not found for this user")
+        (status = 404, description = "Chat not found for this user"),
+        (status = 409, description = "`runId` was already used in this chat. Nothing is asked again: rejoin the run, or read the chat")
     )
 )]
 async fn post_chat_message(
@@ -476,98 +478,21 @@ async fn post_chat_message(
         {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        // Routing and the L1 verdict come first, in a committed read transaction of their own, so
-        // the decision call never runs while a Postgres connection is held (§5).
-        let route = route_turn(&state, &principal, id, &body, &body.content).await?;
-        // An Auto turn runs the agent the router chose, which is not the session's bound agent.
-        let mut load_body = body.clone();
-        if route.is_auto
-            && let Some(agent_id) = route.agent_id
-        {
-            load_body.agent_id = Some(agent_id);
+        if body.run_id.is_some_and(|id| id.get_version_num() != 7) {
+            return Err(ApiError::invalid(vec![FieldError::new(
+                "runId",
+                "invalid_value",
+                "runId must be a UUID v7.",
+            )]));
         }
-        // Compiling is pure CPU work, deliberately before the transaction opens so a turn never holds
-        // a Postgres connection while the rule set is built.
-        let policy =
-            super::chat_guard::compiled_policy(&state, principal.tenant_id, &route.ai_policy)
-                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
-        let mut chat = {
-            let mut read_tx = tenant_tx(&state, &principal).await?;
-            let chat = ChatContext::load(
-                &mut read_tx,
-                principal.user_id,
-                id,
-                &load_body,
-                route.ai_policy.clone(),
-                &policy,
-            )
-            .await?;
-            read_tx
-                .commit()
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            chat
-        };
-        if body.content.trim().is_empty() && chat.attachments.is_empty() {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
-        }
-        // Fetch S3/local bytes for visual attachments and run hybrid KB pre-search strictly AFTER
-        // releasing the DB transaction so no outbound network call holds a Postgres connection.
-        if !chat.visual_refs.is_empty() {
-            chat.vision_parts =
-                fetch_attachment_vision_parts(&state.storage, &chat.visual_refs).await?;
-        }
-        // The search leaves the server before the run starts, so the run's own scan is too late.
-        let input = super::chat_guard::scan_input(&policy, &body.content);
-        let refused = input.blocked || route.blocked_reason.is_some();
-        if !refused
-            && !chat.is_incognito
-            && !chat.kb_scope.is_empty()
-            && !body.content.trim().is_empty()
-        {
-            let query: String = input.masked.trim().chars().take(1000).collect();
-            let search = hybrid_kb_search(
-                &state,
-                &principal.actor(),
-                &chat.kb_scope,
-                &HybridSearchOptions {
-                    query,
-                    limit: 5,
-                    ..HybridSearchOptions::default()
-                },
-            )
-            .await?;
-            append_sources_to_prompt(&mut chat.system_prompt, &search.hits, chat.cite_sources);
-            if chat.cite_sources {
-                chat.citations = search.hits;
-            }
-        }
-        let is_incognito = chat.is_incognito;
-        let scope = memory_scope(chat.project_id);
-        let context = MemoryAccessContext::new(scope, is_incognito);
-        if !is_incognito {
-            guard_memory_read(&scope, &context).map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            guard_memory_write(&scope, &context).map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        }
-
-        // Outbound LLM calls must not hold a tenant database connection.
-        let model =
-            resolve_model_for_turn(&state, chat.model.as_deref(), !chat.vision_parts.is_empty());
-        let run_id = RunId::new();
-        let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(64);
-        tokio::spawn(chat_stream::run(chat_stream::RunRequest {
-            state: state.clone(),
+        turn::start(turn::Turn {
+            run_id: body.run_id.map_or_else(RunId::new, RunId::from_uuid),
+            state,
             principal,
             session_id: id,
-            content: body.content,
-            chat,
-            model,
-            policy,
-            route,
-            run_id,
-            tx,
-        }));
-        Ok(sse_stream_response(rx, run_id))
+            body,
+        })
+        .await
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))

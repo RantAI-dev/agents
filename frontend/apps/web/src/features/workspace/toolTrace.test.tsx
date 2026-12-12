@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi, sse } from "../../lib/testing";
 import { ChatThreadView } from "./ChatThreadView";
 import { ToolTrace } from "./ToolTrace";
-import { type ChatThread, type Turn, emptyThread, runChatTurn, threadReducer } from "./chatThread";
+import { type ChatThread, type Turn, emptyThread, threadReducer } from "./chatThread";
+import { runChatTurn } from "./chatTurn";
 import { type ToolCallTrace, applyToolEvent, toolLabel, traceSummary } from "./toolCalls";
 
 const TURN: Turn = { userId: "u-1", assistantId: "a-1" };
@@ -68,7 +69,7 @@ describe("tool trace reducer", () => {
     const done = threadReducer(open, {
       type: "stream-event",
       turn: TURN,
-      event: { type: "done", id: null },
+      event: { type: "done", id: null, userMessageId: null, assistantMessageId: null },
     });
     expect(answer(done)?.toolCalls?.[0]?.status).toBe("stopped");
     const failed = threadReducer(open, {

@@ -46,6 +46,9 @@ export {
   type ChatStreamEvent,
   type ChatStreamResult,
   type McpApprovalRequest,
+  REPLAY_LOST,
+  type StoredTurnIds,
   decodeChatFrame,
 } from "./chatStream";
+export { newRunId } from "./runId";
 export * from "./rantai";

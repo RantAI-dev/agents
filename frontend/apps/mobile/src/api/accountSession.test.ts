@@ -121,7 +121,7 @@ describe("AccountSession origin switch", () => {
     await account.activate(B, serverB.issue("acct_b"));
     const apiA = await account.activate(A, serverA.issue("acct_a"));
     await account.registerPush(SESSION_ID, false);
-    const streaming = apiA.sendMessageStream("c", "hi", () => undefined);
+    const streaming = apiA.sendMessageStream("c", "hi", "r1", () => undefined);
     await until(() => serverA.streams.length === 1, "stream");
 
     await account.signOut();

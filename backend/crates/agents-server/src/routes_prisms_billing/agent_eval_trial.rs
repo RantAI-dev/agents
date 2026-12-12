@@ -2,7 +2,6 @@
 //! usage recorded per call. Runs outside any transaction; the runner owns scheduling, the
 //! heartbeat, and the fenced finish.
 
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -216,9 +215,8 @@ pub(crate) async fn run_trial(
     ) {
         Some((client, llm_request, provider_family)) => {
             loop_ran.store(true, Ordering::Relaxed);
-            // Nobody reads an eval's stream. Dropping the receiver closes the channel, so the
-            // emitter stops forwarding instead of blocking on the second frame forever.
-            let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(1);
+            // Nobody reads an eval's stream, so its frames must not queue up anywhere.
+            let (tx, rx) = mpsc::unbounded_channel();
             drop(rx);
             let mut emitter = SseEmitter::new(eval_run_id, tx);
             let loop_ctx = AgenticLoopContext {

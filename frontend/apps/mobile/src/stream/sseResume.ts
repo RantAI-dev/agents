@@ -22,8 +22,7 @@ export type StreamPhase =
   | { readonly kind: "suspended"; readonly sinceMs: number }
   | { readonly kind: "reconnecting"; readonly attempt: number }
   | { readonly kind: "refetching"; readonly reason: RefetchReason }
-  | { readonly kind: "finished" }
-  | { readonly kind: "cancelled" };
+  | { readonly kind: "finished" };
 
 export interface StreamState {
   readonly runId: string | null;
@@ -155,14 +154,8 @@ export function transition(
     }
     case "stop": {
       if (runId === null || !isLive(state.phase)) return same(state);
-      return {
-        state: { runId, lastEventId: null, phase: { kind: "cancelled" } },
-        effects: [
-          { type: "close_stream" },
-          { type: "cancel_run", runId },
-          { type: "clear_cursor", runId },
-        ],
-      };
+      // The stream stays open until the server ends the run: it can still mask or withdraw text.
+      return { state, effects: [{ type: "cancel_run", runId }] };
     }
     case "refetched": {
       if (state.phase.kind !== "refetching") return same(state);

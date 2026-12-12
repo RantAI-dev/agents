@@ -4126,7 +4126,7 @@
         },
         "responses": {
           "200": {
-            "description": "Live SSE delta frames followed by a done frame",
+            "description": "Live SSE frames, ended by one `done`, `cancelled` or `failed` frame. The run goes on when the client disconnects; GET /v1/chats/{id}/runs/{runId}/stream rejoins it",
             "content": {
               "text/plain": {
                 "schema": {
@@ -4136,13 +4136,16 @@
             }
           },
           "400": {
-            "description": "Empty message content"
+            "description": "Empty message content, or `runId` is not a UUID v7"
           },
           "401": {
             "description": "Authentication required"
           },
           "404": {
             "description": "Chat not found for this user"
+          },
+          "409": {
+            "description": "`runId` was already used in this chat. Nothing is asked again: rejoin the run, or read the chat"
           }
         },
         "security": [
@@ -4363,6 +4366,62 @@
         ]
       }
     },
+    "/v1/chats/{id}/runs/{runId}/cancel": {
+      "post": {
+        "tags": [
+          "workspace"
+        ],
+        "operationId": "cancel_chat_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "runId",
+            "in": "path",
+            "description": "Chat run UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How the run stands now. Repeating the call changes nothing. A run id this chat has not seen yet is stopped in advance: its question, if it still arrives, is stored without an answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelRunResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Chat not found for this user, or the run id is not a UUID v7"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/chats/{id}/runs/{runId}/stream": {
       "get": {
         "tags": [
@@ -4393,7 +4452,7 @@
         ],
         "responses": {
           "200": {
-            "description": "SSE frames after Last-Event-ID",
+            "description": "SSE frames after Last-Event-ID, then the frames of the run as it goes on, up to its `done`, `cancelled` or `failed` frame. A `failed` frame with the reason `replay_lost` says nothing about the answer: the run ended and is stored, but its last frames are gone, so read the chat instead",
             "content": {
               "text/plain": {
                 "schema": {
@@ -4409,7 +4468,7 @@
             "description": "Authentication required"
           },
           "404": {
-            "description": "Run not found for this chat and user"
+            "description": "Run not found for this chat and user, or finished too long ago to replay: read the chat instead"
           }
         },
         "security": [
@@ -13518,6 +13577,25 @@
         },
         "additionalProperties": false
       },
+      "CancelRunResponse": {
+        "type": "object",
+        "description": "How a run stands after a cancel.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "description": "`cancelled`, or the end the run had reached before: `completed` or `failed`."
+          }
+        },
+        "additionalProperties": false
+      },
       "CapabilitiesResponse": {
         "type": "object",
         "description": "Effective feature/permission snapshot for `GET /v1/me/capabilities`.",
@@ -13700,6 +13778,14 @@
           "messages"
         ],
         "properties": {
+          "activeRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The turn still being answered. Neither its question nor its answer is in `messages` yet:\nfollow `GET /v1/chats/{id}/runs/{runId}/stream` from the start to get both."
+          },
           "messages": {
             "type": "array",
             "items": {
@@ -13749,6 +13835,10 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "isStopped": {
+            "type": "boolean",
+            "description": "The person stopped the turn this message ends: a partial answer, or a question that got none."
           },
           "role": {
             "type": "string"
@@ -19543,6 +19633,14 @@
               "null"
             ],
             "description": "`auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.\nOnly the first message of an empty session can set it (§3.4)."
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A UUID v7 the client makes, so it can stop or rejoin this run before the first byte of the\nanswer arrives. It names one attempt: repeating it in the same chat is answered with 409 and\nasks nothing. Without it the server makes one; either way `x-run-id` carries it."
           },
           "toolIds": {
             "type": [

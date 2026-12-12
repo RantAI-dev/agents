@@ -18,8 +18,9 @@ const TOOL_LABELS: Record<string, string> = {
   kb_query_table: "Query table",
   kb_list_documents: "List documents",
   recall_memory: "Recalled memory",
-  memory_save: "Memory updated",
-  memory_forget: "Forgot memory",
+  // Stored only when the answer completes, so the step does not claim that it is done.
+  memory_save: "Update memory",
+  memory_forget: "Forget memory",
   search_past_chats: "Searched past chats",
 };
 

@@ -98,10 +98,18 @@ describe("SseParser", () => {
     ]);
   });
 
-  test("joins multi-line data and flushes an unterminated final frame", () => {
+  test("joins multi-line data, and drops a final frame that was cut off", () => {
+    const joined = [{ id: null, event: "message", data: "a\nb" }];
+    expect(new SseParser().push("data: a\ndata: b\n\n")).toEqual(joined);
+    for (const cut of ["data: a\ndata: b\n", 'id: r:2\nevent: delta\ndata: {"te']) {
+      const p = new SseParser();
+      expect(p.push(cut)).toEqual([]);
+      expect(p.end()).toEqual([]);
+    }
+    // A lone CR at the very end is a whole line break.
     const p = new SseParser();
-    expect(p.push("data: a\ndata: b\n")).toEqual([]);
-    expect(p.end()).toEqual([{ id: null, event: "message", data: "a\nb" }]);
+    expect(p.push("data: a\rdata: b\r\r")).toEqual([]);
+    expect(p.end()).toEqual(joined);
   });
 });
 

@@ -80,6 +80,11 @@ export class FakeRantaiServer {
   responseGate: Promise<void> | null = null;
   runId = "0193a000-0000-7000-8000-0000000000aa";
 
+  activeRunId: string | null = null;
+  storedMessages: readonly Record<string, unknown>[] = [];
+  /** Runs that were asked before; asking one again answers 409. */
+  readonly askedRunIds = new Set<string>();
+
   constructor(readonly origin: string) {}
 
   /** Mints a session the way `/v1/auth/mobile/token` would. */
@@ -121,6 +126,9 @@ export class FakeRantaiServer {
     const path = seen.url.pathname;
     if (seen.method === "POST" && path === "/v1/auth/refresh") return this.refresh(seen);
     if (!this.authorized(seen)) return unauthenticated();
+    if (path.endsWith("/messages") && this.askedRunIds.has(JSON.parse(seen.body).runId)) {
+      return json(409, { error: { code: "conflict", message: "asked already", requestId: "r" } });
+    }
     if (path.endsWith("/messages") || path.endsWith("/stream")) return this.openStream(seen);
     if (this.responseGate) await this.responseGate;
     if (seen.method === "GET" && path === "/v1/me/capabilities") {
@@ -168,10 +176,13 @@ export class FakeRantaiServer {
       this.chats.push(chat);
       return json(201, chat);
     }
+    if (seen.method === "POST" && path.endsWith("/cancel")) {
+      return json(200, { id: path.split("/")[5], status: "cancelled" });
+    }
     if (seen.method === "GET" && path.startsWith("/v1/chats/")) {
       const session = this.chats.find((c) => c.id === path.split("/")[3]);
       if (session === undefined) return json(404, {});
-      return json(200, { session, messages: [] });
+      return json(200, { session, messages: this.storedMessages, activeRunId: this.activeRunId });
     }
     return json(404, {});
   }
@@ -198,6 +209,8 @@ export class FakeRantaiServer {
   }
 
   private openStream(seen: SeenRequest): Response {
+    // The client names the run; the server adopts the name.
+    if (seen.method === "POST") this.runId = JSON.parse(seen.body).runId;
     const encoder = new TextEncoder();
     let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
     let closed = false;

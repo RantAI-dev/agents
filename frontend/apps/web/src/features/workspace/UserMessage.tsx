@@ -16,6 +16,8 @@ export interface UserMessageProps {
   onEdit?: ((text: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
   /** Opens the lightbox on this image id at first render: tests and screenshots. */
   defaultImageId?: string | null;
+  /** The person stopped this turn before an answer began. */
+  stopped?: boolean | undefined;
 }
 
 /**
@@ -45,6 +47,7 @@ export function UserMessage({
   fileUrl = defaultFileUrl,
   onEdit,
   defaultImageId = null,
+  stopped = false,
 }: UserMessageProps) {
   const structured = attachments.length > 0;
   // Structured turns send clean text; only legacy turns carry fenced files in `content`.
@@ -125,6 +128,7 @@ export function UserMessage({
       ) : prompt ? (
         <div className="msg__body">{prompt}</div>
       ) : null}
+      {stopped && !editing ? <span className="msg__stopped">Stopped</span> : null}
       {editing ? null : (
         <div className="msg__actions msg__actions--user">
           {copyable ? (

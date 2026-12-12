@@ -84,7 +84,6 @@ describe("guardrail frames", () => {
     expect(a?.content).toBe("");
     expect(a?.citations).toBeUndefined();
     expect(a?.retracted).toEqual({ reasonCode: "policy" });
-    expect(t.lastEventId).toBe("r:4");
   });
 
   test("a redact masks the span using UTF-16 offsets, even after an emoji", () => {
@@ -141,9 +140,9 @@ describe("guardrail frames", () => {
       event: { type: "retract", id: "r:4", reasonCode: "pii", slot: 0 },
     });
     t = threadReducer(t, {
-      type: "stream-ended",
+      type: "stream-event",
       turn: TURN,
-      result: { runId: "r", lastEventId: "r:4", outcome: "done" },
+      event: { type: "done", id: null, userMessageId: null, assistantMessageId: null },
     });
     const html = renderToStaticMarkup(<ChatThreadView thread={t} onRetry={() => undefined} />);
     expect(html).toContain(retractionNotice("pii"));

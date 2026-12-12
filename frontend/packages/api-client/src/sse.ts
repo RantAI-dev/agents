@@ -32,17 +32,18 @@ export class SseParser {
     return frames;
   }
 
-  /** Flushes a final frame when the stream ends without a trailing blank line. */
+  /**
+   * The stream ended. A frame without its closing blank line was cut off, so it is dropped: half a
+   * frame would count as received, and a resume would then skip the rest of it.
+   */
   end(): SseFrame[] {
-    const frames: SseFrame[] = [];
-    if (this.buffer.length > 0) {
-      const frame = this.line(this.buffer.replace(/\r$/, ""));
-      this.buffer = "";
-      if (frame) frames.push(frame);
-    }
-    const last = this.dispatch();
-    if (last) frames.push(last);
-    return frames;
+    const closing = this.buffer === "\r" ? this.line("") : null;
+    this.buffer = "";
+    this.id = null;
+    this.event = "";
+    this.data = [];
+    this.sawField = false;
+    return closing ? [closing] : [];
   }
 
   private line(line: string): SseFrame | null {

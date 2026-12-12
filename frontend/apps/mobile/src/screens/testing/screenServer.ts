@@ -36,6 +36,7 @@ export class ScreenRoutes {
   deleteStatus = 204;
   /** Number of upcoming `POST .../messages` calls answered 503 before any stream opens. */
   failMessages = 0;
+  readonly failedRunIds: string[] = [];
 
   constructor(readonly server: FakeRantaiServer) {}
 
@@ -69,6 +70,7 @@ export class ScreenRoutes {
     if (method === "POST" && path === "/v1/auth/mobile/token") return this.exchange(request);
     if (method === "POST" && path.endsWith("/messages") && this.failMessages > 0) {
       this.failMessages -= 1;
+      this.failedRunIds.push(JSON.parse(await request.text()).runId);
       return json(503, { error: { code: "unavailable", message: "busy", requestId: "r" } });
     }
     const prism = path.startsWith("/v1/prisms/") || path.startsWith("/v1/projects/");

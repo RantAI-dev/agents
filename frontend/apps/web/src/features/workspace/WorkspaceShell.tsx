@@ -1,5 +1,11 @@
-import type { AgentDto, ChatAttachmentDto, KbDto, ProjectDto } from "@rantai/api-client";
-import { useEffect, useReducer, useRef, useState } from "react";
+import type {
+  AgentDto,
+  ChatAttachmentDto,
+  ChatSessionDto,
+  KbDto,
+  ProjectDto,
+} from "@rantai/api-client";
+import { useEffect, useReducer, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
@@ -26,15 +32,13 @@ import { WorkspaceHeader } from "./WorkspaceHeader";
 import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
-  LEFT_CHAT,
-  type TurnInput,
   emptyThread,
   loadSidebar,
-  runChatTurn,
   threadFromDetail,
   threadReducer,
   withCreatedChat,
 } from "./chatThread";
+import { type TurnInput, rejoinChatRun, runChatTurn } from "./chatTurn";
 import { useCurrentUser } from "./currentUser";
 import { type ChatMode, PRIMARY_NAV, type RecentChat } from "./data";
 import {
@@ -48,6 +52,7 @@ import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
 import { useRecentEdits } from "./recentEdits";
 import { turnTarget } from "./turnTarget";
 import { useAgentModel } from "./useAgentModel";
+import { useAnswerStream } from "./useAnswerStream";
 import { useChatArtifacts } from "./useChatArtifacts";
 import { ChatOpening, pendingChatId, useRouteChat } from "./useRouteChat";
 import {
@@ -98,7 +103,7 @@ export function WorkspaceShell({
   const [extras, reloadExtras] = useResource(() => loadWorkspaceExtras(api), api);
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
-  const streamRef = useRef<AbortController | null>(null);
+  const answer = useAnswerStream();
   const [chatMode, setChatMode] = useState<ChatMode>("auto");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
@@ -135,18 +140,11 @@ export function WorkspaceShell({
     ...live.recents.filter((r) => !created.some((c) => c.id === r.id)),
   ]);
 
-  /** Drops the stream on screen; unlike Stop, a question still being set up is asked anyway. */
-  const leaveStream = () => {
-    streamRef.current?.abort(LEFT_CHAT);
-    streamRef.current = null;
-  };
-
   // Sync browser Back/Forward and direct URL loads (`/agents`, `/tools`, `/chat/:id`).
   useEffect(() => {
     if (!routeView) return;
     if (routeView !== view) {
-      streamRef.current?.abort(LEFT_CHAT);
-      streamRef.current = null;
+      // Back and Forward keep the thread, so an answer on its way keeps streaming into it.
       dispatch({ type: "navigate", view: routeView });
     }
   }, [routeView, view]);
@@ -164,17 +162,21 @@ export function WorkspaceShell({
     threadChatId: thread.chatId,
   });
   const opening = useRouteChat(api, pendingChat, (detail) => {
-    leaveStream();
+    answer.leave();
     // Back can land on a saved chat while Incognito is still on.
     if (incognito) dispatch({ type: "new-chat" });
     setSelectedProjectId(detail.session.projectId ?? null);
     restoreAgent(detail.session.agentId ?? null);
     threadDispatch({ type: "load", thread: threadFromDetail(detail) });
+    if (detail.activeRunId) {
+      const run = { chatId: detail.session.id, runId: detail.activeRunId };
+      void rejoinChatRun(api, run, threadDispatch, answer.watch());
+    }
   });
 
   /** Every workspace transition starts a fresh chat; any in-flight stream is dropped. */
   const go = (action: WorkspaceAction) => {
-    leaveStream();
+    answer.leave();
     const next = workspaceReducer({ incognito, view: activeView }, action);
     if (next.incognito || action.type === "new-chat") {
       setSelectedProjectId(null);
@@ -203,16 +205,16 @@ export function WorkspaceShell({
   };
 
   /** The URL follows the chat as soon as it exists, so a Stop can't strand a URL-less thread. */
-  const startTurn = (input: TurnInput, signal: AbortSignal) =>
-    void runChatTurn(api, input, threadDispatch, signal, (chat, left) => {
+  const startTurn = (input: TurnInput) => {
+    const onCreated = (chat: ChatSessionDto, left: boolean) => {
       setCreated((list) => withCreatedChat(list, chat));
       if (!chat.isIncognito && !left) onNavigatePath?.(pathForChat(chat.id), true);
-    });
+    };
+    void runChatTurn(api, input, threadDispatch, answer.watch(), onCreated, answer.session());
+  };
 
   const send = (text: string, extras: SendExtras = { prismIds: [] }) => {
     if (thread.streaming || pendingChat) return;
-    const controller = new AbortController();
-    streamRef.current = controller;
     const input = {
       chatId: thread.chatId,
       incognito,
@@ -226,12 +228,14 @@ export function WorkspaceShell({
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory && !incognito,
     };
-    startTurn(input, controller.signal);
+    startTurn(input);
   };
 
   const openRecent = (id: string) => {
     if (activeView === "chat" && thread.chatId === id) return;
-    leaveStream();
+    answer.leave();
+    // A thread nobody watches would stay half-written; opening its chat again loads it afresh.
+    if (thread.streaming) threadDispatch({ type: "reset", incognito: false });
     dispatch({ type: "new-chat" });
     onNavigatePath?.(pathForChat(id));
   };
@@ -250,8 +254,6 @@ export function WorkspaceShell({
   const startChatInProjectWithPrompt = (project: ProjectDto, prompt: string) => {
     go({ type: "new-chat" });
     setSelectedProjectId(project.id);
-    const controller = new AbortController();
-    streamRef.current = controller;
     const input = {
       chatId: null,
       incognito: false,
@@ -265,7 +267,7 @@ export function WorkspaceShell({
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory,
     };
-    startTurn(input, controller.signal);
+    startTurn(input);
   };
 
   const askKnowledge = (kb: KbDto) => {
@@ -284,8 +286,6 @@ export function WorkspaceShell({
     designSystemId: string | null;
   }) => {
     go({ type: "new-chat" });
-    const controller = new AbortController();
-    streamRef.current = controller;
     const input = {
       chatId: null,
       incognito: false,
@@ -299,7 +299,7 @@ export function WorkspaceShell({
       designSystemId,
       useMemory: chatCtx.useMemory,
     };
-    startTurn(input, controller.signal);
+    startTurn(input);
   };
 
   const openSettingsAt = (tab: SettingsTabId, opts?: { memory?: boolean }) => {
@@ -316,7 +316,7 @@ export function WorkspaceShell({
   }, [api]);
 
   const signOut = async () => {
-    streamRef.current?.abort();
+    answer.signOut();
     await api.logout().catch(() => undefined);
     onNavigatePath?.("/login", true);
   };
@@ -337,9 +337,6 @@ export function WorkspaceShell({
     onPinned: chooseAgent,
     onRetry: retry,
   });
-
-  /** Stop keeps the partial answer; the reducer turns the abort into a quiet stop. */
-  const stop = () => streamRef.current?.abort();
 
   const toggleKb = (kb: KbDto) =>
     setActiveKbs((list) =>
@@ -386,12 +383,13 @@ export function WorkspaceShell({
       model={model}
       onModelChange={chooseModel}
       onSend={send}
-      onStop={stop}
+      onStop={answer.stop}
       api={api}
       context={chatCtx}
       onToggleKb={toggleKb}
       docked={hasThread}
       busy={thread.streaming}
+      stopping={thread.stopping}
       agents={liveExtras.agents}
       selectedAgentId={selectedAgentId}
       onSelectAgent={selectAgent}

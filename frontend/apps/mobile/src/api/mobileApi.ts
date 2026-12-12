@@ -164,16 +164,22 @@ export class MobileApi {
     );
   }
 
-  /** Posts a message and streams the run. Abort with `signal`, or by closing the facade. */
+  /** Posts a message and streams the run, named by the caller so that it can be stopped at once. Abort with `signal`, or by closing the facade. */
   sendMessageStream(
     chatId: string,
     content: string,
+    runId: string,
     onEvent: ChatEventHandler,
     signal?: AbortSignal,
   ): Promise<ChatStreamResult> {
     return this.stream(signal, onEvent, (guarded, s) =>
-      this.api.sendChatMessageStream(chatId, { content }, guarded, s),
+      this.api.sendChatMessageStream(chatId, { content, runId }, guarded, s),
     );
+  }
+
+  /** Stops a run on the server; leaving the stream alone lets it finish. */
+  async cancelRun(chatId: string, runId: string): Promise<void> {
+    await this.call(() => this.api.cancelChatRun(chatId, runId));
   }
 
   /** Replays a run after `lastEventId` via the `Last-Event-ID` header (never a query string). */

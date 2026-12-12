@@ -1225,6 +1225,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chats/{id}/runs/{runId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_chat_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/runs/{runId}/stream": {
         parameters: {
             query?: never;
@@ -3580,6 +3596,13 @@ export interface components {
             input: components["schemas"]["PiiAction"];
             output: components["schemas"]["PiiAction"];
         };
+        /** @description How a run stands after a cancel. */
+        CancelRunResponse: {
+            /** Format: uuid */
+            id: string;
+            /** @description `cancelled`, or the end the run had reached before: `completed` or `failed`. */
+            status: string;
+        };
         /** @description Effective feature/permission snapshot for `GET /v1/me/capabilities`. */
         CapabilitiesResponse: {
             /** Format: int32 */
@@ -3641,6 +3664,12 @@ export interface components {
             title: string;
         };
         ChatDetailDto: {
+            /**
+             * Format: uuid
+             * @description The turn still being answered. Neither its question nor its answer is in `messages` yet:
+             *     follow `GET /v1/chats/{id}/runs/{runId}/stream` from the start to get both.
+             */
+            activeRunId?: string | null;
             messages: components["schemas"]["ChatMessageDto"][];
             session: components["schemas"]["ChatSessionDto"];
         };
@@ -3653,6 +3682,8 @@ export interface components {
             excludeFromMemory: boolean;
             /** Format: uuid */
             id: string;
+            /** @description The person stopped the turn this message ends: a partial answer, or a question that got none. */
+            isStopped?: boolean;
             role: string;
             /** @description Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`. */
             routeStep?: string | null;
@@ -5192,6 +5223,13 @@ export interface components {
             /** @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
              *     Only the first message of an empty session can set it (§3.4). */
             routing?: string | null;
+            /**
+             * Format: uuid
+             * @description A UUID v7 the client makes, so it can stop or rejoin this run before the first byte of the
+             *     answer arrives. It names one attempt: repeating it in the same chat is answered with 409 and
+             *     asks nothing. Without it the server makes one; either way `x-run-id` carries it.
+             */
+            runId?: string | null;
             toolIds?: string[] | null;
             useMemory?: boolean | null;
         };
@@ -9926,7 +9964,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Live SSE delta frames followed by a done frame */
+            /** @description Live SSE frames, ended by one `done`, `cancelled` or `failed` frame. The run goes on when the client disconnects; GET /v1/chats/{id}/runs/{runId}/stream rejoins it */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9935,7 +9973,7 @@ export interface operations {
                     "text/plain": string;
                 };
             };
-            /** @description Empty message content */
+            /** @description Empty message content, or `runId` is not a UUID v7 */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9951,6 +9989,13 @@ export interface operations {
             };
             /** @description Chat not found for this user */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `runId` was already used in this chat. Nothing is asked again: rejoin the run, or read the chat */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10116,6 +10161,45 @@ export interface operations {
             };
         };
     };
+    cancel_chat_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+                /** @description Chat run UUID v7 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How the run stands now. Repeating the call changes nothing. A run id this chat has not seen yet is stopped in advance: its question, if it still arrives, is stored without an answer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelRunResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Chat not found for this user, or the run id is not a UUID v7 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     replay_chat_stream: {
         parameters: {
             query?: never;
@@ -10130,7 +10214,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description SSE frames after Last-Event-ID */
+            /** @description SSE frames after Last-Event-ID, then the frames of the run as it goes on, up to its `done`, `cancelled` or `failed` frame. A `failed` frame with the reason `replay_lost` says nothing about the answer: the run ended and is stored, but its last frames are gone, so read the chat instead */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10153,7 +10237,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Run not found for this chat and user */
+            /** @description Run not found for this chat and user, or finished too long ago to replay: read the chat instead */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -32,9 +32,9 @@ function routed(step: string): ChatThread {
       event: { type: "delta", id: "r:3", text: "Cuti tahunan 12 hari." },
     },
     {
-      type: "stream-ended",
+      type: "stream-event",
       turn: TURN,
-      result: { runId: "r", lastEventId: "r:3", outcome: "done" },
+      event: { type: "done", id: null, userMessageId: null, assistantMessageId: null },
     },
   ];
   return actions.reduce(threadReducer, emptyThread());

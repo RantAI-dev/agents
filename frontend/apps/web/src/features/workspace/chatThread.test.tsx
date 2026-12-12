@@ -5,19 +5,18 @@ import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
 import { ChatThreadView } from "./ChatThreadView";
 import {
   type ChatThread,
-  STREAM_FAILED,
   type ThreadAction,
-  contextFields,
   emptyThread,
   loadSidebar,
-  runChatTurn,
   threadFromDetail,
   threadReducer,
-  titleFrom,
   withCreatedChat,
 } from "./chatThread";
+import { contextFields, runChatTurn, titleFrom } from "./chatTurn";
 import { DEFAULT_CHAT_MODELS, MODEL_OPTIONS } from "./data";
 
+/** A turn names its run, so it can be stopped or rejoined. */
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const RUN = "0193b5c2-0000-7000-8000-0000000000f1";
 
 function chat(over: Partial<ChatSessionDto> = {}): ChatSessionDto {
@@ -79,15 +78,17 @@ describe("live chat turn", () => {
       `POST /v1/chats/${chat().id}/messages`,
     ]);
     expect(seen[0]?.body).toEqual({ title: "Summarize the NDA", isIncognito: false });
-    expect(seen[1]?.body).toEqual({ content: "Summarize the NDA", model: null });
+    expect(seen[1]?.body).toEqual({
+      runId: expect.stringMatching(UUID_V7),
+      content: "Summarize the NDA",
+      model: null,
+    });
 
     const partial = r.states.map((s) => s.messages.find((m) => m.role === "assistant")?.content);
     expect(partial).toContain("Echo: ");
     const done = r.current();
     expect(done.streaming).toBe(false);
     expect(done.chatId).toBe(chat().id);
-    expect(done.runId).toBe(RUN);
-    expect(done.lastEventId).toBe(`${RUN}:3`);
     expect(done.messages.map((m) => [m.role, m.content, m.status])).toEqual([
       ["user", "Summarize the NDA", "done"],
       ["assistant", "Echo: Summarize the NDA", "done"],
@@ -104,7 +105,11 @@ describe("live chat turn", () => {
       r.dispatch,
     );
     expect(seen[0]?.body).toEqual({ title: "private question", isIncognito: true });
-    expect(seen[1]?.body).toEqual({ content: "private question", model: "prime" });
+    expect(seen[1]?.body).toEqual({
+      runId: expect.stringMatching(UUID_V7),
+      content: "private question",
+      model: "prime",
+    });
     expect(r.current().incognito).toBe(true);
     expect(created && withCreatedChat([], created)).toEqual([]);
     expect(withCreatedChat([], chat())).toEqual([{ id: chat().id, title: "Summarize the NDA" }]);
@@ -112,18 +117,6 @@ describe("live chat turn", () => {
     const html = renderToStaticMarkup(<ChatThreadView thread={r.current()} />);
     expect(html).toContain("thread--incognito");
     expect(html).toContain('aria-label="Incognito conversation"');
-  });
-
-  test("a stream that ends without done marks the turn failed", async () => {
-    const { api } = chatServer(chat(), () => sse([STREAM[0] ?? ""]));
-    const r = recorder();
-    await runChatTurn(
-      api,
-      { chatId: null, incognito: false, text: "hi", model: "auto" },
-      r.dispatch,
-    );
-    expect(r.current().error).toBe(STREAM_FAILED);
-    expect(r.current().streaming).toBe(false);
   });
 
   test("a rejected send drops the empty assistant bubble and shows the error", async () => {
@@ -218,7 +211,12 @@ describe("sidebar hydration", () => {
       { chatId: null, incognito: false, text: "hi", model: "prime", mode: "knowledge-chat" },
       () => undefined,
     );
-    expect(seen[1]?.body).toEqual({ content: "hi", model: "prime", mode: "knowledge-chat" });
+    expect(seen[1]?.body).toEqual({
+      runId: expect.stringMatching(UUID_V7),
+      content: "hi",
+      model: "prime",
+      mode: "knowledge-chat",
+    });
   });
 });
 
@@ -286,7 +284,12 @@ describe("multimodal turns", () => {
       r.dispatch,
     );
     expect(seen[0]?.body).toEqual({ title: "whiteboard.png", isIncognito: false });
-    expect(seen[1]?.body).toEqual({ content: "", model: null, attachmentIds: [PNG.id] });
+    expect(seen[1]?.body).toEqual({
+      runId: expect.stringMatching(UUID_V7),
+      content: "",
+      model: null,
+      attachmentIds: [PNG.id],
+    });
     const optimistic = r.states[0]?.messages[0];
     expect(optimistic?.status).toBe("sending");
     expect(optimistic?.attachments).toEqual([PNG]);

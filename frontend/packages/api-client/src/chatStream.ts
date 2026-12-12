@@ -46,15 +46,27 @@ export type ChatStreamEvent =
   | { type: "retract"; id: string | null; reasonCode: string; slot: number }
   /** A guardrail masked `[start, end)` (UTF-16 offsets into the answer text) as `[label]`. */
   | { type: "redact"; id: string | null; start: number; end: number; label: string; slot: number }
-  | { type: "done"; id: string | null }
+  /** The ids are those of the stored messages; agent previews store none. */
+  | ({ type: "done"; id: string | null } & StoredTurnIds)
+  /** The person stopped the run, here or on another device. */
+  | ({ type: "cancelled"; id: string | null } & StoredTurnIds)
   | { type: "failed"; id: string | null; reason: string };
+
+/** `failed.reason` when the run ended well but its frames are gone: read the stored chat instead. */
+export const REPLAY_LOST = "replay_lost";
+
+export interface StoredTurnIds {
+  userMessageId: string | null;
+  /** Null when the turn ended before any answer text existed. */
+  assistantMessageId: string | null;
+}
 
 export interface ChatStreamResult {
   /** From the `x-run-id` response header; needed to resume with `resumeChatStream`. */
   runId: string | null;
   /** Last `id:` seen; send it back as `Last-Event-ID` to resume after a disconnect. */
   lastEventId: string | null;
-  outcome: "done" | "failed" | "incomplete";
+  outcome: "done" | "cancelled" | "failed" | "incomplete";
 }
 
 function parseData(data: string): Record<string, unknown> {
@@ -72,6 +84,13 @@ function str(value: unknown): string {
 
 function slotOf(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function storedIds(data: Record<string, unknown>): StoredTurnIds {
+  return {
+    userMessageId: str(data.user_message_id) || null,
+    assistantMessageId: str(data.assistant_message_id) || null,
+  };
 }
 
 function parseCitations(raw: unknown): ChatCitation[] {
@@ -174,7 +193,9 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
       return { type: "redact", id, start, end, label: str(data.label), slot: slotOf(data.slot) };
     }
     case "done":
-      return { type: "done", id };
+      return { type: "done", id, ...storedIds(data) };
+    case "cancelled":
+      return { type: "cancelled", id, ...storedIds(data) };
     case "failed":
       return { type: "failed", id, reason: str(data.reason) };
     default:

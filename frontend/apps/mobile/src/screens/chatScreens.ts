@@ -4,7 +4,12 @@
 //! they talk to the new account only. Results that land after `reset()` (or that the closed facade
 //! fences with `StaleSessionError`) are dropped instead of rendered.
 
-import type { ChatMessageDto, ChatSessionDto, ChatStreamEvent } from "@rantai/api-client";
+import type {
+  ChatDetailDto,
+  ChatMessageDto,
+  ChatSessionDto,
+  ChatStreamEvent,
+} from "@rantai/api-client";
 import type { MobileApi } from "../api/mobileApi";
 import { StaleSessionError } from "../api/mobileApi";
 import { ChatRunSession, type SetTimer } from "../api/runStream";
@@ -130,6 +135,8 @@ export interface ChatThreadState {
   readonly session: ChatSessionDto | null;
   readonly messages: readonly MessageItem[];
   readonly streaming: StreamingStatus;
+  /** Stop was pressed; the answer stays provisional until the server has ended the run. */
+  readonly stopping: boolean;
   readonly error: unknown;
   /** Set when the last send failed; `retry()` resends it. */
   readonly retryContent: string | null;
@@ -144,6 +151,11 @@ export interface ChatThreadConfig {
   readonly graceWindowMs?: number;
 }
 
+/** The keys of a turn's two rows while they have no stored message yet. */
+function rowKeys(seq: number) {
+  return { userKey: `local-user-${seq}`, replyKey: `local-reply-${seq}` };
+}
+
 function toRole(role: string): MessageRole {
   return role === "user" || role === "system" || role === "tool" ? role : "assistant";
 }
@@ -155,6 +167,7 @@ export function toMessageItem(message: ChatMessageDto): MessageItem {
     text: message.content,
     status: "complete",
     toolCalls: [],
+    ...(message.status === "retracted" ? { retracted: true } : {}),
   };
 }
 
@@ -163,6 +176,7 @@ const INITIAL_THREAD: ChatThreadState = Object.freeze({
   session: null,
   messages: Object.freeze([]),
   streaming: "idle",
+  stopping: false,
   error: null,
   retryContent: null,
 });
@@ -171,6 +185,8 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
   private run: ChatRunSession | null = null;
   private localSeq = 0;
   private disposed = false;
+  /** The run the failed question was sent under; a retry reuses it, so it is asked once. */
+  private retryRunId: string | undefined;
 
   constructor(private readonly config: ChatThreadConfig) {
     super(INITIAL_THREAD);
@@ -185,10 +201,17 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
     try {
       const detail = await requireApi(this.config.source).getChat(this.config.chatId);
       if (this.disposed) return;
+      if (!this.isBusy()) return this.show(detail);
+      // An answer is on its way here already; only what came before it is new. Earlier turns asked
+      // from here are stored by now, so of the local rows only this turn's are kept.
+      const { userKey, replyKey } = rowKeys(this.localSeq);
       this.patch({
         status: "ready",
         session: detail.session,
-        messages: detail.messages.map(toMessageItem),
+        messages: [
+          ...detail.messages.map(toMessageItem),
+          ...this.state.messages.filter((m) => m.key === userKey || m.key === replyKey),
+        ],
       });
     } catch (err) {
       if (!this.disposed && !(err instanceof StaleSessionError)) {
@@ -197,32 +220,72 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
     }
   }
 
-  /** Sends one message and streams the reply. Resolves when the first connection ends. */
-  async send(content: string): Promise<void> {
-    const text = content.trim();
-    if (text === "" || this.disposed || this.isBusy()) return;
-    const api = requireApi(this.config.source);
+  /** Shows the stored chat, and goes on with the answer the server is still writing. */
+  private show(detail: ChatDetailDto): void {
+    this.patch({
+      status: "ready",
+      session: detail.session,
+      messages: detail.messages.map(toMessageItem),
+      streaming: "idle",
+      stopping: false,
+    });
+    if (detail.activeRunId) this.join(detail.activeRunId);
+  }
+
+  private join(runId: string): void {
     this.localSeq += 1;
-    const userKey = `local-user-${this.localSeq}`;
-    const replyKey = `local-reply-${this.localSeq}`;
+    const run = this.newRun(requireApi(this.config.source), this.localSeq);
+    this.patch({ streaming: "streaming", stopping: false, error: null, retryContent: null });
+    run.join(runId);
+  }
+
+  private newRun(api: MobileApi, seq: number): ChatRunSession {
+    const { cursors, setTimer, now, graceWindowMs } = this.config;
     const run = new ChatRunSession({
       api,
       chatId: this.config.chatId,
-      onEvent: (event) => this.onEvent(run, replyKey, event),
-      onRefetch: (chat) => {
-        if (this.run !== run || chat === null) return;
-        this.patch({ session: chat.session, messages: chat.messages.map(toMessageItem) });
-        this.sync();
+      onEvent: (event) => this.onEvent(run, seq, event),
+      onState: () => {
+        if (this.run === run) this.sync();
       },
-      ...(this.config.cursors !== undefined ? { cursors: this.config.cursors } : {}),
-      ...(this.config.setTimer !== undefined ? { setTimer: this.config.setTimer } : {}),
-      ...(this.config.now !== undefined ? { now: this.config.now } : {}),
-      ...(this.config.graceWindowMs !== undefined
-        ? { graceWindowMs: this.config.graceWindowMs }
-        : {}),
+      onRefetch: (chat, reason) => {
+        if (this.run !== run) return;
+        // Only a long pause is worth joining again; after the other reasons the frames are gone.
+        if (chat !== null && reason === "grace_expired") return this.show(chat);
+        this.patch({
+          ...(chat !== null ? { session: chat.session } : {}),
+          messages:
+            chat?.messages.map(toMessageItem) ??
+            this.state.messages.map((m) =>
+              m.status === "streaming" ? { ...m, status: "failed" as const } : m,
+            ),
+          streaming: chat === null ? "failed" : "idle",
+          stopping: false,
+        });
+      },
+      ...(cursors !== undefined ? { cursors } : {}),
+      ...(setTimer !== undefined ? { setTimer } : {}),
+      ...(now !== undefined ? { now } : {}),
+      ...(graceWindowMs !== undefined ? { graceWindowMs } : {}),
     });
     this.run?.dispose();
     this.run = run;
+    return run;
+  }
+
+  /** Sends one message and streams the reply. Resolves when the first connection ends. */
+  send(content: string): Promise<void> {
+    return this.ask(content);
+  }
+
+  private async ask(content: string, repeatOf?: string): Promise<void> {
+    const text = content.trim();
+    if (text === "" || this.disposed || this.isBusy()) return;
+    const api = requireApi(this.config.source);
+    this.retryRunId = undefined;
+    this.localSeq += 1;
+    const { userKey, replyKey } = rowKeys(this.localSeq);
+    const run = this.newRun(api, this.localSeq);
     this.patch({
       messages: [
         ...this.state.messages,
@@ -230,19 +293,24 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
         { key: replyKey, role: "assistant", text: "", status: "streaming", toolCalls: [] },
       ],
       streaming: "streaming",
+      stopping: false,
       error: null,
       retryContent: null,
     });
-    await run.send(text);
+    await run.send(text, repeatOf);
     if (this.run !== run || this.disposed) return;
     if (run.error !== null) {
       // Failed before any frame: drop both optimistic rows so retry does not duplicate them.
       this.patch({
         messages: this.state.messages.filter((m) => m.key !== userKey && m.key !== replyKey),
         streaming: "failed",
+        stopping: false,
         error: run.error,
         retryContent: text,
       });
+      this.retryRunId = run.currentRunId ?? undefined;
+      run.dispose();
+      this.run = null;
       return;
     }
     this.sync();
@@ -252,7 +320,7 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
     const content = this.state.retryContent;
     if (content === null) return Promise.resolve();
     this.patch({ retryContent: null, streaming: "idle" });
-    return this.send(content);
+    return this.ask(content, this.retryRunId);
   }
 
   /** Wire to React Native `AppState`; backgrounding closes the socket, foreground resumes it. */
@@ -261,9 +329,11 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
     this.sync();
   }
 
+  /** Ends the answer on the server. What was written so far stays, once it has been checked. */
   stop(): void {
-    this.run?.stop();
-    this.sync();
+    if (this.run === null || !this.isBusy() || this.state.stopping) return;
+    this.run.stop();
+    this.patch({ stopping: true });
   }
 
   /** Resolves once the active run's current connection and its effects have settled. */
@@ -290,26 +360,44 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
     return s === "streaming" || s === "suspended" || s === "reconnecting" || s === "refetching";
   }
 
-  private onEvent(run: ChatRunSession, replyKey: string, event: ChatStreamEvent): void {
+  private onEvent(run: ChatRunSession, seq: number, event: ChatStreamEvent): void {
     if (this.run !== run || this.disposed) return;
+    const { userKey, replyKey } = rowKeys(seq);
+    // The run can end between the server's look at the run and at the messages. The chat then holds
+    // the turn already, and the rows made for its frames would show it twice.
+    const stored = event.type === "done" || event.type === "cancelled" ? event.userMessageId : null;
+    const twice = stored !== null && this.state.messages.some((m) => m.key === stored);
+    const messages = twice
+      ? this.state.messages.filter((m) => m.key !== userKey && m.key !== replyKey)
+      : this.state.messages;
+    // A joined run brings its own question, in its first delta.
+    const rows: readonly MessageItem[] =
+      event.type !== "delta" || messages.some((m) => m.key === replyKey)
+        ? messages
+        : [
+            ...messages,
+            { key: userKey, role: "user", text: "", status: "complete", toolCalls: [] },
+            { key: replyKey, role: "assistant", text: "", status: "streaming", toolCalls: [] },
+          ];
     this.patch({
-      messages: this.state.messages.map((m) => {
+      messages: rows.map((m) => {
+        if (m.key === userKey && event.type === "delta") return { ...m, text: run.question };
         if (m.key !== replyKey) return m;
-        if (event.type === "delta") return { ...m, text: run.transcript };
+        if (event.type === "delta") return { ...m, text: run.answer };
         if (event.type === "redact" && event.slot === 0 && !m.retracted) {
-          return { ...m, text: run.transcript };
+          return { ...m, text: run.answer };
         }
         if (event.type === "retract" && event.slot === 0) {
           return { ...m, text: "", toolCalls: [], retracted: true };
         }
         if (event.type === "tool_call") return { ...m, toolCalls: [...m.toolCalls, event.name] };
-        if (event.type === "done") return { ...m, status: "complete" };
+        if (event.type === "done" || event.type === "cancelled")
+          return { ...m, status: "complete" };
         if (event.type === "failed") return { ...m, status: "failed" };
         return m;
       }),
       ...(event.type === "failed" ? { error: event.reason } : {}),
     });
-    this.sync();
   }
 
   /** Mirrors the run reducer's phase into the view state. */
@@ -326,11 +414,11 @@ export class ChatThreadController extends Observable<ChatThreadState> implements
           : failed
             ? "failed"
             : "idle";
-    if (phase === "finished" || phase === "cancelled") {
+    if (phase === "finished") {
       const messages = this.state.messages.map((m) =>
         m.status === "streaming" ? { ...m, status: "complete" as const } : m,
       );
-      this.patch({ streaming, messages });
+      this.patch({ streaming, stopping: false, messages });
       return;
     }
     if (streaming !== this.state.streaming) this.patch({ streaming });

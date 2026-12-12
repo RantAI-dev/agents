@@ -54,6 +54,8 @@ export interface ComposerProps {
   docked?: boolean;
   /** Blocks sending while a response is still streaming. */
   busy?: boolean;
+  /** Stop was pressed and the answer is being ended. */
+  stopping?: boolean;
   agents?: readonly AgentDto[];
   selectedAgentId?: string | null;
   onSelectAgent?: (id: string | null) => void;
@@ -141,6 +143,7 @@ export function Composer({
   context: sharedContext,
   docked = false,
   busy = false,
+  stopping = false,
   agents = [],
   selectedAgentId = null,
   onSelectAgent,
@@ -414,8 +417,9 @@ export function Composer({
                 <button
                   type="button"
                   className="composer__send composer__stop"
-                  aria-label="Stop generating"
-                  title="Stop generating"
+                  aria-label={stopping ? "Stopping" : "Stop generating"}
+                  title={stopping ? "Stopping…" : "Stop generating"}
+                  disabled={stopping}
                   onClick={onStop}
                 >
                   <span className="composer__stop-ico" aria-hidden="true" />
