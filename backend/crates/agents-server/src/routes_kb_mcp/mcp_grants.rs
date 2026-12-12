@@ -251,8 +251,8 @@ pub(crate) async fn visible_mcp_server_ids(
     visible_servers(tx, user_id, None).await
 }
 
-/// The servers among `server_ids` the caller can view. Bounded by the input, so the page limit on
-/// the full list cannot drop one of them.
+/// The servers among `server_ids` the caller can view. Bounded by the input, so the limit on role
+/// checks in the full list cannot drop one of them.
 pub(crate) async fn visible_among(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
@@ -291,7 +291,7 @@ async fn visible_servers(
                          AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
                               OR (g.principal_kind = 'user' AND g.principal_id = $2) \
                               OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))))))) \
-         ORDER BY s.id DESC LIMIT CASE WHEN $4::uuid[] IS NULL THEN 500 END",
+         ORDER BY s.id DESC",
     )
     .bind(tenant_uuid)
     .bind(user_id.as_uuid())
@@ -304,18 +304,23 @@ async fn visible_servers(
     if !has_role_assignments {
         return Ok(granted);
     }
-    // Granted servers first: the limit must not drop one the member was given by name.
+    // Every server shared with the member is checked. Only the guesses, servers a role might open,
+    // are limited, because each one costs its own permission check.
     let remaining: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT s.id FROM mcp_servers s WHERE NOT (s.id = ANY($1)) \
-           AND ($2::uuid[] IS NULL OR s.id = ANY($2)) \
-         ORDER BY EXISTS (SELECT 1 FROM resource_grants g \
+        "WITH candidates AS ( \
+             SELECT s.id, EXISTS (SELECT 1 FROM resource_grants g \
                           WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
                             AND g.resource_id = s.id \
                             AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
                               OR (g.principal_kind = 'user' AND g.principal_id = $3) \
-                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)))) DESC, \
-                  s.id DESC \
-         LIMIT CASE WHEN $2::uuid[] IS NULL THEN 500 END",
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)))) \
+                    AS shared \
+             FROM mcp_servers s WHERE NOT (s.id = ANY($1)) \
+               AND ($2::uuid[] IS NULL OR s.id = ANY($2))) \
+         SELECT id FROM candidates WHERE shared \
+         UNION ALL \
+         (SELECT id FROM candidates WHERE NOT shared ORDER BY id DESC \
+          LIMIT CASE WHEN $2::uuid[] IS NULL THEN 500 END)",
     )
     .bind(&granted)
     .bind(only)
