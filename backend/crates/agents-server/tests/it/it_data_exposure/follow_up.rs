@@ -1005,3 +1005,115 @@ async fn a_model_refusal_is_a_withdrawn_answer() -> TestResult {
     assert!(!last.contains("PARTIALTEXT"), "{last}");
     Ok(())
 }
+
+/// The client names a chat after a question it has yet to send. Stopped in between, the chat keeps
+/// the title and never sees the question, so a later turn must not vouch for that title.
+#[tokio::test]
+async fn a_title_is_findable_only_as_a_kept_question_or_a_name_the_person_gave() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let chat = f.chat("lychee merger").await?;
+    f.turn(
+        chat,
+        json!({"content": "mangosteen harvest for the whole family"}),
+    )
+    .await?;
+    let id = chat.to_string();
+    let found = f.search_past_chats("mangosteen").await?;
+    assert!(
+        found.contains(&id) && !found.contains("lychee"),
+        "the chat is found by what was asked, without its title: {found}"
+    );
+    assert!(
+        !f.summary(chat)
+            .await?
+            .1
+            .unwrap_or_default()
+            .contains("lychee")
+    );
+    assert!(!f.search_past_chats("lychee").await?.contains(&id));
+
+    // An index written before titles were checked still holds this one.
+    let mut tx = f.pool.begin_tenant(f.tenant, Some(f.owner.id)).await?;
+    sqlx::query(
+        "UPDATE chat_sessions SET summary_tsv = to_tsvector('simple', title || ' ' || summary_text) \
+         WHERE id = $1",
+    )
+    .bind(chat)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert!(!f.search_past_chats("merger lychee").await?.contains(&id));
+    assert!(f.search_past_chats("family harvest").await?.contains(&id));
+
+    // Control: the same words once the person has chosen them.
+    f.call(
+        &f.owner,
+        Method::PATCH,
+        &format!("/v1/chats/{chat}"),
+        Some(json!({"title": "lychee merger"})),
+        StatusCode::OK,
+    )
+    .await?;
+    let found = f.search_past_chats("lychee merger").await?;
+    assert!(found.contains(&id), "{found}");
+
+    // Control: titles as the web client makes them, from a long question and from a file.
+    let shortened = f.chat("papaya in the second…").await?;
+    f.turn(
+        shortened,
+        json!({"content": "\npapaya in the second half of the year"}),
+    )
+    .await?;
+    let found = f.search_past_chats("papaya").await?;
+    assert!(found.contains("papaya in the second…"), "{found}");
+    let named_after_file = f.chat("soursop-prices.csv").await?;
+    f.turn(named_after_file, json!({"content": "what does this say"}))
+        .await?;
+    assert!(
+        !f.search_past_chats("soursop")
+            .await?
+            .contains(&named_after_file.to_string())
+    );
+    let mut tx = f.pool.begin_tenant(f.tenant, Some(f.owner.id)).await?;
+    sqlx::query(
+        "UPDATE chat_messages SET attachments = '[{\"filename\": \"soursop-prices.csv\"}]' \
+         WHERE session_id = $1 AND role = 'user'",
+    )
+    .bind(named_after_file)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let found = f.search_past_chats("soursop").await?;
+    assert!(found.contains(&named_after_file.to_string()), "{found}");
+    Ok(())
+}
+
+/// A card the model saved goes with its answer when the answer is withdrawn.
+#[tokio::test]
+async fn a_withdrawn_answer_saves_no_memory_card() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    f.set_policy(&blocking_nik()).await?;
+    let cards = async || {
+        let page = f
+            .call(&f.owner, Method::GET, "/v1/memories", None, StatusCode::OK)
+            .await?;
+        TestResult::Ok(arr(&page, "data")?.len())
+    };
+    for (reply, withdrawn) in [(leaking_reply(), true), ("plain answer".to_owned(), false)] {
+        f.llm.set_reply(&reply);
+        f.llm.call_tool_once(
+            "memory_save",
+            &json!({"section": "topics", "title": "Tea", "content": "Likes tea."}),
+        );
+        let chat = f.chat("tea").await?;
+        let stream = f.turn(chat, json!({"content": "remember tea"})).await?;
+        assert!(stream.contains("Memory updated: Tea"), "{stream}");
+        assert_eq!(stream.contains("event: retract"), withdrawn, "{stream}");
+        assert_eq!(cards().await?, usize::from(!withdrawn));
+    }
+    Ok(())
+}
