@@ -41,6 +41,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 mod detached_calls;
+mod many_tools;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -53,6 +54,8 @@ struct MockMcp {
     calls: AtomicUsize,
     handshakes: Gate,
     lists: Gate,
+    /// Tools listed on top of the usual ones, with names that sort first.
+    extra_tools: AtomicUsize,
 }
 
 /// Counts requests of one kind, and keeps their answers back while a test holds it.
@@ -73,8 +76,8 @@ impl Gate {
     }
 }
 
-fn mock_tools() -> Value {
-    json!({
+fn mock_tools(extra: usize) -> Value {
+    let mut listed = json!({
         "tools": [
             {
                 "name": "notion-search",
@@ -104,7 +107,17 @@ fn mock_tools() -> Value {
                 "annotations": { "readOnlyHint": true }
             }
         ]
-    })
+    });
+    if let Some(tools) = listed.get_mut("tools").and_then(Value::as_array_mut) {
+        tools.extend((0..extra).map(|n| {
+            json!({
+                "name": format!("aa_{n:02}"),
+                "description": "One of many",
+                "inputSchema": { "type": "object", "properties": {} }
+            })
+        }));
+    }
+    listed
 }
 
 async fn mcp_handler(
@@ -129,7 +142,7 @@ async fn mcp_handler(
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
         "tools/list" => {
             state.lists.pass().await;
-            AxumJson(json!({ "jsonrpc": "2.0", "id": id, "result": mock_tools() })).into_response()
+            AxumJson(json!({ "jsonrpc": "2.0", "id": id, "result": mock_tools(state.extra_tools.load(Ordering::SeqCst)) })).into_response()
         }
         "tools/call" => {
             state.calls.fetch_add(1, Ordering::SeqCst);

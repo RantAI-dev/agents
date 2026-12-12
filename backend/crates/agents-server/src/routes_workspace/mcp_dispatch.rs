@@ -247,6 +247,17 @@ struct ProfileBindingRow {
     tool_overrides_json: Jsonb<BTreeMap<Uuid, AgentMcpToolOverrideDto>>,
 }
 
+impl ProfileBindingRow {
+    fn verdict(&self, tool_id: Uuid) -> ProfileVerdict {
+        profile_verdict(
+            self.is_enabled,
+            &self.hitl_policy,
+            &self.tool_overrides_json.0,
+            tool_id,
+        )
+    }
+}
+
 /// Resolves the MCP tools and `skill.md` guidance for one turn.
 ///
 /// For an agent, `agent_mcp_profiles` is authoritative for every server it covers: its enabled
@@ -287,14 +298,18 @@ pub(crate) async fn load_mcp_runtime(
         .map_err(|_| internal())?;
         candidate_ids.extend(ids);
     }
+    let profile_by_server: HashMap<Uuid, &ProfileBindingRow> = profiles
+        .iter()
+        .map(|profile| (profile.server_id, profile))
+        .collect();
     let profile_server_ids: Vec<Uuid> = profiles
         .iter()
         .filter(|profile| profile.is_enabled)
         .map(|profile| profile.server_id)
         .collect();
     if !profile_server_ids.is_empty() {
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT t.id FROM mcp_tools t \
+        let ids: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT t.id, t.server_id FROM mcp_tools t \
              JOIN agent_mcp_profiles p \
                ON p.tenant_id = t.tenant_id AND p.server_id = t.server_id AND p.agent_id = $2 \
              WHERE t.server_id = ANY($1) AND t.approval_policy <> 'disabled' \
@@ -305,27 +320,27 @@ pub(crate) async fn load_mcp_runtime(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
-        candidate_ids.extend(ids);
+        // A turn takes a limited number of tools, so the ones switched off must not count.
+        candidate_ids.extend(
+            ids.into_iter()
+                .filter(|(tool, server)| {
+                    profile_by_server
+                        .get(server)
+                        .is_some_and(|profile| profile.verdict(*tool) != ProfileVerdict::Off)
+                })
+                .map(|(tool, _)| tool),
+        );
     }
     candidate_ids.sort_unstable();
     candidate_ids.dedup();
 
     let mut tools = load_authorized_mcp_tools(tx, user, &candidate_ids).await?;
-    let profile_by_server: HashMap<Uuid, &ProfileBindingRow> = profiles
-        .iter()
-        .map(|profile| (profile.server_id, profile))
-        .collect();
     let mut kept: Vec<AuthorizedMcpTool> = Vec::with_capacity(tools.len());
     for mut tool in tools.drain(..) {
         if let Some(profile) = profile_by_server.get(&tool.server_id) {
             // Fail closed even though the candidate query already filtered these: an override read
             // from JSON must never be the only thing standing between a tool and the model.
-            match profile_verdict(
-                profile.is_enabled,
-                &profile.hitl_policy,
-                &profile.tool_overrides_json.0,
-                tool.tool_id,
-            ) {
+            match profile.verdict(tool.tool_id) {
                 ProfileVerdict::Off => continue,
                 ProfileVerdict::On(choice) => tool.policy_override = choice,
             }
