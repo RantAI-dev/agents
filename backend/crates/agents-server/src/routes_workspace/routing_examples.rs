@@ -8,7 +8,7 @@ use agents_core::decision::Candidate;
 use agents_db::TenantTx;
 use agents_db::ai_policy::TenantAiPolicy;
 use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
-use agents_kernel::{ApiError, ErrorCode, FieldError, TenantId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, TenantId, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -20,7 +20,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::chat_guard::{compiled_policy, scan_input};
-use super::common::{ApiResult, internal};
+use super::common::{ApiResult, internal, invalid_field};
 use super::routing_eval::{RoutingEvalContext, load_context};
 use super::routing_examples_dto::{
     AgentRoutingExampleDto, AgentRoutingExamplesPage, CreateRoutingExampleRequest,
@@ -36,10 +36,6 @@ use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 /// Workspace examples one agent may carry (the owner's published card holds at most eight more).
 pub(super) const MAX_WORKSPACE_EXAMPLES_PER_AGENT: i64 = 8;
 const MAX_EXAMPLE_CHARS: usize = 200;
-
-fn invalid_field(field: &str, code: &'static str, message: &str) -> ApiError {
-    ApiError::invalid(vec![FieldError::new(field, code, message)])
-}
 
 async fn require_permission(
     tx: &mut TenantTx<'_>,

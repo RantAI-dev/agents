@@ -4,7 +4,7 @@
 //! itself is the chat path's shared half ([`super::decision::evaluate_turn`]); nothing here
 //! writes a chat, a message or a decision row, and test calls are filed as `eval` usage.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agents_auth::sessions::Principal;
 use agents_core::ai_policy::RouterEngine;
@@ -47,7 +47,8 @@ pub(crate) async fn load_context(
 ) -> Result<RoutingEvalContext, ApiError> {
     let ai_policy = AiPolicyStore::get(tx).await.map_err(|_| internal())?;
     let guard_endpoint = read_tenant_endpoint(tx).await.map_err(|()| internal())?;
-    let default_agent_id = resolve_default_agent(tx, principal, &ai_policy).await?;
+    let default_agent_id =
+        resolve_default_agent(tx, principal, &ai_policy, &HashSet::new()).await?;
     let (pool, names) = pool_cards(tx, principal, default_agent_id).await?;
     Ok(RoutingEvalContext {
         ai_policy,

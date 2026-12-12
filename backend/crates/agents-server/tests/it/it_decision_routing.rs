@@ -1589,3 +1589,161 @@ async fn the_default_agent_cannot_be_deleted_and_losing_it_falls_back_to_just_ch
     assert_eq!(answered_by(ongoing.id).await?, Some(just_chat));
     Ok(())
 }
+
+/// Turns an agent off (`PUT`) or on again (`DELETE`) for the person holding `token`.
+async fn set_off(app: &Router, token: &str, method: Method, agent: Uuid) -> TestResult<StatusCode> {
+    let path = format!("/v1/me/off-agents/{agent}");
+    let response = app.clone().oneshot(request(method, &path, token)?).await?;
+    Ok(response.status())
+}
+
+async fn off_agents(app: &Router, token: &str) -> TestResult<Value> {
+    let res = app
+        .clone()
+        .oneshot(request(Method::GET, "/v1/me/off-agents", token)?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    body_json(res).await
+}
+
+#[tokio::test]
+async fn an_agent_turned_off_is_skipped_by_auto_for_that_person_only() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let colleague = fixture.member("colleague").await?;
+    let app = app_for(&fixture, &stub);
+    let desk = create_agent(
+        &app,
+        &owner.token,
+        json!({"name": "Leave desk", "systemPrompt": "You are SPECIALIST-B."}),
+    )
+    .await?;
+    let grant = request_json(
+        Method::POST,
+        &format!("/v1/agents/{}/grants", desk.id),
+        &owner.token,
+        json!({"principalKind": "user", "principalId": colleague.user_id.as_uuid(), "accessLevel": "view"}),
+    )?;
+    let granted = app.clone().oneshot(grant).await?.status();
+    assert!(granted.is_success(), "sharing the agent failed: {granted}");
+
+    // Whatever the pool holds, the router names the desk; an agent outside the pool cannot win.
+    let answered_by = async |token: &str, chat: Uuid, body: Value| -> TestResult<Option<Uuid>> {
+        stub.enqueue_decision(&allow_naming(desk.id, 0.95), 0);
+        let sse = post_message(&app, token, chat, body).await?;
+        assert!(sse.contains("event: done"), "{sse}");
+        Ok(chat_detail(&app, token, chat)
+            .await?
+            .messages
+            .iter()
+            .rfind(|message| message.role == "assistant")
+            .and_then(|message| message.routed_agent_id))
+    };
+    let auto = json!({"content": "Apa kebijakan cuti kita?", "routing": "auto"});
+    let ongoing = create_chat(&app, &owner.token, json!({"title": "Ongoing"})).await?;
+    let first = answered_by(&owner.token, ongoing.id, auto.clone()).await?;
+    assert_eq!(first, Some(desk.id));
+
+    let off = set_off(&app, &owner.token, Method::PUT, desk.id).await?;
+    assert_eq!(off, StatusCode::NO_CONTENT);
+    let again = set_off(&app, &owner.token, Method::PUT, desk.id).await?;
+    assert_eq!(again, StatusCode::NO_CONTENT, "repeating it is harmless");
+    assert_eq!(
+        off_agents(&app, &owner.token).await?,
+        json!({"agentIds": [desk.id]})
+    );
+
+    // Neither a running Auto chat nor a new one lands on it, and the router never reads its card.
+    let just_chat = fixture.default_agent_id("default:just-chat").await?;
+    let next = answered_by(&owner.token, ongoing.id, auto.clone()).await?;
+    assert_eq!(next, Some(just_chat), "the running chat kept the agent");
+    let fresh = create_chat(&app, &owner.token, json!({"title": "Fresh"})).await?;
+    let opened = answered_by(&owner.token, fresh.id, auto.clone()).await?;
+    assert_eq!(opened, Some(just_chat));
+    let asked = stub.decision_requests();
+    let last = asked.last().ok_or("no decision call")?;
+    assert!(!last.contains("Leave desk"), "the card was offered: {last}");
+
+    // It is not a permission: the person can still start a chat on it by name.
+    let named = create_chat(
+        &app,
+        &owner.token,
+        json!({"title": "Named", "agentId": desk.id}),
+    )
+    .await?;
+    post_message(&app, &owner.token, named.id, json!({"content": "halo"})).await?;
+    let chats = stub.chat_requests();
+    let answer = chats.last().ok_or("no chat call")?;
+    assert!(answer.contains("You are SPECIALIST-B."), "{answer}");
+
+    // Nobody else is affected, and one person cannot undo another's choice.
+    assert_eq!(
+        off_agents(&app, &colleague.token).await?,
+        json!({"agentIds": []})
+    );
+    let theirs = create_chat(&app, &colleague.token, json!({"title": "Theirs"})).await?;
+    let routed = answered_by(&colleague.token, theirs.id, auto.clone()).await?;
+    assert_eq!(routed, Some(desk.id));
+    set_off(&app, &colleague.token, Method::DELETE, desk.id).await?;
+    assert_eq!(
+        off_agents(&app, &owner.token).await?,
+        json!({"agentIds": [desk.id]})
+    );
+
+    let on = set_off(&app, &owner.token, Method::DELETE, desk.id).await?;
+    assert_eq!(on, StatusCode::NO_CONTENT);
+    let back = answered_by(&owner.token, fresh.id, auto).await?;
+    assert_eq!(back, Some(desk.id), "turning it on again brings it back");
+    Ok(())
+}
+
+#[tokio::test]
+async fn turning_off_the_workspace_default_falls_back_to_just_chat_which_stays_on() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let app = app_for(&fixture, &stub);
+    let desk = create_agent(
+        &app,
+        &owner.token,
+        json!({"name": "Front desk", "systemPrompt": "You are the front desk."}),
+    )
+    .await?;
+    let mut policy = AiPolicy::default();
+    policy.routing.default_agent_id = Some(AgentId::from_uuid(desk.id));
+    policy.topics.mode = GuardMode::Off;
+    fixture.seed_policy(&policy).await?;
+    let off = set_off(&app, &owner.token, Method::PUT, desk.id).await?;
+    assert_eq!(off, StatusCode::NO_CONTENT);
+
+    stub.enqueue_decision(&default_allow(), 0);
+    let chat = create_chat(&app, &owner.token, json!({"title": "Auto"})).await?;
+    let body = json!({"content": "halo", "routing": "auto"});
+    let sse = post_message(&app, &owner.token, chat.id, body).await?;
+    let just_chat = fixture.default_agent_id("default:just-chat").await?;
+    assert!(
+        sse.contains(&format!("\"agent_id\":\"{just_chat}\"")),
+        "{sse}"
+    );
+
+    let refused = set_off(&app, &owner.token, Method::PUT, just_chat).await?;
+    assert_eq!(refused, StatusCode::BAD_REQUEST, "Just Chat is always on");
+    // An agent of another workspace, or one that was never there, reads the same.
+    let elsewhere = Fixture::new(&migrator_url, &app_url).await?;
+    let stranger = elsewhere.member("stranger").await?;
+    let other_app = app_for(&elsewhere, &stub);
+    let foreign = set_off(&other_app, &stranger.token, Method::PUT, desk.id).await?;
+    assert_eq!(foreign, StatusCode::NOT_FOUND);
+    let missing = set_off(&app, &owner.token, Method::PUT, Uuid::now_v7()).await?;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    Ok(())
+}

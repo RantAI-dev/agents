@@ -8673,6 +8673,113 @@
         ]
       }
     },
+    "/v1/me/off-agents": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "list_off_agents",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OffAgentsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/me/off-agents/{id}": {
+      "put": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "turn_agent_off",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Off for the caller; repeating it changes nothing"
+          },
+          "400": {
+            "description": "Just Chat is always on"
+          },
+          "401": {
+            "description": ""
+          },
+          "404": {
+            "description": "Not an agent the caller can chat with"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "turn_agent_on",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "On for the caller again; repeating it changes nothing"
+          },
+          "401": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/me/password": {
       "post": {
         "tags": [
@@ -18927,6 +19034,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "OffAgentsDto": {
+        "type": "object",
+        "required": [
+          "agentIds"
+        ],
+        "properties": {
+          "agentIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Agents the caller turned off for themselves in this workspace."
+          }
+        }
       },
       "OkResponse": {
         "type": "object",

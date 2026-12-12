@@ -17,7 +17,7 @@
 //! the tenant has a topic layer to apply, because L1 is fused into this one call (§4) and a block
 //! has to land even when the user named the agent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agents_auth::sessions::Principal;
 use agents_core::ai_policy::{GuardMode, RetractedRetention, RouterEngine};
@@ -48,6 +48,7 @@ use super::decision_engine::{
     decide_turn_with_options, effective_engine,
 };
 use super::decision_pool::{candidate_pool, single_card};
+use super::off_agents::off_agents;
 use super::safety_guard::{
     AnswerSafety, ResolvedGuard, SafetyCheck, answer_safety, check_turn, read_tenant_endpoint,
     resolve_guard,
@@ -416,16 +417,18 @@ async fn prepare(
         MODE_FIXED
     };
 
-    // An agent this person has lost since would turn every sticky or fallback turn into a 404.
+    let off = off_agents(&mut tx, principal.user_id).await?;
+    // An agent this person has lost since would turn every sticky or fallback turn into a 404, and
+    // one they turned off must not keep answering an Auto chat.
     let current_agent = match last_routed_agent(&mut tx, session_id).await? {
-        Some(id) => usable_agent(&mut tx, principal, id).await?,
-        None => None,
+        Some(id) if !off.contains(&id) => usable_agent(&mut tx, principal, id).await?,
+        _ => None,
     };
     let ai_policy = AiPolicyStore::get(&mut tx).await.map_err(|_| internal())?;
     let guard_endpoint = read_tenant_endpoint(&mut tx)
         .await
         .map_err(|()| internal())?;
-    let default_agent_id = resolve_default_agent(&mut tx, principal, &ai_policy).await?;
+    let default_agent_id = resolve_default_agent(&mut tx, principal, &ai_policy, &off).await?;
     let needs_decision = match mode {
         MODE_AUTO => true,
         _ => {
@@ -436,7 +439,8 @@ async fn prepare(
     };
 
     let (candidates, mut names) = if mode == MODE_AUTO {
-        candidate_pool(&mut tx, principal, default_agent_id, body.content.trim()).await?
+        let query = body.content.trim();
+        candidate_pool(&mut tx, principal, default_agent_id, &off, query).await?
     } else {
         let fixed = bound_agent.or(body.agent_id);
         let cards = match fixed {
@@ -533,14 +537,17 @@ async fn usable_agent(
 
 /// `routing.defaultAgentId`, or the seeded Just Chat agent (§6).
 ///
-/// The configured agent may since have been deleted, unpublished or taken away from this caller.
+/// The configured agent may since have been deleted, unpublished, taken away from this caller or
+/// turned off by them (`off`; empty when the answer is about the workspace, not one person).
 /// Every Auto turn can end on the default, so one that cannot answer them falls back here.
 pub(crate) async fn resolve_default_agent(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     ai_policy: &TenantAiPolicy,
+    off: &HashSet<Uuid>,
 ) -> Result<Uuid, ApiError> {
     if let Some(agent_id) = ai_policy.policy.routing.default_agent_id
+        && !off.contains(&agent_id.as_uuid())
         && let Some(usable) = usable_agent(tx, principal, agent_id.as_uuid()).await?
     {
         return Ok(usable);

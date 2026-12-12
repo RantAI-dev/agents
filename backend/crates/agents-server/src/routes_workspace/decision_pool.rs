@@ -25,19 +25,23 @@ use crate::routes_kb_mcp::visible_resource_ids;
 /// person phrases things differently, and no router can pick an agent it never saw.
 pub(super) const POOL_MAX: usize = 40;
 
-/// The agents the caller may run for one message, narrowed by the lexical prefilter (§3.3).
+/// The agents the caller may run for one message, without those they turned off (`off`), narrowed
+/// by the lexical prefilter (§3.3).
 pub(super) async fn candidate_pool(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
     default_agent_id: Uuid,
+    off: &HashSet<Uuid>,
     query: &str,
 ) -> Result<(Vec<Candidate>, HashMap<Uuid, String>), ApiError> {
-    let (cards, names) = pool_cards(tx, principal, default_agent_id).await?;
+    let (mut cards, names) = pool_cards(tx, principal, default_agent_id).await?;
+    cards.retain(|card| !off.contains(&card.agent_id.as_uuid()));
     Ok((prefilter(query, cards), names))
 }
 
 /// The caller's full routable pool, unfiltered: every published agent they may run, plus the
-/// default. Routing tests read the cards once per run and prefilter per message from this list.
+/// default. Agents the caller turned off are still here: routing tests measure the workspace, not
+/// the admin's own choices. They read the cards once per run and prefilter per message from this list.
 pub(super) async fn pool_cards(
     tx: &mut TenantTx<'_>,
     principal: &Principal,

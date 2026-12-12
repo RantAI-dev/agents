@@ -30,6 +30,7 @@ mod memory;
 pub(crate) mod memory_engine;
 mod memory_stage;
 pub(crate) mod memory_tools;
+mod off_agents;
 pub(crate) mod output_guard;
 pub(crate) mod project_access;
 pub mod project_dto;
@@ -70,6 +71,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(chats::router())
         .merge(agent_test::router())
         .merge(files::router())
+        .merge(off_agents::router())
         .merge(memory::router())
         .merge(retention::router())
         .merge(routing_tests::router())

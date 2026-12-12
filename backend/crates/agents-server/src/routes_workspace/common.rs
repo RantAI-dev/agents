@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use agents_kernel::{ApiError, ErrorCode, ProjectId, RunId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, FieldError, ProjectId, RunId, format_iso_utc};
 use agents_memory::guard::MemoryScope;
 use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use axum::body::Body;
@@ -423,6 +423,10 @@ pub(crate) type ChatRow = (
     DateTime<Utc>,
     String,
 );
+
+pub(crate) fn invalid_field(field: &str, code: &'static str, message: &str) -> ApiError {
+    ApiError::invalid(vec![FieldError::new(field, code, message)])
+}
 
 pub(crate) fn internal() -> ApiError {
     ApiError::new(ErrorCode::Internal)
