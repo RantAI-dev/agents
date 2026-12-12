@@ -933,6 +933,33 @@ async fn memory_off_and_refused_turns_are_not_findable() -> TestResult {
     );
     assert!(!f.search_past_chats("durian").await?.contains("rambutan"));
 
+    // An index from before the fix still holds the hidden title. Excluding a word must not tell.
+    let mut tx = f.pool.begin_tenant(f.tenant, Some(f.owner.id)).await?;
+    sqlx::query(
+        "UPDATE chat_sessions SET summary_tsv = to_tsvector('simple', title || ' ' || summary_text) \
+         WHERE id = $1",
+    )
+    .bind(hidden)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    for query in ["rambutan -durian", "rambutan -kiwi"] {
+        let found = f.search_past_chats(query).await?;
+        assert!(found.contains(&hidden.to_string()), "{query}: {found}");
+    }
+
+    // A name the person gives a chat later is found by its words, in any order.
+    f.call(
+        &f.owner,
+        Method::PATCH,
+        &format!("/v1/chats/{hidden}"),
+        Some(json!({"title": "lychee merger"})),
+        StatusCode::OK,
+    )
+    .await?;
+    let found = f.search_past_chats("merger lychee").await?;
+    assert!(found.contains(&hidden.to_string()), "{found}");
+
     // A refused turn, by either refusal.
     for (title, text, topic) in [
         (

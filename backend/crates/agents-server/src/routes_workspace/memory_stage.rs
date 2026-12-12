@@ -84,10 +84,19 @@ impl StagedMemory {
     }
 
     /// A card this turn saved is taken back, not saved and then deleted: the card in the database may
-    /// be a different one by the time the turn ends.
-    pub(super) fn forget(&mut self, id: Uuid) {
-        self.0
-            .retain(|change| !matches!(change, Change::Save(card) if card.shown_id == id));
+    /// be a different one by the time the turn ends. For the same reason it is recognised by its name
+    /// too: another turn may have stored a card of that name since, which then has another id.
+    pub(super) fn forget(&mut self, id: Uuid, project_id: Option<Uuid>, section: &str, slug: &str) {
+        self.0.retain(|change| match change {
+            Change::Save(saved) => {
+                let same_name = !slug.is_empty()
+                    && saved.card.slug == slug
+                    && saved.card.section.as_str() == section
+                    && saved.project_id == project_id;
+                saved.shown_id != id && !same_name
+            }
+            Change::Forget(_) => true,
+        });
         self.0.push(Change::Forget(id));
     }
 
@@ -133,5 +142,54 @@ impl StagedMemory {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(shown_id: Uuid, project_id: Option<Uuid>, slug: &str) -> StagedCard {
+        StagedCard {
+            shown_id,
+            insert_id: shown_id,
+            project_id,
+            session_id: Uuid::now_v7(),
+            card: ValidatedMemoryCard {
+                section: MemorySection::Topics,
+                slug: slug.to_owned(),
+                title: slug.to_owned(),
+                summary: String::new(),
+                content: String::new(),
+                is_sensitive: false,
+            },
+        }
+    }
+
+    fn saves(staged: &StagedMemory) -> Vec<Uuid> {
+        staged
+            .0
+            .iter()
+            .filter_map(|change| match change {
+                Change::Save(card) => Some(card.shown_id),
+                Change::Forget(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forgetting_a_card_takes_back_the_turns_own_save_of_that_name() {
+        let section = MemorySection::Topics.as_str();
+        let project = Uuid::now_v7();
+        let [tea, other_scope, coffee] = [(); 3].map(|()| Uuid::now_v7());
+        let mut staged = StagedMemory::default();
+        staged.save(saved(tea, None, "tea"));
+        staged.save(saved(other_scope, Some(project), "tea"));
+        staged.save(saved(coffee, None, "coffee"));
+        // Another turn has stored Tea meanwhile, so the forget names that card's id.
+        staged.forget(Uuid::now_v7(), None, section, "tea");
+        assert_eq!(saves(&staged), [other_scope, coffee]);
+        staged.forget(coffee, None, section, "renamed");
+        assert_eq!(saves(&staged), [other_scope]);
     }
 }

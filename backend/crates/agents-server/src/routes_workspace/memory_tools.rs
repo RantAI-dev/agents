@@ -385,8 +385,8 @@ async fn exec_forget_memory(
     let pid = scope_project_id(scope);
     let slug = slugify_memory_title(query);
     let like_pat = format!("%{query}%");
-    let matches: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, section, title FROM memory_entries \
+    let matches: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, section, title, slug FROM memory_entries \
          WHERE user_id = $1 AND superseded_at IS NULL \
            AND (($2::uuid IS NULL AND project_id IS NULL) OR project_id = $2::uuid) \
            AND (slug = $3 OR title ILIKE $4 OR summary ILIKE $4) \
@@ -400,7 +400,8 @@ async fn exec_forget_memory(
     .await
     .unwrap_or_default();
 
-    let Some((target_id, target_section, target_title)) = matches.first().cloned() else {
+    let Some((target_id, target_section, target_title, target_slug)) = matches.first().cloned()
+    else {
         return MemoryToolOutcome {
             ok: true,
             summary: "No matching memory card found".to_owned(),
@@ -411,7 +412,7 @@ async fn exec_forget_memory(
     if matches.len() > 1 && slugify_memory_title(&target_title) != slug {
         let candidates: Vec<Value> = matches
             .iter()
-            .map(|(id, sec, title)| json!({ "id": id, "section": sec, "title": title }))
+            .map(|(id, sec, title, _)| json!({ "id": id, "section": sec, "title": title }))
             .collect();
         return MemoryToolOutcome {
             ok: true,
@@ -421,7 +422,7 @@ async fn exec_forget_memory(
     }
 
     let _ = tx.rollback().await;
-    staged.forget(target_id);
+    staged.forget(target_id, pid, &target_section, &target_slug);
     MemoryToolOutcome {
         ok: true,
         summary: format!("Forgot memory: {target_title} ({target_section})"),
@@ -481,7 +482,8 @@ async fn exec_search_past_chats(
 
     // Searches ONLY non-incognito, non-deleted sessions owned by caller in the active scope, and only
     // those with something to remember: a chat whose every message is excluded is not a hit at all.
-    // The stored index may hold a title that no longer counts, so a match in it is checked again.
+    // The words are read fresh, not from `summary_tsv`: the stored index may hold a title that does not
+    // count, which a `-word` query would reveal, or miss the name a chat was given later.
     let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
         "SELECT s.id, t.title, \
                 COALESCE(NULLIF(s.summary_text, ''), ( \
@@ -503,9 +505,8 @@ async fn exec_search_past_chats(
              WHERE m.session_id = s.id AND m.role = 'user' AND m.status = 'active' \
                AND NOT m.exclude_from_memory) \
            AND ( \
-             (s.summary_tsv @@ websearch_to_tsquery('simple', $5) \
-              AND to_tsvector('simple', t.title || ' ' || COALESCE(s.summary_text, '')) \
-                  @@ websearch_to_tsquery('simple', $5)) \
+             to_tsvector('simple', t.title || ' ' || COALESCE(s.summary_text, '')) \
+               @@ websearch_to_tsquery('simple', $5) \
              OR t.title ILIKE $4 \
              OR EXISTS ( \
                SELECT 1 FROM chat_messages m \
