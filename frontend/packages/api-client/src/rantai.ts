@@ -208,6 +208,9 @@ export function createRantaiApi(config: ApiClientConfig) {
     getCapabilities: () => unwrap(client.GET("/v1/me/capabilities")),
     getMe: () => unwrap(client.GET("/v1/me")),
     updateMe: (body: UpdateMeRequest) => unwrap(client.PATCH("/v1/me", { body })),
+    setMyAvatar: (dataBase64: string) =>
+      unwrap(client.PUT("/v1/me/avatar", { body: { dataBase64 } })),
+    removeMyAvatar: () => unwrap(client.DELETE("/v1/me/avatar")),
     listMySessions: () => unwrap(client.GET("/v1/me/sessions")),
     revokeOtherMySessions: () => unwrap(client.DELETE("/v1/me/sessions")),
     revokeMySession: (id: string) =>
@@ -317,6 +320,12 @@ export function createRantaiApi(config: ApiClientConfig) {
     getAgent: (id: string) => unwrap(client.GET("/v1/agents/{id}", { params: { path: { id } } })),
     updateAgent: (id: string, body: UpdateAgentRequest) =>
       unwrap(client.PATCH("/v1/agents/{id}", { params: { path: { id } }, body })),
+    setAgentAvatar: (id: string, dataBase64: string) =>
+      unwrap(
+        client.PUT("/v1/agents/{id}/avatar", { params: { path: { id } }, body: { dataBase64 } }),
+      ),
+    removeAgentAvatar: (id: string) =>
+      unwrap(client.DELETE("/v1/agents/{id}/avatar", { params: { path: { id } } })),
     deleteAgent: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/agents/{id}", { params: { path: { id } } })),
     listAgentVersions: (id: string) =>

@@ -2,6 +2,7 @@ import { Icon, type IconName } from "@rantai/ui";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { UserAvatar } from "../../components/UserAvatar";
 import type { CurrentUser } from "./data";
 
 export interface UserMenuProps {
@@ -46,7 +47,6 @@ export function UserMenu({
     };
   }, [open]);
 
-  const initial = (user.name || user.email).slice(0, 1).toUpperCase();
   const item = (key: string, icon: IconName, label: string, run: () => void): ReactNode => (
     <button
       key={key}
@@ -96,9 +96,7 @@ export function UserMenu({
         aria-label={collapsed ? `Account menu for ${user.name}` : undefined}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="user-av" aria-hidden="true">
-          {initial}
-        </span>
+        <UserAvatar className="user-av" name={user.name || user.email} src={user.avatarUrl} />
         {collapsed ? null : (
           <>
             <span className="user-line">

@@ -23,7 +23,7 @@ export interface CreateAgentViewProps {
   initialDraft: AgentDraft;
   onBack: () => void;
   /** Persists the draft (published when `publish`); nothing is saved before this. */
-  onCreate: (draft: AgentDraft, publish: boolean) => Promise<void>;
+  onCreate: (draft: AgentDraft, publish: boolean, photo: string | null) => Promise<void>;
   initialManual?: boolean;
   /** Preloaded knowledge bases and MCP servers (tests); otherwise fetched on mount. */
   initialSources?: EditorSources;
@@ -57,6 +57,8 @@ export function CreateAgentView({
   initialSources,
 }: CreateAgentViewProps) {
   const [draft, setDraft] = useState<AgentDraft>(initialDraft);
+  // Held here until the agent exists: the photo is stored under its id.
+  const [photo, setPhoto] = useState<string | null>(null);
   const [lines, setLines] = useState<BuilderLine[]>(() => opening(initialDraft));
   const [step, setStep] = useState(0);
   const [mode, setMode] = useState<CreateMode>(initialManual ? "manual" : "ai");
@@ -126,7 +128,7 @@ export function CreateAgentView({
   const save = (publish: boolean) => {
     setSaving(publish ? "publish" : "draft");
     setError(null);
-    onCreate(draft, publish).catch(() => {
+    onCreate(draft, publish, photo).catch(() => {
       setError(publish ? "Couldn't publish the agent. Try again." : "Couldn't save the draft.");
       setSaving(null);
     });
@@ -148,7 +150,7 @@ export function CreateAgentView({
             /
           </span>
           <span className="acr-bar__crumb">
-            <PixelAgentTile size="sm" glyph={agentGlyph(draft)} />
+            <PixelAgentTile size="sm" glyph={agentGlyph(draft)} src={photo} />
             <span className="acr-bar__name">{draft.name.trim() || "New agent"}</span>
             <Badge tone="neutral">Draft</Badge>
           </span>
@@ -195,6 +197,8 @@ export function CreateAgentView({
               modelLabel={modelName}
               sources={sources}
               onChange={setDraft}
+              photo={photo}
+              onPhoto={setPhoto}
             />
           ) : (
             <BuilderStudio
@@ -206,7 +210,7 @@ export function CreateAgentView({
             />
           )}
         </div>
-        <AgentPreviewCard draft={draft} modelLabel={modelName} />
+        <AgentPreviewCard draft={draft} modelLabel={modelName} photo={photo} />
       </div>
     </section>
   );

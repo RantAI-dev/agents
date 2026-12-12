@@ -1,0 +1,33 @@
+.ph-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.ph-field__text {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.ph-field__text b {
+  font-size: 13.5px;
+  color: var(--rai-text-primary);
+  overflow-wrap: anywhere;
+}
+.ph-field__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ph-field__error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--rai-danger);
+}
+.user-photo {
+  object-fit: cover;
+}

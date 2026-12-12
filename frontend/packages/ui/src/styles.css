@@ -497,6 +497,9 @@ optgroup {
   color: var(--rai-text-muted);
   box-shadow: inset 0 0 0 1px var(--rai-hair);
 }
+.rai-tile--photo {
+  object-fit: cover;
+}
 .rai-tile .rai-px-ico {
   width: 16px;
   height: 16px;

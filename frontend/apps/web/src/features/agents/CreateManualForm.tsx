@@ -1,5 +1,6 @@
-import { Badge, Icon, Segmented, SelectMenu } from "@rantai/ui";
+import { Badge, Icon, PixelAgentTile, Segmented, SelectMenu } from "@rantai/ui";
 import { useState } from "react";
+import { PhotoField } from "../../components/PhotoField";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { SwitchRow } from "./EditorPanes";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
@@ -13,6 +14,7 @@ import {
   toggleId,
 } from "./agentDraft";
 import type { EditorSources } from "./agentsApi";
+import { agentGlyph } from "./aiDraft";
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -35,6 +37,8 @@ export interface CreateManualFormProps {
   modelLabel: string;
   sources?: EditorSources;
   onChange: (draft: AgentDraft) => void;
+  photo?: string | null;
+  onPhoto: (photo: string | null) => void;
 }
 
 /** The "Configure manually" workspace: identity, prompt, knowledge, tools, and advanced options. */
@@ -43,6 +47,8 @@ export function CreateManualForm({
   modelLabel,
   sources = { kbs: [], servers: [] },
   onChange,
+  photo = null,
+  onPhoto,
 }: CreateManualFormProps) {
   const [kbOpen, setKbOpen] = useState(sources.kbs.length > 0 || draft.kbIds.length > 0);
   const [toolsOpen, setToolsOpen] = useState(
@@ -71,6 +77,16 @@ export function CreateManualForm({
           the editor once saved.
         </p>
       </div>
+
+      <PhotoField
+        subject="this agent"
+        avatar={<PixelAgentTile glyph={agentGlyph(draft)} src={photo} size="lg" />}
+        hasPhoto={photo !== null}
+        onPick={onPhoto}
+        onRemove={() => onPhoto(null)}
+      >
+        <span>Without a photo, the icon follows the agent's name.</span>
+      </PhotoField>
 
       <div className="acr-form__pair">
         <label className="ag-field">

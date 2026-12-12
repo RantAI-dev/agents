@@ -235,7 +235,7 @@ function AgentCard({
         ) : null}
       </div>
       <div className="ag-card__body">
-        <PixelAgentTile glyph={agentGlyph(agent)} />
+        <PixelAgentTile glyph={agentGlyph(agent)} src={agent.avatarUrl} />
         <h2 className="ag-card__name">{agent.name}</h2>
         {agent.description ? <p className="ag-card__desc">{agent.description}</p> : null}
         <p className="ag-meta">

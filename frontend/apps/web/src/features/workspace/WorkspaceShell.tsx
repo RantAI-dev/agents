@@ -507,6 +507,9 @@ export function WorkspaceShell({
             chatTitle={chatTitle}
             projectName={activeProject?.name ?? null}
             agentName={activeModeName}
+            agentPhoto={(id) =>
+              (id ? liveExtras.agents.find((a) => a.id === id) : activeAgent)?.avatarUrl
+            }
             agentGlyph={activeAgent ? agentGlyph(activeAgent) : undefined}
             knowledgeActive={knowledgeActive}
             footer={composer}

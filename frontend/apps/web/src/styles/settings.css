@@ -165,24 +165,9 @@
   font-size: 12.5px;
   color: var(--rai-text-muted);
 }
-.av-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.av-row__txt {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  font-size: 12.5px;
-  color: var(--rai-text-muted);
-}
-.av-row__txt b {
-  font-size: 13.5px;
-  color: var(--rai-text-primary);
-}
 .av-lg {
   display: grid;
+  flex: none;
   place-items: center;
   width: 48px;
   height: 48px;

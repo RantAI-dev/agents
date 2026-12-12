@@ -8,6 +8,8 @@ import type {
 } from "@rantai/api-client";
 import { Badge, Button, Icon, PixelAgentTile } from "@rantai/ui";
 import { useCallback, useEffect, useState } from "react";
+import { PhotoField } from "../../components/PhotoField";
+import { base64Of } from "../../lib/photo";
 import { AccessPane } from "./AccessPane";
 import { AgentMcpProfilesPane } from "./AgentMcpProfilesPane";
 import { AnalyticsPane } from "./AnalyticsPane";
@@ -59,6 +61,8 @@ export interface AgentEditorViewProps {
   initialAnalytics?: AgentAnalyticsDto;
   /** Starts with the draft-conflict banner shown (tests). */
   initialConflict?: boolean;
+  /** Something that went wrong on the way here, such as a photo that did not upload. */
+  initialError?: string | undefined;
 }
 
 const EVAL_POLL_MS = 2000;
@@ -77,6 +81,7 @@ export function AgentEditorView({
   initialEvals,
   initialAnalytics,
   initialConflict = false,
+  initialError,
 }: AgentEditorViewProps) {
   const [agent, setAgent] = useState(initialAgent);
   const [draft, setDraft] = useState<AgentDraft>(() => draftFromAgent(initialAgent));
@@ -85,7 +90,7 @@ export function AgentEditorView({
   const [evals, setEvals] = useState<AgentEvalsResponse | null>(initialEvals ?? null);
   const [saving, setSaving] = useState<"draft" | "publish" | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError ?? null);
   const [conflict, setConflict] = useState(initialConflict);
   const [reloading, setReloading] = useState(false);
   const dirty = isDirty(draft, agent);
@@ -128,6 +133,13 @@ export function AgentEditorView({
     setDraft(draftFromAgent(next));
     // A save moves the draft revision, and the publish check is computed against it.
     reloadEvals();
+    onSaved(next);
+  };
+
+  // Only the photo moves: adopting the whole reply would drop unsaved edits or hide a conflict.
+  const showPhoto = (next: AgentDto) => {
+    setAgent((current) => ({ ...current, avatarUrl: next.avatarUrl ?? null }));
+    setError(null);
     onSaved(next);
   };
 
@@ -204,7 +216,7 @@ export function AgentEditorView({
           icon={<Icon name="chevron-left" size={16} />}
           onClick={back}
         />
-        <PixelAgentTile glyph={agentGlyph(agent)} size="sm" />
+        <PixelAgentTile glyph={agentGlyph(agent)} src={agent.avatarUrl} size="sm" />
         <span className="ag-topbar__title">{agent.name}</span>
         {builtIn ? <Badge tone="accent">Default</Badge> : null}
         <PublishStatus state={status} dirty={dirty} />
@@ -261,6 +273,21 @@ export function AgentEditorView({
                 draft={draft}
                 onChange={setDraft}
                 isDefault={builtIn}
+                photo={
+                  <PhotoField
+                    subject={agent.name}
+                    avatar={
+                      <PixelAgentTile glyph={agentGlyph(agent)} src={agent.avatarUrl} size="lg" />
+                    }
+                    hasPhoto={Boolean(agent.avatarUrl)}
+                    onPick={async (dataUrl) =>
+                      showPhoto(await api.setAgentAvatar(agent.id, base64Of(dataUrl)))
+                    }
+                    onRemove={async () => showPhoto(await api.removeAgentAvatar(agent.id))}
+                  >
+                    <span>Everyone with access sees a new photo right away.</span>
+                  </PhotoField>
+                }
                 workspaceExamples={<WorkspaceExamples api={api} agentId={agent.id} />}
                 defaults={
                   builtIn

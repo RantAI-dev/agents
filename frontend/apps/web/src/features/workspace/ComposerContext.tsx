@@ -87,6 +87,7 @@ export function ModePicker({
         : isKnowledgeMode
           ? "globe"
           : "mascot";
+  const photo = incognito || isAuto ? null : effectiveAgent?.avatarUrl;
   const modeChecked = (id: ChatMode) => !explicitAgent && chatMode === id;
 
   if (locked) {
@@ -95,7 +96,7 @@ export function ModePicker({
         className={cx("ctx-locked", (isCustomAgent || isKnowledgeMode) && "ctx-locked--active")}
         aria-label={`Chat mode: ${label} (locked for this conversation)`}
       >
-        <PixelAgentTile glyph={glyph} size="sm" />
+        <PixelAgentTile glyph={glyph} src={photo} size="sm" />
         <span>{label}</span>
       </span>
     );
@@ -113,7 +114,7 @@ export function ModePicker({
         aria-haspopup="menu"
         onClick={() => onOpenChange(!open)}
       >
-        <PixelAgentTile glyph={glyph} size="sm" />
+        <PixelAgentTile glyph={glyph} src={photo} size="sm" />
         <span>{label}</span>
         <Icon name="chevron-down" size={12} />
       </button>
@@ -142,7 +143,12 @@ export function ModePicker({
                   aria-checked={effectiveAgent?.id === a.id}
                   onClick={() => onPickAgent(a.id)}
                 >
-                  <PixelAgentTile glyph={agentGlyph(a)} size="sm" variant="neutral" />
+                  <PixelAgentTile
+                    glyph={agentGlyph(a)}
+                    src={a.avatarUrl}
+                    size="sm"
+                    variant="neutral"
+                  />
                   <span className="ctx-pick__opt-text">
                     <span>{a.name}</span>
                     <small>{a.description || "Workspace default"}</small>
@@ -179,7 +185,7 @@ export function ModePicker({
               aria-checked={effectiveAgent?.id === a.id}
               onClick={() => onPickAgent(a.id)}
             >
-              <PixelAgentTile glyph={agentGlyph(a)} size="sm" />
+              <PixelAgentTile glyph={agentGlyph(a)} src={a.avatarUrl} size="sm" />
               <span>{a.name}</span>
             </button>
           ))}
