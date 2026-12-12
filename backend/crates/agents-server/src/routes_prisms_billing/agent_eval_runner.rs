@@ -15,7 +15,10 @@ use agents_auth::sessions::ActorRef;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
-use agents_worker::queue::{QueuedJob, complete_job, dequeue_next_fair, renew_job_lease};
+use agents_worker::queue::{
+    QueuedJob, complete_job, complete_locked_job, dequeue_next_fair, lock_job_for_finish,
+    renew_job_lease,
+};
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::types::Json as Jsonb;
@@ -210,6 +213,13 @@ async fn finish_run_error(
         warn!(%run_id, "eval finish transaction unavailable");
         return;
     };
+    // F6: lock the job and check the lease fence before the run row is touched; abandoning the
+    // transaction uncommitted is what makes a fenced-out finish write nothing.
+    let locked = lock_job_for_finish(&mut tx, job).await.unwrap_or(false);
+    if !locked {
+        warn!(%run_id, "eval error finish fenced out (lease, attempts or job state)");
+        return;
+    }
     let updated = sqlx::query(
         "UPDATE agent_eval_runs \
          SET status = 'error', error_code = $1, finished_at = now(), heartbeat_at = now() \
@@ -221,18 +231,16 @@ async fn finish_run_error(
     .execute(tx.conn())
     .await;
     match updated {
-        Ok(_) => {
-            if let Err(error) = tx.commit().await {
-                warn!(error = ?error, "eval error finish commit failed");
+        Ok(result) if result.rows_affected() > 0 => {
+            if complete_locked_job(&mut tx, job).await.unwrap_or(false) && tx.commit().await.is_ok()
+            {
                 return;
             }
+            warn!(%run_id, "eval error finish commit failed");
         }
-        Err(error) => {
-            warn!(error = ?error, %run_id, "eval error finish failed");
-            return;
-        }
+        Ok(_) => warn!(%run_id, "eval error finish matched no active run"),
+        Err(error) => warn!(error = ?error, %run_id, "eval error finish failed"),
     }
-    complete_job_if_pool(state, job).await;
 }
 
 async fn complete_job_if_pool(state: &AppState, job: &QueuedJob) {
@@ -555,10 +563,17 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
         prompt_revs
             .push_str(&agents_prompts::prompt(agents_prompts::PromptId::EvalJudge).provenance());
     }
+    let rate = pass_rate(total_passes, total_graded);
     let Ok(mut tx) = tenant_tx_for_actor(state, &actor).await else {
         warn!(%run_id, "eval finish transaction unavailable");
         return;
     };
+    // F6: the job lock and lease fence come first, in this transaction; a cancelled or otherwise
+    // inactive run matches no row, and the uncommitted transaction writes nothing.
+    if !lock_job_for_finish(&mut tx, &job).await.unwrap_or(false) {
+        warn!(%run_id, "eval finish fenced out (lease, attempts or job state)");
+        return;
+    }
     let updated = sqlx::query(
         "UPDATE agent_eval_runs \
          SET status = $1, passed_cases = $2, total_cases = $3, \
@@ -571,7 +586,7 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
     .bind(total_cases)
     .bind(total_trials)
     .bind(total_trials)
-    .bind(pass_rate(total_passes, total_graded))
+    .bind(rate)
     .bind(Jsonb(case_outcomes))
     .bind(Some(prompt_revs))
     .bind(run_id)
@@ -579,18 +594,17 @@ async fn execute_job(state: &AppState, job: QueuedJob, token: CancellationToken)
     .execute(tx.conn())
     .await;
     match updated {
-        Ok(_) => {
-            if let Err(error) = tx.commit().await {
-                warn!(error = ?error, "eval finish commit failed");
+        Ok(result) if result.rows_affected() > 0 => {
+            if complete_locked_job(&mut tx, &job).await.unwrap_or(false)
+                && tx.commit().await.is_ok()
+            {
                 return;
             }
+            warn!(%run_id, "eval finish commit failed");
         }
-        Err(error) => {
-            warn!(error = ?error, %run_id, "eval finish failed");
-            return;
-        }
+        Ok(_) => warn!(%run_id, "eval finish matched no active run"),
+        Err(error) => warn!(error = ?error, %run_id, "eval finish failed"),
     }
-    complete_job_if_pool(state, &job).await;
 }
 
 async fn current_run_status(
@@ -637,17 +651,8 @@ async fn load_prepared(
     .map_err(|_| ())?;
 
     if cases.is_empty() {
-        let _ = sqlx::query(
-            "UPDATE agent_eval_runs \
-             SET status = 'error', error_code = 'no_cases', finished_at = now(), heartbeat_at = now() \
-             WHERE id = $1 AND status IN ('queued', 'running') AND job_id = $2",
-        )
-        .bind(run_id)
-        .bind(job.id)
-        .execute(tx.conn())
-        .await;
-        let _ = tx.commit().await;
-        complete_job_if_pool(state, job).await;
+        drop(tx);
+        finish_run_error(state, actor, run_id, job, "no_cases").await;
         return Ok(None);
     }
 

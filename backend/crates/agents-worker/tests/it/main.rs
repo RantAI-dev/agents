@@ -14,7 +14,10 @@ use agents_worker::erasure::{
     ErasureError, ErasurePolicy, ErasureState, PostRestoreDeletionLog, advance_erasure,
     replay_deletions_after_pitr_restore, request_erasure,
 };
-use agents_worker::queue::{complete_job, dequeue_next_fair, enqueue_job, fail_job};
+use agents_worker::queue::{
+    QueuedJob, complete_job, complete_locked_job, dequeue_next_fair, enqueue_job, fail_job,
+    lock_job_for_finish, renew_job_lease,
+};
 use agents_worker::sweeper::reap_expired_leases;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::json;
@@ -80,6 +83,36 @@ async fn job_status(pool: &DbPool, id: Uuid) -> Result<String, BoxError> {
         .fetch_one(pool.raw_pool())
         .await?;
     Ok(status)
+}
+
+/// The F6 finish protocol from a job runner, against `chat_runs` as the run table: lock and
+/// fence first, update only an active run, complete the job, then commit — or write nothing.
+async fn try_finish_chat_run(
+    pool: &DbPool,
+    job: &QueuedJob,
+    run_id: Uuid,
+) -> Result<bool, BoxError> {
+    let mut tx = pool
+        .begin_tenant(job.tenant_id, Some(job.principal_id))
+        .await?;
+    if !lock_job_for_finish(&mut tx, job).await? {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE chat_runs SET status = 'completed' WHERE id = $1 AND status = 'running'",
+    )
+    .bind(run_id)
+    .execute(tx.conn())
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Ok(false);
+    }
+    if !complete_locked_job(&mut tx, job).await? {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 async fn seed_chat_run(
@@ -499,6 +532,98 @@ async fn live_fair_dequeue_concurrency_and_lease_sweeper() -> Result<(), BoxErro
     );
     assert_eq!(job_status(&pool, eval_job).await?, "running");
     assert!(complete_job(&pool, eval_job, 1).await?);
+
+    // 6. F6 finish fence: expired lease, changed attempts and a cancelled run all write nothing;
+    //    a live lease finishes run and job together. Renewal refuses an already expired lease.
+    reset_queue(&pool).await?;
+    let claim = |kind: &'static str| {
+        let pool = pool.clone();
+        async move {
+            enqueue_job(&pool, tenant_a, user_a, kind, json!({})).await?;
+            match dequeue_next_fair(&pool, 60, &[kind], Some(tenant_a)).await? {
+                Some(job) => Ok::<QueuedJob, BoxError>(job),
+                None => Err("F6 job was not claimed".into()),
+            }
+        }
+    };
+    let happy_job = claim("f6-happy").await?;
+    let happy_run =
+        seed_chat_run(&pool, tenant_a, user_a, Utc::now() + Duration::minutes(5)).await?;
+    assert!(try_finish_chat_run(&pool, &happy_job, happy_run).await?);
+    assert_eq!(
+        chat_run_status(&pool, tenant_a, user_a, happy_run).await?,
+        "completed"
+    );
+    assert_eq!(job_status(&pool, happy_job.id).await?, "succeeded");
+
+    let expired_finish_job = claim("f6-expired").await?;
+    let expired_run =
+        seed_chat_run(&pool, tenant_a, user_a, Utc::now() + Duration::minutes(5)).await?;
+    sqlx::query("UPDATE jobs SET lease_until = now() - INTERVAL '1 minute' WHERE id = $1")
+        .bind(expired_finish_job.id)
+        .execute(pool.raw_pool())
+        .await?;
+    assert!(
+        !renew_job_lease(
+            &pool,
+            expired_finish_job.id,
+            expired_finish_job.attempts,
+            60
+        )
+        .await?,
+        "renewal extended an already expired lease"
+    );
+    assert!(
+        !try_finish_chat_run(&pool, &expired_finish_job, expired_run).await?,
+        "finish under an expired lease succeeded"
+    );
+    assert_eq!(
+        chat_run_status(&pool, tenant_a, user_a, expired_run).await?,
+        "running"
+    );
+    assert_eq!(job_status(&pool, expired_finish_job.id).await?, "running");
+
+    let attempts_job = claim("f6-attempts").await?;
+    let attempts_run =
+        seed_chat_run(&pool, tenant_a, user_a, Utc::now() + Duration::minutes(5)).await?;
+    let stale_holder = QueuedJob {
+        attempts: attempts_job.attempts + 1,
+        ..attempts_job.clone()
+    };
+    assert!(
+        !try_finish_chat_run(&pool, &stale_holder, attempts_run).await?,
+        "finish under a changed attempts count succeeded"
+    );
+    assert_eq!(
+        chat_run_status(&pool, tenant_a, user_a, attempts_run).await?,
+        "running"
+    );
+    assert_eq!(job_status(&pool, attempts_job.id).await?, "running");
+    assert!(
+        renew_job_lease(&pool, attempts_job.id, attempts_job.attempts, 60).await?,
+        "renewal refused a live lease (control)"
+    );
+
+    let cancelled_job = claim("f6-cancelled").await?;
+    let cancelled_run =
+        seed_chat_run(&pool, tenant_a, user_a, Utc::now() + Duration::minutes(5)).await?;
+    {
+        let mut tx = pool.begin_tenant(tenant_a, Some(user_a)).await?;
+        sqlx::query("UPDATE chat_runs SET status = 'cancelled' WHERE id = $1")
+            .bind(cancelled_run)
+            .execute(tx.conn())
+            .await?;
+        tx.commit().await?;
+    }
+    assert!(
+        !try_finish_chat_run(&pool, &cancelled_job, cancelled_run).await?,
+        "finish overwrote a cancelled run"
+    );
+    assert_eq!(
+        chat_run_status(&pool, tenant_a, user_a, cancelled_run).await?,
+        "cancelled"
+    );
+    assert_eq!(job_status(&pool, cancelled_job.id).await?, "running");
 
     Ok(())
 }
