@@ -224,8 +224,9 @@ impl DecisionOutcome {
     }
 }
 
-/// The decision phase's documented budget (§5): 1.2 s, first token 0.8 s.
-const DEFAULT_DECISION_PHASE_BUDGET: Duration = agents_llm::client::DEFAULT_JSON_TOTAL_DEADLINE;
+/// The decision phase's documented budget (§5). A language model router answers the routing
+/// benchmark in 1.4 s (median) and 2.5 s (p90); at 1.2 s most Auto turns fell back to the default.
+const DEFAULT_DECISION_PHASE_BUDGET: Duration = Duration::from_secs(3);
 
 /// Below this there is no point starting a retry: a call that has almost no time cannot answer, and
 /// spending it would delay the fallback the turn is going to take anyway.
@@ -409,10 +410,12 @@ async fn run_llm(state: &AppState, input: &DecisionInput<'_>, budget: Duration) 
             prompt_rev: Some(system_prompt_rev()),
         };
     };
-    let request = request.with_response_format(JsonResponseFormat::schema(
-        "decision",
-        response_schema(input.candidates),
-    ));
+    let request = request
+        .with_response_format(JsonResponseFormat::schema(
+            "decision",
+            response_schema(input.candidates),
+        ))
+        .without_thinking();
     let limits = JsonCallLimits::new(budget, budget);
     let completion = client.complete_json(&request, limits).await;
     let latency_ms = elapsed_ms(started);
@@ -702,12 +705,9 @@ fn decision_budget(state: &AppState) -> Duration {
 }
 
 /// How long a comparison is given after the answer is decided. The call itself is bounded by the
-/// platform timeout, so this only bounds a task that outlived its own deadline.
+/// decision budget, so this only bounds a task that outlived its own deadline.
 pub(crate) fn comparison_budget(state: &AppState) -> Duration {
-    state
-        .decision_model
-        .as_deref()
-        .map_or(Duration::from_millis(1200), |platform| platform.timeout)
+    decision_budget(state)
 }
 
 #[cfg(test)]

@@ -125,8 +125,9 @@ The card is stored on the published version (`agent_versions.route_card` JSONB, 
   - Agents whose owner sets `routable = false`. Examples: experimental agents, or agents that
     should only run when named.
   - Agents above the user's plan or capability (Cloud).
-- **Small pools** (12 or fewer): every card goes into the decision call.
-- **Large pools:** the existing `routing.rs` lexical match picks the top 8 by standalone query
+- **Pools up to 40 agents:** every card goes into the decision call. The limit was 12; on the
+  routing benchmark 7 of 8 wrong picks came from the lexical match dropping the right agent first.
+- **Large pools:** the existing `routing.rs` lexical match picks the top 40 by standalone query
   (phase 1). Phase 3 replaces it with embeddings.
 
 ### 3.4 Session model change
@@ -305,7 +306,9 @@ protection, runs **L0 + L1 only**. That is the minimum on-prem setup and needs n
 - **Model.** The `nano` alias (Hy4 Flash), set by `RANTAI_LLM_DECISION_MODEL`.
 - **Output.** A strict JSON schema, sent as `response_format` where the provider supports it,
   otherwise the existing extract-and-repair path.
-- **Timeout.** 1.2 s total, with a first-token deadline of 0.8 s.
+- **Timeout.** 3 s total. The decision model keeps its own 1.2 s and what is left pays for the
+  fallback. At 1.2 s the language model router missed the deadline on most benchmark messages.
+- **Reasoning.** Off where the provider allows it: `hy4-flash` reasons by default and needs 5–8 s.
 
 Prompt inputs, in this order:
 

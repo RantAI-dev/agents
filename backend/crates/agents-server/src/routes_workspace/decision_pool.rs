@@ -18,10 +18,10 @@ use super::common::internal;
 use crate::routes_kb_mcp::kb_grants::evaluate_kb_access;
 use crate::routes_kb_mcp::visible_resource_ids;
 
-/// A pool larger than this is narrowed by the lexical prefilter before the decision call (§3.3).
-pub(super) const POOL_PREFILTER_OVER: usize = 12;
-/// How many candidates the prefiltered pool keeps.
-pub(super) const POOL_PREFILTER_KEEP: usize = 8;
+/// The most cards one decision call reads (§3.3). Only a larger pool is cut, by the lexical
+/// prefilter. Keep it high: the prefilter compares words, so it drops the right agent whenever the
+/// person phrases things differently, and no router can pick an agent it never saw.
+pub(super) const POOL_MAX: usize = 40;
 
 /// The agents the caller may run for one message, narrowed by the lexical prefilter (§3.3).
 pub(super) async fn candidate_pool(
@@ -325,7 +325,7 @@ fn capabilities_line(
 /// only has to be cheap and roughly right, because the decision call makes the real choice. The
 /// default agents always survive it, since they are where an abstention lands.
 fn prefilter(query: &str, cards: Vec<Candidate>) -> Vec<Candidate> {
-    if cards.len() <= POOL_PREFILTER_OVER {
+    if cards.len() <= POOL_MAX {
         return cards;
     }
     let mut kept: Vec<Candidate> = cards
@@ -334,7 +334,7 @@ fn prefilter(query: &str, cards: Vec<Candidate>) -> Vec<Candidate> {
         .cloned()
         .collect();
     let mut rest: Vec<Candidate> = cards.into_iter().filter(|card| !card.is_default).collect();
-    while kept.len() < POOL_PREFILTER_KEEP && !rest.is_empty() {
+    while kept.len() < POOL_MAX && !rest.is_empty() {
         let lexical: Vec<AgentCard> = rest.iter().map(lexical_card).collect();
         let Some(first) = lexical.first().map(|card| card.agent_id) else {
             break;
@@ -386,18 +386,20 @@ mod tests {
 
     #[test]
     fn a_small_pool_is_left_alone() {
-        let cards: Vec<Candidate> = (0..POOL_PREFILTER_OVER).map(|_| card("a", false)).collect();
+        let cards: Vec<Candidate> = (0..POOL_MAX).map(|_| card("a", false)).collect();
         assert_eq!(prefilter("anything", cards.clone()).len(), cards.len());
     }
 
     #[test]
-    fn a_large_pool_keeps_eight_and_always_the_default() {
-        let mut cards: Vec<Candidate> = (0..20).map(|_| card("specialist", false)).collect();
+    fn a_large_pool_is_cut_and_always_keeps_the_default() {
+        let mut cards: Vec<Candidate> = (0..POOL_MAX + 8)
+            .map(|_| card("specialist", false))
+            .collect();
         let default = card("Just Chat", true);
         let default_id = default.agent_id;
         cards.push(default);
         let kept = prefilter("leave policy", cards);
-        assert_eq!(kept.len(), POOL_PREFILTER_KEEP);
+        assert_eq!(kept.len(), POOL_MAX);
         assert!(kept.iter().any(|card| card.agent_id == default_id));
     }
 

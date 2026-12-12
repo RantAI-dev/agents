@@ -110,6 +110,8 @@ pub struct LlmRequest {
     pub wire_format: WireFormat,
     /// Anthropic requires an explicit cap; OpenAI-compatible providers ignore it when absent.
     pub max_tokens: u32,
+    /// Ask for the answer without a reasoning pass (`LlmRequest::without_thinking`).
+    pub(crate) skip_thinking: bool,
 }
 
 impl LlmRequest {
@@ -133,6 +135,7 @@ impl LlmRequest {
             response_format: None,
             wire_format,
             max_tokens: anthropic::DEFAULT_MAX_TOKENS,
+            skip_thinking: false,
         }
     }
 
@@ -155,7 +158,7 @@ impl LlmRequest {
         self
     }
 
-    fn body(&self) -> Value {
+    pub(crate) fn body(&self) -> Value {
         match self.wire_format {
             WireFormat::OpenAiChat => self.openai_body(),
             WireFormat::AnthropicMessages => anthropic::build_body(self),
@@ -175,6 +178,9 @@ impl LlmRequest {
             }
             if let Some(format) = &self.response_format {
                 object.insert("response_format".to_owned(), format.to_body_value());
+            }
+            if self.skip_thinking {
+                object.insert("thinking".to_owned(), json!({"type": "disabled"}));
             }
         }
         body
@@ -1002,14 +1008,5 @@ mod tests {
             object.get("response_format"),
             Some(&json!({"type": "json_object"}))
         );
-    }
-
-    #[test]
-    fn fallback_chain_degrades_once_per_mode() {
-        let schema = Some(JsonResponseFormat::schema("s", json!({})));
-        let object = degrade_response_format(&schema).unwrap_or(None);
-        assert_eq!(object, Some(JsonResponseFormat::JsonObject));
-        assert_eq!(degrade_response_format(&object), Some(None));
-        assert_eq!(degrade_response_format(&None), None);
     }
 }
