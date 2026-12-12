@@ -8,6 +8,19 @@
 //!
 //! | mutation | test that fails |
 //! |---|---|
+//! | the turn runs on the request's own task | `a_client_that_leaves_during_routing_still_gets_its_answer` |
+//! | the claim forgets an early Stop, or an unchecked question is replayed | `a_stop_that_overtakes_the_question_keeps_the_question_alone` |
+//! | a used run id claims again | `two_posts_with_one_run_id_ask_once` |
+//! | nobody watches the run row, the model stream ignores the Stop, or a stopped turn is remembered | `a_stop_from_another_process_ends_the_model_stream_and_starts_no_tool` |
+//! | routing or the knowledge search is waited for | `a_stop_takes_effect_while_the_turn_waits_on_routing_or_knowledge` |
+//! | a running tool is waited for | `a_stop_during_a_tool_call_ends_the_turn_without_another_model_call` |
+//! | cancel answers 200 for a chat that is not the caller's | `nobody_else_can_stop_a_run_or_learn_that_it_exists` |
+//! | deltas skip the masker | `personal_data_in_a_stopped_answer_is_stored_masked` |
+//! | the end ignores an earlier Stop, or a Stop overwrites the end | `a_stop_racing_the_natural_end_gives_one_end` |
+//! | frames are stored late, or the reader repeats one | `a_reconnect_mid_answer_on_another_process_reads_the_same_frames` |
+//! | the in-memory reader skips a frame | `a_reconnect_mid_answer_without_redis_reads_the_same_frames` |
+//! | the lease is ignored | `a_run_whose_process_died_ends_the_reconnect` |
+//! | nothing ends a run that failed early | `an_error_before_the_first_frame_keeps_its_status_and_ends_the_run` |
 use crate::common::*;
 
 use std::collections::VecDeque;
@@ -761,6 +774,16 @@ async fn a_stop_takes_effect_while_the_turn_waits_on_routing_or_knowledge() -> T
         assert!(stub.asked().is_empty(), "no answer model after a stop");
         let stored = messages(&app, &fx.me.token, chat).await?;
         assert_eq!(shown(&stored), ["user: Question (stopped)"]);
+
+        // The routing call has a time limit of its own, so the clock alone would not show that the
+        // Stop ended it. What a later model call may read does: only a question whose checks had
+        // answered.
+        let next = json!({"content": "Next"});
+        Frames::of(ask(&app, &fx.me.token, chat, next).await?)
+            .rest()
+            .await?;
+        let read = stub.asked().iter().any(|body| body.contains("Question"));
+        assert_eq!(read, route_delay.is_zero());
     }
     Ok(())
 }
