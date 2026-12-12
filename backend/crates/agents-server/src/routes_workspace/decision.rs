@@ -678,6 +678,48 @@ fn block_reason(categories: &[PolicyCategory]) -> String {
     }
 }
 
+/// Records one routing correction for a pin (F3), inside the pin transaction. Inserts only when
+/// the session's newest active assistant message was routed (has a decision, was not `named`)
+/// to a different agent; every other case records nothing and the pin proceeds.
+async fn record_routing_feedback(
+    tx: &mut TenantTx<'_>,
+    session_id: Uuid,
+    to_agent_id: Uuid,
+) -> Result<(), ApiError> {
+    type NewestRow = (Option<Uuid>, Option<Uuid>, Option<String>);
+    let newest: Option<NewestRow> = sqlx::query_as(
+        "SELECT routed_agent_id, decision_id, route_step FROM chat_messages \
+         WHERE session_id = $1 AND role = 'assistant' AND status = 'active' \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let Some((Some(from_agent_id), Some(decision_id), Some(route_step))) = newest else {
+        return Ok(());
+    };
+    if route_step == STEP_NAMED || from_agent_id == to_agent_id {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO routing_feedback \
+           (id, tenant_id, decision_id, session_id, from_agent_id, to_agent_id) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (tenant_id, decision_id) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tx.tenant_id().as_uuid())
+    .bind(decision_id)
+    .bind(session_id)
+    .bind(from_agent_id)
+    .bind(to_agent_id)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(())
+}
+
 /// Pins a chat to one agent: the "switch" beside a routed answer (§3.4).
 #[utoipa::path(
     post,
@@ -705,8 +747,8 @@ pub(super) async fn pin_agent(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let owned: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM chat_sessions \
+        let owned: Option<(String, bool)> = sqlx::query_as(
+            "SELECT routing_mode, is_incognito FROM chat_sessions \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \
                AND (expires_at IS NULL OR expires_at > now())",
         )
@@ -715,11 +757,17 @@ pub(super) async fn pin_agent(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        if owned.is_none() {
+        let Some((was_mode, is_incognito)) = owned else {
             return Err(ApiError::new(ErrorCode::NotFound));
-        }
+        };
         // Same bar as starting a chat on the agent: it must be published and visible to the caller.
         load_agent(&mut tx, principal.user_id, body.agent_id).await?;
+        // F3: a switch on the newest routed reply is a recorded correction. The server finds that
+        // message itself (live replies have only a browser-local id); every condition failing
+        // simply records nothing and the pin still succeeds.
+        if body.corrects_latest == Some(true) && was_mode == MODE_AUTO && !is_incognito {
+            record_routing_feedback(&mut tx, id, body.agent_id).await?;
+        }
         let row = sqlx::query_as::<_, ChatRow>(
             "UPDATE chat_sessions SET agent_id = $3, routing_mode = 'fixed', updated_at = now() \
              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL \

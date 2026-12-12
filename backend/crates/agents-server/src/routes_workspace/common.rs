@@ -239,6 +239,10 @@ pub struct PostMessageRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PinAgentRequest {
     pub agent_id: Uuid,
+    /// True only when the switch is on the newest reply: records a routing correction when the
+    /// server-side conditions hold (F3). Absent or false records nothing.
+    #[serde(default)]
+    pub corrects_latest: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

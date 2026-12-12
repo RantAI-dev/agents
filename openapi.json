@@ -17928,6 +17928,13 @@
           "agentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "correctsLatest": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True only when the switch is on the newest reply: records a routing correction when the\nserver-side conditions hold (F3). Absent or false records nothing."
           }
         },
         "additionalProperties": false

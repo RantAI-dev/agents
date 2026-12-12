@@ -778,6 +778,150 @@ async fn a_knowledge_base_the_caller_cannot_read_is_never_named_on_the_card() ->
     Ok(())
 }
 
+async fn pin_agent(
+    app: &Router,
+    token: &str,
+    chat: Uuid,
+    agent: Uuid,
+    corrects_latest: Option<bool>,
+) -> TestResult<()> {
+    let mut body = json!({"agentId": agent});
+    if let Some(corrects) = corrects_latest {
+        body["correctsLatest"] = json!(corrects);
+    }
+    let res = app
+        .clone()
+        .oneshot(request_json(
+            Method::POST,
+            &format!("/v1/chats/{chat}/pin-agent"),
+            token,
+            body,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK, "the pin itself must succeed");
+    Ok(())
+}
+
+async fn feedback_rows(fixture: &Fixture, session: Uuid) -> TestResult<Vec<(Uuid, Uuid, Uuid)>> {
+    let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
+    let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT from_agent_id, to_agent_id, decision_id FROM routing_feedback \
+         WHERE session_id = $1 ORDER BY created_at, id",
+    )
+    .bind(session)
+    .fetch_all(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+#[tokio::test]
+async fn a_switch_on_the_newest_routed_reply_records_one_feedback_row() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let app = app_for(&fixture, &stub);
+    let specialist = create_agent(
+        &app,
+        &owner.token,
+        json!({"name": "Leave desk", "systemPrompt": "You are SPECIALIST-L."}),
+    )
+    .await?;
+    let other = create_agent(
+        &app,
+        &owner.token,
+        json!({"name": "Travel desk", "systemPrompt": "You are SPECIALIST-T."}),
+    )
+    .await?;
+
+    // Recorded: an auto chat, a routed reply, then a switch on that newest reply.
+    let chat = create_chat(&app, &owner.token, json!({"title": "Feedback"})).await?;
+    stub.enqueue_decision(&allow_naming(specialist.id, 0.95), 0);
+    let _ = post_message(
+        &app,
+        &owner.token,
+        chat.id,
+        json!({"content": "halo", "routing": "auto"}),
+    )
+    .await?;
+    let decision_of_reply: Uuid = {
+        // As the owner: `chat_messages` carries user-level RLS, so a user-less transaction
+        // would simply see no rows and the query above would look like missing data.
+        let mut tx = fixture
+            .pool
+            .begin_tenant(fixture.tenant, Some(owner.user_id))
+            .await?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT decision_id FROM chat_messages \
+             WHERE session_id = $1 AND role = 'assistant' AND decision_id IS NOT NULL",
+        )
+        .bind(chat.id)
+        .fetch_optional(tx.conn())
+        .await?;
+        tx.commit().await?;
+        found.ok_or("the routed reply carries no decision id")?
+    };
+    pin_agent(&app, &owner.token, chat.id, other.id, Some(true)).await?;
+    let rows = feedback_rows(&fixture, chat.id).await?;
+    assert_eq!(rows.len(), 1, "the switch recorded {rows:?}");
+    assert_eq!(
+        rows.first().map(|row| (row.0, row.1, row.2)),
+        Some((specialist.id, other.id, decision_of_reply))
+    );
+
+    // Pinning again (now a fixed chat) records nothing more, and still succeeds.
+    pin_agent(&app, &owner.token, chat.id, specialist.id, Some(true)).await?;
+    assert_eq!(feedback_rows(&fixture, chat.id).await?.len(), 1);
+
+    // Not recorded: correctsLatest absent on a routed auto reply.
+    let plain = create_chat(&app, &owner.token, json!({"title": "No flag"})).await?;
+    stub.enqueue_decision(&allow_naming(specialist.id, 0.95), 0);
+    let _ = post_message(
+        &app,
+        &owner.token,
+        plain.id,
+        json!({"content": "halo", "routing": "auto"}),
+    )
+    .await?;
+    pin_agent(&app, &owner.token, plain.id, other.id, None).await?;
+    assert!(feedback_rows(&fixture, plain.id).await?.is_empty());
+
+    // Not recorded: an incognito auto chat.
+    let incognito = create_chat(
+        &app,
+        &owner.token,
+        json!({"title": "Hidden", "isIncognito": true}),
+    )
+    .await?;
+    stub.enqueue_decision(&allow_naming(specialist.id, 0.95), 0);
+    let _ = post_message(
+        &app,
+        &owner.token,
+        incognito.id,
+        json!({"content": "halo", "routing": "auto"}),
+    )
+    .await?;
+    pin_agent(&app, &owner.token, incognito.id, other.id, Some(true)).await?;
+    assert!(feedback_rows(&fixture, incognito.id).await?.is_empty());
+
+    // Not recorded: a fixed chat (the reply was `named`, never routed).
+    let fixed = create_chat(
+        &app,
+        &owner.token,
+        json!({"title": "Fixed", "agentId": specialist.id}),
+    )
+    .await?;
+    stub.enqueue_decision(&default_allow(), 0);
+    let _ = post_message(&app, &owner.token, fixed.id, json!({"content": "halo"})).await?;
+    pin_agent(&app, &owner.token, fixed.id, other.id, Some(true)).await?;
+    assert!(feedback_rows(&fixture, fixed.id).await?.is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_broken_decision_falls_back_and_the_turn_still_answers() -> TestResult {
     let Some((migrator_url, app_url)) = pg_urls() else {

@@ -4758,6 +4758,9 @@ export interface components {
         PinAgentRequest: {
             /** Format: uuid */
             agentId: string;
+            /** @description True only when the switch is on the newest reply: records a routing correction when the
+             *     server-side conditions hold (F3). Absent or false records nothing. */
+            correctsLatest?: boolean | null;
         };
         PipelineDto: {
             createdAt: string;
