@@ -82,10 +82,14 @@ pub(crate) async fn evaluate_message(
     engine_override: Option<RouterEngine>,
 ) -> Result<TurnEvaluation, ApiError> {
     let candidates = prefilter_cards(message, context.pool.clone());
+    // With Auto off every chat opens on the default agent, so a test would measure the switch
+    // rather than the router. An admin tests before turning Auto on.
+    let mut ai_policy = context.ai_policy.clone();
+    ai_policy.policy.routing.auto_enabled = true;
     let prepared = PreparedTurn {
         mode: MODE_AUTO,
         is_incognito: false,
-        ai_policy: context.ai_policy.clone(),
+        ai_policy,
         needs_decision: true,
         named_agent: None,
         bound_agent: None,

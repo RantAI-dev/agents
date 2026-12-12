@@ -1322,3 +1322,113 @@ async fn latest_case_result_comes_from_the_latest_finished_run() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn tests_route_even_while_auto_is_off() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    let owner = fixture.member("owner", true).await?;
+    let hr = create_agent(
+        &fixture.app,
+        &owner.token,
+        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
+    )
+    .await?;
+    let mut policy = AiPolicy::default();
+    policy.routing.auto_enabled = false;
+    fixture.seed_policy(&policy).await?;
+    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
+    let (status, tried) = call_status(
+        &fixture.app,
+        Method::POST,
+        "/v1/admin/routing/try",
+        &owner.token,
+        Some(json!({"message": "soal cuti"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{tried}");
+    assert_eq!(
+        tried.pointer("/pickedAgentId").and_then(Value::as_str),
+        Some(hr.id.to_string().as_str()),
+        "{tried}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_run_keeps_the_last_result_and_an_edited_case_drops_it() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    let owner = fixture.member("owner", true).await?;
+    let app = &fixture.app;
+    let hr = create_agent(
+        app,
+        &owner.token,
+        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
+    )
+    .await?;
+    let case = create_case(
+        app,
+        &owner.token,
+        "soal cuti",
+        json!({"kind": "agent", "agentId": hr.id}),
+    )
+    .await?;
+    let runs = "/v1/admin/routing/runs";
+    let tests = "/v1/admin/routing/tests";
+    stub.enqueue_decision(&allow_naming(hr.id, 0.88), 0);
+    call_status(app, Method::POST, runs, &owner.token, Some(json!({}))).await?;
+    assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
+    let (_, listed) = call_status(app, Method::GET, runs, &owner.token, None).await?;
+    assert_eq!(
+        listed
+            .pointer("/data/0/answeredEngine")
+            .and_then(Value::as_str),
+        Some("llm"),
+        "{listed}"
+    );
+
+    let (_, second) = call_status(app, Method::POST, runs, &owner.token, Some(json!({}))).await?;
+    let second_id = second.get("id").and_then(Value::as_str).ok_or("run id")?;
+    let (status, _) = call_status(
+        app,
+        Method::POST,
+        &format!("{runs}/{second_id}/cancel"),
+        &owner.token,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, page) = call_status(app, Method::GET, tests, &owner.token, None).await?;
+    assert_eq!(
+        page.pointer("/data/0/latestResult/outcome")
+            .and_then(Value::as_str),
+        Some("passed"),
+        "a cancelled run hid the last real result: {page}"
+    );
+
+    let case_id = case.get("id").and_then(Value::as_str).ok_or("case id")?;
+    call_status(
+        app,
+        Method::PATCH,
+        &format!("{tests}/{case_id}"),
+        &owner.token,
+        Some(json!({"expected": {"kind": "default"}})),
+    )
+    .await?;
+    let (_, page) = call_status(app, Method::GET, tests, &owner.token, None).await?;
+    assert_eq!(
+        page.pointer("/data/0/latestResult"),
+        Some(&Value::Null),
+        "a result graded against the old expectation is still shown: {page}"
+    );
+    Ok(())
+}

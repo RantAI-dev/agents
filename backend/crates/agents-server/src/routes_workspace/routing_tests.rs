@@ -11,14 +11,12 @@ use agents_auth::sessions::Principal;
 use agents_core::ai_policy::RouterEngine;
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, TenantAiPolicy};
-use agents_kernel::{ApiError, ErrorCode, FieldError, format_iso_utc, format_iso_utc_opt};
+use agents_kernel::{ApiError, ErrorCode, FieldError};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -27,8 +25,7 @@ use super::chat_guard::{compiled_policy, scan_input};
 use super::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
 use super::decision::resolve_default_agent;
 use super::routing_eval::{
-    RoutingCaseRow, StoredRoutingResult, evaluate_message, is_blocked, load_context,
-    routing_suite_sha256,
+    RoutingCaseRow, evaluate_message, is_blocked, load_context, routing_suite_sha256,
 };
 use super::routing_test_runner::{ROUTING_JOB_KIND, reconcile_stale_routing_runs};
 use super::routing_tests_dto::{
@@ -36,10 +33,12 @@ use super::routing_tests_dto::{
     RoutingTestCasesPage, RoutingTestRunDto, RoutingTestRunsPage, StartRoutingRunRequest,
     TryRoutingRequest, UpdateRoutingTestRequest,
 };
+use super::routing_tests_read::{
+    CASE_ROW_COLUMNS, CaseRow, RUN_ROW_COLUMNS, RunRow, case_dtos, run_dto, run_dto_with_results,
+};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::ai_policy::can_change_ai_policy;
-use crate::routes_kb_mcp::visible_resource_ids;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 const MAX_CASES_PER_TENANT: i64 = 200;
@@ -168,200 +167,6 @@ async fn resolve_expected(
             "Use \"agent\" or \"default\".",
         )),
     }
-}
-
-/// Agent names for agents the reader may use; anything else stays absent (rendered `null`).
-async fn resolve_names(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    ids: &[Uuid],
-) -> Result<HashMap<Uuid, String>, ApiError> {
-    let mut unique: Vec<Uuid> = ids.to_vec();
-    unique.sort_unstable();
-    unique.dedup();
-    if unique.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let visible = visible_resource_ids(tx, principal.user_id, "agents", "agent", &unique).await?;
-    if visible.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT a.id, v.name FROM agents a \
-         JOIN agent_versions v ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
-         WHERE a.id = ANY($1) AND a.deleted_at IS NULL",
-    )
-    .bind(&visible)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    Ok(rows.into_iter().collect())
-}
-
-fn stored_to_dto(result: &StoredRoutingResult, names: &HashMap<Uuid, String>) -> RoutingResultDto {
-    RoutingResultDto {
-        case_id: Some(result.case_id),
-        outcome: Some(result.outcome.clone()),
-        picked_agent_id: result.picked_agent_id,
-        picked_agent_name: result
-            .picked_agent_id
-            .and_then(|id| names.get(&id).cloned()),
-        confidence: result.confidence,
-        runner_up_agent_id: result.runner_up_agent_id,
-        runner_up_agent_name: result
-            .runner_up_agent_id
-            .and_then(|id| names.get(&id).cloned()),
-        runner_up_confidence: result.runner_up_confidence,
-        engine: result.engine.clone(),
-        model: result.model.clone(),
-        latency_ms: result.latency_ms,
-        shortlisted: result.shortlisted,
-        blocked: result.outcome == "blocked",
-    }
-}
-
-#[derive(sqlx::FromRow)]
-struct CaseRow {
-    id: Uuid,
-    message: String,
-    expected_kind: String,
-    expected_agent_id: Option<Uuid>,
-    created_by: Option<Uuid>,
-    updated_by: Option<Uuid>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-}
-
-const CASE_ROW_COLUMNS: &str = "id, message, expected_kind, expected_agent_id, created_by, \
-    updated_by, created_at, updated_at";
-
-async fn latest_finished_results(
-    tx: &mut TenantTx<'_>,
-) -> Result<Vec<StoredRoutingResult>, ApiError> {
-    let row: Option<Jsonb<Vec<StoredRoutingResult>>> = sqlx::query_scalar(
-        "SELECT results FROM routing_test_runs \
-         WHERE status IN ('passed', 'failed', 'error', 'cancelled') \
-         ORDER BY COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC LIMIT 1",
-    )
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    Ok(row.map(|results| results.0).unwrap_or_default())
-}
-
-async fn case_dtos(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    rows: Vec<CaseRow>,
-) -> Result<Vec<RoutingTestCaseDto>, ApiError> {
-    let latest = latest_finished_results(tx).await?;
-    let mut name_ids: Vec<Uuid> = Vec::new();
-    for row in &rows {
-        if let Some(agent_id) = row.expected_agent_id {
-            name_ids.push(agent_id);
-        }
-        if let Some(result) = latest.iter().find(|result| result.case_id == row.id) {
-            if let Some(agent_id) = result.picked_agent_id {
-                name_ids.push(agent_id);
-            }
-            if let Some(agent_id) = result.runner_up_agent_id {
-                name_ids.push(agent_id);
-            }
-        }
-    }
-    let names = resolve_names(tx, principal, &name_ids).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let latest_result = latest
-                .iter()
-                .find(|result| result.case_id == row.id)
-                .map(|result| stored_to_dto(result, &names));
-            RoutingTestCaseDto {
-                expected_agent_name: row.expected_agent_id.and_then(|id| names.get(&id).cloned()),
-                id: row.id,
-                message: row.message,
-                expected: ExpectedDto {
-                    kind: row.expected_kind,
-                    agent_id: row.expected_agent_id,
-                },
-                latest_result,
-                created_by: row.created_by,
-                updated_by: row.updated_by,
-                created_at: format_iso_utc(row.created_at),
-                updated_at: format_iso_utc(row.updated_at),
-            }
-        })
-        .collect())
-}
-
-#[derive(sqlx::FromRow)]
-struct RunRow {
-    id: Uuid,
-    status: String,
-    engine: Option<String>,
-    policy_version: i32,
-    suite_sha256: Option<String>,
-    total_cases: i32,
-    completed_cases: i32,
-    passed_cases: i32,
-    unavailable_cases: i32,
-    pass_rate: Option<f32>,
-    results: Jsonb<Vec<StoredRoutingResult>>,
-    error_code: Option<String>,
-    created_by: Option<Uuid>,
-    created_at: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
-}
-
-const RUN_ROW_COLUMNS: &str = "id, status, engine, policy_version, suite_sha256, total_cases, \
-    completed_cases, passed_cases, unavailable_cases, pass_rate, results, error_code, \
-    created_by, created_at, started_at, finished_at";
-
-fn run_dto(row: RunRow, results: Vec<RoutingResultDto>) -> RoutingTestRunDto {
-    RoutingTestRunDto {
-        id: row.id,
-        status: row.status,
-        engine: row.engine,
-        policy_version: row.policy_version,
-        suite_sha256: row.suite_sha256,
-        total_cases: row.total_cases,
-        completed_cases: row.completed_cases,
-        passed_cases: row.passed_cases,
-        unavailable_cases: row.unavailable_cases,
-        pass_rate: row.pass_rate,
-        error_code: row.error_code,
-        results,
-        created_by: row.created_by,
-        created_at: format_iso_utc(row.created_at),
-        started_at: format_iso_utc_opt(row.started_at),
-        finished_at: format_iso_utc_opt(row.finished_at),
-    }
-}
-
-async fn run_dto_with_results(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    row: RunRow,
-) -> Result<RoutingTestRunDto, ApiError> {
-    let mut name_ids: Vec<Uuid> = Vec::new();
-    for result in &row.results.0 {
-        if let Some(agent_id) = result.picked_agent_id {
-            name_ids.push(agent_id);
-        }
-        if let Some(agent_id) = result.runner_up_agent_id {
-            name_ids.push(agent_id);
-        }
-    }
-    let names = resolve_names(tx, principal, &name_ids).await?;
-    let results: Vec<RoutingResultDto> = row
-        .results
-        .0
-        .iter()
-        .map(|result| stored_to_dto(result, &names))
-        .collect();
-    Ok(run_dto(row, results))
 }
 
 fn db_code(error: &sqlx::Error) -> Option<String> {

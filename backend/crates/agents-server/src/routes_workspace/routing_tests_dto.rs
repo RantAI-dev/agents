@@ -79,6 +79,10 @@ pub(crate) struct RoutingTestRunDto {
     pub unavailable_cases: i32,
     pub pass_rate: Option<f32>,
     pub error_code: Option<String>,
+    /// The engine and model behind every answer, null when the run was mixed or got no answer.
+    /// Two runs are comparable only when this and `suiteSha256` match.
+    pub answered_engine: Option<String>,
+    pub answered_model: Option<String>,
     pub results: Vec<RoutingResultDto>,
     pub created_by: Option<Uuid>,
     pub created_at: String,

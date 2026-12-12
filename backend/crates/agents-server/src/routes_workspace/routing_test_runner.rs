@@ -34,7 +34,8 @@ use crate::routes_prisms_billing::shared::tenant_tx_for_actor;
 pub const ROUTING_JOB_KIND: &str = "routing_test_run";
 const LEASE_SECS: i64 = 120;
 const CASES_IN_FLIGHT: usize = 4;
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+// A run takes seconds, not minutes, and the heartbeat is also what moves the progress bar.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
 fn principal_for_job(job: &QueuedJob) -> Principal {
     Principal {

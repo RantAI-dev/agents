@@ -5473,6 +5473,10 @@ export interface components {
             nextCursor?: string | null;
         };
         RoutingTestRunDto: {
+            /** @description The engine and model behind every answer, null when the run was mixed or got no answer.
+             *     Two runs are comparable only when this and `suiteSha256` match. */
+            answeredEngine?: string | null;
+            answeredModel?: string | null;
             /** Format: int32 */
             completedCases: number;
             createdAt: string;

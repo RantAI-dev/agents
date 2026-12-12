@@ -20584,6 +20584,19 @@
           "createdAt"
         ],
         "properties": {
+          "answeredEngine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The engine and model behind every answer, null when the run was mixed or got no answer.\nTwo runs are comparable only when this and `suiteSha256` match."
+          },
+          "answeredModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "completedCases": {
             "type": "integer",
             "format": "int32"

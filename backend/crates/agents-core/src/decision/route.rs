@@ -78,8 +78,8 @@ pub fn resolve_route(decision: Option<&Decision>, ctx: &RouteContext<'_>) -> Rou
         // F2: two close specialists on a complete decision-model distribution are rescued as a
         // tie (the tenant's tie setting then applies) instead of both missing the absolute
         // floor. Everything else keeps today's result.
-        if let Some(second) = rescue_partner(decision, ctx) {
-            return resolve_tie(ctx, agent_id, second, top.confidence);
+        if rescue_partner(decision, ctx).is_some() {
+            return resolve_tie(ctx, agent_id, top.confidence);
         }
         return stay(ctx, top.confidence);
     }
@@ -102,8 +102,8 @@ pub fn resolve_route(decision: Option<&Decision>, ctx: &RouteContext<'_>) -> Rou
             confidence: top.confidence,
         };
     }
-    if let Some(second) = tie_partner(decision, top.confidence, ctx) {
-        return resolve_tie(ctx, agent_id, second, top.confidence);
+    if tie_partner(decision, top.confidence, ctx).is_some() {
+        return resolve_tie(ctx, agent_id, top.confidence);
     }
     decided(agent_id, top.confidence)
 }
@@ -201,12 +201,7 @@ fn rescue_partner(decision: &Decision, ctx: &RouteContext<'_>) -> Option<AgentId
     Some(*second_id)
 }
 
-fn resolve_tie(
-    ctx: &RouteContext<'_>,
-    first: AgentId,
-    _second: AgentId,
-    first_confidence: f64,
-) -> RouteOutcome {
+fn resolve_tie(ctx: &RouteContext<'_>, first: AgentId, first_confidence: f64) -> RouteOutcome {
     // F1: one agent answers. Under the old `both`, two writers went to the default so they could
     // never run together; with a single runner the more confident one now answers instead.
     match ctx.routing.on_tie {

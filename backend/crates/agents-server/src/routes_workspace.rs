@@ -39,6 +39,7 @@ pub(crate) mod routing_eval;
 pub mod routing_test_runner;
 mod routing_tests;
 pub(crate) mod routing_tests_dto;
+mod routing_tests_read;
 pub mod safety_guard;
 pub(crate) mod sse_emitter;
 mod stream_store;

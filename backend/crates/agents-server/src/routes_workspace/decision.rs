@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use agents_auth::sessions::Principal;
-use agents_core::ai_policy::{GuardMode, RetractedRetention};
+use agents_core::ai_policy::{GuardMode, RetractedRetention, RouterEngine};
 use agents_core::decision::{
     Candidate, Decision, DecisionInput, PolicyCategory, PolicyVerdict, Role, RouteContext,
     RouteOutcome, RouteStep, policy_verdict, resolve_route,
@@ -43,8 +43,8 @@ use super::chat_context::load_agent;
 use super::chat_guard::{compiled_policy, scan_input};
 use super::common::{ApiResult, ChatRow, PinAgentRequest, PostMessageRequest, chat_dto, internal};
 use super::decision_engine::{
-    ComparisonAnswer, DecideOptions, DecisionComparison, DecisionOutcome, decide_turn_with_options,
-    effective_engine,
+    ComparisonAnswer, DecideOptions, DecisionComparison, DecisionOutcome, EngineAnswer,
+    decide_turn_with_options, effective_engine,
 };
 use super::decision_pool::{candidate_pool, single_card};
 use super::safety_guard::{
@@ -311,10 +311,7 @@ pub(crate) async fn evaluate_turn(
             input.masked.as_str()
         ),
     );
-    let has_route_answer = outcome
-        .answer
-        .as_ref()
-        .is_some_and(|answer| answer.answered && answer.decision.is_some());
+    let has_route_answer = outcome.answer.as_ref().is_some_and(answered_route);
     let runner_up = outcome
         .answer
         .as_ref()
@@ -332,6 +329,17 @@ pub(crate) async fn evaluate_turn(
         has_route_answer,
         runner_up,
     })
+}
+
+/// Whether an engine answered the routing question, as opposed to only the policy one.
+///
+/// The language model says "no agent fits" with an empty list. The decision model says it with the
+/// `default` option, so an empty list there means the question was refused or unreadable.
+fn answered_route(answer: &EngineAnswer) -> bool {
+    answer.answered
+        && answer.decision.as_ref().is_some_and(|decision| {
+            !decision.route.choices.is_empty() || answer.engine == RouterEngine::Llm
+        })
 }
 
 /// The L2 half of the parallel join. Never fatal: an unreachable guard becomes the tenant's
@@ -876,6 +884,31 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_route_question_is_not_an_answer_on_the_decision_model() {
+        let answer = |engine| EngineAnswer {
+            engine,
+            decision: Some(Decision {
+                standalone_query: String::new(),
+                route: agents_core::decision::RouteRanking {
+                    choices: Vec::new(),
+                    abstain: None,
+                    switch: false,
+                },
+                policy: None,
+            }),
+            usage: None,
+            cost_micro_usd: 0,
+            model: "m".to_owned(),
+            provider_family: "local",
+            latency_ms: 1,
+            answered: true,
+            prompt_rev: None,
+        };
+        assert!(!answered_route(&answer(RouterEngine::DecisionModel)));
+        assert!(answered_route(&answer(RouterEngine::Llm)));
+    }
 
     #[test]
     fn a_block_is_named_injection_only_when_it_is_the_sole_reason() {
