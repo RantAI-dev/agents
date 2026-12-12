@@ -51,9 +51,26 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 #[derive(Default)]
 struct MockMcp {
     calls: AtomicUsize,
-    lists: AtomicUsize,
-    /// Holds every `tools/list` answer back while a test keeps it.
-    list_hold: tokio::sync::Mutex<()>,
+    handshakes: Gate,
+    lists: Gate,
+}
+
+/// Counts requests of one kind, and keeps their answers back while a test holds it.
+#[derive(Default)]
+struct Gate {
+    seen: AtomicUsize,
+    hold: tokio::sync::Mutex<()>,
+}
+
+impl Gate {
+    async fn pass(&self) {
+        self.seen.fetch_add(1, Ordering::SeqCst);
+        drop(self.hold.lock().await);
+    }
+
+    fn seen(&self) -> usize {
+        self.seen.load(Ordering::SeqCst)
+    }
 }
 
 fn mock_tools() -> Value {
@@ -96,20 +113,22 @@ async fn mcp_handler(
 ) -> Response {
     let id = req.get("id").cloned().unwrap_or_else(|| json!(1));
     match req.get("method").and_then(Value::as_str).unwrap_or("") {
-        "initialize" => AxumJson(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "skills-mock", "version": "1.0.0" }
-            }
-        }))
-        .into_response(),
+        "initialize" => {
+            state.handshakes.pass().await;
+            AxumJson(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "skills-mock", "version": "1.0.0" }
+                }
+            }))
+            .into_response()
+        }
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
         "tools/list" => {
-            state.lists.fetch_add(1, Ordering::SeqCst);
-            drop(state.list_hold.lock().await);
+            state.lists.pass().await;
             AxumJson(json!({ "jsonrpc": "2.0", "id": id, "result": mock_tools() })).into_response()
         }
         "tools/call" => {

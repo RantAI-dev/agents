@@ -345,37 +345,100 @@ async fn an_approval_does_not_outlive_the_agents_server() -> TestResult {
     Ok(())
 }
 
-/// Before the call goes out the server is asked for its tools, and can take its time.
-#[tokio::test]
-async fn a_server_detached_while_its_tools_are_checked_is_not_called() -> TestResult {
-    let Some(desk) = Desk::new().await? else {
-        return Ok(());
-    };
-    for (change, calls) in [(Change::Nothing, 1), (Change::Detach, 0)] {
-        let agent = desk.attached("automatic").await?;
-        // A finished call empties the cached list, so the next one asks for it.
-        desk.ask(agent).await?;
-        let (before, lists) = (desk.calls(), desk.mock.lists.load(Ordering::SeqCst));
-        let held = desk.mock.list_hold.lock().await;
-        let change_once_listing = async {
+impl Desk {
+    /// Asks the agent to use the tool and makes the change while the MCP server keeps it waiting.
+    async fn ask_while(&self, gate: &Gate, agent: Uuid, change: Change) -> TestResult<String> {
+        let seen = gate.seen();
+        let held = gate.hold.lock().await;
+        let change_once_waiting = async {
             tokio::time::timeout(Duration::from_secs(20), async {
-                while desk.mock.lists.load(Ordering::SeqCst) == lists {
+                while gate.seen() == seen {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await?;
-            desk.apply(agent, change).await?;
+            self.apply(agent, change).await?;
             drop(held);
             TestResult::Ok(())
         };
-        let (answer, changed) = tokio::join!(desk.ask(agent), change_once_listing);
+        let (answer, changed) = tokio::join!(self.ask(agent), change_once_waiting);
         changed?;
-        let answer = answer?;
-        assert_eq!(desk.calls() - before, calls, "{change:?}: {answer}");
-        if change == Change::Detach {
+        answer
+    }
+}
+
+/// Before the call goes out the server is greeted and asked for its tools, and can take its time.
+#[tokio::test]
+async fn a_change_while_the_server_is_slow_to_answer_still_stops_the_call() -> TestResult {
+    let Some(desk) = Desk::new().await? else {
+        return Ok(());
+    };
+    let mcp = Arc::clone(&desk.mock);
+    for (change, calls, code) in [
+        (Change::Nothing, 1, "TOOL_OK"),
+        (Change::Detach, 0, "mcp_server_detached"),
+        (Change::SwitchToolOff, 0, "mcp_tool_disabled"),
+        (Change::AskFirst, 0, "mcp_approval_changed"),
+    ] {
+        for listed_before in [false, true] {
+            let case = format!("{change:?}, listed before: {listed_before}");
+            let agent = desk.attached("automatic").await?;
+            // A finished call drops the remembered listing.
+            desk.ask(agent).await?;
+            if listed_before {
+                // A refused one keeps it, and the next call then starts with the handshake.
+                let other = desk.attached("automatic").await?;
+                desk.ask_while(&mcp.lists, other, Change::Detach).await?;
+            }
+            let (before, lists) = (desk.calls(), mcp.lists.seen());
+            let gate = if listed_before {
+                &mcp.handshakes
+            } else {
+                &mcp.lists
+            };
+            let answer = desk.ask_while(gate, agent, change).await?;
+            assert_eq!(desk.calls() - before, calls, "{case}: {answer}");
             let told = desk.fixture.last_llm_request()?.to_string();
-            assert!(told.contains("mcp_server_detached"), "{told}");
+            assert!(told.contains(code), "{case}: {told}");
+            assert_eq!(
+                mcp.lists.seen() - lists,
+                usize::from(!listed_before),
+                "{case}: which request the call waited on"
+            );
         }
     }
+    Ok(())
+}
+
+/// Tightening an agent to "ask" must not refuse the call a person just approved.
+#[tokio::test]
+async fn an_approved_call_runs_although_the_agent_asks_first() -> TestResult {
+    let Some(desk) = Desk::new().await? else {
+        return Ok(());
+    };
+    let f = &desk.fixture;
+    let agent = desk.attached("automatic").await?;
+    let asked = desk.answer_while(agent, Change::AskFirst).await?;
+    assert!(asked.contains("approval_request"), "{asked}");
+    let pending = f
+        .expect(
+            Method::GET,
+            "/v1/mcp/requests?state=pending",
+            &f.admin,
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    let request = pending.pointer("/data/0").ok_or("no pending request")?;
+    let before = desk.calls();
+    f.expect(
+        Method::POST,
+        &format!("/v1/mcp/requests/{}/decision", id(request)?),
+        &f.admin,
+        Some(json!({ "decision": "approved", "execute": true })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(desk.calls() - before, 1);
     Ok(())
 }

@@ -580,7 +580,8 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         };
         if let Some(invocation_id) = consumed {
             let outcome =
-                execute_prepared_call(state, principal, &live, prepared_args, tool.agent).await;
+                execute_prepared_call(state, principal, &live, prepared_args, tool.agent, true)
+                    .await;
             finish_invocation(
                 state,
                 principal,
@@ -629,7 +630,7 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         };
     }
 
-    executed(execute_prepared_call(state, principal, &live, prepared_args, tool.agent).await)
+    executed(execute_prepared_call(state, principal, &live, prepared_args, tool.agent, false).await)
 }
 
 /// What the model reads while a call waits for approval. The arguments preview is for the person who

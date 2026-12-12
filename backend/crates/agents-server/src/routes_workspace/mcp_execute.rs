@@ -77,12 +77,15 @@ async fn record_drift(
 }
 
 /// Executes one authorized, validated tool call with the caller's resolved credentials.
+///
+/// `consented` says a person approved this very call.
 pub(crate) async fn execute_prepared_call(
     state: &AppState,
     principal: &Principal,
     live: &McpToolLiveState,
     prepared_args: Value,
     agent: Option<AgentBinding>,
+    consented: bool,
 ) -> PreparedCallOutcome {
     let credential = match resolve_mcp_credentials(state, principal, live.server_id).await {
         Ok(value) => value,
@@ -199,12 +202,20 @@ pub(crate) async fn execute_prepared_call(
         );
     }
 
-    // Connecting and listing wait on the other side, long enough for the server to be detached.
-    if let Some(agent) = agent
-        && let Err(refusal) = still_bound(state, principal, agent, live).await
-    {
-        client.close_session().await;
-        return PreparedCallOutcome::failure(refusal.code, refusal.message);
+    // The handshake and the listing wait on the other side, long enough for the server to be
+    // detached. A cached listing skipped the handshake, so it happens here and not after the check.
+    if let Some(agent) = agent {
+        if let Err(err) = client.initialize().await {
+            client.close_session().await;
+            return PreparedCallOutcome::failure(
+                "mcp_call_failed",
+                format!("MCP call failed: {err}"),
+            );
+        }
+        if let Err(refusal) = still_allowed(state, principal, agent, live, consented).await {
+            client.close_session().await;
+            return PreparedCallOutcome::failure(refusal.code, refusal.message);
+        }
     }
 
     let outcome = match client.call_tool(&live.tool_name, prepared_args).await {
@@ -243,17 +254,25 @@ pub(crate) async fn execute_prepared_call(
     outcome
 }
 
-async fn still_bound(
+async fn still_allowed(
     state: &AppState,
     principal: &Principal,
     agent: AgentBinding,
     live: &McpToolLiveState,
+    consented: bool,
 ) -> Result<(), McpPolicyRefusal> {
     let checked = async {
         let mut tx = tenant_tx(state, principal).await?;
         check_agent_binding(&mut tx, agent, live.server_id, live.tool_id).await
     };
     match checked.await {
+        Ok(Ok(choice)) if !consented && live.requires_approval_with(false, choice) => {
+            Err(McpPolicyRefusal {
+                code: "mcp_approval_changed",
+                message: "This tool now needs approval for this agent; call it again to ask"
+                    .to_owned(),
+            })
+        }
         Ok(verdict) => verdict.map(|_| ()),
         Err(_) => Err(McpPolicyRefusal {
             code: "mcp_authz_internal",

@@ -841,7 +841,7 @@ async fn execute_approved_invocation(
         );
     }
 
-    let outcome = execute_prepared_call(state, principal, &live, prepared, agent).await;
+    let outcome = execute_prepared_call(state, principal, &live, prepared, agent, true).await;
     finish_invocation(
         state,
         principal,
