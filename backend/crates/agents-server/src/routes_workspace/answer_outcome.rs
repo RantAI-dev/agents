@@ -351,7 +351,7 @@ mod tests {
             outcome: AnswerOutcome::Delivered,
             redactions: vec![redaction(8, 24, "EMAIL"), redaction(28, 44, "EMAIL")],
         };
-        let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(8);
+        let (tx, _rx) = mpsc::unbounded_channel();
         let mut emitter = SseEmitter::new(RunId::new(), tx);
         emitter.emit_outcome(&answer).await;
 
