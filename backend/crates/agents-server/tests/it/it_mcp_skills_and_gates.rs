@@ -1102,6 +1102,160 @@ async fn agent_profile_lifecycle_and_runtime() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn detaching_a_server_keeps_its_tools_off_until_the_next_publish() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let (base, _mock) = spawn_mcp().await?;
+    let (server_id, _) = f.create_server(&base, "tenant_service").await?;
+    let synced = f.sync(server_id).await?;
+    let read_tool = tool_id(&synced, "notion-search")?;
+    f.patch_tool(
+        server_id,
+        read_tool,
+        json!({ "approvalPolicy": "automatic", "capabilityClassification": "read_only" }),
+    )
+    .await?;
+    // The published version lists the tool directly, as agents did before profiles existed.
+    let agent = f
+        .expect(
+            Method::POST,
+            "/v1/agents",
+            &f.admin,
+            Some(json!({
+                "name": "Direct tools",
+                "systemPrompt": "Use Notion.",
+                "toolIds": [read_tool],
+                "status": "published"
+            })),
+            StatusCode::OK,
+        )
+        .await?;
+    let agent_id = id(&agent)?;
+    let profile = format!("/v1/agents/{agent_id}/mcp-profiles/{server_id}");
+    let offered = async || -> TestResult<bool> {
+        let chat = f.create_chat(&f.admin, Some(agent_id)).await?;
+        f.expect_sse(&f.admin, &chat.to_string(), json!({ "content": "hello" }))
+            .await?;
+        Ok(tool_names(&f.last_llm_request()?)
+            .iter()
+            .any(|name| name.contains("notion_search")))
+    };
+    assert!(
+        offered().await?,
+        "the published tool is offered to start with"
+    );
+
+    f.expect(
+        Method::PUT,
+        &profile,
+        &f.admin,
+        Some(json!({ "isEnabled": false })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(!offered().await?, "switched off on the profile");
+    f.expect(
+        Method::DELETE,
+        &profile,
+        &f.admin,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    assert!(!offered().await?, "detaching must not switch it back on");
+    f.expect(
+        Method::DELETE,
+        &profile,
+        &f.admin,
+        None,
+        StatusCode::NOT_FOUND,
+    )
+    .await?;
+
+    // Only the published binding is off: trying the tool again in the editor still offers it.
+    let (status, text) = f
+        .request(
+            Method::POST,
+            &format!("/v1/agents/{agent_id}/test"),
+            &f.admin,
+            Some(json!({
+                "content": "hello",
+                "draftOverride": { "toolIds": [read_tool] }
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        tool_names(&f.last_llm_request()?)
+            .iter()
+            .any(|name| name.contains("notion_search")),
+        "a draft that binds the tool again can be tested"
+    );
+
+    // Publishing says which tools are bound, so binding it again works.
+    f.expect(
+        Method::PATCH,
+        &format!("/v1/agents/{agent_id}"),
+        &f.admin,
+        Some(json!({ "toolIds": [read_tool], "publish": true })),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(offered().await?, "a newly published binding counts again");
+    Ok(())
+}
+
+/// Changing or detaching a profile while its server is deleted: one waits, neither answers 500.
+#[tokio::test]
+async fn detaching_a_server_while_it_is_deleted_never_deadlocks() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let (base, _mock) = spawn_mcp().await?;
+    for round in 0..24 {
+        let (server_id, _) = f.create_server(&base, "tenant_service").await?;
+        let agent = f
+            .expect(
+                Method::POST,
+                "/v1/agents",
+                &f.admin,
+                Some(json!({ "name": "Race", "systemPrompt": "x", "status": "published" })),
+                StatusCode::OK,
+            )
+            .await?;
+        let profile = format!("/v1/agents/{}/mcp-profiles/{server_id}", id(&agent)?);
+        f.expect(
+            Method::PUT,
+            &profile,
+            &f.admin,
+            Some(json!({ "isEnabled": false })),
+            StatusCode::OK,
+        )
+        .await?;
+        let server = format!("/v1/mcp/servers/{server_id}");
+        // Half the rounds change the profile instead, which must not trip over the missing server.
+        let (method, body, done) = if round % 2 == 0 {
+            (Method::DELETE, None, StatusCode::NO_CONTENT)
+        } else {
+            let body = json!({ "isEnabled": true });
+            (Method::PUT, Some(body), StatusCode::OK)
+        };
+        let (changed, deleted) = tokio::join!(
+            f.request(method, &profile, &f.admin, body),
+            f.request(Method::DELETE, &server, &f.admin, None),
+        );
+        let (changed, deleted) = (changed?, deleted?);
+        assert!(
+            changed.0 == done || changed.0 == StatusCode::NOT_FOUND,
+            "round {round}: {changed:?}"
+        );
+        assert_eq!(deleted.0, StatusCode::NO_CONTENT, "round {round}");
+    }
+    Ok(())
+}
+
 // -----------------------------------------------------------------------------
 // 4. Workspace feature gates
 // -----------------------------------------------------------------------------

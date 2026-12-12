@@ -389,6 +389,7 @@ describe("Tools hardening & anti-slop regressions", () => {
         api={api}
         agentId="ag-1"
         servers={[SERVER]}
+        onBindingChanged={() => undefined}
         initialProfiles={[
           {
             id: "prof-1",
@@ -421,6 +422,7 @@ describe("Tools hardening & anti-slop regressions", () => {
           servers={[]}
           initialProfiles={[]}
           initialHiddenCount={count}
+          onBindingChanged={() => undefined}
         />,
       );
     expect(hiddenServers(1)).toContain("1 more MCP server is attached.");

@@ -313,6 +313,14 @@ async fn is_tenant_published_agent(
     Ok(found.is_some())
 }
 
+fn default_agent_error() -> FieldError {
+    FieldError::new(
+        "/policy/routing/defaultAgentId",
+        "invalid_value",
+        "Choose an agent published to the whole workspace.",
+    )
+}
+
 fn conflict() -> ApiError {
     ApiError::new(ErrorCode::Conflict)
         .message("The policy changed since you loaded it. Reload and try again.")
@@ -458,11 +466,7 @@ async fn update_admin_ai_policy(
         if let Some(agent_id) = policy.routing.default_agent_id
             && !is_tenant_published_agent(&mut tx, agent_id.as_uuid()).await?
         {
-            errors.push(FieldError::new(
-                "/policy/routing/defaultAgentId",
-                "invalid_value",
-                "Choose an agent published to the whole workspace.",
-            ));
+            errors.push(default_agent_error());
         }
         if !errors.is_empty() {
             return Err(ApiError::invalid(errors));
@@ -478,6 +482,20 @@ async fn update_admin_ai_policy(
         .await;
         if !errors.is_empty() {
             return Err(ApiError::invalid(errors));
+        }
+        // Checked again under a row lock: the agent may have been deleted during the catalog call,
+        // and `delete_agent` reads this policy only once it holds the same row.
+        if let Some(agent_id) = policy.routing.default_agent_id {
+            let kept: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM agents WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+            )
+            .bind(agent_id.as_uuid())
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            if kept.is_none() {
+                return Err(ApiError::invalid(vec![default_agent_error()]));
+            }
         }
         let saved =
             AiPolicyStore::update(&mut tx, body_expected_version, &policy, principal.user_id)

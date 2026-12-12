@@ -266,6 +266,7 @@ async fn upsert_agent_mcp_profile(
             }
         }
 
+        lock_binding(&mut tx, id, server_id).await?;
         let reset = body.reset_skill_md == Some(true);
         // Read the current row (locking it) and compute the next state explicitly. An ON CONFLICT
         // ... COALESCE expression would need the same parameter in two type-inference contexts;
@@ -374,6 +375,7 @@ async fn delete_agent_mcp_profile(
         if !server_viewable(&mut tx, principal.user_id, server_id).await? {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
+        lock_binding(&mut tx, id, server_id).await?;
         let deleted =
             sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND server_id = $2")
                 .bind(id)
@@ -385,12 +387,53 @@ async fn delete_agent_mcp_profile(
         if deleted == 0 {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
+        // A published version may still list this server's tools, and it cannot change. This keeps
+        // them off for every version that exists now (`LIVE_TOOL_IDS`).
+        sqlx::query(
+            "INSERT INTO agent_mcp_detachments (tenant_id, agent_id, server_id, through_version) \
+             SELECT $1, $2, $3, COALESCE(max(version), 0) FROM agent_versions WHERE agent_id = $2 \
+             ON CONFLICT (tenant_id, agent_id, server_id) DO UPDATE SET \
+               through_version = EXCLUDED.through_version, detached_at = now()",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(server_id)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
         detach_legacy_tool_ids(&mut tx, id, server_id).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+/// Every profile write locks the server, then the agent, before it touches the profile. Deleting a
+/// server takes the server first and then its profiles, and publishing takes the agent, so any
+/// other order can deadlock with one of them or miss a version published meanwhile.
+async fn lock_binding(
+    tx: &mut TenantTx<'_>,
+    agent_id: Uuid,
+    server_id: Uuid,
+) -> Result<(), ApiError> {
+    for (sql, id) in [
+        (
+            "SELECT id FROM mcp_servers WHERE id = $1 FOR KEY SHARE",
+            server_id,
+        ),
+        ("SELECT id FROM agents WHERE id = $1 FOR UPDATE", agent_id),
+    ] {
+        let locked: Option<Uuid> = sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+        if locked.is_none() {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
+    }
+    Ok(())
 }
 
 /// Removes one server's tool ids from the agent's legacy `tool_ids`, so the profile stays the only

@@ -94,6 +94,7 @@ const history = (over: Partial<Parameters<typeof HistoryPane>[0]> = {}) =>
       draft={draftFromAgent(agent())}
       hasUnsaved={false}
       onRolledBack={noop}
+      onConflict={noop}
       initialVersions={[V1, V3, V2]}
       {...over}
     />,
@@ -187,11 +188,12 @@ describe("version history", () => {
         : json(rolled),
     );
     expect((await loadVersions(api, AGENT_ID)).map((v) => v.version)).toEqual([3, 2, 1]);
-    expect(await rollbackToVersion(api, AGENT_ID, "ver-1")).toEqual(rolled);
+    expect(await rollbackToVersion(api, AGENT_ID, "ver-1", 7)).toEqual(rolled);
     expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
       `GET /v1/agents/${AGENT_ID}/versions`,
       `POST /v1/agents/${AGENT_ID}/versions/ver-1/rollback`,
     ]);
+    expect(seen[1]?.body).toEqual({ expectedDraftRevision: 7 });
   });
 
   test("the editor's History tab renders the timeline", () => {

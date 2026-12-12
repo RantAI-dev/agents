@@ -330,10 +330,12 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrapEmpty(client.DELETE("/v1/agents/{id}", { params: { path: { id } } })),
     listAgentVersions: (id: string) =>
       unwrap(client.GET("/v1/agents/{id}/versions", { params: { path: { id } } })),
-    rollbackAgentVersion: (id: string, versionId: string) =>
+    /** `expectedDraftRevision` is the draft the caller saw; a newer one answers 409. */
+    rollbackAgentVersion: (id: string, versionId: string, expectedDraftRevision?: number) =>
       unwrap(
         client.POST("/v1/agents/{id}/versions/{versionId}/rollback", {
           params: { path: { id, versionId } },
+          body: { expectedDraftRevision: expectedDraftRevision ?? null },
         }),
       ),
     listAgentEvals: (id: string) =>

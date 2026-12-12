@@ -88,8 +88,9 @@ export function rollbackToVersion(
   api: RantaiApi,
   agentId: string,
   versionId: string,
+  expectedDraftRevision: number | undefined,
 ): Promise<AgentDto> {
-  return api.rollbackAgentVersion(agentId, versionId);
+  return api.rollbackAgentVersion(agentId, versionId, expectedDraftRevision);
 }
 
 // ---- Test sandbox ----

@@ -16,7 +16,7 @@ use agents_auth::sessions::{ClientKind, SessionService};
 use agents_core::ai_policy::{AiPolicy, DenyTopic, GuardMode};
 use agents_db::DbPool;
 use agents_db::rbac::RbacStore;
-use agents_kernel::{TenantId, UserId};
+use agents_kernel::{AgentId, TenantId, UserId};
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
 use axum::http::{Method, StatusCode};
@@ -1512,5 +1512,80 @@ async fn listing_agents_backfills_knowledge_chat_examples_for_older_tenants() ->
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_default_agent_cannot_be_deleted_and_losing_it_falls_back_to_just_chat() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let app = app_for(&fixture, &stub);
+    let body = json!({"name": "Front desk", "systemPrompt": "You are the front desk."});
+    let desk = create_agent(&app, &owner.token, body.clone()).await?;
+    let other = create_agent(&app, &owner.token, body).await?;
+
+    let mut policy = AiPolicy::default();
+    policy.routing.default_agent_id = Some(AgentId::from_uuid(desk.id));
+    policy.topics.mode = GuardMode::Off;
+    fixture.seed_policy(&policy).await?;
+
+    // The router abstains every time, so each turn ends on the chat's agent or the default.
+    let answered_by = async |chat: Uuid| -> TestResult<Option<Uuid>> {
+        stub.enqueue_decision(&default_allow(), 0);
+        let sse = post_message(
+            &app,
+            &owner.token,
+            chat,
+            json!({"content": "halo", "routing": "auto"}),
+        )
+        .await?;
+        assert!(sse.contains("event: done"), "{sse}");
+        Ok(chat_detail(&app, &owner.token, chat)
+            .await?
+            .messages
+            .iter()
+            .rfind(|message| message.role == "assistant")
+            .and_then(|message| message.routed_agent_id))
+    };
+    let ongoing = create_chat(&app, &owner.token, json!({"title": "Ongoing"})).await?;
+    assert_eq!(answered_by(ongoing.id).await?, Some(desk.id));
+    assert_eq!(
+        answered_by(ongoing.id).await?,
+        Some(desk.id),
+        "a usable agent keeps its chat"
+    );
+
+    let delete = async |id: Uuid| -> TestResult<StatusCode> {
+        Ok(app
+            .clone()
+            .oneshot(request(
+                Method::DELETE,
+                &format!("/v1/agents/{id}"),
+                &owner.token,
+            )?)
+            .await?
+            .status())
+    };
+    assert_eq!(delete(desk.id).await?, StatusCode::CONFLICT);
+    assert_eq!(delete(other.id).await?, StatusCode::NO_CONTENT);
+
+    // A workspace that lost its default before this check existed still has to answer.
+    let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
+    sqlx::query("UPDATE agents SET deleted_at = now() WHERE id = $1")
+        .bind(desk.id)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let fresh = create_chat(&app, &owner.token, json!({"title": "Fresh"})).await?;
+    let fallback = answered_by(fresh.id).await?;
+    // Seeded by the turn that first needs it, so it cannot be looked up before.
+    let just_chat = fixture.default_agent_id("default:just-chat").await?;
+    assert_eq!(fallback, Some(just_chat));
+    assert_eq!(answered_by(ongoing.id).await?, Some(just_chat));
     Ok(())
 }
