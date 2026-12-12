@@ -5,12 +5,14 @@ use std::fmt::Write;
 use agents_db::TenantTx;
 use agents_db::ai_policy::TenantAiPolicy;
 use agents_db::rbac::AccessLevel;
+use agents_guard::CompiledPolicy;
 use agents_kb::KbScope;
 use agents_kernel::{ApiError, ErrorCode, UserId};
 use agents_memory::MemoryPolicyDecision;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::answer_outcome::replayable_message;
 use super::chat_grounding::{
     LoadedAttachmentMeta, UserContextRequest, UserPromptContext, interpolate_prompt,
     load_attached_prisms_block, load_attachment_metadata, load_design_system_block,
@@ -114,8 +116,6 @@ pub(super) struct ChatContext {
     /// `(role, content)` pairs in ascending `seq` order, newest 24 turns at most. Retracted and
     /// superseded rows are absent: their text never becomes model input.
     pub history: Vec<(String, String)>,
-    /// The tenant's L0 rules for this turn, read inside the same transaction that loads history.
-    pub ai_policy: TenantAiPolicy,
     /// Provenance of the registry prompts that composed `system_prompt` (`id@rev` tokens), or
     /// `None` on paths that never built one. The run stamps it on `chat_runs.prompt_revs` only
     /// when a model actually answered.
@@ -129,6 +129,7 @@ impl ChatContext {
         id: Uuid,
         body: &PostMessageRequest,
         ai_policy: TenantAiPolicy,
+        rules: &CompiledPolicy,
     ) -> Result<Self, ApiError> {
         let (project_id, is_incognito, bound_agent): (Option<Uuid>, bool, Option<Uuid>) =
             sqlx::query_as(
@@ -144,12 +145,13 @@ impl ChatContext {
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         // `#>> '{}'` unwraps the JSONB string column into plain text. Incognito sessions still
         // carry their own local history; only KB, memory and usage are disabled for them.
-        // Retracted and superseded rows never reach a model: the L2 guard withdrew that text and
-        // replaying it would launder a policy violation into the next turn.
-        let rows = sqlx::query_as::<_, (String, String)>(
-            "SELECT role, content #>> '{}'::text[] FROM chat_messages
-             WHERE session_id = $1 AND status = 'active' ORDER BY seq DESC LIMIT 24",
-        )
+        // Withdrawn answers and refused prompts never reach a model: replaying that text would
+        // launder a policy violation into the next turn.
+        let rows = sqlx::query_as::<_, (String, String)>(&format!(
+            "SELECT m.role, m.content #>> '{{}}'::text[] FROM chat_messages m
+             WHERE m.session_id = $1 AND {} ORDER BY m.seq DESC LIMIT 24",
+            replayable_message()
+        ))
         .bind(id)
         .fetch_all(tx.conn())
         .await
@@ -230,7 +232,7 @@ impl ChatContext {
         let kb_scope = resolve_authorized_kb_scope(tx, user, &kb_scope_req).await?;
         let agent_memory_enabled = agent.as_ref().is_none_or(|a| a.memory_enabled);
         let turn_use_memory = body.use_memory.unwrap_or(true);
-        let user_ctx = load_user_context_scoped(
+        let mut user_ctx = load_user_context_scoped(
             tx,
             UserContextRequest {
                 user,
@@ -243,6 +245,7 @@ impl ChatContext {
             },
         )
         .await?;
+        user_ctx.mask_memory(rules);
         let design_system_block = match body.design_system_id {
             Some(ds_id) => load_design_system_block(tx, ds_id).await?,
             None => None,
@@ -368,7 +371,6 @@ impl ChatContext {
             vision_parts: Vec::new(),
             tools,
             history,
-            ai_policy,
             prompt_revs,
         })
     }

@@ -439,7 +439,7 @@ pub(crate) async fn run_memory_command(
 ///
 /// The client names a chat after its first message, so a title is only as findable as that message.
 pub(super) const TITLE_FINDABLE: &str = "COALESCE(( \
-     SELECT NOT f.exclude_from_memory FROM chat_messages f \
+     SELECT f.status = 'active' AND NOT f.exclude_from_memory FROM chat_messages f \
      WHERE f.session_id = s.id AND f.role = 'user' ORDER BY f.seq LIMIT 1), false)";
 
 /// Updates `chat_sessions.summary_text` and `summary_tsv` inside the persist transaction for

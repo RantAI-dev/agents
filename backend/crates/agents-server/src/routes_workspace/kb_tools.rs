@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use agents_auth::sessions::{ActorRef, Principal};
+use agents_guard::CompiledPolicy;
 use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
@@ -15,7 +16,7 @@ use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::chat_guard::OutputGuard;
+use super::chat_guard::{OutputGuard, mask_input_json};
 use agents_runtime::stream::StreamEventKind;
 
 use super::common::ChatCitationDto;
@@ -64,7 +65,7 @@ pub(crate) struct AgenticLoopContext<'a> {
     pub agent_version_id: Option<Uuid>,
     pub run_id: Uuid,
     /// Present on the workspace chat path: every assistant delta is masked through it.
-    pub policy: Option<&'a agents_guard::CompiledPolicy>,
+    pub policy: Option<&'a CompiledPolicy>,
 }
 
 /// Renumbers tool-emitted citations so their bracketed markers continue the caller's existing
@@ -76,6 +77,16 @@ fn tool_error(summary: &str, error: &str) -> ToolExecOutput {
         summary: summary.to_owned(),
         payload: json!({ "error": error }),
         new_citations: Vec::new(),
+    }
+}
+
+/// The free text a model puts in a knowledge search, table query or pipeline input. It leaves for a
+/// search or embedding provider, and the model may have read the original in a document.
+fn mask_search_args(rules: &CompiledPolicy, args: &mut Value) {
+    for key in ["query", "section", "input"] {
+        if let Some(value) = args.get_mut(key) {
+            mask_input_json(rules, value);
+        }
     }
 }
 
@@ -766,8 +777,18 @@ pub(crate) async fn run_agentic_llm_loop(
 
         for call in calls {
             let started = Instant::now();
-            let parsed_args: Value =
+            let mut parsed_args: Value =
                 serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+            let knowledge_bound = is_kb_tool(&call.name)
+                || ctx
+                    .bound_pipelines
+                    .iter()
+                    .any(|p| p.alias_name == call.name);
+            if let Some(rules) = ctx.policy
+                && knowledge_bound
+            {
+                mask_search_args(rules, &mut parsed_args);
+            }
             let mut approval_request: Option<Value> = None;
             let mut approval_required = false;
             let mut tool_kind = "other";
@@ -818,7 +839,7 @@ pub(crate) async fn run_agentic_llm_loop(
             {
                 tool_kind = "memory";
                 total_calls_used = total_calls_used.saturating_add(1);
-                let out = execute_memory_tool(
+                let mut out = execute_memory_tool(
                     state,
                     principal,
                     policy,
@@ -827,6 +848,10 @@ pub(crate) async fn run_agentic_llm_loop(
                     &parsed_args,
                 )
                 .await;
+                // Cards and past chats keep what was typed; the model gets the masked copy.
+                if let Some(rules) = ctx.policy {
+                    mask_input_json(rules, &mut out.payload);
+                }
                 ToolExecOutput {
                     ok: out.ok,
                     summary: out.summary,

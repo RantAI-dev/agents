@@ -486,6 +486,11 @@ async fn post_chat_message(
         {
             load_body.agent_id = Some(agent_id);
         }
+        // Compiling is pure CPU work, deliberately before the transaction opens so a turn never holds
+        // a Postgres connection while the rule set is built.
+        let policy =
+            super::chat_guard::compiled_policy(&state, principal.tenant_id, &route.ai_policy)
+                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
         let mut chat = {
             let mut read_tx = tenant_tx(&state, &principal).await?;
             let chat = ChatContext::load(
@@ -494,6 +499,7 @@ async fn post_chat_message(
                 id,
                 &load_body,
                 route.ai_policy.clone(),
+                &policy,
             )
             .await?;
             read_tx
@@ -511,11 +517,6 @@ async fn post_chat_message(
             chat.vision_parts =
                 fetch_attachment_vision_parts(&state.storage, &chat.visual_refs).await?;
         }
-        // Compiling is pure CPU work, deliberately after `read_tx.commit()` so a turn never holds
-        // a Postgres connection while the rule set is built.
-        let policy =
-            super::chat_guard::compiled_policy(&state, principal.tenant_id, &chat.ai_policy)
-                .map_err(|()| ApiError::new(ErrorCode::Internal))?;
         // The search leaves the server before the run starts, so the run's own scan is too late.
         let input = super::chat_guard::scan_input(&policy, &body.content);
         let refused = input.blocked || route.blocked_reason.is_some();

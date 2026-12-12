@@ -10,11 +10,20 @@
 ALTER TABLE chat_sessions NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE chat_messages NO FORCE ROW LEVEL SECURITY;
 
+-- A withdrawn answer takes its question out of memory as well. Older rows carry the tombstone but
+-- not the mark on the question.
+UPDATE chat_messages m
+SET exclude_from_memory = true
+FROM chat_messages a
+WHERE a.tenant_id = m.tenant_id AND a.session_id = m.session_id AND a.seq = m.seq + 1
+  AND a.role = 'assistant' AND a.status = 'retracted'
+  AND m.role = 'user' AND NOT m.exclude_from_memory;
+
 WITH affected AS (
   SELECT s.tenant_id, s.id,
          -- The client names a chat after its first message, so the title is only as public as that.
          COALESCE((
-           SELECT NOT f.exclude_from_memory FROM chat_messages f
+           SELECT f.status = 'active' AND NOT f.exclude_from_memory FROM chat_messages f
            WHERE f.tenant_id = s.tenant_id AND f.session_id = s.id AND f.role = 'user'
            ORDER BY f.seq LIMIT 1
          ), false) AS title_allowed,

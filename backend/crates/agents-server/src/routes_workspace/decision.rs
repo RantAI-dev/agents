@@ -39,6 +39,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::answer_outcome::replayable_message;
 use super::chat_context::load_agent;
 use super::chat_guard::{compiled_policy, mask_history_message, scan_input};
 use super::common::{ApiResult, ChatRow, PinAgentRequest, PostMessageRequest, chat_dto, internal};
@@ -527,22 +528,15 @@ async fn agent_name(tx: &mut TenantTx<'_>, id: Uuid) -> Result<Option<String>, A
 }
 
 /// The last few turns, as the decision call's context (oldest first).
-///
-/// A refused turn keeps its user row, excluded from memory, next to a retracted answer. Its text was
-/// refused before any model call, so it is not replayed to a routing model either.
 async fn recent_turns(
     tx: &mut TenantTx<'_>,
     session_id: Uuid,
 ) -> Result<Vec<(Role, String)>, ApiError> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT m.role, m.content #>> '{}'::text[] FROM chat_messages m \
-         WHERE m.session_id = $1 AND m.status = 'active' \
-           AND NOT (m.role = 'user' AND m.exclude_from_memory AND EXISTS ( \
-             SELECT 1 FROM chat_messages a \
-             WHERE a.session_id = m.session_id AND a.seq = m.seq + 1 \
-               AND a.role = 'assistant' AND a.status = 'retracted')) \
-         ORDER BY m.seq DESC LIMIT $2",
-    )
+    let rows: Vec<(String, String)> = sqlx::query_as(&format!(
+        "SELECT m.role, m.content #>> '{{}}'::text[] FROM chat_messages m \
+         WHERE m.session_id = $1 AND {} ORDER BY m.seq DESC LIMIT $2",
+        replayable_message()
+    ))
     .bind(session_id)
     .bind(i64::try_from(DECISION_HISTORY_TURNS).unwrap_or(4))
     .fetch_all(tx.conn())

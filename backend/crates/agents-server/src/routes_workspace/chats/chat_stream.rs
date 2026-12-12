@@ -380,9 +380,12 @@ async fn persist(
     let attachments: &[ChatAttachmentDto] = chat.attachments.as_slice();
     let user_msg_id = Uuid::now_v7();
     let assistant_msg_id = Uuid::now_v7();
-    let refused = input_blocked || route.blocked_reason.is_some();
+    // Refused before a model, or answered and then withdrawn: either way nothing of the turn may be
+    // remembered, though a withdrawn answer leaves its question in this chat's own history.
+    let withheld =
+        input_blocked || route.blocked_reason.is_some() || answer.retraction_reason().is_some();
     let exclude_from_memory =
-        chat.is_incognito || !chat.memory_policy.enqueue_extraction || refused;
+        chat.is_incognito || !chat.memory_policy.enqueue_extraction || withheld;
     let assistant_content = answer.persisted_content(reply);
     // The retained copy of a withdrawn answer (§4.3 step 4). Hashing and sealing happen here, before
     // the insert, so the transaction below only writes: a key failure fails the turn rather than
@@ -530,10 +533,8 @@ async fn persist(
     )
     .await
     .map_err(|_| ())?;
-    // A refused turn must not be handed to a background extraction call either: that would make
-    // the model read the very text the input guard just refused. A topic block is refused for the
-    // same reason.
-    let job_id = if refused {
+    // Nor may a background extraction call read it.
+    let job_id = if withheld {
         None
     } else {
         enqueue_memory_extraction(

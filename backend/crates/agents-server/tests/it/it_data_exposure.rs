@@ -6,6 +6,8 @@
 //! control, so a test cannot pass because the call never happened.
 use crate::common::*;
 
+mod follow_up;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -371,6 +373,25 @@ impl Fixture {
                 "/v1/kb",
                 Some(json!({"name": "Handbook", "description": ""})),
                 StatusCode::CREATED,
+            )
+            .await?)
+    }
+
+    async fn prism(&self, title: &str) -> TestResult<Uuid> {
+        id(&self
+            .call(
+                &self.owner,
+                Method::POST,
+                "/v1/prisms",
+                Some(json!({
+                    "kind": "html", "title": title, "entryFile": "index.html",
+                    "bodyContent": "<p>R</p>",
+                    "files": [{
+                        "path": "index.html", "contentType": "text/html", "sizeBytes": 8,
+                        "sha256Hex": agents_mcp::jcs::sha256_hex("<p>R</p>"),
+                    }],
+                })),
+                StatusCode::OK,
             )
             .await?)
     }
@@ -1005,6 +1026,31 @@ async fn the_summary_repair_reaches_every_tenant_as_the_migrator() -> TestResult
         Ok(chat)
     }
 
+    /// The assistant row after the first question.
+    async fn answer(
+        pool: &DbPool,
+        tenant: TenantId,
+        user: UserId,
+        chat: Uuid,
+        status: &str,
+    ) -> TestResult {
+        let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
+        sqlx::query(
+            "INSERT INTO chat_messages \
+               (id, tenant_id, session_id, seq, role, content, status, retraction_reason) \
+             VALUES ($1, $2, $3, 2, 'assistant', to_jsonb(''::text), $4, \
+                     CASE WHEN $4 = 'retracted' THEN 'pii_output' END)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant.as_uuid())
+        .bind(chat)
+        .bind(status)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn stored(
         pool: &DbPool,
         tenant: TenantId,
@@ -1026,6 +1072,40 @@ async fn the_summary_repair_reaches_every_tenant_as_the_migrator() -> TestResult
     let mut expected = Vec::new();
     for (tenant, user) in [(f.tenant, f.owner.id), (other_tenant, other.id)] {
         let pool = &f.pool;
+        // Nothing here is excluded yet: the withdrawn answer is the only sign. An answer that stands
+        // changes nothing.
+        for (title, status, text, tsv) in [
+            ("quince", "retracted", None, None),
+            (
+                "medlar",
+                "active",
+                Some("medlar jam"),
+                Some("'jam':3 'medlar':1,2"),
+            ),
+        ] {
+            let question = format!("{title} jam");
+            let chat = legacy(pool, tenant, user, title, &[(&question, false)]).await?;
+            answer(pool, tenant, user, chat, status).await?;
+            expected.push((tenant, user, chat, text, tsv));
+        }
+        // The question was replaced by a later version, so the title it gave is not findable.
+        let edited = legacy(
+            pool,
+            tenant,
+            user,
+            "sloe",
+            &[("sloe", false), ("plum", false), ("hidden fig", true)],
+        )
+        .await?;
+        let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
+        sqlx::query(
+            "UPDATE chat_messages SET status = 'superseded' WHERE session_id = $1 AND seq = 1",
+        )
+        .bind(edited)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        expected.push((tenant, user, edited, Some("plum"), Some("'plum':1")));
         let mixed: &[(&str, bool)] =
             &[("apple  pie", false), ("hidden fig", true), ("plum", false)];
         let first_hidden: &[(&str, bool)] = &[("hidden fig", true), ("plum", false)];
@@ -1273,7 +1353,8 @@ async fn an_agent_viewer_sees_only_the_mcp_servers_they_may_view() -> TestResult
     let Some(f) = Fixture::new().await? else {
         return Ok(());
     };
-    // One viewer is judged by the batch query, the other (with a role) by the permission check.
+    // The profile list must say what the direct route says: a role needs "mcp_server.view" as well
+    // as a grant.
     let by_grant = f.member("by-grant", &["agent.view"]).await?;
     let by_role = f
         .member("by-role", &["agent.view", "mcp_server.view"])
@@ -1307,15 +1388,45 @@ async fn an_agent_viewer_sees_only_the_mcp_servers_they_may_view() -> TestResult
     assert_eq!(at(&own, "/hiddenCount")?, 0);
     assert!(own.to_string().contains("payroll_tool"));
 
-    for viewer in [&by_grant, &by_role] {
+    for (viewer, readable) in [(&by_grant, false), (&by_role, true)] {
         let seen = f
             .call(viewer, Method::GET, &path, None, StatusCode::OK)
             .await?;
-        assert_eq!(arr(&seen, "data")?.len(), 1, "{seen}");
-        assert_eq!(at(&seen, "/data/0/serverId")?, &json!(shared));
-        assert!(seen.to_string().contains("calendar_tool"));
-        assert_eq!(at(&seen, "/hiddenCount")?, 1);
+        assert_eq!(
+            arr(&seen, "data")?.len(),
+            usize::from(readable),
+            "{}: {seen}",
+            viewer.id
+        );
+        assert_eq!(
+            at(&seen, "/hiddenCount")?,
+            if readable { 1 } else { 2 },
+            "{seen}"
+        );
+        assert_eq!(seen.to_string().contains("calendar_tool"), readable);
         assert!(!seen.to_string().contains("payroll"), "{seen}");
+
+        let listed = f
+            .call(viewer, Method::GET, "/v1/mcp/servers", None, StatusCode::OK)
+            .await?
+            .to_string();
+        assert_eq!(listed.contains(&shared.to_string()), readable, "{listed}");
+        assert!(!listed.contains(&private.to_string()), "{listed}");
+        for (server, open) in [(shared, readable), (private, false)] {
+            let expected = if open {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            f.call(
+                viewer,
+                Method::GET,
+                &format!("/v1/mcp/servers/{server}/grants"),
+                None,
+                expected,
+            )
+            .await?;
+        }
     }
     Ok(())
 }
@@ -1555,22 +1666,7 @@ async fn share_lists_do_not_name_people_outside_the_organization() -> TestResult
         .await?)?;
     let kb = f.knowledge_base().await?;
     let server = f.mcp_server(&f.owner, "calendar").await?;
-    let prism = id(&f
-        .call(
-            &f.owner,
-            Method::POST,
-            "/v1/prisms",
-            Some(json!({
-                "kind": "html", "title": "Report", "entryFile": "index.html",
-                "bodyContent": "<p>R</p>",
-                "files": [{
-                    "path": "index.html", "contentType": "text/html", "sizeBytes": 8,
-                    "sha256Hex": agents_mcp::jcs::sha256_hex("<p>R</p>"),
-                }],
-            })),
-            StatusCode::OK,
-        )
-        .await?)?;
+    let prism = f.prism("Report").await?;
     for (kind, resource, path) in [
         ("project", project, format!("/v1/projects/{project}/grants")),
         ("kb", kb, format!("/v1/kb/{kb}/grants")),
@@ -1585,10 +1681,22 @@ async fn share_lists_do_not_name_people_outside_the_organization() -> TestResult
             f.plant_grant(kind, resource, ("user", person.id.as_uuid()))
                 .await?;
         }
+        for tenant in [f.tenant, other_tenant] {
+            f.plant_grant(kind, resource, ("tenant", tenant.as_uuid()))
+                .await?;
+        }
         let listed = f
             .call(&f.owner, Method::GET, &path, None, StatusCode::OK)
-            .await?
-            .to_string();
+            .await?;
+        let rows = arr(&listed, "data")?;
+        let everyone: Vec<&Value> = rows
+            .iter()
+            .filter(|row| row.get("principalKind") == Some(&json!("tenant")))
+            .filter(|row| row.get("label") != row.get("principalId"))
+            .filter_map(|row| row.get("principalId"))
+            .collect();
+        assert_eq!(everyone, [&json!(f.tenant.as_uuid())], "{path}: {listed}");
+        let listed = listed.to_string();
         assert!(
             listed.contains("COLLEAGUE_NAME") && listed.contains("COLLEAGUE_NAME-"),
             "{path} lost a colleague's name or email: {listed}"
