@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::memory::{MemoryRow, row_to_dto};
+use super::memory_engine::TITLE_FINDABLE;
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -505,32 +506,39 @@ async fn exec_search_past_chats(
     let pid = policy.active_scope.and_then(scope_project_id);
     let like_pat = format!("%{query}%");
 
-    // Searches ONLY non-incognito, non-deleted sessions owned by caller in the active scope.
-    let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT s.id, s.title, \
+    // Searches ONLY non-incognito, non-deleted sessions owned by caller in the active scope, and only
+    // those with something to remember: a chat whose every message is excluded is not a hit at all.
+    let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
+        "SELECT s.id, t.title, \
                 COALESCE(NULLIF(s.summary_text, ''), ( \
-                  SELECT left(m.content #>> '{}'::text[], 260) FROM chat_messages m \
+                  SELECT left(m.content #>> '{{}}'::text[], 260) FROM chat_messages m \
                   WHERE m.session_id = s.id AND m.role = 'user' AND m.status = 'active' \
                     AND NOT m.exclude_from_memory \
-                    AND (m.content #>> '{}'::text[]) ILIKE $4 \
+                    AND (m.content #>> '{{}}'::text[]) ILIKE $4 \
                   ORDER BY m.seq DESC LIMIT 1 \
-                ), s.title) AS snippet, \
+                ), t.title) AS snippet, \
                 s.updated_at \
          FROM chat_sessions s \
+         CROSS JOIN LATERAL ( \
+           SELECT CASE WHEN {TITLE_FINDABLE} THEN s.title ELSE '' END AS title) t \
          WHERE s.user_id = $1 AND s.id <> $2 \
            AND NOT s.is_incognito AND s.deleted_at IS NULL \
            AND (($3::uuid IS NULL AND s.project_id IS NULL) OR s.project_id = $3::uuid) \
+           AND EXISTS ( \
+             SELECT 1 FROM chat_messages m \
+             WHERE m.session_id = s.id AND m.role = 'user' AND m.status = 'active' \
+               AND NOT m.exclude_from_memory) \
            AND ( \
              (s.summary_tsv IS NOT NULL AND s.summary_tsv @@ websearch_to_tsquery('simple', $5)) \
-             OR s.title ILIKE $4 \
+             OR t.title ILIKE $4 \
              OR EXISTS ( \
                SELECT 1 FROM chat_messages m \
                WHERE m.session_id = s.id AND m.status = 'active' AND NOT m.exclude_from_memory \
-                 AND (m.content #>> '{}'::text[]) ILIKE $4 \
+                 AND (m.content #>> '{{}}'::text[]) ILIKE $4 \
              ) \
            ) \
-         ORDER BY s.updated_at DESC LIMIT $6",
-    )
+         ORDER BY s.updated_at DESC LIMIT $6"
+    ))
     .bind(principal.user_id.as_uuid())
     .bind(current_session_id)
     .bind(pid)

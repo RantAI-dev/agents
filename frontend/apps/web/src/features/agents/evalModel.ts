@@ -179,6 +179,7 @@ export interface ExchangeEntry {
   failed?: boolean;
   stopped?: boolean;
   pending?: boolean;
+  retracted?: object | null;
   toolCalls?: readonly { name: string }[];
 }
 
@@ -197,6 +198,7 @@ export function isFinishedReply(entry: ExchangeEntry | undefined): boolean {
       entry.text &&
       !entry.failed &&
       !entry.stopped &&
+      !entry.retracted &&
       !entry.pending,
   );
 }

@@ -10,13 +10,32 @@
 
 use agents_runtime::stream::StreamEventKind;
 
+use super::chat_guard::PII_OUTPUT_REASON;
 use super::kb_tools::SseEmitter;
+use super::safety_guard::SAFETY_OUTPUT_REASON;
 
 /// The only assistant answer slot a run delivers today.
 pub(crate) const ANSWER_SLOT: u8 = 0;
 
 /// `chat_messages.retraction_reason` when the provider's model refused to answer.
 pub(crate) const MODEL_REFUSAL_REASON: &str = "model_refusal";
+
+/// SQL condition on `chat_messages m`: may a later model call read this row?
+///
+/// A withdrawn answer is gone, but its question may stay so a follow-up still makes sense. When the
+/// prompt itself was refused, its text must not come back either. The reason code on the tombstone
+/// tells the two apart; a code not known to be about the answer counts as a refused prompt. That
+/// includes `safety_unavailable`, which both sides write.
+pub(crate) fn replayable_message() -> String {
+    format!(
+        "m.status = 'active' AND NOT (m.role = 'user' AND EXISTS ( \
+           SELECT 1 FROM chat_messages a \
+           WHERE a.session_id = m.session_id AND a.seq = m.seq + 1 \
+             AND a.role = 'assistant' AND a.status = 'retracted' \
+             AND COALESCE(a.retraction_reason, '') NOT IN \
+               ('{PII_OUTPUT_REASON}', '{SAFETY_OUTPUT_REASON}', '{MODEL_REFUSAL_REASON}')))"
+    )
+}
 
 /// What happened to the assistant answer of one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +134,19 @@ impl RunAnswer {
 }
 
 impl SseEmitter {
+    /// Announces what happened to the answer (design §4.3 order: masks, then the withdrawal).
+    ///
+    /// The masks go out last span first. Clients replace each span in the text they already changed,
+    /// and a label is not as long as what it hides, so an earlier span would move the later ones.
+    pub(crate) async fn emit_outcome(&mut self, answer: &RunAnswer) {
+        for redaction in answer.redactions.iter().rev() {
+            self.emit_redact(redaction).await;
+        }
+        if let AnswerOutcome::Retracted { reason_code } = &answer.outcome {
+            self.emit_retract(reason_code).await;
+        }
+    }
+
     /// Sends `retract` live and keeps it in the frame log so a replay reproduces the withdrawal.
     pub(crate) async fn emit_retract(&mut self, reason_code: &str) {
         self.emit(StreamEventKind::Retract {
@@ -178,7 +210,7 @@ pub(crate) fn mask_redactions(text: &str, redactions: &[AppliedRedaction]) -> St
     let mut merged: Vec<(u32, u32, String)> = Vec::new();
     for (start, end, label) in spans {
         match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
             _ => merged.push((start, end, label)),
         }
     }
@@ -307,6 +339,36 @@ mod tests {
             emitter.frames.last().map(|frame| &frame.kind),
             Some(StreamEventKind::RunCompleted)
         ));
+    }
+
+    #[tokio::test]
+    async fn masks_applied_one_by_one_give_the_stored_answer() {
+        let text = "🙂 mail bob@example.test or amy@example.test now";
+        let answer = RunAnswer {
+            outcome: AnswerOutcome::Delivered,
+            redactions: vec![redaction(8, 24, "EMAIL"), redaction(28, 44, "EMAIL")],
+        };
+        let (tx, _rx) = mpsc::channel::<Result<String, Infallible>>(8);
+        let mut emitter = SseEmitter::new(RunId::new(), tx);
+        emitter.emit_outcome(&answer).await;
+
+        let mut shown = text.to_owned();
+        for frame in &emitter.frames {
+            if let StreamEventKind::Redact {
+                start, end, label, ..
+            } = &frame.kind
+            {
+                shown = mask_redactions(&shown, &[redaction(*start, *end, label)]);
+            }
+        }
+        assert_eq!(shown, "🙂 mail [EMAIL] or [EMAIL] now");
+        assert_eq!(shown, answer.persisted_content(text));
+    }
+
+    #[test]
+    fn touching_spans_keep_both_labels_as_the_client_shows_them() {
+        let spans = [redaction(0, 3, "A"), redaction(3, 6, "B")];
+        assert_eq!(mask_redactions("abcdef", &spans), "[A][B]");
     }
 
     #[test]

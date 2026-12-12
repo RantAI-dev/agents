@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
+use agents_guard::CompiledPolicy;
 use agents_kernel::{ApiError, ErrorCode, ProjectId, UserId, format_iso_utc};
 use agents_memory::{
     MemoryPolicyDecision, MemoryPolicyInputs, MemoryPromptCard, MemoryScope, MemorySection,
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as Jsonb;
 use uuid::Uuid;
 
+use super::chat_guard::mask_history_message;
 use super::common::{ChatAttachmentDto, internal};
 use crate::routes_prisms_billing::shared::{authorize, resource_request};
 use crate::storage::ObjectStore;
@@ -32,6 +34,17 @@ pub(crate) struct UserPromptContext {
     pub policy: MemoryPolicyDecision,
     /// Capability toggles the user switched off in Settings (all enabled by default).
     pub prefs: UserCapabilityPrefs,
+}
+
+impl UserPromptContext {
+    /// Saved cards keep what the member wrote; the copy that enters a prompt follows the rules.
+    pub(crate) fn mask_memory(&mut self, rules: &CompiledPolicy) {
+        if let Some(block) = self.memory_block.as_mut() {
+            *block = mask_history_message(rules, "user", block);
+        }
+        // An agent's prompt can carry the name through `{{user_name}}`.
+        self.display_name = mask_history_message(rules, "user", &self.display_name);
+    }
 }
 
 /// Capability toggles persisted in `user_personalization.preferences_json`.

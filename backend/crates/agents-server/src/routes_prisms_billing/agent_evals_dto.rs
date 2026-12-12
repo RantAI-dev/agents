@@ -150,6 +150,9 @@ pub struct AgentEvalRunDto {
     pub error_code: Option<String>,
     pub duration_ms: i64,
     pub results: Vec<EvalCaseOutcomeDto>,
+    /// True when someone else ran this: reply previews, failure reasons, tool details and judge
+    /// notes are empty because they come from what the runner could reach.
+    pub details_hidden: bool,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
@@ -182,7 +185,10 @@ pub struct AgentAnalyticsVersionDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentAnalyticsToolDto {
     pub tool_kind: String,
+    /// Empty when `nameHidden` is true.
     pub tool_name: String,
+    /// True on the one row that adds up every MCP tool the caller may not see.
+    pub name_hidden: bool,
     pub calls: i64,
     pub failed_calls: i64,
     pub approval_requests: i64,

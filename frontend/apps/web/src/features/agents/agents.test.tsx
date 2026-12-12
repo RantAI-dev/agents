@@ -448,6 +448,7 @@ describe("agent editor", () => {
       reply: "Hi there",
       citations: [],
       toolCalls: [],
+      retracted: null,
       failed: false,
       reason: null,
     });
@@ -460,6 +461,52 @@ describe("agent editor", () => {
       history: [],
       draftOverride: { systemPrompt: "Be terse.", kbIds: ["kb-1"], citeSources: true },
     });
+  });
+
+  test("Test drops a withdrawn answer and everything sent with it", async () => {
+    const { api } = mockApi(() =>
+      sse([
+        'event: tool_call\ndata: {"call_id":"c1","name":"kb_search"}\n\n',
+        'event: delta\ndata: {"text":"NIK 3171011708450001"}\n\n',
+        'event: retract\ndata: {"reason_code":"pii_output","slot":1}\n\n',
+        'event: retract\ndata: {"reason_code":"pii_output","slot":0}\n\n',
+        'event: delta\ndata: {"text":"late"}\n\n',
+        "event: done\ndata: {}\n\n",
+      ]),
+    );
+    const live: string[] = [];
+    const result = await runTestTurn(api, agent().id, draftFromAgent(agent()), "who?", [], (u) =>
+      live.push(u.reply),
+    );
+    expect(live).toEqual(["", "NIK 3171011708450001", ""]);
+    expect(result).toEqual({
+      reply: "",
+      citations: [],
+      toolCalls: [],
+      retracted: { reasonCode: "pii_output" },
+      failed: false,
+      reason: null,
+    });
+  });
+
+  test("Test masks the part of an answer the server redacts", async () => {
+    const { api } = mockApi(() =>
+      sse([
+        'event: delta\ndata: {"text":"Call 0812 now"}\n\n',
+        'event: redact\ndata: {"start":5,"end":9,"label":"PHONE","slot":0}\n\n',
+        "event: done\ndata: {}\n\n",
+      ]),
+    );
+    const result = await runTestTurn(
+      api,
+      agent().id,
+      draftFromAgent(agent()),
+      "who?",
+      [],
+      () => undefined,
+    );
+    expect(result.reply).toBe("Call [PHONE] now");
+    expect(result.retracted).toBeNull();
   });
 
   test("Test tracks tool steps from tool_call/tool_result and settles any left running", async () => {

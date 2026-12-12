@@ -98,6 +98,27 @@ describe("guardrail frames", () => {
     expect(answer(t)?.content).toBe("👋 NIK [NIK] ok");
   });
 
+  test("two redacts, sent last span first, both land on the right text", () => {
+    const text = "mail bob@example.test or amy@example.test now";
+    const masked = [text.indexOf("amy"), text.indexOf("bob")].reduce(
+      (t, start, i) =>
+        threadReducer(t, {
+          type: "stream-event",
+          turn: TURN,
+          event: {
+            type: "redact",
+            id: `r:${4 + i}`,
+            start,
+            end: start + 16,
+            label: "EMAIL",
+            slot: 0,
+          },
+        }),
+      streamed(text),
+    );
+    expect(answer(masked)?.content).toBe("mail [EMAIL] or [EMAIL] now");
+  });
+
   test("tie answers (slot 1) don't touch the main answer yet", () => {
     const t = threadReducer(streamed("kept"), {
       type: "stream-event",

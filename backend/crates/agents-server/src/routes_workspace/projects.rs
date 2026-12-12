@@ -91,7 +91,7 @@ async fn list_projects(
                    AND g.resource_id = p.id \
                    AND ((g.principal_kind = 'user' AND g.principal_id = $3) \
                         OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)) \
-                        OR g.principal_kind = 'tenant'))) \
+                        OR (g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id)))) \
                AND ($1::uuid IS NULL OR p.id < $1::uuid) \
              ORDER BY p.id DESC LIMIT $2",
         )

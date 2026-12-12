@@ -15,7 +15,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::User => "user",
             Self::Assistant => "assistant",

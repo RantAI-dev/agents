@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use agents_auth::sessions::{ActorRef, Principal};
+use agents_guard::CompiledPolicy;
 use agents_kb::{ContentSelector, KnowledgeError, RemotePageRangeDto};
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
@@ -27,6 +28,7 @@ use super::mcp_dispatch::{
 };
 use super::memory_tools::{execute_memory_tool, is_memory_tool};
 use super::output_guard::AnswerWatch;
+use super::tool_call_masking::{mask_input_json, mask_search_args, transcript_arguments};
 use crate::AppState;
 use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
@@ -64,7 +66,7 @@ pub(crate) struct AgenticLoopContext<'a> {
     pub agent_version_id: Option<Uuid>,
     pub run_id: Uuid,
     /// Present on the workspace chat path: every assistant delta is masked through it.
-    pub policy: Option<&'a agents_guard::CompiledPolicy>,
+    pub policy: Option<&'a CompiledPolicy>,
 }
 
 /// Renumbers tool-emitted citations so their bracketed markers continue the caller's existing
@@ -753,7 +755,7 @@ pub(crate) async fn run_agentic_llm_loop(
                     "type": "function",
                     "function": {
                         "name": c.name,
-                        "arguments": if c.arguments.trim().is_empty() { "{}" } else { &c.arguments },
+                        "arguments": transcript_arguments(ctx.policy, &c.arguments),
                     }
                 })
             })
@@ -766,8 +768,18 @@ pub(crate) async fn run_agentic_llm_loop(
 
         for call in calls {
             let started = Instant::now();
-            let parsed_args: Value =
+            let mut parsed_args: Value =
                 serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+            let knowledge_bound = is_kb_tool(&call.name)
+                || ctx
+                    .bound_pipelines
+                    .iter()
+                    .any(|p| p.alias_name == call.name);
+            if let Some(rules) = ctx.policy
+                && knowledge_bound
+            {
+                mask_search_args(rules, &call.name, &mut parsed_args);
+            }
             let mut approval_request: Option<Value> = None;
             let mut approval_required = false;
             let mut tool_kind = "other";
@@ -818,7 +830,7 @@ pub(crate) async fn run_agentic_llm_loop(
             {
                 tool_kind = "memory";
                 total_calls_used = total_calls_used.saturating_add(1);
-                let out = execute_memory_tool(
+                let mut out = execute_memory_tool(
                     state,
                     principal,
                     policy,
@@ -827,6 +839,10 @@ pub(crate) async fn run_agentic_llm_loop(
                     &parsed_args,
                 )
                 .await;
+                // Cards and past chats keep what was typed; the model gets the masked copy.
+                if let Some(rules) = ctx.policy {
+                    mask_input_json(rules, &mut out.payload);
+                }
                 ToolExecOutput {
                     ok: out.ok,
                     summary: out.summary,

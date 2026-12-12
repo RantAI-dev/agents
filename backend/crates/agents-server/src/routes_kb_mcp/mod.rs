@@ -100,7 +100,7 @@ pub(crate) async fn visible_resource_ids(
     let candidates = sqlx::query_scalar(
         "SELECT DISTINCT resource_id FROM resource_grants
          WHERE resource_kind = $1 AND (cardinality($2::uuid[]) = 0 OR resource_id = ANY($2))
-         AND ((principal_kind = 'user' AND principal_id = $3) OR principal_kind = 'tenant'
+         AND ((principal_kind = 'user' AND principal_id = $3) OR (principal_kind = 'tenant' AND principal_id = tenant_id)
               OR (principal_kind = 'org_unit' AND principal_id = ANY($4)))",
     )
     .bind(kind)

@@ -240,6 +240,7 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
           agentId: AGENT_ID,
           draftRevision: 5,
           status: "failed",
+          detailsHidden: false,
           passedCount: 0,
           totalCount: 1,
           trials: 1,
@@ -323,10 +324,20 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
         {
           toolKind: "mcp",
           toolName: "lookup_ticket",
+          nameHidden: false,
           calls: 12,
           failedCalls: 1,
           approvalRequests: 5,
           avgLatencyMs: 180,
+        },
+        {
+          toolKind: "mcp",
+          toolName: "",
+          nameHidden: true,
+          calls: 3,
+          failedCalls: 0,
+          approvalRequests: 0,
+          avgLatencyMs: 90,
         },
       ],
     };
@@ -334,6 +345,7 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
     const html = renderToStaticMarkup(
       <AnalyticsPane api={offline} agentId={AGENT_ID} initialAnalytics={analytics} />,
     );
+    expect(html).toContain("Tools you can&#x27;t see");
     expect(html).toContain("16,500");
     expect(html).toContain("lookup_ticket");
     expect(html).toContain("180ms");

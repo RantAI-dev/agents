@@ -375,7 +375,7 @@ impl RbacStore {
             "SELECT access_level FROM resource_grants \
              WHERE tenant_id = $1 AND resource_kind = $2 AND resource_id = $3 \
                AND ((principal_kind = 'user' AND principal_id = $4) \
-                    OR principal_kind = 'tenant' \
+                    OR (principal_kind = 'tenant' AND principal_id = tenant_id) \
                     OR (principal_kind = 'org_unit' AND principal_id = ANY($5)))",
         )
         .bind(tenant_id)

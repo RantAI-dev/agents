@@ -39,8 +39,9 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::answer_outcome::replayable_message;
 use super::chat_context::load_agent;
-use super::chat_guard::{compiled_policy, scan_input};
+use super::chat_guard::{compiled_policy, mask_history_message, scan_input};
 use super::common::{ApiResult, ChatRow, PinAgentRequest, PostMessageRequest, chat_dto, internal};
 use super::decision_engine::{
     ComparisonAnswer, DecideOptions, DecisionComparison, DecisionOutcome, EngineAnswer,
@@ -267,6 +268,13 @@ pub(crate) async fn evaluate_turn(
         });
     }
 
+    // Both engines and the comparison read this one history, so masking it here covers them all.
+    let history: Vec<(Role, String)> = prepared
+        .history
+        .iter()
+        .map(|(role, text)| (*role, mask_history_message(&compiled, role.label(), text)))
+        .collect();
+
     // The decision call and the safety model run in parallel, so L2 adds no serial latency (§4).
     // For routing tests both calls file as `eval`, so they never distort routing cost; chat keeps
     // its decision and guard purposes distinct.
@@ -281,7 +289,7 @@ pub(crate) async fn evaluate_turn(
             let decision = DecisionInput {
                 candidates: &prepared.candidates,
                 current_agent: prepared.current_agent.map(AgentId::from_uuid),
-                history: &prepared.history,
+                history: &history,
                 user_text: input.masked.as_str(),
                 policy: &prepared.ai_policy.policy,
             };
@@ -546,10 +554,11 @@ async fn recent_turns(
     tx: &mut TenantTx<'_>,
     session_id: Uuid,
 ) -> Result<Vec<(Role, String)>, ApiError> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT role, content #>> '{}'::text[] FROM chat_messages \
-         WHERE session_id = $1 AND status = 'active' ORDER BY seq DESC LIMIT $2",
-    )
+    let rows: Vec<(String, String)> = sqlx::query_as(&format!(
+        "SELECT m.role, m.content #>> '{{}}'::text[] FROM chat_messages m \
+         WHERE m.session_id = $1 AND {} ORDER BY m.seq DESC LIMIT $2",
+        replayable_message()
+    ))
     .bind(session_id)
     .bind(i64::try_from(DECISION_HISTORY_TURNS).unwrap_or(4))
     .fetch_all(tx.conn())

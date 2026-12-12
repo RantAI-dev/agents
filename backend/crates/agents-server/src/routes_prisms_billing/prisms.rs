@@ -127,7 +127,7 @@ async fn list_prisms(
              SELECT 1 FROM resource_grants g \
              WHERE g.tenant_id = $1 AND g.resource_kind = 'prism' AND g.resource_id = p.id \
                AND ((g.principal_kind = 'user' AND g.principal_id = $3) \
-                    OR g.principal_kind = 'tenant' \
+                    OR (g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
                     OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4))) \
            ) \
          ORDER BY p.id DESC LIMIT $5",

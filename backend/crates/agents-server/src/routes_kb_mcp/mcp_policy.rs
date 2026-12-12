@@ -368,7 +368,7 @@ async fn delegation_active(
             AND (d.tool_id IS NULL OR d.tool_id = $3) \
             AND d.owner_user_id = $4 AND d.revoked_at IS NULL \
             AND (d.expires_at IS NULL OR d.expires_at > now()) \
-            AND (d.grantee_principal_kind = 'tenant' \
+            AND ((d.grantee_principal_kind = 'tenant' AND d.grantee_principal_id = d.tenant_id) \
                  OR (d.grantee_principal_kind = 'user' AND d.grantee_principal_id = $5) \
                  OR (d.grantee_principal_kind = 'org_unit' \
                      AND d.grantee_principal_id = ANY($6))))",

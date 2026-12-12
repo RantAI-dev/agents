@@ -23,6 +23,7 @@ use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::grant_principals::describe_principal;
 
 fn parse_level(value: &str) -> Option<AccessLevel> {
     match value {
@@ -156,55 +157,17 @@ pub(crate) async fn claim_pending_prism_invites(
 
 async fn resolve_principal_info(
     tx: &mut agents_db::TenantTx<'_>,
-    tenant: Uuid,
     kind: &str,
     principal_id: Uuid,
 ) -> Result<(String, Option<String>), ApiError> {
-    match kind {
-        "user" => {
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT u.display_name, u.email FROM users u \
-                 JOIN tenant_memberships tm ON tm.user_id = u.id \
-                 WHERE u.id = $1 AND tm.tenant_id = $2",
-            )
-            .bind(principal_id)
-            .bind(tenant)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            Ok(row.map_or_else(
-                || (principal_id.to_string(), None),
-                |(name, email)| {
-                    let label = if name.trim().is_empty() {
-                        email.clone()
-                    } else {
-                        name
-                    };
-                    (label, Some(email))
-                },
-            ))
-        }
-        "org_unit" => {
-            let label: Option<String> =
-                sqlx::query_scalar("SELECT name FROM org_units WHERE id = $1 AND tenant_id = $2")
-                    .bind(principal_id)
-                    .bind(tenant)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-            Ok((label.unwrap_or_else(|| principal_id.to_string()), None))
-        }
-        "tenant" => {
-            let label: Option<String> =
-                sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
-                    .bind(principal_id)
-                    .fetch_optional(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-            Ok((label.unwrap_or_else(|| "Workspace".to_owned()), None))
-        }
-        _ => Ok((principal_id.to_string(), None)),
-    }
+    let known = match parse_principal_kind(kind) {
+        Some(kind) => describe_principal(tx, kind, principal_id).await?,
+        None => None,
+    };
+    Ok(known.map_or_else(
+        || (principal_id.to_string(), None),
+        |principal| (principal.label, principal.email),
+    ))
 }
 
 #[utoipa::path(
@@ -324,7 +287,7 @@ async fn list_prism_grants(
         let mut data = Vec::with_capacity(rows.len());
         for (kind, principal_id, access_level) in rows {
             let (label, email) =
-                resolve_principal_info(&mut tx, principal.tenant_id.as_uuid(), &kind, principal_id)
+                resolve_principal_info(&mut tx, &kind, principal_id)
                     .await?;
             data.push(PrismGrantDto {
                 is_owner: kind == "user" && principal_id == owner_user_id,
@@ -643,7 +606,7 @@ async fn upsert_prism_grant(
             .await
             .map_err(|_| internal())?;
         let (label, email) =
-            resolve_principal_info(&mut tx, tenant_uuid, &body.principal_kind, target_id).await?;
+            resolve_principal_info(&mut tx, &body.principal_kind, target_id).await?;
         AuditStore::record(
             &mut tx,
             &AuditRecordInput {

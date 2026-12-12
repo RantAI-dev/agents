@@ -22,6 +22,8 @@ export interface AgentMcpProfilesPaneProps {
   agentId: string;
   servers: readonly McpServerDto[];
   initialProfiles?: readonly AgentMcpProfileDto[];
+  /** Attached servers this person can't open; preloaded together with `initialProfiles`. */
+  initialHiddenCount?: number;
   /** A server was attached or detached, which takes its tools off the saved direct bindings. */
   onBindingChanged: (profile: AgentMcpProfileDto) => void;
 }
@@ -262,11 +264,13 @@ export function AgentMcpProfilesPane({
   agentId,
   servers,
   initialProfiles,
+  initialHiddenCount = 0,
   onBindingChanged,
 }: AgentMcpProfilesPaneProps) {
   const [profiles, setProfiles] = useState<AgentMcpProfileDto[]>(() => [
     ...(initialProfiles ?? []),
   ]);
+  const [hiddenCount, setHiddenCount] = useState(initialHiddenCount);
   const [loading, setLoading] = useState(!initialProfiles);
   const [attachingId, setAttachingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -276,6 +280,7 @@ export function AgentMcpProfilesPane({
     try {
       const res = await api.listAgentMcpProfiles(agentId);
       setProfiles(res.data);
+      setHiddenCount(res.hiddenCount);
       setError(null);
     } catch (err) {
       setError(failureOf(err).message);
@@ -351,6 +356,14 @@ export function AgentMcpProfilesPane({
         </ul>
       ) : null}
 
+      {hiddenCount > 0 ? (
+        <p className="tl-note">
+          {hiddenCount === 1
+            ? "1 more MCP server is attached. You don't have access to it."
+            : `${hiddenCount} more MCP servers are attached. You don't have access to them.`}
+        </p>
+      ) : null}
+
       {attachable.length > 0 ? (
         <div className="tl-section">
           <span className="tl-note">Available MCP servers to attach</span>
@@ -381,7 +394,7 @@ export function AgentMcpProfilesPane({
             ))}
           </div>
         </div>
-      ) : profiles.length === 0 && !loading ? (
+      ) : profiles.length === 0 && hiddenCount === 0 && !loading ? (
         <p className="tl-note">No enabled MCP servers available. Connect one under Tools first.</p>
       ) : null}
     </div>

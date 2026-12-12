@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::AgentDto;
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize, authorize_agent_write, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -317,10 +317,7 @@ async fn lock_agent_for_edit(
     .map_err(|_| ApiError::new(ErrorCode::Internal))?
     .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
     require_member_feature(tx, user_id, WorkspaceFeature::Agents).await?;
-    for (action, level) in [("view", AccessLevel::View), ("edit", AccessLevel::Edit)] {
-        let req = resource_request(user_id, "agents", "agent", agent_id, action, level);
-        authorize(tx, &req, ErrorCode::NotFound).await?;
-    }
+    authorize_agent_write(tx, user_id, agent_id).await?;
     Ok(row)
 }
 

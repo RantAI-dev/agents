@@ -12,6 +12,7 @@ import { approveToolRequest, denyToolRequest } from "../tools/tools";
 import { ApprovalRequestCard } from "../workspace/ApprovalRequestCard";
 import { MarkdownBody } from "../workspace/MarkdownBody";
 import { ToolTrace } from "../workspace/ToolTrace";
+import { type Retraction, retractionNotice } from "../workspace/answerGuard";
 import type { ToolCallTrace } from "../workspace/toolCalls";
 import { EvalCaseForm } from "./EvalCaseForm";
 import { type AgentDraft, publishState } from "./agentDraft";
@@ -27,6 +28,8 @@ export interface TestEntry {
   toolCalls?: readonly ToolCallTrace[];
   failed?: boolean;
   stopped?: boolean;
+  /** The reply was withdrawn; only the reason is kept. */
+  retracted?: Retraction | null;
   /** True while the reply is still streaming. */
   pending?: boolean;
 }
@@ -60,7 +63,7 @@ export function testHistory(log: readonly TestEntry[]): TestHistoryTurn[] {
   log.forEach((m, i) => {
     const reply = log[i + 1];
     if (m.role !== "user" || reply?.role !== "agent") return;
-    if (!reply.text || reply.failed || reply.pending || reply.stopped) return;
+    if (!reply.text || reply.failed || reply.pending || reply.stopped || reply.retracted) return;
     out.push({ role: "user", content: m.text }, { role: "assistant", content: reply.text });
   });
   return out;
@@ -126,7 +129,7 @@ export function TestPanel({
       draft,
       text,
       history,
-      ({ reply, citations, toolCalls }) => patch({ text: reply, citations, toolCalls }),
+      ({ reply, ...update }) => patch({ text: reply, ...update }),
       controller.signal,
     )
       .then((r) => {
@@ -367,6 +370,16 @@ export function TestMessage({
             ) : null,
           )
       : null;
+  if (m.retracted) {
+    return (
+      <li className="ag-msg ag-msg--agent">
+        <output className="msg__retracted">
+          <Icon name="shield" size={15} />
+          <span>{retractionNotice(m.retracted.reasonCode)}</span>
+        </output>
+      </li>
+    );
+  }
   if (m.failed) {
     return (
       <li className="ag-msg ag-msg--failed">

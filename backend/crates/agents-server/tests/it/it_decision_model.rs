@@ -877,6 +877,58 @@ async fn a_refused_decision_falls_back_to_the_language_model() -> TestResult {
     Ok(())
 }
 
+/// The history both engines read is the history the rules allow: earlier turns are masked like the
+/// current one, and a refused turn's text is not replayed to either engine.
+#[tokio::test]
+async fn both_engines_get_masked_history_without_refused_turns() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    const NIK: &str = "3171011708450001";
+    let chat = ChatStub::spawn().await?;
+    let decisions = DecisionsStub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url).await?;
+    let owner = fixture.member("owner").await?;
+    let app = app_for(&fixture, &chat, Some(platform_for(&decisions)));
+    let mut policy = policy_on(Some(RouterEngine::DecisionModel));
+    policy.routing.compare = true;
+    fixture.seed_policy(&policy).await?;
+
+    let session = create_chat(&app, &owner.token, json!({"title": "History"})).await?;
+    let turn = async |content: String| {
+        post_message(
+            &app,
+            &owner.token,
+            session.id,
+            json!({"content": content, "routing": "auto"}),
+        )
+        .await
+    };
+    turn(format!("data pegawai dengan NIK {NIK}")).await?;
+    let refused = turn("REFUSEDTURN sk-ABCDEFGHIJKLMNOPQRSTUVWX".to_owned()).await?;
+    assert!(refused.contains("pii_input"), "{refused}");
+    turn("siapa namanya?".to_owned()).await?;
+
+    for (engine, sent) in [
+        ("decision model", decisions.decision_requests()),
+        ("language model", chat.decision_requests()),
+    ] {
+        let last = sent.last().ok_or("the engine was never asked")?;
+        assert!(last.contains("siapa namanya?"), "{engine}: {last}");
+        assert!(
+            last.contains("data pegawai dengan NIK [NIK]"),
+            "{engine} lost the earlier turn: {last}"
+        );
+        assert!(!last.contains(NIK), "{engine} got a raw NIK: {last}");
+        assert!(
+            !last.contains("REFUSEDTURN"),
+            "{engine} got a refused turn: {last}"
+        );
+    }
+    Ok(())
+}
+
 /// `routing.compare` runs both engines, records the comparison, and still routes on the primary.
 #[tokio::test]
 async fn a_comparison_is_recorded_and_never_changes_the_route() -> TestResult {
