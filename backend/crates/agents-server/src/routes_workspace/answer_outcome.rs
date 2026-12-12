@@ -210,7 +210,7 @@ pub(crate) fn mask_redactions(text: &str, redactions: &[AppliedRedaction]) -> St
     let mut merged: Vec<(u32, u32, String)> = Vec::new();
     for (start, end, label) in spans {
         match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
             _ => merged.push((start, end, label)),
         }
     }
@@ -363,6 +363,12 @@ mod tests {
         }
         assert_eq!(shown, "🙂 mail [EMAIL] or [EMAIL] now");
         assert_eq!(shown, answer.persisted_content(text));
+    }
+
+    #[test]
+    fn touching_spans_keep_both_labels_as_the_client_shows_them() {
+        let spans = [redaction(0, 3, "A"), redaction(3, 6, "B")];
+        assert_eq!(mask_redactions("abcdef", &spans), "[A][B]");
     }
 
     #[test]

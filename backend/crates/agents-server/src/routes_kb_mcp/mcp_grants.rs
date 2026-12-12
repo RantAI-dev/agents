@@ -239,11 +239,8 @@ pub(crate) async fn server_viewable(
 
 /// Every MCP server the caller can view. Used by `GET /v1/mcp/servers` and tool resolution.
 ///
-/// Resolved in ONE set-based query for ownership, tenant/user/org-unit grants, so a workspace with
-/// hundreds of servers no longer costs one round trip per server. Only a member who holds
-/// `role_assignments` pays for a per-server RBAC check, because a role's permission graph is not
-/// expressible over `resource_grants`; even then the check runs only for servers the set query did
-/// not already return.
+/// Resolved with a fixed number of queries, so a workspace with hundreds of servers does not cost one
+/// round trip per server, and nothing the caller may view is left out.
 pub(crate) async fn visible_mcp_server_ids(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
@@ -251,8 +248,7 @@ pub(crate) async fn visible_mcp_server_ids(
     visible_servers(tx, user_id, None).await
 }
 
-/// The servers among `server_ids` the caller can view. Bounded by the input, so the limit on role
-/// checks in the full list cannot drop one of them.
+/// The servers among `server_ids` the caller can view.
 pub(crate) async fn visible_among(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
@@ -304,23 +300,16 @@ async fn visible_servers(
     if !has_role_assignments {
         return Ok(granted);
     }
-    // Every server shared with the member is checked. Only the guesses, servers a role might open,
-    // are limited, because each one costs its own permission check.
-    let remaining: Vec<Uuid> = sqlx::query_scalar(
-        "WITH candidates AS ( \
-             SELECT s.id, EXISTS (SELECT 1 FROM resource_grants g \
-                          WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
-                            AND g.resource_id = s.id \
-                            AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
-                              OR (g.principal_kind = 'user' AND g.principal_id = $3) \
-                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)))) \
-                    AS shared \
-             FROM mcp_servers s WHERE NOT (s.id = ANY($1)) \
-               AND ($2::uuid[] IS NULL OR s.id = ANY($2))) \
-         SELECT id FROM candidates WHERE shared \
-         UNION ALL \
-         (SELECT id FROM candidates WHERE NOT shared ORDER BY id DESC \
-          LIMIT CASE WHEN $2::uuid[] IS NULL THEN 500 END)",
+    let shared: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM mcp_servers s \
+         WHERE NOT (s.id = ANY($1)) AND ($2::uuid[] IS NULL OR s.id = ANY($2)) \
+           AND EXISTS (SELECT 1 FROM resource_grants g \
+                       WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
+                         AND g.resource_id = s.id \
+                         AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
+                           OR (g.principal_kind = 'user' AND g.principal_id = $3) \
+                           OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)))) \
+         ORDER BY s.id DESC",
     )
     .bind(&granted)
     .bind(only)
@@ -330,12 +319,15 @@ async fn visible_servers(
     .await
     .map_err(|_| internal())?;
     let mut visible = granted;
-    for id in remaining {
-        if evaluate_mcp_access(tx, user_id, id)
-            .await?
-            .is_some_and(|access| access.can_view)
-        {
-            visible.push(id);
+    // To view a server a member with a role needs a grant on it and a role that may view. Any grant
+    // allows viewing, and the role part is the same for every server, so one check answers for all.
+    if let Some(first) = shared.first() {
+        let request = mcp_authz_req(user_id, *first, "view", AccessLevel::View);
+        let decision = RbacStore::authorize(tx, &request)
+            .await
+            .map_err(|_| internal())?;
+        if decision == AuthzDecision::Allow {
+            visible.extend(shared);
         }
     }
     Ok(visible)
