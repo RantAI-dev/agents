@@ -168,27 +168,43 @@ describe("saving a score", () => {
     expect(shown.some(([, failed]) => failed)).toBe(false);
   });
 
-  test("a chat read during a save, or answered before it, keeps the new score", async () => {
+  test("choosing the same again during a save that fails sends it again", async () => {
+    const { waiting, shown, set } = writer();
+    set(null, { helpful: true });
+    set({ helpful: true }, { helpful: false });
+    set({ helpful: false }, { helpful: true });
+    waiting[0]?.end(false);
+    await settle();
+    expect(waiting.map((w) => w.sent)).toEqual(["up", "up"]);
+    waiting[1]?.end(true);
+    await settle();
+    expect(shown.at(-1)).toEqual([{ helpful: true }, false]);
+  });
+
+  test("a chat asked for before a save ended keeps the new score", async () => {
     const { waiting, set, scores, clock } = writer();
     const stale: ChatThread = {
       ...emptyThread(),
+      askedAt: 0,
       messages: [{ id: "m1", role: "assistant", content: "x", status: "done", scoreId: "m1" }],
     };
-    const reopened = () => withScores(stale, scores).messages[0]?.score;
+    const reopened = (askedAt = 0) => withScores({ ...stale, askedAt }, scores).messages[0]?.score;
     expect(reopened()).toBeUndefined();
     set(null, { helpful: true });
     expect(reopened()).toEqual({ helpful: true });
+    clock.now = 60_000;
     waiting[0]?.end(true);
     await settle();
     expect(reopened()).toEqual({ helpful: true });
-    // Later reads know better: the score may have been changed in another window.
-    clock.now += 60_000;
-    expect(reopened()).toBeUndefined();
+    // A later read knows better: the score may have been changed in another window.
+    expect(reopened(60_001)).toBeUndefined();
 
-    set(null, { helpful: false });
+    // The change after it fails; what was saved before it still stands.
+    set({ helpful: true }, { helpful: false });
     waiting[1]?.end(false);
     await settle();
-    expect(reopened()).toBeUndefined();
+    expect(reopened()).toEqual({ helpful: true });
+    expect(reopened(60_001)).toBeUndefined();
   });
 
   test("the calls name the chat and the answer", async () => {

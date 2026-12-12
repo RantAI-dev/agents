@@ -453,3 +453,47 @@ async fn the_table_refuses_another_workspace_and_a_version_of_another_agent() ->
     assert_eq!(late, StatusCode::NOT_FOUND);
     Ok(())
 }
+
+/// Another window pins the chat while the router is still deciding: the pinned agent answers, so
+/// the frame, the stored answer and the score are all its own.
+#[tokio::test]
+async fn a_pin_during_routing_is_credited_to_the_agent_that_ran() -> TestResult {
+    let Some(s) = setup().await? else {
+        return Ok(());
+    };
+    let token = &s.owner.token;
+    let other = json!({"name": "Other desk", "systemPrompt": "You are the other desk."});
+    let other = create_agent(&s.app, token, other).await?.id;
+    s.stub.enqueue_decision(&allow_naming(other, 0.95), 2_000);
+    let auto = json!({"title": "Auto"});
+    let chat = create_chat(&s.app, token, auto).await?.id;
+    let pin = async {
+        while s.stub.decision_requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let path = format!("/v1/chats/{chat}/pin-agent");
+        let body = json!({"agentId": s.desk});
+        s.call(Method::POST, &path, token, Some(body)).await
+    };
+    let (frames, pinned) = tokio::join!(
+        post_message(
+            &s.app,
+            token,
+            chat,
+            json!({"content": "halo", "routing": "auto"})
+        ),
+        tokio::time::timeout(Duration::from_secs(20), pin),
+    );
+    assert_eq!(pinned??.0, StatusCode::OK);
+    let frames = frames?;
+    assert!(frames.contains(&s.desk.to_string()), "{frames}");
+    assert!(!frames.contains(&other.to_string()), "{frames}");
+    let stored = s.messages(token, chat).await?;
+    let answer = stored.get(1).ok_or("no stored answer")?;
+    assert_eq!(field(answer, "routedAgentId"), json!(s.desk));
+    let given = s
+        .score(token, chat, answer, json!({"helpful": true}))
+        .await?;
+    assert_eq!(given, StatusCode::NO_CONTENT);
+    Ok(())
+}

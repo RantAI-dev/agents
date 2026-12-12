@@ -111,10 +111,11 @@ async function reloadChat(
   const tooLate = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("The stored chat did not arrive.")), RELOAD_WAIT_MS);
   });
+  const askedAt = Date.now();
   try {
     const detail = await Promise.race([api.getChat(chatId), tooLate]);
     if (detail.activeRunId) unread();
-    else dispatch({ type: "reloaded", turn, thread: threadFromDetail(detail) });
+    else dispatch({ type: "reloaded", turn, thread: threadFromDetail(detail, askedAt) });
   } catch {
     unread();
   } finally {

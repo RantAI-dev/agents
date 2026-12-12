@@ -163,13 +163,13 @@ export function WorkspaceShell({
     routeChatId,
     threadChatId: thread.chatId,
   });
-  const opening = useRouteChat(api, pendingChat, (detail) => {
+  const opening = useRouteChat(api, pendingChat, (detail, askedAt) => {
     answer.leave();
     // Back can land on a saved chat while Incognito is still on.
     if (incognito) dispatch({ type: "new-chat" });
     setSelectedProjectId(detail.session.projectId ?? null);
     restoreAgent(detail.session);
-    threadDispatch({ type: "load", thread: threadFromDetail(detail) });
+    threadDispatch({ type: "load", thread: threadFromDetail(detail, askedAt) });
     if (detail.activeRunId) {
       const run = { chatId: detail.session.id, runId: detail.activeRunId };
       void rejoinChatRun(api, run, threadDispatch, answer.watch());

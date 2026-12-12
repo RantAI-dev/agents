@@ -41,6 +41,8 @@ export interface ChatThread {
   chatId: string | null;
   incognito: boolean;
   messages: ThreadMessage[];
+  /** When a saved chat was asked for; scores saved since are missing from it. */
+  askedAt?: number;
   streaming: boolean;
   error: string | null;
   /** The connection to the running answer is down and being restored. */
@@ -336,9 +338,10 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
 }
 
 /** Rebuilds a thread from `GET /v1/chats/{id}` (opening a chat from Recents). */
-export function threadFromDetail(detail: ChatDetailDto): ChatThread {
+export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): ChatThread {
   return {
     ...emptyThread(detail.session.isIncognito),
+    askedAt,
     chatId: detail.session.id,
     messages: [...detail.messages]
       .sort((a, b) => a.seq - b.seq)
@@ -368,10 +371,11 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
 
 /** A stored chat may have been read before the reader's last scores were saved; those win. */
 export function withScores(thread: ChatThread, scores: Pick<ScoreWriter, "newer">): ChatThread {
+  const { askedAt = Date.now() } = thread;
   return {
     ...thread,
     messages: thread.messages.map((m) => {
-      const score = m.scoreId ? scores.newer(m.scoreId) : undefined;
+      const score = m.scoreId ? scores.newer(m.scoreId, askedAt) : undefined;
       return score === undefined ? m : { ...m, score };
     }),
   };

@@ -157,6 +157,27 @@ impl RoutedTurn {
         })
     }
 
+    /// Names the agent that runs when the chat was pinned to another one while the router was
+    /// deciding; the frame, the stored answer and its score all speak of the agent that answers.
+    ///
+    /// # Errors
+    /// Returns `Internal` when the agent's name cannot be read.
+    pub(crate) async fn follow_pin(
+        &mut self,
+        tx: &mut TenantTx<'_>,
+        runs: Option<Uuid>,
+    ) -> Result<(), ApiError> {
+        if let (Some(routed), Some(runs)) = (self.agent_id, runs)
+            && routed != runs
+        {
+            self.agent_name = agent_name(tx, runs).await?;
+            self.agent_id = Some(runs);
+            self.alternate_agent_id = None;
+            self.step = STEP_NAMED;
+        }
+        Ok(())
+    }
+
     /// The engine the other one would have used, for `decision_events.shadow_engine`.
     #[must_use]
     pub(crate) fn shadow_engine(&self) -> Option<&'static str> {
