@@ -56,6 +56,12 @@
   .msg__actions {
     flex-wrap: wrap;
   }
+  /* The pair may wrap to its own line, where a divider would have nothing to divide. */
+  .msg__score {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
 }
 @media (pointer: coarse) {
   .score-why__opt {

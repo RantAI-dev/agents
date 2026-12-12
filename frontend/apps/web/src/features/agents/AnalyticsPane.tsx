@@ -82,8 +82,7 @@ export function AnalyticsPane({ api, agentId, initialAnalytics }: AnalyticsPaneP
         <div className="ag-gate__copy">
           <Icon name="pulse" size={14} />
           <p className="ag-privacy-note">
-            Aggregated run, token, and tool metrics only — user prompts and replies are never stored
-            here.
+            Runs, tokens and tool calls since the first run. No chats are shown.
           </p>
         </div>
         <Button size="sm" variant="ghost" disabled={refreshing} onClick={() => void load(true)}>

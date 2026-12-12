@@ -349,7 +349,7 @@ describe("Agents Phase C: Pipelines binding, Evals publish gate & Analytics", ()
     expect(html).toContain("16,500");
     expect(html).toContain("lookup_ticket");
     expect(html).toContain("180ms");
-    expect(html).toContain("never stored");
+    expect(html).toContain("No chats are shown.");
 
     const editorHtml = renderToStaticMarkup(
       <AgentEditorView

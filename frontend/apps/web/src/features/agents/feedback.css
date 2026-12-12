@@ -9,6 +9,10 @@
   justify-content: space-between;
   gap: 12px;
 }
+.ag-fb__period {
+  flex: none;
+  width: 160px;
+}
 .ag-fb h2,
 .ag-fb h3,
 .ag-fb p,

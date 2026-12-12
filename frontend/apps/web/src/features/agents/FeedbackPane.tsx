@@ -34,11 +34,11 @@ export function FeedbackPane({ api, agentId, initialAnalytics }: FeedbackPanePro
       <header className="ag-fb__head">
         <h2>Feedback</h2>
         <SelectMenu
+          className="ag-fb__period"
           value={period}
           options={PERIODS}
           onChange={setPeriod}
           ariaLabel="Period"
-          align="end"
         />
       </header>
       {feedback.kind === "loading" ? (
