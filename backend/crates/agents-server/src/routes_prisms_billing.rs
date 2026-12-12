@@ -17,6 +17,7 @@ pub use agent_eval_runner::{run_consumer, run_next_eval_job, run_next_eval_job_i
 pub(crate) mod agent_mcp_profiles;
 mod agent_versions;
 mod agents_mcp;
+pub(crate) mod avatars;
 mod billing;
 pub(crate) mod default_agents;
 pub mod dto;
@@ -38,6 +39,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(prisms::router())
         .merge(prism_comments::router())
         .merge(agents_mcp::router())
+        .merge(avatars::router())
         .merge(agent_versions::router())
         .merge(agent_evals::router())
         .merge(agent_analytics::router())

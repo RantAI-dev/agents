@@ -311,6 +311,9 @@ async fn rollback_agent_version(
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         row.published_version_id = Some(new_ver_id);
 
+        let avatar_url =
+            super::avatars::agent_avatar_url(&mut tx, principal.tenant_id.as_uuid(), id).await?;
+
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -319,6 +322,7 @@ async fn rollback_agent_version(
             row,
             principal.tenant_id.as_uuid(),
             principal.user_id.as_uuid(),
+            avatar_url,
         ))
         .into_response())
     }
