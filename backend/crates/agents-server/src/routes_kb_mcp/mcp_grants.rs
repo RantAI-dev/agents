@@ -291,7 +291,7 @@ async fn visible_servers(
                          AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
                               OR (g.principal_kind = 'user' AND g.principal_id = $2) \
                               OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($3)))))))) \
-         ORDER BY s.id DESC LIMIT 500",
+         ORDER BY s.id DESC LIMIT CASE WHEN $4::uuid[] IS NULL THEN 500 END",
     )
     .bind(tenant_uuid)
     .bind(user_id.as_uuid())
@@ -304,12 +304,23 @@ async fn visible_servers(
     if !has_role_assignments {
         return Ok(granted);
     }
+    // Granted servers first: the limit must not drop one the member was given by name.
     let remaining: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM mcp_servers WHERE NOT (id = ANY($1)) \
-           AND ($2::uuid[] IS NULL OR id = ANY($2)) ORDER BY id DESC LIMIT 500",
+        "SELECT s.id FROM mcp_servers s WHERE NOT (s.id = ANY($1)) \
+           AND ($2::uuid[] IS NULL OR s.id = ANY($2)) \
+         ORDER BY EXISTS (SELECT 1 FROM resource_grants g \
+                          WHERE g.tenant_id = s.tenant_id AND g.resource_kind = 'mcp_server' \
+                            AND g.resource_id = s.id \
+                            AND ((g.principal_kind = 'tenant' AND g.principal_id = g.tenant_id) \
+                              OR (g.principal_kind = 'user' AND g.principal_id = $3) \
+                              OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4)))) DESC, \
+                  s.id DESC \
+         LIMIT CASE WHEN $2::uuid[] IS NULL THEN 500 END",
     )
     .bind(&granted)
     .bind(only)
+    .bind(user_id.as_uuid())
+    .bind(&units)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;

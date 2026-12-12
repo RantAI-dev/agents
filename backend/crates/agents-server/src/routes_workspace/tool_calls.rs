@@ -13,11 +13,11 @@ use agents_llm::client::Cancel;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::chat_guard::mask_input_json;
 use super::kb_tool_output::ToolExecOutput;
 use super::kb_tools::{AgenticLoopContext, MAX_KB_TOOL_CALLS, execute_kb_tool, is_kb_tool};
 use super::mcp_dispatch::{McpDispatchOutcome, dispatch_mcp_tool};
 use super::memory_tools::{execute_memory_tool, is_memory_tool};
+use super::tool_call_masking::mask_input_json;
 use crate::AppState;
 use crate::routes_kb_mcp::pipeline_runs::run_bound_pipeline;
 

@@ -20,13 +20,17 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::mcp_grants::visible_among;
 
-/// The MCP tool names in this agent's events that the viewer may not read.
+/// The MCP tool names in this agent's events that the viewer may read. An allowlist, so a name first
+/// used after this query stays hidden.
 ///
 /// An event stores the tool's name without its server, so the name decides. It is shown only when a
 /// server the viewer can see offers such a tool. When the agent uses that name on a server they
 /// cannot see, one of the agent's own visible servers has to offer it; otherwise an unrelated server
 /// of the viewer would confirm what the hidden one does. A name no server offers any more is hidden.
-async fn hidden_tool_names(
+///
+/// Limit: two servers of this agent offering the same name share one row, so a viewer who sees only
+/// one of them reads the calls of both under a name they already know.
+async fn shown_tool_names(
     tx: &mut TenantTx<'_>,
     viewer: UserId,
     agent_id: Uuid,
@@ -67,7 +71,7 @@ async fn hidden_tool_names(
                     tool == name && visible.contains(server) == seen && (*bound || !by_agent)
                 })
             };
-            !offered(true, false) || (offered(false, true) && !offered(true, true))
+            offered(true, false) && (!offered(false, true) || offered(true, true))
         })
         .collect())
 }
@@ -157,10 +161,10 @@ async fn get_agent_analytics(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
 
-        let hidden_tools = hidden_tool_names(&mut tx, principal.user_id, id).await?;
+        let shown_tools = shown_tool_names(&mut tx, principal.user_id, id).await?;
         let tool_rows: Vec<(String, Option<String>, i64, i64, i64, i64)> = sqlx::query_as(
             "SELECT tool_kind, \
-                    CASE WHEN tool_kind = 'mcp' AND tool_name = ANY($2) THEN NULL \
+                    CASE WHEN tool_kind = 'mcp' AND NOT (tool_name = ANY($2)) THEN NULL \
                          ELSE tool_name END AS shown_name, \
                     count(*)::bigint, \
                     count(*) FILTER (WHERE NOT ok)::bigint, \
@@ -171,7 +175,7 @@ async fn get_agent_analytics(
              ORDER BY count(*) DESC LIMIT 30",
         )
         .bind(id)
-        .bind(&hidden_tools)
+        .bind(&shown_tools)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
