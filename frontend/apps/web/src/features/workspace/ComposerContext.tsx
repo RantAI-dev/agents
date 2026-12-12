@@ -9,6 +9,11 @@ import {
 import { agentGlyph } from "../agents/aiDraft";
 import { AUTO_MODE, type ChatMode, DEFAULT_CHAT_MODELS } from "./data";
 
+/** Puts focus back on the button that opened a popover. */
+export function focusOpener(root: HTMLElement | null) {
+  root?.querySelector<HTMLElement>("[aria-expanded]")?.focus();
+}
+
 /** Closes a popover on an outside press or Escape. */
 export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
   useEffect(() => {
@@ -17,7 +22,10 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, on
       if (ref.current && !ref.current.contains(event.target as Node)) onClose();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      // The pressed item goes away with the popover; focus returns to what opened it.
+      if (ref.current?.contains(document.activeElement)) focusOpener(ref.current);
+      onClose();
     };
     document.addEventListener("mousedown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -40,6 +48,12 @@ export interface ModePickerProps {
   onOpenChange: (open: boolean) => void;
   onPickMode: (modeId: ChatMode) => void;
   onPickAgent: (agentId: string) => void;
+  /** Agents the person turned off; the menu leaves them out, a chat already on one keeps it. */
+  isOff?: ((agentId: string) => boolean) | undefined;
+  /** Turns one on again from here, for people who cannot open the Agents page. */
+  onTurnOn?: ((agentId: string) => void) | undefined;
+  /** Opens the Agents page; hidden when the workspace keeps that page to admins. */
+  onManage?: (() => void) | undefined;
 }
 
 /** The composer's leading pill: Auto first, then Just Chat and Knowledge Chat, then the user's agents. */
@@ -53,12 +67,19 @@ export function ModePicker({
   onOpenChange,
   onPickMode,
   onPickAgent,
+  isOff = () => false,
+  onTurnOn,
+  onManage,
 }: ModePickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   useDismiss(rootRef, open && !locked, () => onOpenChange(false));
   const builtInDefaults = agents.filter(isBuiltInDefaultAgent);
   // A chat runs the published version, so an agent that was never published cannot answer one.
-  const customAgents = agents.filter((a) => !isBuiltInDefaultAgent(a) && a.publishedVersionId);
+  const customAgents = agents.filter(
+    (a) => !isBuiltInDefaultAgent(a) && a.publishedVersionId && !isOff(a.id),
+  );
+  const turnedOff =
+    onManage || !onTurnOn ? [] : agents.filter((a) => a.publishedVersionId && isOff(a.id));
   const defaultJustChat =
     builtInDefaults.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
   const defaultKnowledge =
@@ -120,7 +141,11 @@ export function ModePicker({
         <Icon name="chevron-down" size={12} />
       </button>
       {open ? (
-        <div className="ctx-pick__menu" role="menu" aria-label="Select chat mode or agent">
+        <div
+          className="ctx-pick__menu ctx-pick__menu--agents"
+          role="menu"
+          aria-label="Select chat mode or agent"
+        >
           <button
             type="button"
             role="menuitemradio"
@@ -135,27 +160,29 @@ export function ModePicker({
             </span>
           </button>
           {builtInDefaults.length > 0
-            ? builtInDefaults.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  role="menuitemradio"
-                  className="ctx-pick__opt"
-                  aria-checked={effectiveAgent?.id === a.id}
-                  onClick={() => onPickAgent(a.id)}
-                >
-                  <PixelAgentTile
-                    glyph={agentGlyph(a)}
-                    src={a.avatarUrl}
-                    size="sm"
-                    variant="neutral"
-                  />
-                  <span className="ctx-pick__opt-text">
-                    <span>{a.name}</span>
-                    <small>{a.description || "Workspace default"}</small>
-                  </span>
-                </button>
-              ))
+            ? builtInDefaults
+                .filter((a) => !isOff(a.id))
+                .map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    role="menuitemradio"
+                    className="ctx-pick__opt"
+                    aria-checked={effectiveAgent?.id === a.id}
+                    onClick={() => onPickAgent(a.id)}
+                  >
+                    <PixelAgentTile
+                      glyph={agentGlyph(a)}
+                      src={a.avatarUrl}
+                      size="sm"
+                      variant="neutral"
+                    />
+                    <span className="ctx-pick__opt-text">
+                      <span>{a.name}</span>
+                      <small>{a.description || "Workspace default"}</small>
+                    </span>
+                  </button>
+                ))
             : DEFAULT_CHAT_MODELS.map((mode) => (
                 <button
                   key={mode.id}
@@ -187,9 +214,34 @@ export function ModePicker({
               onClick={() => onPickAgent(a.id)}
             >
               <PixelAgentTile glyph={agentGlyph(a)} src={a.avatarUrl} size="sm" />
-              <span>{a.name}</span>
+              <span className="ctx-pick__opt-text">
+                <span>{a.name}</span>
+                {a.description ? <small>{a.description}</small> : null}
+              </span>
             </button>
           ))}
+          {turnedOff.length > 0 ? <hr className="ctx-pick__sep" /> : null}
+          {turnedOff.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="menuitem"
+              className="ctx-pick__opt ctx-pick__opt--off"
+              onClick={() => onTurnOn?.(a.id)}
+            >
+              <PixelAgentTile glyph={agentGlyph(a)} src={a.avatarUrl} size="sm" />
+              <span className="ctx-pick__opt-text">
+                <span>{a.name}</span>
+                <small>Off for you. Turn on</small>
+              </span>
+            </button>
+          ))}
+          {onManage ? (
+            <button type="button" role="menuitem" className="ctx-pick__manage" onClick={onManage}>
+              <Icon name="sliders" size={14} />
+              Manage my agents
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

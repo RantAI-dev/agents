@@ -7,6 +7,7 @@ import { AgentsList } from "./AgentsList";
 import { CreateAgentView } from "./CreateAgentView";
 import { type AgentDraft, emptyDraft } from "./agentDraft";
 import { createAgentFromDraft, loadAgents } from "./agentsApi";
+import type { OffAgents } from "./useOffAgents";
 
 export type AgentsScreen =
   | { kind: "list" }
@@ -18,6 +19,7 @@ export interface AgentsViewProps {
   onStartChatWithAgent: (agent: AgentDto) => void;
   /** Notifies the shell so the composer picks up edits to default or custom agents immediately. */
   onAgentsChanged?: () => void;
+  off?: OffAgents | null | undefined;
   /** Starting sub-view (tests, deep links); the list by default. */
   initialScreen?: AgentsScreen;
   /** `embedded` drops the list's own title so a host page (Admin) can own the header. */
@@ -32,6 +34,7 @@ export function AgentsView({
   api,
   onStartChatWithAgent,
   onAgentsChanged,
+  off,
   initialScreen = { kind: "list" },
   chrome = "standalone",
   renderHead,
@@ -102,6 +105,7 @@ export function AgentsView({
   return (
     <AgentsList
       chrome={chrome}
+      off={off}
       head={renderHead?.(openCreate)}
       agents={agents}
       onRetry={reload}

@@ -3,7 +3,7 @@
 //! evaluation itself lives in [`super::routing_preview_runner`]. Every route needs the
 //! AI-policy permission, and validation matches an example add.
 
-use agents_kernel::{ApiError, ErrorCode, FieldError};
+use agents_kernel::{ApiError, ErrorCode};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -13,7 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::common::{ApiResult, internal};
+use super::common::{ApiResult, internal, invalid_field};
 use super::routing_eval::{RoutingCaseRow, load_context, routing_suite_sha256};
 use super::routing_examples::{
     MAX_WORKSPACE_EXAMPLES_PER_AGENT, card_has_text, mask_example, proposal_card,
@@ -28,10 +28,6 @@ use super::routing_tests::{db_code, require_permission, validate_engine};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
-
-fn invalid_field(field: &str, code: &'static str, message: &str) -> ApiError {
-    ApiError::invalid(vec![FieldError::new(field, code, message)])
-}
 
 #[utoipa::path(
     post, path = "/v1/admin/routing/previews", tag = "admin",

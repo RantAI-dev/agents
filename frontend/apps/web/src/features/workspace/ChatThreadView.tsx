@@ -3,6 +3,7 @@ import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { AnsweredBy, type AnsweredByProps } from "./AnsweredBy";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
 import { ArtifactCard, type ArtifactCardState } from "./ArtifactCard";
 import { MarkdownBody } from "./MarkdownBody";
@@ -61,8 +62,12 @@ export interface ChatThreadViewProps {
         req: McpApprovalRequest,
       ) => Promise<import("@rantai/api-client").McpInvocationDto | null | undefined>)
     | undefined;
-  /** "switch" next to "Answered by": the person picks another agent for this answer. */
+  /** In the menu of "Answered by": the person picks another agent for this answer. */
   onSwitchAgent?: ((messageId: string) => void) | undefined;
+  /** "Turn off for me" on the agent that answered; nothing for an agent that is always on. */
+  offSwitch?:
+    | ((agentId: string) => Pick<AnsweredByProps, "off" | "offFailed" | "onSetOff">)
+    | undefined;
   /** Persists denial of a durable MCP approval request. */
   onDenyTool?: ((req: McpApprovalRequest) => Promise<void>) | undefined;
 }
@@ -188,6 +193,7 @@ export function ChatThreadView({
   onApproveTool,
   onDenyTool,
   onSwitchAgent,
+  offSwitch,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
   const canvasOpen = Boolean(canvas);
@@ -257,32 +263,21 @@ export function ChatThreadView({
                 >
                   {m.role === "assistant" ? (
                     <div className="msg__body">
-                      <span className="msg__by">
-                        <PixelAgentTile
-                          glyph={glyph}
-                          src={thread.incognito ? null : agentPhoto?.(m.answeredBy?.agentId)}
-                          size="sm"
-                        />
-                        <span>
-                          Answered by <b>{m.answeredBy?.agentName || agentName || BRAND_NAME}</b>
-                        </span>
-                        {m.answeredBy &&
-                        m.answeredBy.step !== "named" &&
-                        onSwitchAgent &&
-                        settled &&
-                        !thread.streaming ? (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <button
-                              type="button"
-                              className="msg__switch"
-                              onClick={() => onSwitchAgent(m.id)}
-                            >
-                              switch
-                            </button>
-                          </>
-                        ) : null}
-                      </span>
+                      <AnsweredBy
+                        name={m.answeredBy?.agentName || agentName || BRAND_NAME}
+                        glyph={glyph}
+                        photo={thread.incognito ? null : agentPhoto?.(m.answeredBy?.agentId)}
+                        onSwitch={
+                          m.answeredBy &&
+                          m.answeredBy.step !== "named" &&
+                          onSwitchAgent &&
+                          settled &&
+                          !thread.streaming
+                            ? () => onSwitchAgent(m.id)
+                            : undefined
+                        }
+                        {...(settled && m.answeredBy ? offSwitch?.(m.answeredBy.agentId) : {})}
+                      />
                       {m.toolCalls && m.toolCalls.length > 0 ? (
                         <ToolTrace calls={m.toolCalls} />
                       ) : null}

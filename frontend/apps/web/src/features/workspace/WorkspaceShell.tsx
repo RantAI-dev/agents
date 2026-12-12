@@ -9,8 +9,9 @@ import { useEffect, useReducer, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
-import { DEFAULT_JUST_CHAT_PURPOSE, DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
+import { DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { agentGlyph } from "../agents/aiDraft";
+import { offSwitchFor, useOffAgents } from "../agents/useOffAgents";
 import { KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import { PrismsView } from "../prisms/PrismsView";
@@ -40,7 +41,7 @@ import {
 } from "./chatThread";
 import { type TurnInput, rejoinChatRun, runChatTurn } from "./chatTurn";
 import { useCurrentUser } from "./currentUser";
-import { type ChatMode, PRIMARY_NAV, type RecentChat } from "./data";
+import { PRIMARY_NAV, type RecentChat } from "./data";
 import {
   INITIAL_WORKSPACE,
   type WorkspaceAction,
@@ -104,7 +105,6 @@ export function WorkspaceShell({
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
   const answer = useAnswerStream();
-  const [chatMode, setChatMode] = useState<ChatMode>("auto");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const chatCtx = useChatContext();
@@ -118,22 +118,23 @@ export function WorkspaceShell({
   const activeItem = PRIMARY_NAV.find((n) => n.id === activeView);
   const live = sidebar.kind === "ready" ? sidebar.data : EMPTY_SIDEBAR;
   const liveExtras = extras.kind === "ready" ? extras.data : EMPTY_EXTRAS;
+  const off = useOffAgents(api);
   const {
-    modelFor,
+    chatMode,
+    setChatMode,
+    defaultJustChat,
+    defaultKnowledge,
+    activeAgent,
+    isOff,
+    leaveOffAgent,
+    model,
     modelChosen,
     chooseModel,
     selectedAgentId,
-    selectedAgent,
     restoreAgent,
     selectAgent,
     chooseAgent,
-  } = useAgentModel(liveExtras.agents);
-  const defaultJustChat =
-    liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_JUST_CHAT_PURPOSE) ?? null;
-  const defaultKnowledge =
-    liveExtras.agents.find((a) => a.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE) ?? null;
-  const modeAgent = chatMode === "knowledge-chat" ? defaultKnowledge : defaultJustChat;
-  const model = modelFor(selectedAgent ?? (chatMode === "auto" ? null : modeAgent));
+  } = useAgentModel(liveExtras.agents, off);
   const projects = projectsOverride ?? live.projects;
   const recents = recentEdits.apply([
     ...created,
@@ -166,7 +167,7 @@ export function WorkspaceShell({
     // Back can land on a saved chat while Incognito is still on.
     if (incognito) dispatch({ type: "new-chat" });
     setSelectedProjectId(detail.session.projectId ?? null);
-    restoreAgent(detail.session.agentId ?? null);
+    restoreAgent(detail.session);
     threadDispatch({ type: "load", thread: threadFromDetail(detail) });
     if (detail.activeRunId) {
       const run = { chatId: detail.session.id, runId: detail.activeRunId };
@@ -178,6 +179,7 @@ export function WorkspaceShell({
   const go = (action: WorkspaceAction) => {
     answer.leave();
     const next = workspaceReducer({ incognito, view: activeView }, action);
+    leaveOffAgent();
     if (next.incognito || action.type === "new-chat") {
       setSelectedProjectId(null);
     }
@@ -333,7 +335,7 @@ export function WorkspaceShell({
   const agentSwitch = useAgentSwitch({
     api,
     thread,
-    agents: liveExtras.agents,
+    agents: liveExtras.agents.filter((a) => !isOff(a.id)),
     onPinned: chooseAgent,
     onRetry: retry,
   });
@@ -363,7 +365,6 @@ export function WorkspaceShell({
     send(fixPrompt(req, artifacts.slugFor(req.prismId)), { prismIds: [req.prismId] });
 
   const hasThread = thread.messages.length > 0;
-  const activeAgent = selectedAgent ?? modeAgent;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const activeModeName =
     activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
@@ -393,6 +394,13 @@ export function WorkspaceShell({
       agents={liveExtras.agents}
       selectedAgentId={selectedAgentId}
       onSelectAgent={selectAgent}
+      isAgentOff={isOff}
+      onTurnAgentOn={(id) => off?.set(id, false)}
+      onManageAgents={
+        isWorkspaceViewBlocked("agents", liveExtras.features)
+          ? undefined
+          : () => go({ type: "navigate", view: "agents" })
+      }
       projects={projects}
       selectedProjectId={selectedProjectId}
       onSelectProject={setSelectedProjectId}
@@ -458,6 +466,7 @@ export function WorkspaceShell({
             api={api}
             onStartChatWithAgent={startChatWithAgent}
             onAgentsChanged={reloadExtras}
+            off={off}
           />
         );
       case "prisms":
@@ -497,6 +506,7 @@ export function WorkspaceShell({
             }}
             onDenyTool={(req) => denyToolRequest(api, req)}
             onSwitchAgent={agentSwitch.onSwitchAgent}
+            offSwitch={(id) => offSwitchFor(off, id, defaultJustChat?.id)}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}
             onSaveAsPrism={(block) => void openInPrism(block, chatTitle)}
             chatTitle={chatTitle}

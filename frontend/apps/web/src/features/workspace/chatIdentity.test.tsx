@@ -170,9 +170,9 @@ describe("the chat on screen", () => {
         <ChatThreadView thread={t} agentName="Just Chat" onSwitchAgent={() => undefined} />,
       );
     expect(html(opened)).toContain("HR policy helper");
-    expect(html(opened)).toContain(">switch</button>");
+    expect(html(opened)).toContain('class="by-name"');
     // Switching asks again, which cannot happen until the running answer ends.
-    expect(html({ ...opened, streaming: true })).not.toContain(">switch</button>");
+    expect(html({ ...opened, streaming: true })).not.toContain('class="by-name"');
   });
 });
 

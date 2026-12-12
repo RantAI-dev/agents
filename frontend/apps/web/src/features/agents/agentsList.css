@@ -126,6 +126,27 @@
   pointer-events: none;
 }
 
+/* The person's own switch, in a column of its own. */
+.ag-mine {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  text-align: right;
+  color: var(--rai-text-muted);
+}
+.ag-row__mine {
+  display: flex;
+  justify-content: flex-end;
+  width: 72px;
+  font-size: 12.5px;
+  color: var(--rai-text-muted);
+}
+.ag-row--off .ag-row__name {
+  color: var(--rai-text-muted);
+}
+.ag-row--off .rai-tile {
+  opacity: 0.45;
+}
+
 .ag-drafts {
   margin-top: 12px;
 }
@@ -167,8 +188,12 @@
 
 @media (max-width: 640px) {
   /* The whole row opens the agent, so the text buttons that do the same give way to the name. */
-  .ag-row__edit {
+  .ag-row__edit,
+  .ag-rows--mine .ag-row__chat {
     display: none;
+  }
+  .ag-row__mine {
+    width: auto;
   }
   .ag-row__chevron {
     display: block;

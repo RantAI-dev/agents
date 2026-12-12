@@ -11,7 +11,7 @@ use agents_auth::sessions::Principal;
 use agents_core::ai_policy::RouterEngine;
 use agents_db::TenantTx;
 use agents_db::ai_policy::{AiPolicyStore, TenantAiPolicy};
-use agents_kernel::{ApiError, ErrorCode, FieldError};
+use agents_kernel::{ApiError, ErrorCode};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -22,7 +22,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::chat_guard::{compiled_policy, scan_input};
-use super::common::{ApiResult, PageQuery, internal, next_cursor, page_limit};
+use super::common::{ApiResult, PageQuery, internal, invalid_field, next_cursor, page_limit};
 use super::decision::resolve_default_agent;
 use super::routing_eval::{
     RoutingCaseRow, evaluate_message, is_blocked, load_context, routing_suite_sha256,
@@ -71,10 +71,6 @@ fn acquire_try_slot(tenant: Uuid) -> Option<TrySlot> {
     }
     *count += 1;
     Some(TrySlot(tenant))
-}
-
-fn invalid_field(field: &str, code: &'static str, message: &str) -> ApiError {
-    ApiError::invalid(vec![FieldError::new(field, code, message)])
 }
 
 pub(super) async fn require_permission(
@@ -140,7 +136,7 @@ async fn policy_and_default(
     principal: &Principal,
 ) -> Result<(TenantAiPolicy, Uuid), ApiError> {
     let policy = AiPolicyStore::get(tx).await.map_err(|_| internal())?;
-    let default_agent_id = resolve_default_agent(tx, principal, &policy).await?;
+    let default_agent_id = resolve_default_agent(tx, principal, &policy, &HashSet::new()).await?;
     Ok((policy, default_agent_id))
 }
 
