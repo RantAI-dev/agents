@@ -265,7 +265,7 @@ async fn upsert_agent_mcp_profile(
             }
         }
 
-        lock_agent(&mut tx, id).await?;
+        lock_binding(&mut tx, id, server_id).await?;
         let reset = body.reset_skill_md == Some(true);
         // Read the current row (locking it) and compute the next state explicitly. An ON CONFLICT
         // ... COALESCE expression would need the same parameter in two type-inference contexts;
@@ -377,7 +377,7 @@ async fn delete_agent_mcp_profile(
             AccessLevel::Edit,
         );
         authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-        lock_agent(&mut tx, id).await?;
+        lock_binding(&mut tx, id, server_id).await?;
         let deleted =
             sqlx::query("DELETE FROM agent_mcp_profiles WHERE agent_id = $1 AND server_id = $2")
                 .bind(id)
@@ -411,14 +411,27 @@ async fn delete_agent_mcp_profile(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-/// Every profile write takes the agent row first, so it cannot deadlock with another one or miss a
-/// version published meanwhile.
-async fn lock_agent(tx: &mut TenantTx<'_>, agent_id: Uuid) -> Result<(), ApiError> {
-    sqlx::query("SELECT id FROM agents WHERE id = $1 FOR UPDATE")
-        .bind(agent_id)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+/// Every profile write locks the server, then the agent, before it touches the profile. Deleting a
+/// server takes the server first and then its profiles, and publishing takes the agent, so any
+/// other order can deadlock with one of them or miss a version published meanwhile.
+async fn lock_binding(
+    tx: &mut TenantTx<'_>,
+    agent_id: Uuid,
+    server_id: Uuid,
+) -> Result<(), ApiError> {
+    for (sql, id) in [
+        (
+            "SELECT id FROM mcp_servers WHERE id = $1 FOR KEY SHARE",
+            server_id,
+        ),
+        ("SELECT id FROM agents WHERE id = $1 FOR UPDATE", agent_id),
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+    }
     Ok(())
 }
 

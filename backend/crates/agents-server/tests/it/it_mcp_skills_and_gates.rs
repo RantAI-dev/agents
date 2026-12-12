@@ -1207,6 +1207,48 @@ async fn detaching_a_server_keeps_its_tools_off_until_the_next_publish() -> Test
     Ok(())
 }
 
+/// Detaching a server while it is being deleted: one of them waits, neither fails with a deadlock.
+#[tokio::test]
+async fn detaching_a_server_while_it_is_deleted_never_deadlocks() -> TestResult {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let (base, _mock) = spawn_mcp().await?;
+    for round in 0..16 {
+        let (server_id, _) = f.create_server(&base, "tenant_service").await?;
+        let agent = f
+            .expect(
+                Method::POST,
+                "/v1/agents",
+                &f.admin,
+                Some(json!({ "name": "Race", "systemPrompt": "x", "status": "published" })),
+                StatusCode::OK,
+            )
+            .await?;
+        let profile = format!("/v1/agents/{}/mcp-profiles/{server_id}", id(&agent)?);
+        f.expect(
+            Method::PUT,
+            &profile,
+            &f.admin,
+            Some(json!({ "isEnabled": false })),
+            StatusCode::OK,
+        )
+        .await?;
+        let server = format!("/v1/mcp/servers/{server_id}");
+        let (detached, deleted) = tokio::join!(
+            f.request(Method::DELETE, &profile, &f.admin, None),
+            f.request(Method::DELETE, &server, &f.admin, None),
+        );
+        let (detached, deleted) = (detached?, deleted?);
+        assert!(
+            matches!(detached.0, StatusCode::NO_CONTENT | StatusCode::NOT_FOUND),
+            "round {round}: {detached:?}"
+        );
+        assert_eq!(deleted.0, StatusCode::NO_CONTENT, "round {round}");
+    }
+    Ok(())
+}
+
 // -----------------------------------------------------------------------------
 // 4. Workspace feature gates
 // -----------------------------------------------------------------------------

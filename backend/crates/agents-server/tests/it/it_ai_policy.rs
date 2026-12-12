@@ -641,7 +641,8 @@ async fn saving_and_deleting_the_default_agent_at_once_never_leaves_it_dangling(
     let Some(f) = fixture().await? else {
         return Ok(());
     };
-    let (mut saves, mut deletes) = (0, 0);
+    // The admin membership alone carries no `agent.delete`.
+    add_role(&f.pool, f.tenant_a, f.admin_a, f.admin_a, "all", &["*"]).await?;
     for round in 0..24 {
         let agent = seed_agent(&f.pool, f.tenant_a, f.admin_a, Grant::Tenant).await?;
         let mut tx = f.pool.begin_tenant(f.tenant_a, Some(f.admin_a)).await?;
@@ -687,12 +688,11 @@ async fn saving_and_deleting_the_default_agent_at_once_never_leaves_it_dangling(
         );
         let (saved, deleted) = (saved?, deleted?);
         match (saved.0, deleted.0) {
-            (StatusCode::OK, StatusCode::CONFLICT) => saves += 1,
-            (StatusCode::BAD_REQUEST, StatusCode::NO_CONTENT) => deletes += 1,
+            (StatusCode::OK, StatusCode::CONFLICT)
+            | (StatusCode::BAD_REQUEST, StatusCode::NO_CONTENT) => {}
             _ => return Err(format!("round {round}: save {saved:?}, delete {deleted:?}").into()),
         }
     }
-    assert!(saves + deletes == 24, "{saves} saves, {deletes} deletes");
     Ok(())
 }
 

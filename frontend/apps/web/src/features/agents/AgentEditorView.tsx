@@ -34,6 +34,7 @@ import {
   isBuiltInDefaultAgent,
   isDirty,
   publishState,
+  withoutServerTools,
 } from "./agentDraft";
 import {
   type AccessData,
@@ -142,6 +143,14 @@ export function AgentEditorView({
     setAgent((current) => ({ ...current, avatarUrl: next.avatarUrl ?? null }));
     setError(null);
     onSaved(next);
+  };
+
+  // The API dropped these from the saved draft; sending them again would switch them back on.
+  const dropServerTools = (serverId: string) => {
+    const server = sources.servers.find((s) => s.id === serverId);
+    if (!server) return;
+    setAgent((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, server) }));
+    setDraft((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, server) }));
   };
 
   const save = (publish: boolean, changeSummary?: string, skipEvalGate = false) => {
@@ -306,7 +315,12 @@ export function AgentEditorView({
             ) : null}
             {tab === "tools" ? (
               <div className="ag-pane">
-                <AgentMcpProfilesPane api={api} agentId={agent.id} servers={sources.servers} />
+                <AgentMcpProfilesPane
+                  api={api}
+                  agentId={agent.id}
+                  servers={sources.servers}
+                  onBindingChanged={dropServerTools}
+                />
                 {sources.servers.some((s) => s.tools.length > 0) ? (
                   <details className="tl-disclosure" open={draft.toolIds.length > 0}>
                     <summary>Direct tool bindings ({draft.toolIds.length} selected)</summary>

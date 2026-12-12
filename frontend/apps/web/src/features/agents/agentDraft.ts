@@ -5,6 +5,7 @@ import { DEFAULT_MODEL_ID, normalizeModelId } from "../workspace/data";
 import type {
   AgentDto,
   CreateAgentRequest,
+  McpServerDto,
   RiskTier,
   UpdateAgentRequest,
 } from "@rantai/api-client";
@@ -371,4 +372,13 @@ export function applyBuilderAnswer(
       return { ...draft, citeSources: true };
     }
   }
+}
+
+/** `toolIds` without the tools that belong to `server`. */
+export function withoutServerTools(
+  toolIds: readonly string[],
+  server: Pick<McpServerDto, "tools">,
+): string[] {
+  const gone = new Set(server.tools.map((tool) => tool.id));
+  return toolIds.filter((id) => !gone.has(id));
 }
