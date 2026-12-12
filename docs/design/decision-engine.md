@@ -141,6 +141,9 @@ Today a session's bound agent always wins. Instead:
 
 ### 3.5 Ties: two answers side by side
 
+> **Not built.** One agent answers a tie: the more confident one, or the default agent when the
+> tenant chose that. See `routing-tests.md` F1. The rest of this section is the plan if it is built.
+
 - **Who runs.** Only the top two, never three. Three would cost 3× the credits and is hard to
   compare.
 - **When it applies.** Only when **neither agent can run a write tool** in this turn. Two agents
