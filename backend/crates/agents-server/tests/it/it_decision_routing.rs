@@ -1575,7 +1575,9 @@ async fn the_default_agent_cannot_be_deleted_and_losing_it_falls_back_to_just_ch
         .execute(tx.conn())
         .await?;
     tx.commit().await?;
+    let fallback = answered_by().await?;
+    // Seeded by the turn that first needs it, so it cannot be looked up before.
     let just_chat = fixture.default_agent_id("default:just-chat").await?;
-    assert_eq!(answered_by().await?, Some(just_chat));
+    assert_eq!(fallback, Some(just_chat));
     Ok(())
 }
