@@ -508,6 +508,7 @@ async fn exec_search_past_chats(
 
     // Searches ONLY non-incognito, non-deleted sessions owned by caller in the active scope, and only
     // those with something to remember: a chat whose every message is excluded is not a hit at all.
+    // The stored index may hold a title that no longer counts, so a match in it is checked again.
     let rows: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
         "SELECT s.id, t.title, \
                 COALESCE(NULLIF(s.summary_text, ''), ( \
@@ -529,7 +530,9 @@ async fn exec_search_past_chats(
              WHERE m.session_id = s.id AND m.role = 'user' AND m.status = 'active' \
                AND NOT m.exclude_from_memory) \
            AND ( \
-             (s.summary_tsv IS NOT NULL AND s.summary_tsv @@ websearch_to_tsquery('simple', $5)) \
+             (s.summary_tsv @@ websearch_to_tsquery('simple', $5) \
+              AND to_tsvector('simple', t.title || ' ' || COALESCE(s.summary_text, '')) \
+                  @@ websearch_to_tsquery('simple', $5)) \
              OR t.title ILIKE $4 \
              OR EXISTS ( \
                SELECT 1 FROM chat_messages m \
