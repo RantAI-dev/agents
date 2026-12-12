@@ -1,6 +1,6 @@
 import type { AgentAnalyticsDto, AgentFeedbackDto, RantaiApi } from "@rantai/api-client";
 import { Button, EmptyState, Icon, SelectMenu } from "@rantai/ui";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { failureCopy, useResource } from "../../lib/resource";
 import { reasonLabel } from "../workspace/answerScores";
 import { AnalyticsPane } from "./AnalyticsPane";
@@ -16,18 +16,15 @@ type Period = (typeof PERIODS)[number]["value"];
 export interface FeedbackPaneProps {
   api: RantaiApi;
   agentId: string;
+  /** Publishing while this is open changes which version the counts call live. */
+  liveVersionId: string | null;
   initialAnalytics?: AgentAnalyticsDto | undefined;
 }
 
 /** How people rated this agent's answers. Counts only: no chats, no names. */
-export function FeedbackPane({ api, agentId, initialAnalytics }: FeedbackPaneProps) {
+export function FeedbackPane({ api, agentId, liveVersionId, initialAnalytics }: FeedbackPaneProps) {
   const [period, setPeriod] = useState<Period>("30");
   const [usageOpen, setUsageOpen] = useState(false);
-  const load = useCallback(
-    (days: Period) => api.getAgentFeedback(agentId, Number(days)),
-    [api, agentId],
-  );
-  const [feedback, reload] = useResource(load, period);
 
   return (
     <div className="ag-pane ag-fb">
@@ -41,22 +38,13 @@ export function FeedbackPane({ api, agentId, initialAnalytics }: FeedbackPanePro
           ariaLabel="Period"
         />
       </header>
-      {feedback.kind === "loading" ? (
-        <p className="ag-muted">Loading feedback…</p>
-      ) : feedback.kind === "error" ? (
-        <EmptyState
-          icon="alert"
-          title="Feedback didn't load"
-          description={failureCopy(feedback.reason)}
-          action={
-            <Button size="sm" onClick={reload}>
-              Try again
-            </Button>
-          }
-        />
-      ) : (
-        <FeedbackSummary data={feedback.data} />
-      )}
+      {/* Keyed, so counts of another period or version never stand under this one. */}
+      <FeedbackCounts
+        key={`${agentId} ${period} ${liveVersionId}`}
+        api={api}
+        agentId={agentId}
+        days={Number(period)}
+      />
       <details
         className="ag-fb__usage"
         onToggle={(event) => setUsageOpen(event.currentTarget.open)}
@@ -74,6 +62,25 @@ export function FeedbackPane({ api, agentId, initialAnalytics }: FeedbackPanePro
         ) : null}
       </details>
     </div>
+  );
+}
+
+function FeedbackCounts(props: { api: RantaiApi; agentId: string; days: number }) {
+  const { api, agentId, days } = props;
+  const [feedback, reload] = useResource(() => api.getAgentFeedback(agentId, days), api);
+  if (feedback.kind === "loading") return <p className="ag-muted">Loading feedback…</p>;
+  if (feedback.kind === "ready") return <FeedbackSummary data={feedback.data} />;
+  return (
+    <EmptyState
+      icon="alert"
+      title="Feedback didn't load"
+      description={failureCopy(feedback.reason)}
+      action={
+        <Button size="sm" onClick={reload}>
+          Try again
+        </Button>
+      }
+    />
   );
 }
 
@@ -114,9 +121,9 @@ export function FeedbackSummary({ data }: { data: AgentFeedbackDto }) {
         <h3>By version</h3>
         <dl className="ag-fb__rows">
           {data.byVersion.map((v) => (
-            <div key={v.version ?? "gone"}>
+            <div key={v.version}>
               <dt>
-                {v.version ? `v${v.version}` : "Removed version"}
+                v{v.version}
                 {v.isLive ? ", live" : ""}
               </dt>
               <dd>

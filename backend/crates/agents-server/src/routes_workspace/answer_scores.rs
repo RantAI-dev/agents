@@ -88,8 +88,7 @@ pub(crate) struct FeedbackReasonDto {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FeedbackVersionDto {
-    /// `null` when the version no longer exists.
-    pub version: Option<i32>,
+    pub version: i32,
     pub is_live: bool,
     pub helpful: i64,
     pub not_helpful: i64,
@@ -255,8 +254,8 @@ async fn agent_feedback(
         let rows: Vec<ScoreGroup> = sqlx::query_as(
             "SELECT s.agent_version_id, v.version, s.helpful, s.reason, count(*)::bigint AS count \
              FROM answer_scores s \
-             LEFT JOIN agent_versions v \
-               ON v.tenant_id = s.tenant_id AND v.id = s.agent_version_id \
+             JOIN agent_versions v ON v.tenant_id = s.tenant_id \
+               AND v.agent_id = s.agent_id AND v.id = s.agent_version_id \
              WHERE s.agent_id = $1 AND s.created_at >= now() - make_interval(days => $2) \
              GROUP BY s.agent_version_id, v.version, s.helpful, s.reason",
         )
@@ -275,7 +274,7 @@ async fn agent_feedback(
 #[derive(Debug, sqlx::FromRow)]
 struct ScoreGroup {
     agent_version_id: Uuid,
-    version: Option<i32>,
+    version: i32,
     helpful: bool,
     reason: Option<String>,
     count: i64,
@@ -331,12 +330,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
 mod tests {
     use super::*;
 
-    fn group(
-        version: (Uuid, Option<i32>),
-        helpful: bool,
-        reason: Option<&str>,
-        count: i64,
-    ) -> ScoreGroup {
+    fn group(version: (Uuid, i32), helpful: bool, reason: Option<&str>, count: i64) -> ScoreGroup {
         ScoreGroup {
             agent_version_id: version.0,
             version: version.1,
@@ -348,7 +342,7 @@ mod tests {
 
     #[test]
     fn counts_add_up_per_version_and_reason() {
-        let (old, new) = ((Uuid::now_v7(), Some(5)), (Uuid::now_v7(), Some(6)));
+        let (old, new) = ((Uuid::now_v7(), 5), (Uuid::now_v7(), 6));
         let dto = summarize(
             30,
             Some(new.0),
@@ -376,7 +370,7 @@ mod tests {
             .iter()
             .map(|v| (v.version, v.is_live, v.helpful, v.not_helpful))
             .collect();
-        assert_eq!(versions, [(Some(6), true, 14, 3), (Some(5), false, 4, 3)]);
+        assert_eq!(versions, [(6, true, 14, 3), (5, false, 4, 3)]);
     }
 
     #[test]

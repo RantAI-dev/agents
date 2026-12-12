@@ -53,8 +53,9 @@ export function useResource<T, K = null>(
   }, [key]);
 
   const reload = useCallback(() => {
-    void settle(() => loadRef.current(keyRef.current)).then((next) => {
-      if (mounted.current) setState(next);
+    const asked = keyRef.current;
+    void settle(() => loadRef.current(asked)).then((next) => {
+      if (mounted.current && keyRef.current === asked) setState(next);
     });
   }, []);
   return [state, reload];

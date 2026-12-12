@@ -356,6 +356,7 @@ export function AgentEditorView({
               <FeedbackPane
                 api={api}
                 agentId={agent.id}
+                liveVersionId={agent.publishedVersionId ?? null}
                 {...(initialAnalytics ? { initialAnalytics } : {})}
               />
             ) : null}

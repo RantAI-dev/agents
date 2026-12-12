@@ -3,17 +3,20 @@
 import type { RantaiApi } from "@rantai/api-client";
 import { type Dispatch, useMemo, useRef } from "react";
 import { type Score, ScoreWriter } from "./answerScores";
-import type { ChatThread, ThreadAction, ThreadMessage } from "./chatThread";
+import { type ChatThread, type ThreadAction, type ThreadMessage, withScores } from "./chatThread";
 import { LEFT_CHAT, SIGNED_OUT } from "./chatTurn";
 
-export function useAnswerStream(api: RantaiApi, dispatch: Dispatch<ThreadAction>) {
-  const scores = useMemo(
-    () =>
-      new ScoreWriter(api, (scoreId, score, failed) =>
-        dispatch({ type: "scored", scoreId, score, failed }),
-      ),
-    [api, dispatch],
-  );
+export function useAnswerStream(api: RantaiApi, toThread: Dispatch<ThreadAction>) {
+  const { scores, dispatch } = useMemo(() => {
+    const scores = new ScoreWriter(api, (scoreId, score, failed) =>
+      toThread({ type: "scored", scoreId, score, failed }),
+    );
+    const dispatch = (action: ThreadAction) =>
+      toThread(
+        "thread" in action ? { ...action, thread: withScores(action.thread, scores) } : action,
+      );
+    return { scores, dispatch };
+  }, [api, toThread]);
   const current = useRef<AbortController | null>(null);
   /** Aborted at sign-out: a question left behind in another chat must not go out after it. */
   const session = useRef(new AbortController());
@@ -22,6 +25,8 @@ export function useAnswerStream(api: RantaiApi, dispatch: Dispatch<ThreadAction>
     current.current = null;
   };
   return {
+    /** Changes the thread. A chat read while a score was being saved keeps that score. */
+    dispatch,
     /** Starts watching a new turn; its signal carries everything below. */
     watch: (): AbortSignal => {
       const controller = new AbortController();

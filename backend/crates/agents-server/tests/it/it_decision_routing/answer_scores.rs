@@ -87,7 +87,11 @@ impl Setup {
     }
 
     async fn feedback(&self, token: &str) -> TestResult<(StatusCode, Value)> {
-        let path = format!("/v1/agents/{}/feedback", self.desk);
+        self.feedback_of(self.desk, token).await
+    }
+
+    async fn feedback_of(&self, agent: Uuid, token: &str) -> TestResult<(StatusCode, Value)> {
+        let path = format!("/v1/agents/{agent}/feedback");
         self.call(Method::GET, &path, token, None).await
     }
 }
@@ -314,5 +318,138 @@ async fn what_is_not_a_finished_kept_answer_cannot_be_scored() -> TestResult {
         let (status, _) = s.call(Method::GET, &path, token, None).await?;
         assert_eq!(status, expected, "{path}");
     }
+    Ok(())
+}
+
+/// The chat's own agent answers even when a message names another one, so it gets the credit, on
+/// the version that answered.
+#[tokio::test]
+async fn a_score_goes_to_the_agent_and_version_that_answered() -> TestResult {
+    let Some(s) = setup().await? else {
+        return Ok(());
+    };
+    let token = &s.owner.token;
+    let other = json!({"name": "Other desk", "systemPrompt": "You are the other desk."});
+    let other = create_agent(&s.app, token, other).await?.id;
+    let chat = json!({"title": "Leave", "agentId": s.desk});
+    let chat = create_chat(&s.app, token, chat).await?.id;
+    let file = json!({"filename": "note.txt", "dataBase64": "aGFsbw=="});
+    let (uploaded, file) = s.call(Method::POST, "/v1/files", token, Some(file)).await?;
+    assert_eq!(uploaded, StatusCode::CREATED, "{file}");
+    for body in [
+        json!({"content": "halo", "agentId": other}),
+        json!({"content": "", "attachmentIds": [field(&file, "id")]}),
+    ] {
+        let frames = post_message(&s.app, token, chat, body).await?;
+        assert!(frames.contains(&s.desk.to_string()), "{frames}");
+        assert!(!frames.contains(&other.to_string()), "{frames}");
+    }
+
+    let update = json!({"systemPrompt": "You are the new leave desk.", "publish": true});
+    let path = format!("/v1/agents/{}", s.desk);
+    let (published, _) = s.call(Method::PATCH, &path, token, Some(update)).await?;
+    assert_eq!(published, StatusCode::OK);
+
+    let stored = s.messages(token, chat).await?;
+    assert_eq!(stored.len(), 4, "{stored:?}");
+    for answer in stored
+        .iter()
+        .filter(|m| field(m, "role") == json!("assistant"))
+    {
+        assert_eq!(field(answer, "routedAgentId"), json!(s.desk), "{answer}");
+        assert_eq!(field(answer, "canScore"), json!(true), "{answer}");
+        let given = s
+            .score(token, chat, answer, json!({"helpful": true}))
+            .await?;
+        assert_eq!(given, StatusCode::NO_CONTENT);
+    }
+    let (_, mine) = s.feedback(token).await?;
+    assert_eq!(
+        field(&mine, "byVersion"),
+        json!([{"version": 1, "isLive": false, "helpful": 2, "notHelpful": 0}])
+    );
+    let (status, theirs) = s.feedback_of(other, token).await?;
+    assert_eq!(
+        (status, field(&theirs, "helpful")),
+        (StatusCode::OK, json!(0))
+    );
+    Ok(())
+}
+
+/// What the table itself refuses, whatever a query forgets.
+#[tokio::test]
+async fn the_table_refuses_another_workspace_and_a_version_of_another_agent() -> TestResult {
+    let Some(s) = setup().await? else {
+        return Ok(());
+    };
+    let token = &s.owner.token;
+    let other = json!({"name": "Other desk", "systemPrompt": "You are the other desk."});
+    let other = create_agent(&s.app, token, other).await?.id;
+    let (chat, _, answer) = s
+        .answered(token, json!({"title": "Leave", "agentId": s.desk}))
+        .await?;
+    let message: Uuid = serde_json::from_value(field(&answer, "id"))?;
+    let tenant = s.fixture.tenant;
+    let insert = async |scope: TenantId, agent: Uuid| -> TestResult<Option<String>> {
+        let mut tx = s.fixture.pool.begin_tenant(scope, None).await?;
+        let version: Option<Uuid> =
+            sqlx::query_scalar("SELECT published_version_id FROM agents WHERE id = $1")
+                .bind(s.desk)
+                .fetch_optional(tx.conn())
+                .await?
+                .flatten();
+        let written = sqlx::query(
+            "INSERT INTO answer_scores \
+                 (tenant_id, message_id, agent_id, agent_version_id, helpful) \
+             VALUES ($1, $2, $3, $4, true)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(message)
+        .bind(agent)
+        .bind(version.unwrap_or_else(Uuid::now_v7))
+        .execute(tx.conn())
+        .await;
+        // Never committed: only whether the row is accepted matters.
+        Ok(match written {
+            Ok(_) => None,
+            Err(error) => Some(
+                error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .ok_or("not a database error")?
+                    .into_owned(),
+            ),
+        })
+    };
+    assert_eq!(insert(tenant, s.desk).await?, None, "the control");
+    assert_eq!(
+        insert(tenant, other).await?.as_deref(),
+        Some("23503"),
+        "a version of another agent"
+    );
+    assert_eq!(
+        insert(TenantId::new(), s.desk).await?.as_deref(),
+        Some("42501"),
+        "another workspace"
+    );
+
+    // An answer from before versions were recorded has nothing to count a score under.
+    let helpful = json!({"helpful": true});
+    let given = s.score(token, chat, &answer, helpful.clone()).await?;
+    assert_eq!(given, StatusCode::NO_CONTENT, "the control");
+    let mut tx = s
+        .fixture
+        .pool
+        .begin_tenant(tenant, Some(s.owner.user_id))
+        .await?;
+    sqlx::query("UPDATE chat_messages SET agent_version_id = NULL WHERE id = $1")
+        .bind(message)
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let stored = s.messages(token, chat).await?;
+    assert_eq!(at(&stored, 1, "/canScore"), json!(false));
+    let late = s.score(token, chat, &answer, helpful).await?;
+    assert_eq!(late, StatusCode::NOT_FOUND);
     Ok(())
 }

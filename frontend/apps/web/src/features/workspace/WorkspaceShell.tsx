@@ -98,13 +98,14 @@ export function WorkspaceShell({
     ...INITIAL_WORKSPACE,
     view: routeView ?? INITIAL_WORKSPACE.view,
   });
-  const [thread, threadDispatch] = useReducer(threadReducer, emptyThread());
+  const [thread, toThread] = useReducer(threadReducer, emptyThread());
   const artifacts = useChatArtifacts(api, thread);
   const [sidebar] = useResource(() => loadSidebar(api), api);
   const [extras, reloadExtras] = useResource(() => loadWorkspaceExtras(api), api);
   const [projectsOverride, setProjectsOverride] = useState<ProjectDto[] | null>(null);
   const [created, setCreated] = useState<RecentChat[]>([]);
-  const answer = useAnswerStream(api, threadDispatch);
+  const answer = useAnswerStream(api, toThread);
+  const threadDispatch = answer.dispatch;
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const chatCtx = useChatContext();
@@ -153,7 +154,7 @@ export function WorkspaceShell({
   useEffect(() => {
     if (activeView !== "chat" || routeChatId) return;
     if (thread.chatId && !thread.incognito && !thread.streaming) {
-      threadDispatch({ type: "reset", incognito: false });
+      toThread({ type: "reset", incognito: false });
     }
   }, [activeView, routeChatId, thread.chatId, thread.incognito, thread.streaming]);
 

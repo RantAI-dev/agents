@@ -9,7 +9,7 @@ import type {
 import type { RantaiApi } from "../../lib/api";
 import { settle } from "../../lib/resource";
 import { type Retraction, applyRedaction } from "./answerGuard";
-import type { Score } from "./answerScores";
+import type { Score, ScoreWriter } from "./answerScores";
 import type { RecentChat } from "./data";
 import { type ToolCallTrace, applyToolEvent, settleToolCalls } from "./toolCalls";
 
@@ -363,6 +363,17 @@ export function threadFromDetail(detail: ChatDetailDto): ChatThread {
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
       })),
+  };
+}
+
+/** A stored chat may have been read before the reader's last scores were saved; those win. */
+export function withScores(thread: ChatThread, scores: Pick<ScoreWriter, "newer">): ChatThread {
+  return {
+    ...thread,
+    messages: thread.messages.map((m) => {
+      const score = m.scoreId ? scores.newer(m.scoreId) : undefined;
+      return score === undefined ? m : { ...m, score };
+    }),
   };
 }
 

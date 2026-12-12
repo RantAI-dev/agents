@@ -5,7 +5,13 @@ import { mockApi } from "../../lib/testing";
 import { FeedbackSummary } from "../agents/FeedbackPane";
 import { ScoreButtons, ScoreReasons } from "./AnswerScore";
 import { type Score, ScoreWriter } from "./answerScores";
-import { type ChatThread, emptyThread, threadFromDetail, threadReducer } from "./chatThread";
+import {
+  type ChatThread,
+  emptyThread,
+  threadFromDetail,
+  threadReducer,
+  withScores,
+} from "./chatThread";
 
 const noop = () => undefined;
 const settle = () => new Promise((done) => setTimeout(done, 0));
@@ -101,6 +107,7 @@ describe("which answers can be scored", () => {
 function writer() {
   const waiting: { sent: string; end: (ok: boolean) => void }[] = [];
   const shown: [Score, boolean][] = [];
+  const clock = { now: 0 };
   const write = (sent: string) =>
     new Promise<void>((resolve, reject) => {
       waiting.push({ sent, end: (ok) => (ok ? resolve() : reject(new Error("lost"))) });
@@ -111,9 +118,10 @@ function writer() {
       removeAnswerScore: () => write("none"),
     },
     (_id, score, failed) => shown.push([score, failed]),
+    () => clock.now,
   );
   const set = (from: Score, to: Score) => scores.set("c1", "m1", from, to);
-  return { waiting, shown, set };
+  return { waiting, shown, set, scores, clock };
 }
 
 describe("saving a score", () => {
@@ -141,6 +149,46 @@ describe("saving a score", () => {
     waiting[1]?.end(false);
     await settle();
     expect(shown.at(-1)).toEqual([{ helpful: true }, true]);
+  });
+
+  test("a choice made while a save fails is still saved, even the one it began with", async () => {
+    const { waiting, shown, set } = writer();
+    set(null, { helpful: true });
+    set({ helpful: true }, { helpful: false });
+    waiting[0]?.end(false);
+    await settle();
+    // The failed write may have arrived, so going back to no score has to be sent as well.
+    set({ helpful: false }, null);
+    waiting[1]?.end(false);
+    await settle();
+    expect(waiting.map((w) => w.sent)).toEqual(["up", "down:", "none"]);
+    waiting[2]?.end(true);
+    await settle();
+    expect(shown.at(-1)).toEqual([null, false]);
+    expect(shown.some(([, failed]) => failed)).toBe(false);
+  });
+
+  test("a chat read during a save, or answered before it, keeps the new score", async () => {
+    const { waiting, set, scores, clock } = writer();
+    const stale: ChatThread = {
+      ...emptyThread(),
+      messages: [{ id: "m1", role: "assistant", content: "x", status: "done", scoreId: "m1" }],
+    };
+    const reopened = () => withScores(stale, scores).messages[0]?.score;
+    expect(reopened()).toBeUndefined();
+    set(null, { helpful: true });
+    expect(reopened()).toEqual({ helpful: true });
+    waiting[0]?.end(true);
+    await settle();
+    expect(reopened()).toEqual({ helpful: true });
+    // Later reads know better: the score may have been changed in another window.
+    clock.now += 60_000;
+    expect(reopened()).toBeUndefined();
+
+    set(null, { helpful: false });
+    waiting[1]?.end(false);
+    await settle();
+    expect(reopened()).toBeUndefined();
   });
 
   test("the calls name the chat and the answer", async () => {

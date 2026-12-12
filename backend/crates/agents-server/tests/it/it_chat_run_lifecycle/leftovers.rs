@@ -12,6 +12,7 @@
 //! | the run row is not asked before an approval is shown | `an_approval_that_appears_right_after_a_stop_is_withdrawn` |
 //! | and neither is an approval nobody received withdrawn | `an_approval_that_appears_after_the_turn_ended_is_withdrawn` |
 //! | the pipeline run, or its approval, is left waiting | `a_pipeline_that_pauses_after_a_stop_is_cancelled_with_its_approval` |
+//! | an unfinished answer keeps its agent version | `only_a_finished_answer_can_be_scored` |
 //! | a deleted or an expired chat counts as live | `a_run_ends_with_its_chat_and_can_no_longer_be_read` |
 use super::*;
 
@@ -580,6 +581,49 @@ async fn a_run_ends_with_its_chat_and_can_no_longer_be_read() -> TestResult {
             i64::from(!incognito),
             "only the first turn"
         );
+    }
+    Ok(())
+}
+
+/// An answer cut short says nothing about how well the agent answers.
+#[tokio::test]
+async fn only_a_finished_answer_can_be_scored() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let token = &fx.me.token;
+    let script = vec![
+        vec![text(HALF)],
+        vec![text(HALF), Say::Wait(LONG)],
+        vec![text(HALF), Say::Break],
+    ];
+    let stub = stub(Duration::ZERO, script, Vec::new()).await?;
+    let app = fx.server(Some(&stub), None)?;
+    let desk = json!({"name": "Leave desk", "systemPrompt": "You are the leave desk."});
+    let path = "/v1/agents";
+    let desk = json_expect(&app, Method::POST, path, token, Some(desk), StatusCode::OK).await?;
+    for (end, scored) in [
+        ("done", StatusCode::NO_CONTENT),
+        ("cancelled", StatusCode::NOT_FOUND),
+        ("failed", StatusCode::NOT_FOUND),
+    ] {
+        let (chat, run) = (fx.chat(&app).await?, Uuid::now_v7());
+        let body = json!({"content": "Question", "runId": run, "agentId": id(&desk)?});
+        let mut live = Frames::of(ask(&app, token, chat, body).await?);
+        live.until("Half").await?;
+        if end == "cancelled" {
+            stop(&app, token, chat, run).await?;
+        }
+        assert_eq!(terminals(&live.rest().await?), [end]);
+        let stored = messages(&app, token, chat).await?;
+        let answer = stored.get(1).ok_or("no stored answer")?;
+        assert_eq!(str_at(answer, "/role")?, "assistant");
+        let finished = scored == StatusCode::NO_CONTENT;
+        assert_eq!(at(answer, "/canScore")?, &json!(finished), "{end}");
+        let path = format!("/v1/chats/{chat}/messages/{}/score", id(answer)?);
+        let helpful = Some(json!({"helpful": true}));
+        let res = call(&app, Method::PUT, &path, token, helpful).await?;
+        assert_eq!(res.status(), scored, "{end}");
     }
     Ok(())
 }

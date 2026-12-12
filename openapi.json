@@ -16297,6 +16297,7 @@
       "FeedbackVersionDto": {
         "type": "object",
         "required": [
+          "version",
           "isLive",
           "helpful",
           "notHelpful"
@@ -16314,12 +16315,8 @@
             "format": "int64"
           },
           "version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32",
-            "description": "`null` when the version no longer exists."
+            "type": "integer",
+            "format": "int32"
           }
         }
       },

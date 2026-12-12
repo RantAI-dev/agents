@@ -4319,11 +4319,8 @@ export interface components {
             isLive: boolean;
             /** Format: int64 */
             notHelpful: number;
-            /**
-             * Format: int32
-             * @description `null` when the version no longer exists.
-             */
-            version?: number | null;
+            /** Format: int32 */
+            version: number;
         };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
