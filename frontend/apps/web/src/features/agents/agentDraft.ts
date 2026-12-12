@@ -182,6 +182,13 @@ export function toggleId(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
 }
 
+/** Adds or removes a whole group, leaving every other id where it was. */
+export function setIds(ids: readonly string[], group: readonly string[], on: boolean): string[] {
+  return on
+    ? [...ids, ...group.filter((id) => !ids.includes(id))]
+    : ids.filter((id) => !group.includes(id));
+}
+
 export function insertVariable(prompt: string, variable: string): string {
   if (!prompt) return variable;
   return /\s$/.test(prompt) ? `${prompt}${variable}` : `${prompt} ${variable}`;

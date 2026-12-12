@@ -1,9 +1,9 @@
 import { Badge, Icon, Segmented, SelectMenu } from "@rantai/ui";
 import { useState } from "react";
-import { policyInfo } from "../tools/tools";
 import { MODEL_MENU_OPTIONS } from "../workspace/data";
 import { SwitchRow } from "./EditorPanes";
 import { OpeningQuestionsField } from "./OpeningQuestionsField";
+import { ToolPicker, pickableTools } from "./ToolPicker";
 import {
   ANSWER_LENGTHS,
   type AgentDraft,
@@ -51,7 +51,7 @@ export function CreateManualForm({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const set = <K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) =>
     onChange({ ...draft, [key]: value });
-  const totalTools = sources.servers.reduce((n, s) => n + s.tools.length, 0);
+  const hasTools = sources.servers.some((s) => pickableTools(s, draft.toolIds).length > 0);
 
   const toggleKb = (kbId: string) => {
     const nextIds = toggleId(draft.kbIds, kbId);
@@ -207,42 +207,14 @@ export function CreateManualForm({
         </button>
         {toolsOpen ? (
           <div className="acr-advanced__body" id="acr-tools-body">
-            {totalTools === 0 ? (
+            {!hasTools ? (
               <p className="ag-muted">No tools connected yet. Connect a server under Tools.</p>
             ) : (
-              sources.servers.map((server) =>
-                server.tools.length === 0 ? null : (
-                  <div key={server.id} className="ag-field">
-                    <span>
-                      {server.name}
-                      {server.isEnabled ? null : <span className="ag-muted"> · disabled</span>}
-                    </span>
-                    <ul className="ag-list" aria-label={`${server.name} tools`}>
-                      {server.tools.map((tool) => {
-                        const policy = policyInfo(tool.approvalPolicy);
-                        return (
-                          <li key={tool.id} className="ag-list__row">
-                            <label className="ag-check">
-                              <input
-                                type="checkbox"
-                                checked={draft.toolIds.includes(tool.id)}
-                                onChange={() => set("toolIds", toggleId(draft.toolIds, tool.id))}
-                              />
-                              <span className="ag-list__text">
-                                <b className="ag-mono">{tool.toolName}</b>
-                                {tool.description ? <span>{tool.description}</span> : null}
-                              </span>
-                            </label>
-                            <Badge tone={policy.tone} data-policy={tool.approvalPolicy}>
-                              {policy.label}
-                            </Badge>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ),
-              )
+              <ToolPicker
+                servers={sources.servers}
+                toolIds={draft.toolIds}
+                onChange={(toolIds) => set("toolIds", toolIds)}
+              />
             )}
           </div>
         ) : null}
