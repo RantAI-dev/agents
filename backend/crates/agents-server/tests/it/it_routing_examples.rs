@@ -1,7 +1,6 @@
 //! Routing examples end to end (`docs/design/routing-examples.md`): workspace examples kept apart
 //! from the agent, merged into the cards the router reads, tenancy and permission negative
-//! controls with the owner as positive control, the 8-example cap race fired concurrently, and
-//! previews judged pairwise with a repeat rule. The stub streams every reply over several frames,
+//! controls with the owner as positive control, and the 8-example cap race fired concurrently. The stub streams every reply over several frames,
 //! like a real provider, answers decisions from a FIFO queue, and can script replies per message for
 //! previews, whose cases run side by side.
 
@@ -15,7 +14,7 @@ use std::time::Duration;
 
 use agents_auth::sessions::{ClientKind, SessionService};
 use agents_db::DbPool;
-use agents_db::rbac::RbacStore;
+use agents_db::rbac::{AccessLevel, PrincipalKind, RbacStore};
 use agents_kernel::{TenantId, UserId};
 use agents_server::routes_workspace::routing_test_runner::run_next_routing_job_in_tenant;
 use agents_server::{AppState, build_router_and_openapi};
@@ -29,22 +28,22 @@ use tokio::sync::Barrier;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-struct Member {
-    token: String,
-    user_id: UserId,
+pub(crate) struct Member {
+    pub(crate) token: String,
+    pub(crate) user_id: UserId,
 }
 
-struct Fixture {
-    pool: DbPool,
-    state: AppState,
-    app: Router,
-    tenant: TenantId,
+pub(crate) struct Fixture {
+    pub(crate) pool: DbPool,
+    pub(crate) state: AppState,
+    pub(crate) app: Router,
+    pub(crate) tenant: TenantId,
 }
 
 impl Fixture {
-    async fn new(migrator_url: &str, app_url: &str, stub: &Stub) -> TestResult<Self> {
+    pub(crate) async fn new(migrator_url: &str, app_url: &str, stub: &Stub) -> TestResult<Self> {
         let migrator = DbPool::connect(migrator_url, 2).await?;
         migrator.migrate().await?;
         let pool = DbPool::connect(app_url, 8).await?;
@@ -69,7 +68,7 @@ impl Fixture {
         })
     }
 
-    async fn member(&self, label: &str, admin: bool) -> TestResult<Member> {
+    pub(crate) async fn member(&self, label: &str, admin: bool) -> TestResult<Member> {
         let user = UserId::new();
         sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, $3)")
             .bind(user.as_uuid())
@@ -111,7 +110,7 @@ impl Fixture {
         })
     }
 
-    async fn default_agent_id(&self) -> TestResult<Uuid> {
+    pub(crate) async fn default_agent_id(&self) -> TestResult<Uuid> {
         let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
         let id: Uuid = sqlx::query_scalar(
             "SELECT id FROM agents WHERE intended_purpose = 'default:just-chat' AND deleted_at IS NULL",
@@ -123,7 +122,7 @@ impl Fixture {
     }
 
     /// `(published_version_id, draft_revision)` plus the published card's example count.
-    async fn agent_state(&self, agent_id: Uuid) -> TestResult<(Option<Uuid>, i32, i64)> {
+    pub(crate) async fn agent_state(&self, agent_id: Uuid) -> TestResult<(Option<Uuid>, i32, i64)> {
         let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
         let row: (Option<Uuid>, i32, i64) = sqlx::query_as(
             "SELECT a.published_version_id, a.draft_revision, \
@@ -138,7 +137,7 @@ impl Fixture {
         Ok(row)
     }
 
-    async fn audit_actions(&self) -> TestResult<Vec<String>> {
+    pub(crate) async fn audit_actions(&self) -> TestResult<Vec<String>> {
         let mut tx = self.pool.begin_tenant(self.tenant, None).await?;
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT action FROM audit_events WHERE action LIKE 'routing_example.%' ORDER BY occurred_at ASC, id ASC",
@@ -154,21 +153,24 @@ impl Fixture {
 // Stub LLM: decision replies from a queue, streamed over several frames
 // ---------------------------------------------------------------------------
 
-struct Stub {
-    base_url: String,
-    requests: Arc<Mutex<Vec<String>>>,
-    decisions: Arc<Mutex<Replies>>,
-    scripted: Arc<Mutex<HashMap<String, Replies>>>,
+pub(crate) struct Stub {
+    pub(crate) base_url: String,
+    pub(crate) requests: Arc<Mutex<Vec<String>>>,
+    pub(crate) decisions: Arc<Mutex<Replies>>,
+    pub(crate) scripted: Arc<Mutex<HashMap<String, Replies>>>,
     /// The most decision calls that were ever open at once.
-    peak: Arc<AtomicUsize>,
+    pub(crate) peak: Arc<AtomicUsize>,
 }
 
 /// Reply and delay in milliseconds, in the order they are served.
-type Replies = VecDeque<(String, u64)>;
+pub(crate) type Replies = VecDeque<(String, u64)>;
 
 /// The scripted reply for the message this request asks about. The cards can carry the same text
 /// as an example, but the message always comes last in the prompt, so the latest match wins.
-fn scripted_reply(scripted: &Mutex<HashMap<String, Replies>>, body: &str) -> Option<(String, u64)> {
+pub(crate) fn scripted_reply(
+    scripted: &Mutex<HashMap<String, Replies>>,
+    body: &str,
+) -> Option<(String, u64)> {
     let mut scripted = scripted.lock().ok()?;
     scripted
         .iter_mut()
@@ -178,7 +180,7 @@ fn scripted_reply(scripted: &Mutex<HashMap<String, Replies>>, body: &str) -> Opt
 }
 
 impl Stub {
-    async fn spawn() -> TestResult<Self> {
+    pub(crate) async fn spawn() -> TestResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -260,7 +262,7 @@ impl Stub {
     }
 
     /// Replies for one message, in the order its sides are asked: before, after, repeats.
-    fn script(&self, message: &str, replies: &[String], delay_ms: u64) {
+    pub(crate) fn script(&self, message: &str, replies: &[String], delay_ms: u64) {
         if let Ok(mut scripted) = self.scripted.lock() {
             scripted.insert(
                 message.to_owned(),
@@ -272,13 +274,13 @@ impl Stub {
         }
     }
 
-    fn enqueue_decision(&self, value: &Value, delay_ms: u64) {
+    pub(crate) fn enqueue_decision(&self, value: &Value, delay_ms: u64) {
         if let Ok(mut queue) = self.decisions.lock() {
             queue.push_back((value.to_string(), delay_ms));
         }
     }
 
-    fn decision_requests(&self) -> Vec<String> {
+    pub(crate) fn decision_requests(&self) -> Vec<String> {
         self.requests
             .lock()
             .map(|bodies| {
@@ -291,12 +293,12 @@ impl Stub {
             .unwrap_or_default()
     }
 
-    fn last_decision_request(&self) -> String {
+    pub(crate) fn last_decision_request(&self) -> String {
         self.decision_requests().pop().unwrap_or_default()
     }
 }
 
-fn allow_naming(agent: Uuid, confidence: f64) -> Value {
+pub(crate) fn allow_naming(agent: Uuid, confidence: f64) -> Value {
     json!({
         "standaloneQuery": "standalone",
         "route": {
@@ -307,7 +309,7 @@ fn allow_naming(agent: Uuid, confidence: f64) -> Value {
     })
 }
 
-fn default_allow() -> Value {
+pub(crate) fn default_allow() -> Value {
     json!({
         "standaloneQuery": "standalone",
         "route": {"candidates": [], "switch": false},
@@ -317,11 +319,15 @@ fn default_allow() -> Value {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CreatedAgent {
-    id: Uuid,
+pub(crate) struct CreatedAgent {
+    pub(crate) id: Uuid,
 }
 
-async fn create_agent(app: &Router, token: &str, body: Value) -> TestResult<CreatedAgent> {
+pub(crate) async fn create_agent(
+    app: &Router,
+    token: &str,
+    body: Value,
+) -> TestResult<CreatedAgent> {
     let res = app
         .clone()
         .oneshot(request_json(Method::POST, "/v1/agents", token, body)?)
@@ -333,7 +339,7 @@ async fn create_agent(app: &Router, token: &str, body: Value) -> TestResult<Crea
 }
 
 /// Sends one request and returns (status, parsed body or Null); never asserts on status.
-async fn call_status(
+pub(crate) async fn call_status(
     app: &Router,
     method: Method,
     path: &str,
@@ -355,7 +361,7 @@ async fn call_status(
     Ok((status, parsed))
 }
 
-fn field_code(body: &Value, field: &str) -> Option<String> {
+pub(crate) fn field_code(body: &Value, field: &str) -> Option<String> {
     body.pointer("/error/errors")
         .and_then(Value::as_array)
         .and_then(|errors| {
@@ -367,7 +373,7 @@ fn field_code(body: &Value, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn create_case(
+pub(crate) async fn create_case(
     app: &Router,
     token: &str,
     message: &str,
@@ -393,7 +399,7 @@ async fn create_case(
         .ok_or("created case missing")?)
 }
 
-async fn add_example(
+pub(crate) async fn add_example(
     app: &Router,
     token: &str,
     agent_id: Uuid,
@@ -947,9 +953,9 @@ async fn default_agent_choices_match_what_the_policy_save_accepts() -> TestResul
             &mut tx,
             "agent",
             hr.id,
-            agents_db::rbac::PrincipalKind::Tenant,
+            PrincipalKind::Tenant,
             fixture.tenant.as_uuid(),
-            agents_db::rbac::AccessLevel::View,
+            AccessLevel::View,
         )
         .await?;
         tx.commit().await?;
@@ -1064,6 +1070,40 @@ async fn only_an_agent_editor_can_read_its_routing_examples() -> TestResult {
         call_status(&other.app, Method::GET, &path, &other_owner.token, None).await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant: {body}");
 
+    // A member who may edit the agent reads it too, until the workspace closes the Agents page.
+    grant_editor(&fixture, &owner, hr.id, plain.user_id).await?;
+    let (status, body) = call_status(app, Method::GET, &path, &plain.token, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call_status(
+        app,
+        Method::PATCH,
+        "/v1/admin/workspace-features",
+        &owner.token,
+        Some(json!({"allowMemberAgentsPage": false})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call_status(app, Method::GET, &path, &plain.token, None).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // A deleted agent keeps its grants and examples, but its editor page is gone.
+    let doomed = create_agent(
+        app,
+        &owner.token,
+        json!({"name": "Old desk", "systemPrompt": "You are old."}),
+    )
+    .await?;
+    let (status, body) = add_example(app, &owner.token, doomed.id, "Contoh lama").await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let doomed_path = format!("/v1/agents/{}/routing-examples", doomed.id);
+    let (status, _) = call_status(app, Method::GET, &doomed_path, &owner.token, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let agent_path = format!("/v1/agents/{}", doomed.id);
+    let (status, _) = call_status(app, Method::DELETE, &agent_path, &owner.token, None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = call_status(app, Method::GET, &doomed_path, &owner.token, None).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
     // After removal the editor sees an empty list.
     let (status, _) = call_status(
         app,
@@ -1085,358 +1125,34 @@ async fn only_an_agent_editor_can_read_its_routing_examples() -> TestResult {
     Ok(())
 }
 
-async fn start_preview(
-    app: &Router,
-    token: &str,
-    agent_id: Uuid,
-    text: &str,
-    source_case_id: Option<Uuid>,
-) -> TestResult<(StatusCode, Value)> {
-    let body = match source_case_id {
-        Some(source_case_id) => {
-            json!({"agentId": agent_id, "text": text, "sourceCaseId": source_case_id})
-        }
-        None => json!({"agentId": agent_id, "text": text}),
-    };
-    call_status(
-        app,
-        Method::POST,
-        "/v1/admin/routing/previews",
-        token,
-        Some(body),
-    )
-    .await
-}
-
-fn case_id_of(case: &Value) -> TestResult<Uuid> {
-    Ok(Uuid::parse_str(
-        case.pointer("/id")
-            .and_then(Value::as_str)
-            .ok_or("case id")?,
-    )?)
-}
-
-#[tokio::test]
-async fn a_preview_judges_pairs_writes_no_example_and_stays_out_of_runs() -> TestResult {
-    let Some((migrator_url, app_url)) = pg_urls() else {
-        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
-        return Ok(());
-    };
-    let stub = Stub::spawn().await?;
-    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
-    let owner = fixture.member("owner", true).await?;
-    let plain = fixture.member("plain", false).await?;
-    let app = &fixture.app;
-    let hr = create_agent(
-        app,
-        &owner.token,
-        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
+async fn grant_editor(fixture: &Fixture, by: &Member, agent: Uuid, to: UserId) -> TestResult {
+    let mut tx = fixture
+        .pool
+        .begin_tenant(fixture.tenant, Some(by.user_id))
+        .await?;
+    let role = RbacStore::create_role(
+        &mut tx,
+        "Agent editor",
+        "Edits agents",
+        &["agent.view".to_owned(), "agent.edit".to_owned()],
     )
     .await?;
-    let source_text = "Bon taksi dari bandara diganti kantor nggak?";
-    let source = create_case(
-        app,
-        &owner.token,
-        source_text,
-        json!({"kind": "agent", "agentId": hr.id}),
+    RbacStore::assign_role(&mut tx, to, role, None).await?;
+    RbacStore::upsert_resource_grant(
+        &mut tx,
+        "agent",
+        agent,
+        PrincipalKind::User,
+        to.as_uuid(),
+        AccessLevel::Edit,
     )
     .await?;
-    let source_id = case_id_of(&source)?;
-    let fixable = create_case(
-        app,
-        &owner.token,
-        "Soal cuti tahunan?",
-        json!({"kind": "agent", "agentId": hr.id}),
-    )
-    .await?;
-    let fixable_id = case_id_of(&fixable)?;
-    create_case(app, &owner.token, "Halo umum", json!({"kind": "default"})).await?;
-    create_case(
-        app,
-        &owner.token,
-        "Soal lembur?",
-        json!({"kind": "agent", "agentId": hr.id}),
-    )
-    .await?;
-
-    // Validation, as for an add.
-    let (status, body) = start_preview(app, &owner.token, hr.id, "   ", None).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(field_code(&body, "/text").as_deref(), Some("required"));
-    let (status, body) =
-        start_preview(app, &owner.token, hr.id, source_text, Some(Uuid::now_v7())).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-        field_code(&body, "/sourceCaseId").as_deref(),
-        Some("invalid_value")
-    );
-    let default_agent = fixture.default_agent_id().await?;
-    let (status, body) =
-        start_preview(app, &owner.token, default_agent, "halo umum baru", None).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-        field_code(&body, "/agentId").as_deref(),
-        Some("invalid_value")
-    );
-
-    // Permission on every preview route.
-    let (status, _) = start_preview(app, &plain.token, hr.id, source_text, Some(source_id)).await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let (status, started) =
-        start_preview(app, &owner.token, hr.id, source_text, Some(source_id)).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
-    assert_eq!(
-        started.pointer("/status").and_then(Value::as_str),
-        Some("queued")
-    );
-    assert_eq!(started.pointer("/summary"), Some(&Value::Null));
-    let preview_id = started
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    assert!(!preview_id.is_empty());
-
-    // One active at a time, shared with runs in both directions.
-    let (status, body) = start_preview(app, &owner.token, hr.id, "teks lain", None).await?;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(
-        body.pointer("/error/code").and_then(Value::as_str),
-        Some("routing_run_active")
-    );
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        "/v1/admin/routing/runs",
-        &owner.token,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = call_status(
-        app,
-        Method::GET,
-        &format!("/v1/admin/routing/previews/{preview_id}"),
-        &plain.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/previews/{preview_id}/cancel"),
-        &plain.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let wrong = default_allow().to_string();
-    let right = allow_naming(hr.id, 0.9).to_string();
-    let flip = [wrong.clone(), right.clone()];
-    stub.script(source_text, &flip, 50);
-    stub.script("Soal cuti tahunan?", &[flip.clone(), flip].concat(), 50);
-    stub.script("Halo umum", &[wrong.clone(), wrong.clone()], 50);
-    stub.script("Soal lembur?", &[wrong.clone(), wrong], 50);
-    assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
-
-    let peak = stub.peak.load(Ordering::SeqCst);
-    assert!(
-        (2..=4).contains(&peak),
-        "cases ran {peak} at a time; a long suite needs them side by side, at most four"
-    );
-    let (status, preview) = call_status(
-        app,
-        Method::GET,
-        &format!("/v1/admin/routing/previews/{preview_id}"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(
-        preview.pointer("/status").and_then(Value::as_str),
-        Some("passed"),
-        "{preview}"
-    );
-    assert_eq!(
-        preview.pointer("/agentId").and_then(Value::as_str),
-        Some(hr.id.to_string().as_str())
-    );
-    assert_eq!(
-        preview.pointer("/agentName").and_then(Value::as_str),
-        Some("HR assistant")
-    );
-    assert_eq!(
-        preview.pointer("/answeredEngine").and_then(Value::as_str),
-        Some("llm")
-    );
-    let summary = preview.pointer("/summary").ok_or("summary missing")?;
-    assert_eq!(
-        summary.pointer("/checked").and_then(Value::as_i64),
-        Some(3),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/fixed").and_then(Value::as_i64),
-        Some(1),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/broken").and_then(Value::as_i64),
-        Some(0),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/stillWrong").and_then(Value::as_i64),
-        Some(1),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/silent").and_then(Value::as_i64),
-        Some(0),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/unavailable").and_then(Value::as_i64),
-        Some(0),
-        "{preview}"
-    );
-    assert_eq!(
-        preview
-            .pointer("/source/before/outcome")
-            .and_then(Value::as_str),
-        Some("wrong_agent"),
-        "{preview}"
-    );
-    assert_eq!(
-        preview
-            .pointer("/source/after/outcome")
-            .and_then(Value::as_str),
-        Some("passed"),
-        "{preview}"
-    );
-    let changes = preview
-        .pointer("/changes")
-        .and_then(Value::as_array)
-        .ok_or("changes missing")?;
-    assert_eq!(changes.len(), 1, "{preview}");
-    let change = changes.first().ok_or("change missing")?;
-    assert_eq!(
-        change.pointer("/caseId").and_then(Value::as_str),
-        Some(fixable_id.to_string().as_str())
-    );
-    assert_eq!(
-        change.pointer("/kind").and_then(Value::as_str),
-        Some("fixed")
-    );
-
-    // A preview writes no example and changes no live card.
-    let (status, page) = call_status(
-        app,
-        Method::GET,
-        "/v1/admin/routing/examples",
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert_eq!(
-        page.pointer("/data")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(0),
-        "{page}"
-    );
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        "/v1/admin/routing/try",
-        &owner.token,
-        Some(json!({"message": "pesan lain sama sekali"})),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        !stub.last_decision_request().contains(source_text),
-        "a previewed example reached the live card"
-    );
-
-    // It is invisible as a run: list, detail, latest case results and run-cancel all miss it.
-    let (status, runs) = call_status(
-        app,
-        Method::GET,
-        "/v1/admin/routing/runs",
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{runs}");
-    assert_eq!(
-        runs.pointer("/data")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(0),
-        "{runs}"
-    );
-    let (status, _) = call_status(
-        app,
-        Method::GET,
-        &format!("/v1/admin/routing/runs/{preview_id}"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/runs/{preview_id}/cancel"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, page) = call_status(
-        app,
-        Method::GET,
-        "/v1/admin/routing/tests",
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    let latest = page
-        .pointer("/data")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .all(|row| row.pointer("/latestResult") == Some(&Value::Null))
-        })
-        .unwrap_or(false);
-    assert!(latest, "a preview became a case's latest result: {page}");
-
-    // Tenant isolation on the preview itself.
-    let other_stub = Stub::spawn().await?;
-    let other = Fixture::new(&migrator_url, &app_url, &other_stub).await?;
-    let other_owner = other.member("other", true).await?;
-    let (status, _) = call_status(
-        &other.app,
-        Method::GET,
-        &format!("/v1/admin/routing/previews/{preview_id}"),
-        &other_owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    tx.commit().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn a_change_must_repeat_and_silence_is_never_broken() -> TestResult {
+async fn a_default_agent_keeps_its_examples_from_people_it_is_not_granted_to() -> TestResult {
     let Some((migrator_url, app_url)) = pg_urls() else {
         assert!(std::env::var("CI").is_err(), "database URLs required in CI");
         return Ok(());
@@ -1444,6 +1160,7 @@ async fn a_change_must_repeat_and_silence_is_never_broken() -> TestResult {
     let stub = Stub::spawn().await?;
     let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
     let owner = fixture.member("owner", true).await?;
+    let outsider = fixture.member("outsider", true).await?;
     let app = &fixture.app;
     let hr = create_agent(
         app,
@@ -1451,425 +1168,87 @@ async fn a_change_must_repeat_and_silence_is_never_broken() -> TestResult {
         json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
     )
     .await?;
-    let flaky = create_case(
-        app,
-        &owner.token,
-        "Soal yang berfluktuasi?",
-        json!({"kind": "agent", "agentId": hr.id}),
+    let marker = "contoh rahasia bandara";
+    let (status, body) = add_example(app, &owner.token, hr.id, marker).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The state a revoked tenant-wide grant leaves behind: still the default, no longer shared.
+    let mut tx = fixture
+        .pool
+        .begin_tenant(fixture.tenant, Some(owner.user_id))
+        .await?;
+    let mut policy = serde_json::to_value(agents_core::ai_policy::AiPolicy::default())?;
+    *policy
+        .pointer_mut("/routing/defaultAgentId")
+        .ok_or("no default agent field")? = json!(hr.id);
+    sqlx::query(
+        "INSERT INTO tenant_ai_policies (tenant_id, version, policy) VALUES ($1, 1, $2) \
+         ON CONFLICT (tenant_id) DO UPDATE SET policy = EXCLUDED.policy",
     )
+    .bind(fixture.tenant.as_uuid())
+    .bind(&policy)
+    .execute(tx.conn())
     .await?;
-    let flaky_id = case_id_of(&flaky)?;
-    let silent = create_case(
-        app,
-        &owner.token,
-        "Soal yang sunyi?",
-        json!({"kind": "agent", "agentId": hr.id}),
-    )
-    .await?;
-    let silent_id = case_id_of(&silent)?;
-    let breakable = create_case(
-        app,
-        &owner.token,
-        "Soal yang rusak?",
-        json!({"kind": "agent", "agentId": hr.id}),
-    )
-    .await?;
-    let breakable_id = case_id_of(&breakable)?;
+    tx.commit().await?;
 
-    let (status, started) =
-        start_preview(app, &owner.token, hr.id, "Bon taksi diganti?", None).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
-    let preview_id = started
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-
-    let wrong = default_allow().to_string();
-    let right = allow_naming(hr.id, 0.9).to_string();
-    let silence = "not json at all".to_owned();
-    // Wrong -> right, but asked again the old cards are right too, so no fix is reported.
-    stub.script(
-        "Soal yang berfluktuasi?",
-        &[wrong.clone(), right.clone(), right.clone(), right.clone()],
-        0,
-    );
-    stub.script("Soal yang sunyi?", &[right.clone(), silence], 0);
-    // Right -> wrong, and asked again it is still so.
-    let flip = [right, wrong];
-    stub.script("Soal yang rusak?", &[flip.clone(), flip].concat(), 0);
-    assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
-
-    let (status, preview) = call_status(
-        app,
-        Method::GET,
-        &format!("/v1/admin/routing/previews/{preview_id}"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(
-        preview.pointer("/status").and_then(Value::as_str),
-        Some("failed"),
-        "{preview}"
-    );
-    let summary = preview.pointer("/summary").ok_or("summary missing")?;
-    assert_eq!(
-        summary.pointer("/checked").and_then(Value::as_i64),
-        Some(2),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/fixed").and_then(Value::as_i64),
-        Some(0),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/broken").and_then(Value::as_i64),
-        Some(1),
-        "{preview}"
-    );
-    assert_eq!(
-        summary.pointer("/silent").and_then(Value::as_i64),
-        Some(1),
-        "{preview}"
-    );
-    let changes = preview
-        .pointer("/changes")
-        .and_then(Value::as_array)
-        .ok_or("changes missing")?;
-    assert_eq!(changes.len(), 1, "{preview}");
-    let change = changes.first().ok_or("change missing")?;
-    let changed_case = change.pointer("/caseId").and_then(Value::as_str);
-    assert_eq!(
-        changed_case,
-        Some(breakable_id.to_string().as_str()),
-        "{preview}"
-    );
-    assert_ne!(
-        changed_case,
-        Some(flaky_id.to_string().as_str()),
-        "{preview}"
-    );
-    assert_ne!(
-        changed_case,
-        Some(silent_id.to_string().as_str()),
-        "{preview}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_source_only_preview_passes_with_zero_checked() -> TestResult {
-    let Some((migrator_url, app_url)) = pg_urls() else {
-        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
-        return Ok(());
-    };
-    let stub = Stub::spawn().await?;
-    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
-    let owner = fixture.member("owner", true).await?;
-    let app = &fixture.app;
-    let hr = create_agent(
-        app,
-        &owner.token,
-        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
-    )
-    .await?;
-    let source = create_case(
-        app,
-        &owner.token,
-        "Bon taksi diganti?",
-        json!({"kind": "agent", "agentId": hr.id}),
-    )
-    .await?;
-    let source_id = case_id_of(&source)?;
-    let (status, started) = start_preview(
-        app,
-        &owner.token,
-        hr.id,
-        "Bon taksi diganti?",
-        Some(source_id),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
-    let preview_id = started
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    stub.enqueue_decision(&default_allow(), 0);
-    stub.enqueue_decision(&allow_naming(hr.id, 0.9), 0);
-    assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
-    let (status, preview) = call_status(
-        app,
-        Method::GET,
-        &format!("/v1/admin/routing/previews/{preview_id}"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(
-        preview.pointer("/status").and_then(Value::as_str),
-        Some("passed"),
-        "{preview}"
-    );
-    assert_eq!(
-        preview.pointer("/summary/checked").and_then(Value::as_i64),
-        Some(0),
-        "{preview}"
-    );
-    assert_eq!(
-        preview
-            .pointer("/source/after/outcome")
-            .and_then(Value::as_str),
-        Some("passed"),
-        "{preview}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_unavailable_only_preview_errors_with_a_null_code() -> TestResult {
-    let Some((migrator_url, app_url)) = pg_urls() else {
-        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
-        return Ok(());
-    };
-    let stub = Stub::spawn().await?;
-    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
-    let owner = fixture.member("owner", true).await?;
-    let app = &fixture.app;
-    let hr = create_agent(
-        app,
-        &owner.token,
-        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
-    )
-    .await?;
-    let hidden = create_agent(
-        app,
-        &owner.token,
-        json!({"name": "Hidden desk", "systemPrompt": "secret", "routable": false}),
-    )
-    .await?;
-    create_case(
-        app,
-        &owner.token,
-        "Soal tersembunyi?",
-        json!({"kind": "agent", "agentId": hidden.id}),
-    )
-    .await?;
-    let (status, started) =
-        start_preview(app, &owner.token, hr.id, "Bon taksi diganti?", None).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
-    let preview_id = started
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let before = stub.decision_requests().len();
-    assert!(run_next_routing_job_in_tenant(&fixture.state, Some(fixture.tenant)).await?);
-    assert_eq!(
-        stub.decision_requests().len(),
-        before,
-        "an unavailable case called the model"
-    );
-    let (status, preview) = call_status(
-        app,
-        Method::GET,
-        &format!("/v1/admin/routing/previews/{preview_id}"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(
-        preview.pointer("/status").and_then(Value::as_str),
-        Some("error"),
-        "{preview}"
-    );
-    assert_eq!(
-        preview.pointer("/errorCode"),
-        Some(&Value::Null),
-        "{preview}"
-    );
-    assert_eq!(
-        preview
-            .pointer("/summary/unavailable")
-            .and_then(Value::as_i64),
-        Some(1),
-        "{preview}"
-    );
-    assert_eq!(
-        preview.pointer("/summary/checked").and_then(Value::as_i64),
-        Some(0),
-        "{preview}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn cancelling_a_preview_and_preview_retention_stay_apart_from_runs() -> TestResult {
-    let Some((migrator_url, app_url)) = pg_urls() else {
-        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
-        return Ok(());
-    };
-    let stub = Stub::spawn().await?;
-    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
-    let owner = fixture.member("owner", true).await?;
-    let app = &fixture.app;
-    let hr = create_agent(
-        app,
-        &owner.token,
-        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
-    )
-    .await?;
-    create_case(app, &owner.token, "Halo umum", json!({"kind": "default"})).await?;
-
-    // Cancel a queued preview; a second cancel conflicts; the run routes miss it entirely.
-    let (status, started) =
-        start_preview(app, &owner.token, hr.id, "Bon taksi diganti?", None).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
-    let preview_id = started
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let (status, cancelled) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/previews/{preview_id}/cancel"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{cancelled}");
-    assert_eq!(
-        cancelled.pointer("/status").and_then(Value::as_str),
-        Some("cancelled")
-    );
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/previews/{preview_id}/cancel"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/previews/{preview_id}/cancel"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, started_run) = call_status(
-        app,
-        Method::POST,
-        "/v1/admin/routing/runs",
-        &owner.token,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{started_run}");
-    let run_id = started_run
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/previews/{run_id}/cancel"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = call_status(
-        app,
-        Method::POST,
-        &format!("/v1/admin/routing/runs/{run_id}/cancel"),
-        &owner.token,
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-
-    // Retention: seed 21 finished runs and 6 finished previews; a read prunes runs to 20
-    // and previews to their own 5, never eating each other's rows.
-    {
-        let mut tx = fixture
-            .pool
-            .begin_tenant(fixture.tenant, Some(owner.user_id))
-            .await?;
-        for index in 0..21 {
-            sqlx::query(
-                "INSERT INTO routing_test_runs (id, tenant_id, status, policy_version, finished_at, created_by) \
-                 VALUES ($1, $2, 'passed', 1, now() - ($3 || ' seconds')::interval, $4)",
-            )
-            .bind(Uuid::now_v7())
-            .bind(fixture.tenant.as_uuid())
-            .bind((30 - index).to_string())
-            .bind(owner.user_id.as_uuid())
-            .execute(tx.conn())
-            .await?;
-        }
-        for index in 0..6 {
-            sqlx::query(
-                "INSERT INTO routing_test_runs \
-                   (id, tenant_id, status, policy_version, proposal_agent_id, proposal_text, finished_at, created_by) \
-                 VALUES ($1, $2, 'passed', 1, $3, $4, now() - ($5 || ' seconds')::interval, $6)",
-            )
-            .bind(Uuid::now_v7())
-            .bind(fixture.tenant.as_uuid())
-            .bind(hr.id)
-            .bind(format!("seeded proposal {index}"))
-            .bind((30 - index).to_string())
-            .bind(owner.user_id.as_uuid())
-            .execute(tx.conn())
-            .await?;
-        }
-        tx.commit().await?;
+    for (label, token, sees) in [
+        ("owner", &owner.token, true),
+        ("outsider", &outsider.token, false),
+    ] {
+        stub.enqueue_decision(&default_allow(), 0);
+        let (status, tried) = call_status(
+            app,
+            Method::POST,
+            "/v1/admin/routing/try",
+            token,
+            Some(json!({"message": "soal lain"})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{label}: {tried}");
+        assert_eq!(
+            stub.last_decision_request().contains(marker),
+            sees,
+            "{label}"
+        );
     }
-    let (status, runs) = call_status(
-        app,
-        Method::GET,
-        "/v1/admin/routing/runs",
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_database_refuses_an_example_written_for_another_tenant() -> TestResult {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(std::env::var("CI").is_err(), "database URLs required in CI");
+        return Ok(());
+    };
+    let stub = Stub::spawn().await?;
+    let fixture = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    let owner = fixture.member("owner", true).await?;
+    let hr = create_agent(
+        &fixture.app,
         &owner.token,
-        None,
+        json!({"name": "HR assistant", "systemPrompt": "You are HR."}),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK, "{runs}");
-    assert_eq!(
-        runs.pointer("/data")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(20),
-        "{runs}"
-    );
-    {
-        let mut tx = fixture.pool.begin_tenant(fixture.tenant, None).await?;
-        let previews: i64 = sqlx::query_scalar(
-            "SELECT count(*)::bigint FROM routing_test_runs \
-             WHERE proposal_agent_id IS NOT NULL \
-               AND status IN ('passed', 'failed', 'error', 'cancelled')",
+    let other = Fixture::new(&migrator_url, &app_url, &stub).await?;
+    for (from, allowed) in [(fixture.tenant, true), (other.tenant, false)] {
+        let mut tx = fixture.pool.begin_tenant(from, None).await?;
+        let written = sqlx::query(
+            "INSERT INTO routing_examples (id, tenant_id, agent_id, text) VALUES ($1, $2, $3, $4)",
         )
-        .fetch_one(tx.conn())
-        .await?;
-        let runs_count: i64 = sqlx::query_scalar(
-            "SELECT count(*)::bigint FROM routing_test_runs \
-             WHERE proposal_agent_id IS NULL \
-               AND status IN ('passed', 'failed', 'error', 'cancelled')",
-        )
-        .fetch_one(tx.conn())
-        .await?;
+        .bind(Uuid::now_v7())
+        .bind(fixture.tenant.as_uuid())
+        .bind(hr.id)
+        .bind(format!("from {from}"))
+        .execute(tx.conn())
+        .await;
+        match written {
+            Ok(_) => assert!(allowed, "another tenant wrote an example"),
+            Err(error) => {
+                assert!(!allowed, "{error}");
+                assert!(error.to_string().contains("row-level security"), "{error}");
+                continue;
+            }
+        }
         tx.commit().await?;
-        assert_eq!(previews, 5, "finished previews were not pruned to five");
-        assert_eq!(runs_count, 20, "finished runs were not pruned to twenty");
     }
     Ok(())
 }

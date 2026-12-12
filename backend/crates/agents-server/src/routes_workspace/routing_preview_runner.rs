@@ -8,7 +8,7 @@
 //! order, so every answer is attributable to its case and side.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 use agents_auth::sessions::ActorRef;
@@ -121,6 +121,19 @@ fn judge_pair(before: &str, after: &str) -> PairVerdict {
     }
 }
 
+/// [`judge_pair`], for two sides the same router answered. After a failover on one side the
+/// difference is between routers, not cards, so the pair proves nothing.
+fn verdict_of(before: &StoredRoutingResult, after: &StoredRoutingResult) -> PairVerdict {
+    if !same_router(before, after) {
+        return PairVerdict::Silent;
+    }
+    judge_pair(&before.outcome, &after.outcome)
+}
+
+fn same_router(one: &StoredRoutingResult, other: &StoredRoutingResult) -> bool {
+    one.engine == other.engine && one.model == other.model
+}
+
 /// One evaluated case: its first pair, and whether a change showed up again when asked again.
 struct CaseReport {
     before: StoredRoutingResult,
@@ -132,7 +145,7 @@ struct CaseReport {
 impl CaseReport {
     fn change(&self) -> Option<&'static str> {
         let repeated = self.repeat.as_ref().is_some_and(|(before, after)| {
-            judge_pair(&before.outcome, &after.outcome) == self.verdict
+            same_router(&self.before, before) && verdict_of(before, after) == self.verdict
         });
         match self.verdict {
             PairVerdict::Fixed if repeated => Some("fixed"),
@@ -203,12 +216,11 @@ pub(crate) async fn execute_preview_job(
     let after_context = Arc::new(after_context);
 
     let completed = Arc::new(AtomicI32::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = token.child_token();
     let heartbeat = {
         let state = state.clone();
         let completed = Arc::clone(&completed);
-        let stop = Arc::clone(&stop);
-        let token = token.clone();
+        let stop = stop.clone();
         let job = job.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -216,7 +228,7 @@ pub(crate) async fn execute_preview_job(
             ticker.tick().await;
             loop {
                 tokio::select! {
-                    _ = token.cancelled() => break,
+                    _ = stop.cancelled() => break,
                     _ = ticker.tick() => {}
                 }
                 let Some(pool) = &state.db else { break };
@@ -224,7 +236,7 @@ pub(crate) async fn execute_preview_job(
                     .await
                     .unwrap_or(false);
                 if !renewed {
-                    stop.store(true, Ordering::Relaxed);
+                    stop.cancel();
                     break;
                 }
                 let Ok(mut tx) = tenant_tx_for_actor(&state, &actor).await else {
@@ -239,7 +251,7 @@ pub(crate) async fn execute_preview_job(
                 .await
                 .unwrap_or(None);
                 if status.as_deref() != Some("running") {
-                    stop.store(true, Ordering::Relaxed);
+                    stop.cancel();
                     let _ = tx.commit().await;
                     break;
                 }
@@ -268,10 +280,6 @@ pub(crate) async fn execute_preview_job(
     let mut internal_failure = false;
     let mut case_iter = cases.iter().enumerate().peekable();
     while case_iter.peek().is_some() || !tasks.is_empty() {
-        if token.is_cancelled() || stop.load(Ordering::Relaxed) {
-            cancelled = true;
-            break;
-        }
         while tasks.len() < CASES_IN_FLIGHT {
             let Some((index, case)) = case_iter.next() else {
                 break;
@@ -300,7 +308,15 @@ pub(crate) async fn execute_preview_job(
                 .map(|report| (index, report))
             });
         }
-        match tasks.join_next().await {
+        let joined = tokio::select! {
+            biased;
+            _ = stop.cancelled() => {
+                cancelled = true;
+                break;
+            }
+            joined = tasks.join_next() => joined,
+        };
+        match joined {
             Some(Ok(Ok(report))) => {
                 reports.push(report);
                 completed.fetch_add(1, Ordering::Relaxed);
@@ -318,7 +334,8 @@ pub(crate) async fn execute_preview_job(
             None => {}
         }
     }
-    // Nothing is reported after a stop or a failure, so answers still in flight are not waited for.
+    // Nothing is reported after a stop or a failure, so calls still in flight are dropped: a
+    // cancelled check must not keep asking the model.
     tasks.shutdown().await;
     heartbeat.abort();
 
@@ -341,9 +358,97 @@ pub(crate) async fn execute_preview_job(
     }
 
     reports.sort_by_key(|(index, _)| *index);
+    let reports = reports.into_iter().map(|(_, report)| report).collect();
+    finish_preview(
+        state,
+        &actor,
+        run_id,
+        &job,
+        PreviewOutcome {
+            reports,
+            asked: cases.iter().map(|case| case.id).collect(),
+            proposal_agent_id,
+            source_case_id,
+        },
+    )
+    .await;
+}
+
+/// One case: both sides, asked once more when `may_repeat` and they disagree, because a single
+/// flip can be the model's own noise.
+async fn evaluate_case(
+    state: &AppState,
+    principal: &Principal,
+    before: &RoutingEvalContext,
+    after: &RoutingEvalContext,
+    case: &RoutingCaseRow,
+    engine_override: Option<RouterEngine>,
+    may_repeat: bool,
+) -> Result<CaseReport, ()> {
+    let (first_before, first_after) =
+        evaluate_pair(state, principal, before, after, case, engine_override).await?;
+    let verdict = verdict_of(&first_before, &first_after);
+    let repeat = if may_repeat && matches!(verdict, PairVerdict::Fixed | PairVerdict::Broken) {
+        Some(evaluate_pair(state, principal, before, after, case, engine_override).await?)
+    } else {
+        None
+    };
+    Ok(CaseReport {
+        before: first_before,
+        after: first_after,
+        verdict,
+        repeat,
+    })
+}
+
+/// Both sides of one case. `Err(())` is an internal failure, as in the run consumer.
+async fn evaluate_pair(
+    state: &AppState,
+    principal: &Principal,
+    before: &RoutingEvalContext,
+    after: &RoutingEvalContext,
+    case: &RoutingCaseRow,
+    engine_override: Option<RouterEngine>,
+) -> Result<(StoredRoutingResult, StoredRoutingResult), ()> {
+    let expected_unavailable = case.expected_kind == "agent"
+        && case
+            .expected_agent_id
+            .is_none_or(|agent_id| !in_pool(before, agent_id));
+    if expected_unavailable {
+        return Ok((
+            unavailable_result(case, state, before, engine_override),
+            unavailable_result(case, state, after, engine_override),
+        ));
+    }
+    let shortlisted = shortlisted_for(before, case);
+    let before_eval = evaluate_message(state, principal, before, &case.message, engine_override)
+        .await
+        .map_err(|_| ())?;
+    let before_result = classify_case(case, &before_eval, before, shortlisted);
+    let after_eval = evaluate_message(state, principal, after, &case.message, engine_override)
+        .await
+        .map_err(|_| ())?;
+    let after_result = classify_case(case, &after_eval, after, shortlisted_for(after, case));
+    Ok((before_result, after_result))
+}
+
+/// What the workers found, before the suite as it is now has been consulted.
+struct PreviewOutcome {
+    reports: Vec<CaseReport>,
+    /// Every case the preview covered, including the ones it had no need to ask.
+    asked: Vec<Uuid>,
+    proposal_agent_id: Uuid,
+    source_case_id: Option<Uuid>,
+}
+
+/// The stored verdict and run status for these reports.
+fn summarize(
+    reports: Vec<CaseReport>,
+    source_case_id: Option<Uuid>,
+) -> (&'static str, StoredPreview) {
     let all_results: Vec<StoredRoutingResult> = reports
         .iter()
-        .flat_map(|(_, report)| {
+        .flat_map(|report| {
             [&report.before, &report.after].into_iter().chain(
                 report
                     .repeat
@@ -364,7 +469,7 @@ pub(crate) async fn execute_preview_job(
     };
     let mut changes: Vec<StoredPreviewChange> = Vec::new();
     let mut source: Option<StoredPreviewSource> = None;
-    for (_, report) in reports {
+    for report in reports {
         let case_id = report.before.case_id;
         if source_case_id == Some(case_id) {
             source = Some(StoredPreviewSource {
@@ -415,107 +520,62 @@ pub(crate) async fn execute_preview_job(
         answered_engine,
         answered_model,
     };
-    finish_preview_success(state, &actor, run_id, &job, status, stored).await;
+    (status, stored)
 }
 
-/// One case: both sides, asked once more when `may_repeat` and they disagree, because a single
-/// flip can be the model's own noise.
-async fn evaluate_case(
-    state: &AppState,
-    principal: &Principal,
-    before: &RoutingEvalContext,
-    after: &RoutingEvalContext,
-    case: &RoutingCaseRow,
-    engine_override: Option<RouterEngine>,
-    may_repeat: bool,
-) -> Result<CaseReport, ()> {
-    let (first_before, first_after) =
-        evaluate_pair(state, principal, before, after, case, engine_override).await?;
-    let verdict = judge_pair(&first_before.outcome, &first_after.outcome);
-    let repeat = if may_repeat && matches!(verdict, PairVerdict::Fixed | PairVerdict::Broken) {
-        Some(evaluate_pair(state, principal, before, after, case, engine_override).await?)
-    } else {
-        None
-    };
-    Ok(CaseReport {
-        before: first_before,
-        after: first_after,
-        verdict,
-        repeat,
-    })
-}
-
-/// Both sides of one case. `Err(())` is an internal failure, as in the run consumer.
-async fn evaluate_pair(
-    state: &AppState,
-    principal: &Principal,
-    before: &RoutingEvalContext,
-    after: &RoutingEvalContext,
-    case: &RoutingCaseRow,
-    engine_override: Option<RouterEngine>,
-) -> Result<(StoredRoutingResult, StoredRoutingResult), ()> {
-    let expected_unavailable = case.expected_kind == "agent"
-        && case
-            .expected_agent_id
-            .is_none_or(|agent_id| !in_pool(before, agent_id));
-    if expected_unavailable {
-        return Ok((
-            unavailable_result(case, state, before, engine_override),
-            unavailable_result(case, state, after, engine_override),
-        ));
-    }
-    let shortlisted = shortlisted_for(before, case);
-    let before_eval = evaluate_message(state, principal, before, &case.message, engine_override)
-        .await
-        .map_err(|_| ())?;
-    let before_result = classify_case(case, &before_eval, before, shortlisted);
-    let after_eval = evaluate_message(state, principal, after, &case.message, engine_override)
-        .await
-        .map_err(|_| ())?;
-    let after_result = classify_case(case, &after_eval, after, shortlisted);
-    Ok((before_result, after_result))
-}
-
-async fn finish_preview_success(
+async fn finish_preview(
     state: &AppState,
     actor: &ActorRef,
     run_id: Uuid,
     job: &QueuedJob,
-    status: &'static str,
-    mut stored: StoredPreview,
+    outcome: PreviewOutcome,
 ) {
+    let PreviewOutcome {
+        mut reports,
+        mut asked,
+        proposal_agent_id,
+        source_case_id,
+    } = outcome;
     let job_id = job.id;
     let tenant_id = job.tenant_id.as_uuid();
     let finished = finish_job_run(state, actor, job, |conn| {
         Box::pin(async move {
-            // A case deleted during the preview drops out of its reported changes and source.
+            // The verdict covers what still exists: a case deleted during the preview counts
+            // nowhere, and an agent that is gone has no example to judge.
             let surviving: Vec<Uuid> =
                 sqlx::query_scalar("SELECT id FROM routing_test_cases WHERE tenant_id = $1")
                     .bind(tenant_id)
                     .fetch_all(&mut *conn)
                     .await?;
-            stored
-                .changes
-                .retain(|change| surviving.contains(&change.case_id));
-            if stored
-                .source
-                .as_ref()
-                .is_some_and(|source| !surviving.contains(&source.case_id))
-            {
-                stored.source = None;
-            }
-            let total = i32::try_from(surviving.len()).unwrap_or(0);
+            reports.retain(|report| surviving.contains(&report.before.case_id));
+            asked.retain(|id| surviving.contains(id));
+            let target_live: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE tenant_id = $1 AND id = $2 \
+                   AND deleted_at IS NULL AND status = 'published')",
+            )
+            .bind(tenant_id)
+            .bind(proposal_agent_id)
+            .fetch_one(&mut *conn)
+            .await?;
+            let (status, error_code, stored) = if target_live {
+                let (status, stored) = summarize(reports, source_case_id);
+                (status, None, Some(Jsonb(stored)))
+            } else {
+                ("error", Some("unavailable"), None)
+            };
+            let total = i32::try_from(asked.len()).unwrap_or(0);
             let updated = sqlx::query(
                 "UPDATE routing_test_runs \
-                 SET status = $1, total_cases = $2, completed_cases = $2, error_code = NULL, \
+                 SET status = $1, total_cases = $2, completed_cases = $2, error_code = $6, \
                      preview = $3, finished_at = now(), heartbeat_at = now(), updated_at = now() \
                  WHERE id = $4 AND status = 'running' AND job_id = $5",
             )
             .bind(status)
             .bind(total)
-            .bind(Jsonb(stored))
+            .bind(stored)
             .bind(run_id)
             .bind(job_id)
+            .bind(error_code)
             .execute(&mut *conn)
             .await
             .map(|result| result.rows_affected())?;
@@ -662,7 +722,44 @@ async fn load_prepared_preview(
 
 #[cfg(test)]
 mod tests {
-    use super::{PairVerdict, judge_pair};
+    use super::{CaseReport, PairVerdict, StoredRoutingResult, judge_pair, verdict_of};
+
+    fn result(engine: &str, outcome: &str) -> StoredRoutingResult {
+        StoredRoutingResult {
+            case_id: uuid::Uuid::nil(),
+            outcome: outcome.to_owned(),
+            picked_agent_id: None,
+            confidence: None,
+            runner_up_agent_id: None,
+            runner_up_confidence: None,
+            shortlisted: None,
+            engine: engine.to_owned(),
+            model: engine.to_owned(),
+            latency_ms: None,
+        }
+    }
+
+    #[test]
+    fn a_difference_between_two_routers_is_not_a_change() {
+        let wrong = result("decision_model", "wrong_agent");
+        let right = result("decision_model", "passed");
+        let failed_over = result("llm", "passed");
+        assert_eq!(verdict_of(&wrong, &right), PairVerdict::Fixed);
+        assert_eq!(verdict_of(&wrong, &failed_over), PairVerdict::Silent);
+
+        let report = |repeat| CaseReport {
+            before: wrong.clone(),
+            after: right.clone(),
+            verdict: PairVerdict::Fixed,
+            repeat: Some(repeat),
+        };
+        assert_eq!(
+            report((wrong.clone(), right.clone())).change(),
+            Some("fixed")
+        );
+        let other_router = (result("llm", "wrong_agent"), failed_over);
+        assert_eq!(report(other_router).change(), None);
+    }
 
     #[test]
     fn a_new_block_is_damage_and_only_silence_is_silent() {

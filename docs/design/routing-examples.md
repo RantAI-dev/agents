@@ -44,7 +44,9 @@ people; adding one must not edit, publish or version someone else's agent.
 
 `pool_cards` appends the workspace's examples to the owner's published ones, in creation order, skipping
 case-insensitive repeats. Chat, Try, runs and previews all read cards there, so nothing else changes.
-Only agents already in the caller's pool are read. Cards stay untrusted data, folded to one line.
+Only agents granted to the caller are read: the default agent is in every pool, but its examples do not
+follow it to people it is not shared with. Cards stay untrusted data: folded to one line, with quotes and
+message delimiters escaped.
 
 ## API (all need the AI-policy permission unless stated)
 
@@ -57,7 +59,7 @@ Only agents already in the caller's pool are read. Cards stay untrusted data, fo
 | `GET /v1/admin/routing/previews/{id}` | `RoutingPreview` |
 | `POST /v1/admin/routing/previews/{id}/cancel` | as for runs |
 | `GET /v1/admin/ai-policy/default-agents` | `{data: [{id, name}]}`: agents the policy save would accept as default (`is_tenant_published_agent`) |
-| `GET /v1/agents/{id}/routing-examples` | `{data: [{id, text, createdAt}]}`, for whoever may edit the agent, so owners can see what was added |
+| `GET /v1/agents/{id}/routing-examples` | `{data: [{id, text, createdAt}]}`, for whoever may open the agent's editor (Agents page on, edit grant, agent not deleted), so owners can see what was added |
 
 Validation, for an add and a preview alike, as field errors: `/text` 1–200 characters after trimming, no
 NUL, masked with the tenant's L0 policy as saved tests are; `/text` `duplicate` when the agent already has
@@ -83,11 +85,17 @@ with the proposal added to the target's card. Same policy, engine, model and per
 - **A change must repeat.** When one side passes and the other does not, both are asked once more; it is
   `fixed` or `broken` only if the second pair agrees. Routers vary between identical runs.
 - **Silence is not a change.** `no_answer` on either side is `silent`, never `fixed` or `broken`. The
-  language model misses its deadline on 3–12 of 72 messages per run.
+  language model misses its deadline on 3–19 of 72 messages per run. The same goes for a pair answered
+  by two different routers after a failover.
+- **A new block is damage.** `blocked` is an answer: a test that passed and is now refused is `broken`.
+- **Only what still exists counts.** Tests deleted during the check leave the totals, and a deleted or
+  unpublished agent ends it with `unavailable`.
 - An expected agent outside the pool is `unavailable`, with no model call.
-- `checked` counts the tests where both sides answered. Status is `passed` when nothing broke, `failed`
+- `checked` counts the tests where the same router answered both sides. Status is `passed` when nothing broke, `failed`
   when something did, `error` with a null code when nothing could be checked. With no saved tests
   besides the source, only the source is evaluated and the status is `passed` with `checked: 0`.
+
+Four tests run at a time, the sides of one test in order. Cancelling drops the calls in flight.
 
 The job reuses the routing job kind, lease, heartbeat, cancel and fenced finish. An add does not require a
 preview, and the server does not pretend it does.

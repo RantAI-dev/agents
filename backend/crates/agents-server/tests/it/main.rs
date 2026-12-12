@@ -41,6 +41,7 @@ mod it_prompt_registry;
 mod it_rantai_kb_wiring;
 mod it_retracted_retention;
 mod it_routing_examples;
+mod it_routing_previews;
 mod it_routing_tests;
 mod it_safety_model;
 mod it_safety_output;

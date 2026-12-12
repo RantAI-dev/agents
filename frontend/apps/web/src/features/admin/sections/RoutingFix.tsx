@@ -191,7 +191,13 @@ export function PreviewResult({
   cases: readonly RoutingTestCase[];
   fallback: DefaultAgent;
 }) {
-  if (preview.errorCode) return <p className="rt-note is-bad">{runErrorCopy(preview.errorCode)}</p>;
+  if (preview.errorCode) {
+    const copy =
+      preview.errorCode === "unavailable"
+        ? `${preview.agentName ?? "That agent"} or the router isn't available anymore.`
+        : runErrorCopy(preview.errorCode);
+    return <p className="rt-note is-bad">{copy}</p>;
+  }
   const source = sourceCopy(preview, fallback);
   const others = previewCopy(preview);
   const unchecked = uncheckedCopy(preview);

@@ -30,6 +30,7 @@ use super::routing_tests_read::resolve_names;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::ai_policy::can_change_ai_policy;
+use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 /// Workspace examples one agent may carry (the owner's published card holds at most eight more).
@@ -64,14 +65,19 @@ pub(super) fn validate_example_text(raw: &str) -> Result<String, ApiError> {
     if trimmed.is_empty() {
         return Err(invalid_field("/text", "required", "Must not be empty."));
     }
-    if trimmed.chars().count() > MAX_EXAMPLE_CHARS {
+    check_length(trimmed)?;
+    Ok(trimmed.to_owned())
+}
+
+fn check_length(text: &str) -> Result<(), ApiError> {
+    if text.chars().count() > MAX_EXAMPLE_CHARS {
         return Err(invalid_field(
             "/text",
             "too_long",
             "At most 200 characters.",
         ));
     }
-    Ok(trimmed.to_owned())
+    Ok(())
 }
 
 /// Masks example text with the tenant's L0 policy before storage, as saved tests are masked.
@@ -87,6 +93,8 @@ pub(super) fn mask_example(
     if masked.is_empty() {
         return Err(invalid_field("/text", "required", "Must not be empty."));
     }
+    // A mask label can be longer than what it hides.
+    check_length(&masked)?;
     Ok(masked)
 }
 
@@ -367,8 +375,10 @@ async fn delete_routing_example(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-/// The examples on one agent, for whoever may edit that agent (not the AI-policy permission),
-/// so owners can see what was added. Denial follows the agent routes' convention (404).
+/// The examples on one agent, for whoever may open its editor, so owners can see what was added.
+///
+/// The gates are the editor's own, not the AI-policy permission: the workspace's Agents feature, an
+/// edit grant, and an agent that still exists, because deleting one keeps its grants.
 #[utoipa::path(
     get, path = "/v1/agents/{id}/routing-examples", tag = "agents",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
@@ -389,6 +399,7 @@ async fn list_agent_routing_examples(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_member_feature(&mut tx, principal.user_id, WorkspaceFeature::Agents).await?;
         let req = crate::routes_prisms_billing::shared::resource_request(
             principal.user_id,
             "agents",
@@ -398,6 +409,16 @@ async fn list_agent_routing_examples(
             agents_db::rbac::AccessLevel::Edit,
         );
         crate::routes_prisms_billing::shared::authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id = $1 AND deleted_at IS NULL)",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if !live {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
         let rows: Vec<ExampleRow> = sqlx::query_as(&format!(
             "SELECT {EXAMPLE_COLUMNS} FROM routing_examples WHERE agent_id = $1 \
              ORDER BY created_at ASC, id ASC"

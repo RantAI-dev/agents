@@ -2898,7 +2898,8 @@
         "tags": [
           "agents"
         ],
-        "summary": "The examples on one agent, for whoever may edit that agent (not the AI-policy permission),\nso owners can see what was added. Denial follows the agent routes' convention (404).",
+        "summary": "The examples on one agent, for whoever may open its editor, so owners can see what was added.",
+        "description": "The gates are the editor's own, not the AI-policy permission: the workspace's Agents feature, an\nedit grant, and an agent that still exists, because deleting one keeps its grants.",
         "operationId": "list_agent_routing_examples",
         "parameters": [
           {

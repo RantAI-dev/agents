@@ -746,8 +746,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The examples on one agent, for whoever may edit that agent (not the AI-policy permission),
-         *     so owners can see what was added. Denial follows the agent routes' convention (404). */
+        /**
+         * The examples on one agent, for whoever may open its editor, so owners can see what was added.
+         * @description The gates are the editor's own, not the AI-policy permission: the workspace's Agents feature, an
+         *     edit grant, and an agent that still exists, because deleting one keeps its grants.
+         */
         get: operations["list_agent_routing_examples"];
         put?: never;
         post?: never;
