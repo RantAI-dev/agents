@@ -23,18 +23,22 @@ export function RoutingTry({
   fallback,
   choices,
   onSaved,
+  onFix,
 }: {
   api: RantaiApi;
   engine: RouterEngine | null;
   fallback: DefaultAgent;
   choices: ReadonlyArray<SelectMenuOption<string>>;
   onSaved: (cases: RoutingTestCase[]) => void;
+  onFix: (test: RoutingTestCase) => void;
 }) {
   const [text, setText] = useState("");
   const [state, setState] = useState<TryState>({ kind: "idle" });
   const [expected, setExpected] = useState(DEFAULT_CHOICE);
   const [saving, setSaving] = useState(false);
-  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string; fix?: RoutingTestCase } | null>(
+    null,
+  );
   const input = useRef<HTMLInputElement>(null);
 
   const submit = async (event: FormEvent) => {
@@ -63,7 +67,13 @@ export function RoutingTry({
         expected: toExpected(expected),
       });
       onSaved(page.data);
-      setNote({ ok: true, text: "Saved as a test." });
+      const created = page.data[0];
+      const missed = expected !== DEFAULT_CHOICE && state.result.pickedAgentId !== expected;
+      setNote({
+        ok: true,
+        text: missed ? "Saved. Auto got this one wrong." : "Saved as a test.",
+        ...(missed && created ? { fix: created } : {}),
+      });
       setState({ kind: "idle" });
       setText("");
       input.current?.focus();
@@ -114,8 +124,23 @@ export function RoutingTry({
           </div>
         ) : null}
         {state.kind === "error" ? <p className="rt-note is-bad">{state.message}</p> : null}
-        {note ? <p className={note.ok ? "rt-note" : "rt-note is-bad"}>{note.text}</p> : null}
+        {note ? (
+          <p className={note.ok ? "rt-note" : "rt-note is-bad"}>
+            {note.text} {note.fix ? <FixLink test={note.fix} onFix={onFix} /> : null}
+          </p>
+        ) : null}
       </div>
     </div>
+  );
+}
+
+function FixLink({
+  test,
+  onFix,
+}: { test: RoutingTestCase; onFix: (test: RoutingTestCase) => void }) {
+  return (
+    <button type="button" className="aip-link" onClick={() => onFix(test)}>
+      Improve routing
+    </button>
   );
 }

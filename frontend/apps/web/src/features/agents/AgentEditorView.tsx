@@ -24,6 +24,7 @@ import { EvalsPane } from "./EvalsPane";
 import { HistoryPane } from "./HistoryPane";
 import { PipelinePane } from "./PipelinePane";
 import { ConflictBanner, PublishButton, PublishStatus } from "./PublishControls";
+import { WorkspaceExamples } from "./WorkspaceExamples";
 import {
   type AgentDraft,
   draftFromAgent,
@@ -260,6 +261,7 @@ export function AgentEditorView({
                 draft={draft}
                 onChange={setDraft}
                 isDefault={builtIn}
+                workspaceExamples={<WorkspaceExamples api={api} agentId={agent.id} />}
                 defaults={
                   builtIn
                     ? {

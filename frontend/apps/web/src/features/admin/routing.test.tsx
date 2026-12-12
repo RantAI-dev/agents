@@ -78,7 +78,7 @@ function render(
 ) {
   const pending = new Promise<never>(() => {});
   const api = {
-    listAgents: () => pending,
+    listDefaultAgentChoices: () => pending,
     getAdminDecisionModels: () => pending,
   } as unknown as RantaiApi;
   const dto = {
@@ -102,6 +102,14 @@ describe("routing card", () => {
     expect(html).toMatch(/disabled="" name="[^"]*" value="decision_model"/);
     expect(html).not.toContain('aria-label="Decision model"');
     expect(html).not.toContain("Compare routers");
+  });
+
+  test("tie settings show only where two agents can tie", () => {
+    expect(render({}, false, "llm")).toContain("When two agents fit equally");
+    expect(render({}, false, "llm")).toContain("Tie margin");
+    const decision = render({}, true, "decision_model");
+    expect(decision).not.toContain("When two agents fit equally");
+    expect(decision).not.toContain("Tie margin");
   });
 
   test("automatic on a server with a key shows the model picker and the comparison switch", () => {

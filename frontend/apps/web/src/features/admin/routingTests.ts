@@ -3,6 +3,7 @@
 import type {
   AgentDto,
   RoutingExpected,
+  RoutingPreview,
   RoutingResult,
   RoutingTestCase,
   RoutingTestRun,
@@ -195,7 +196,7 @@ export function mixUps(
   return [...pairs.values()].sort((a, b) => b.count - a.count).slice(0, limit);
 }
 
-export function isActive(run: RoutingTestRun | undefined): run is RoutingTestRun {
+export function isActive<T extends { status: string }>(run: T | undefined): run is T {
   return run?.status === "queued" || run?.status === "running";
 }
 
@@ -270,4 +271,54 @@ export function parseLines(text: string): ParsedLines {
     return { messages, problem: `Each message can be up to ${MAX_MESSAGE} characters.` };
   }
   return { messages, problem: null };
+}
+
+export const MAX_EXAMPLE = 200;
+
+/** A miss an example can teach: a real agent should have answered, and another one did. */
+export function canFix(test: RoutingTestCase): boolean {
+  return (
+    test.latestResult?.outcome === "wrong_agent" &&
+    test.expected.kind === "agent" &&
+    Boolean(test.expected.agentId && test.expectedAgentName)
+  );
+}
+
+/** What the example does to the message it came from. */
+export function sourceCopy(preview: RoutingPreview, fallback: DefaultAgent): ResultCopy | null {
+  const after = preview.source?.after;
+  if (!after) return null;
+  if (after.outcome === "passed") {
+    return { tone: "success", label: `This message goes to ${preview.agentName ?? "that agent"}` };
+  }
+  if (after.outcome === "wrong_agent") {
+    return { tone: "warning", label: `This message still goes to ${pickedName(after, fallback)}` };
+  }
+  return { tone: "warning", label: "The router didn't answer this message. Check again." };
+}
+
+/** What it does to every other saved test, in one line. */
+export function previewCopy(preview: RoutingPreview): ResultCopy {
+  const summary = preview.summary;
+  if (!summary || summary.checked === 0) {
+    const label = uncheckedCopy(preview)
+      ? "No other test could be compared."
+      : "No other tests to compare. Save a few more to catch mix-ups.";
+    return { tone: "neutral", label };
+  }
+  const tests = `${summary.checked} other ${summary.checked === 1 ? "test" : "tests"}`;
+  if (summary.broken > 0) {
+    const also = summary.fixed > 0 ? ` and fixes ${summary.fixed}` : "";
+    return { tone: "danger", label: `Breaks ${summary.broken}${also} of ${tests}` };
+  }
+  return summary.fixed > 0
+    ? { tone: "success", label: `Fixes ${summary.fixed} of ${tests}, breaks none` }
+    : { tone: "success", label: `No change in ${tests}` };
+}
+
+/** The tests a preview could not compare, or null when it compared them all. */
+export function uncheckedCopy(preview: RoutingPreview): string | null {
+  const skipped = (preview.summary?.silent ?? 0) + (preview.summary?.unavailable ?? 0);
+  if (skipped === 0) return null;
+  return `${skipped} ${skipped === 1 ? "test" : "tests"} got no answer, so ${skipped === 1 ? "it isn't" : "they aren't"} counted.`;
 }

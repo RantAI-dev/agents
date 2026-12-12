@@ -1,9 +1,8 @@
-import type { AgentDto, AiPolicy, AiPolicyDto, TieAction } from "@rantai/api-client";
+import type { AiPolicy, AiPolicyDto, TieAction } from "@rantai/api-client";
 import { Card, Segmented, SelectMenu, SettingRow, SettingsList, Switch } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../../lib/api";
 import { useResource } from "../../../lib/resource";
-import { DEFAULT_JUST_CHAT_PURPOSE } from "../../agents/agentDraft";
 import {
   type EngineChoice,
   decisionModelChoices,
@@ -36,9 +35,10 @@ export function RoutingCard({
   const { policy, saving, save } = editor;
   const routing = policy.routing;
   const available = dto.capabilities.decisionModel;
-  const [agents] = useResource(() => api.listAgents(), null);
-  const published: AgentDto[] =
-    agents.kind === "ready" ? agents.data.data.filter((a) => a.publishedVersionId) : [];
+  // Only agents open to the whole workspace: anyone may land on the default, and the save checks it.
+  const [defaults] = useResource(() => api.listDefaultAgentChoices(), null);
+  // Decision model scores add up to 1, so two agents never score close enough to tie.
+  const canTie = dto.effectiveEngine === "llm";
   const setRouting = (change: Partial<AiPolicy["routing"]>) =>
     save({ ...policy, routing: { ...routing, ...change } });
   const choice = engineChoiceOf(routing.engine);
@@ -74,26 +74,29 @@ export function RoutingCard({
               value={routing.defaultAgentId ?? ""}
               options={[
                 { value: "", label: "Just Chat", hint: "Built in" },
-                ...published
-                  .filter((a) => a.intendedPurpose !== DEFAULT_JUST_CHAT_PURPOSE)
-                  .map((a) => ({ value: a.id, label: a.name })),
+                ...(defaults.kind === "ready" ? defaults.data.data : []).map((a) => ({
+                  value: a.id,
+                  label: a.name,
+                })),
               ]}
               onChange={(id) => setRouting({ defaultAgentId: id || null })}
             />
           }
         />
-        <SettingRow
-          title="When two agents fit equally"
-          description={TIE_HINT[routing.onTie]}
-          control={
-            <Segmented<TieAction>
-              label="When two agents fit equally"
-              value={routing.onTie}
-              options={TIE_OPTIONS}
-              onChange={(onTie) => setRouting({ onTie })}
-            />
-          }
-        />
+        {canTie ? (
+          <SettingRow
+            title="When two agents fit equally"
+            description={TIE_HINT[routing.onTie]}
+            control={
+              <Segmented<TieAction>
+                label="When two agents fit equally"
+                value={routing.onTie}
+                options={TIE_OPTIONS}
+                onChange={(onTie) => setRouting({ onTie })}
+              />
+            }
+          />
+        ) : null}
         <SettingRow
           title="Router"
           description={engineHint(choice, dto.effectiveEngine, available)}
@@ -131,13 +134,15 @@ export function RoutingCard({
             disabled={saving}
             onCommit={(switchThreshold) => setRouting({ switchThreshold })}
           />
-          <NumberField
-            label="Tie margin"
-            hint="Score gap at or below which two agents count as equally good."
-            value={routing.tieMargin}
-            disabled={saving}
-            onCommit={(tieMargin) => setRouting({ tieMargin })}
-          />
+          {canTie ? (
+            <NumberField
+              label="Tie margin"
+              hint="Score gap at or below which two agents count as equally good."
+              value={routing.tieMargin}
+              disabled={saving}
+              onCommit={(tieMargin) => setRouting({ tieMargin })}
+            />
+          ) : null}
         </div>
         {available ? (
           <SettingsList label="Router comparison">

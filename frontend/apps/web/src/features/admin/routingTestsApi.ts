@@ -2,6 +2,7 @@
 import {
   ApiRequestError,
   type RantaiApi,
+  type RoutingExample,
   type RoutingTestCase,
   type RoutingTestRun,
 } from "@rantai/api-client";
@@ -12,14 +13,17 @@ export interface RoutingSuite {
   cases: RoutingTestCase[];
   /** Newest first, without per-test results. */
   runs: RoutingTestRun[];
+  /** What this workspace added to teach Auto, oldest first. */
+  examples: RoutingExample[];
 }
 
 export async function loadSuite(api: RantaiApi): Promise<RoutingSuite> {
-  const [cases, runs] = await Promise.all([
+  const [cases, runs, examples] = await Promise.all([
     allPages((cursor) => api.listRoutingTests(cursor)),
     api.listRoutingRuns(),
+    api.listRoutingExamples(),
   ]);
-  return { cases, runs: runs.data };
+  return { cases, runs: runs.data, examples: examples.data };
 }
 
 /** Why a request was refused. `numbered` points at the line of a pasted list. */
