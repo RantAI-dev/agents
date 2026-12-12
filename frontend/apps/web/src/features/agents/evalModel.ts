@@ -143,7 +143,7 @@ export function publishCheckCopy(check: PublishCheckDto, dirty: boolean): CheckC
     default:
       return {
         tone: "warning",
-        title: "Run evals on this draft",
+        title: "Run the tests on this draft",
         detail: "Publishing needs a passing run on the saved draft.",
       };
   }

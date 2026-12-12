@@ -318,10 +318,9 @@ export function AgentMcpProfilesPane({
     <div className="tl-section" aria-label="Agent MCP profiles">
       <div className="tl-section__head">
         <div>
-          <h3 className="tl-subhead">MCP Profiles ({profiles.length})</h3>
+          <h3 className="tl-subhead">MCP servers</h3>
           <p className="tl-note">
-            Each attached MCP copies the workspace skill.md so you can tailor tool instructions,
-            toggles, and HITL approvals for this agent.
+            An attached server keeps its own instructions and approvals for this agent.
           </p>
         </div>
       </div>
@@ -366,7 +365,6 @@ export function AgentMcpProfilesPane({
 
       {attachable.length > 0 ? (
         <div className="tl-section">
-          <span className="tl-note">Available MCP servers to attach</span>
           <div className="ag-attach-grid">
             {attachable.map((s) => (
               <div key={s.id} className="ag-attach-tile">

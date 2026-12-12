@@ -2,7 +2,7 @@ import type { AgentDto, AgentVersionDto, RantaiApi } from "@rantai/api-client";
 import { Badge, Button, EmptyState, Icon, Segmented, cx } from "@rantai/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { type Resource, failureCopy, failureOf, settle } from "../../lib/resource";
-import { ChangeList } from "./EditorSidePanel";
+import { ChangeList } from "./BuildPanel";
 import type { AgentDraft } from "./agentDraft";
 import {
   configChanges,

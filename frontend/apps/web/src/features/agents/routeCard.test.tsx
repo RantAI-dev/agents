@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { GeneralPane } from "./EditorPanes";
+import { RoutingPane } from "./EditorPanes";
 import { MAX_ROUTE_EXAMPLES, draftFromAgent, draftToUpdate, emptyDraft } from "./agentDraft";
 
 describe("routing fields on an agent", () => {
@@ -42,9 +42,9 @@ describe("routing fields on an agent", () => {
     expect(body.routable).toBe(false);
   });
 
-  test("the General pane asks for example prompts only while Auto can pick the agent", () => {
+  test("the pane asks for example prompts only while Auto can pick the agent", () => {
     const on = renderToStaticMarkup(
-      <GeneralPane
+      <RoutingPane
         draft={{ ...emptyDraft(), routeExamples: ["Apa kebijakan cuti kita?"] }}
         onChange={() => undefined}
       />,
@@ -53,7 +53,7 @@ describe("routing fields on an agent", () => {
     expect(on).toContain("Example prompts");
     expect(on).toContain("Apa kebijakan cuti kita?");
     const off = renderToStaticMarkup(
-      <GeneralPane draft={{ ...emptyDraft(), routable: false }} onChange={() => undefined} />,
+      <RoutingPane draft={{ ...emptyDraft(), routable: false }} onChange={() => undefined} />,
     );
     expect(off).not.toContain("Example prompts");
   });

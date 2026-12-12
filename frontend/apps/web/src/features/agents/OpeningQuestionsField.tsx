@@ -9,7 +9,6 @@ export interface OpeningQuestionsFieldProps {
 export function OpeningQuestionsField({ questions, onChange }: OpeningQuestionsFieldProps) {
   return (
     <PhraseListField
-      label="Opening questions"
       placeholder="Add a question"
       addLabel="New opening question"
       phrases={questions}

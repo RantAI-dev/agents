@@ -174,24 +174,12 @@
 }
 
 /* Topbar: pending-edits pill, publish note popover, conflict banner */
-.ag-pending {
-  display: inline-flex;
-  align-items: center;
-  height: 21px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--rai-warning) 40%, transparent);
-  border-radius: var(--rai-radius-pill);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--rai-warning);
-}
 .ag-publish {
   position: relative;
 }
 .ag-publish__pop {
   position: absolute;
-  top: calc(100% + 8px);
+  bottom: calc(100% + 8px);
   right: 0;
   z-index: 20;
   display: flex;

@@ -1,36 +1,28 @@
-import { Badge, Button, Icon } from "@rantai/ui";
+import { Button, Icon } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { PublishState } from "./agentDraft";
 import "./agentHistory.css";
 
-/** `Published · vN` (plus a pending-edits pill) or `Draft` for an agent never published. */
-export function PublishStatus({ state, dirty }: { state: PublishState; dirty: boolean }) {
-  if (state.kind === "draft") {
-    return (
-      <>
-        <Badge tone="warning" dot>
-          Draft
-        </Badge>
-        {dirty ? <span className="ag-unsaved">Unsaved changes</span> : null}
-      </>
-    );
-  }
-  return (
-    <>
-      <Badge tone="success" dot>
-        {`Published · v${state.version}`}
-      </Badge>
-      {state.pendingEdits ? (
-        <span className="ag-pending" title={`Live users are still on v${state.version}`}>
-          Unpublished edits
-        </span>
-      ) : null}
-    </>
+/** `Live vN`, or `Not live` for an agent never published. */
+export function PublishStatus({ state }: { state: PublishState }) {
+  return state.kind === "draft" ? (
+    <span className="ag-live ag-live--not">Not live</span>
+  ) : (
+    <span className="ag-live">Live v{state.version}</span>
   );
 }
 
+/** What saving and publishing would do right now. */
+export function publishNote(state: PublishState): string {
+  if (state.kind === "draft") return "Only people who can edit it see this draft.";
+  return state.pendingEdits
+    ? `Live v${state.version} stays as it is until you publish.`
+    : `Live v${state.version} is up to date.`;
+}
+
 export interface PublishButtonProps {
-  nextVersion: number;
+  /** Null until the agent has been live once. */
+  nextVersion: number | null;
   publishing: boolean;
   disabled: boolean;
   onPublish: (changeSummary: string, skipEvalGate?: boolean) => void;
@@ -76,7 +68,7 @@ export function PublishButton({
     setOverrideGate(false);
   };
 
-  const label = publishing ? "Publishing…" : `Publish v${nextVersion}`;
+  const publish = nextVersion === null ? "Publish" : `Publish v${nextVersion}`;
   return (
     <div className="ag-publish">
       <Button
@@ -87,12 +79,12 @@ export function PublishButton({
         aria-haspopup="dialog"
         onClick={() => setOpen((o) => !o)}
       >
-        {label}
+        {publishing ? "Publishing…" : publish}
       </Button>
       {open ? (
         <form
           className="ag-publish__pop"
-          aria-label={`Publish v${nextVersion}`}
+          aria-label={publish}
           onSubmit={submit}
           onKeyDown={(e) => {
             if (e.key === "Escape") setOpen(false);
@@ -100,7 +92,7 @@ export function PublishButton({
         >
           {evalGateBlocked ? (
             <output className="ag-pub-gate">
-              <span>Run and pass Evals on the latest saved draft before publishing.</span>
+              <span>Run and pass the saved tests on the latest saved draft before publishing.</span>
               {onOpenEvals ? (
                 <Button
                   size="sm"
@@ -110,7 +102,7 @@ export function PublishButton({
                     onOpenEvals();
                   }}
                 >
-                  Open Evals
+                  Open saved tests
                 </Button>
               ) : null}
               {canOverrideGate ? (
@@ -120,7 +112,7 @@ export function PublishButton({
                     checked={overrideGate}
                     onChange={(e) => setOverrideGate(e.target.checked)}
                   />
-                  <span>Admin override: skip eval gate</span>
+                  <span>Publish without passing the tests</span>
                 </label>
               ) : null}
             </output>
@@ -135,13 +127,17 @@ export function PublishButton({
               onChange={(e) => setNote(e.target.value)}
             />
           </label>
-          <p className="ag-publish__hint">Live users switch to v{nextVersion} right away.</p>
+          <p className="ag-publish__hint">
+            {nextVersion === null
+              ? "Everyone it is shared with can use it right away."
+              : `Live users switch to v${nextVersion} right away.`}
+          </p>
           <div className="ag-publish__actions">
             <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" size="sm" variant="primary" disabled={blocked}>
-              {`Publish v${nextVersion}`}
+              {publish}
             </Button>
           </div>
         </form>

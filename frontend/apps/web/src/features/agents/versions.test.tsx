@@ -196,7 +196,7 @@ describe("version history", () => {
     expect(seen[1]?.body).toEqual({ expectedDraftRevision: 7 });
   });
 
-  test("the editor's History tab renders the timeline", () => {
+  test("the editor's History renders the timeline", () => {
     const html = renderToStaticMarkup(
       <AgentEditorView
         api={offline}
@@ -204,7 +204,7 @@ describe("version history", () => {
         onBack={noop}
         onSaved={noop}
         onDelete={noopAsync}
-        initialTab="history"
+        initialSection="history"
         initialSources={{ kbs: [], servers: [] }}
         initialVersions={[V3, V2]}
       />,
@@ -215,7 +215,7 @@ describe("version history", () => {
 });
 
 describe("draft and publish state", () => {
-  test("Published · vN, an Unpublished edits pill, or Draft for a never-published agent", () => {
+  test("Live vN, whether edits await publishing, or Not live for a never-published agent", () => {
     expect(publishState(agent(), false)).toEqual({
       kind: "published",
       version: 3,
@@ -240,11 +240,12 @@ describe("draft and publish state", () => {
         />,
       );
     const pending = render(agent({ hasUnpublishedChanges: true }));
-    expect(pending).toContain("Published · v3");
-    expect(pending).toContain("Unpublished edits");
+    expect(pending).toContain("Live v3 stays as it is until you publish.");
+    expect(pending).toContain("Unpublished changes");
     const draft = render(agent({ status: "draft", publishedVersionId: null, version: 1 }));
-    expect(draft).toContain(">Draft<");
-    expect(draft).not.toContain("Published ·");
+    expect(draft).toContain(">Not live<");
+    expect(draft).not.toContain("Live v");
+    expect(draft).toContain(">Publish<");
   });
 
   test("Publish is disabled when nothing differs from the live version", () => {
@@ -344,16 +345,16 @@ describe("test sandbox", () => {
 
   test("names what it tests and offers the opening questions as starters", () => {
     const clean = panel();
-    expect(clean).toContain("Testing published v3");
+    expect(clean).toContain("Testing live v3");
     expect(clean).toContain('aria-label="Opening questions"');
     expect(clean.match(/class="ag-test__starter"/g)).toHaveLength(1);
     expect(clean).toContain("Review this NDA");
     expect(clean).not.toContain("Save draft to test");
     const edited = panel({ hasUnsaved: true });
-    expect(edited).toContain("Testing live draft");
+    expect(edited).toContain("Testing the draft");
     expect(edited).toContain("ag-test__dot is-edited");
     expect(testTarget(agent({ hasUnpublishedChanges: true }), false)).toEqual({
-      label: "Testing live draft",
+      label: "Testing the draft",
       edited: true,
     });
   });

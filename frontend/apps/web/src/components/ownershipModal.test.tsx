@@ -154,14 +154,10 @@ describe("ownership scope tabs and filtering", () => {
 describe("centered creation modals", () => {
   test("agent creation stays a full page, not a modal", () => {
     const html = renderToStaticMarkup(
-      <AgentsView
-        api={dummyApi}
-        onStartChatWithAgent={noop}
-        initialScreen={{ kind: "create", draft: emptyDraft() }}
-      />,
+      <AgentsView api={dummyApi} onStartChatWithAgent={noop} initialScreen={{ kind: "create" }} />,
     );
-    expect(html).toContain('aria-label="Create agent"');
-    expect(html).toContain(">Build with AI<");
+    expect(html).toContain('aria-label="New agent"');
+    expect(html).toContain("What should this agent do?");
     expect(html).not.toContain("rai-modal");
   });
 

@@ -117,7 +117,7 @@ export function EvalsPane({
   if (state.kind === "loading") {
     return (
       <div className="ag-pane">
-        <span className="ag-muted">Loading evals…</span>
+        <span className="ag-muted">Loading tests…</span>
       </div>
     );
   }
@@ -126,7 +126,7 @@ export function EvalsPane({
       <div className="ag-pane">
         <EmptyState
           icon="alert"
-          title="Evals didn't load"
+          title="Tests didn't load"
           description={failureCopy(state.reason)}
         />
       </div>

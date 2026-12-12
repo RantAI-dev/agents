@@ -1,18 +1,17 @@
 import type { AgentDto, RantaiApi } from "@rantai/api-client";
 import { type ReactNode, useEffect, useState } from "react";
-import { base64Of } from "../../lib/photo";
 import { useResource } from "../../lib/resource";
 import { AgentEditorView } from "./AgentEditorView";
+import { type AgentOpening, AgentStart } from "./AgentStart";
 import { AgentsList } from "./AgentsList";
-import { CreateAgentView } from "./CreateAgentView";
-import { type AgentDraft, emptyDraft } from "./agentDraft";
+import type { AgentDraft } from "./agentDraft";
 import { createAgentFromDraft, loadAgents } from "./agentsApi";
 import type { OffAgents } from "./useOffAgents";
 
 export type AgentsScreen =
   | { kind: "list" }
-  | { kind: "create"; draft: AgentDraft }
-  | { kind: "edit"; agent: AgentDto; error?: string };
+  | { kind: "create" }
+  | { kind: "edit"; agent: AgentDto; opening?: AgentOpening };
 
 export interface AgentsViewProps {
   api: RantaiApi;
@@ -51,22 +50,14 @@ export function AgentsView({
     if (agent) setScreen({ kind: "edit", agent });
   }, [openAgentId, opened, agents]);
 
-  const openCreate = () => setScreen({ kind: "create", draft: emptyDraft() });
+  const openCreate = () => setScreen({ kind: "create" });
 
-  const create = async (draft: AgentDraft, publish: boolean, photo: string | null) => {
-    let agent = await createAgentFromDraft(api, draft, publish);
-    let error: string | undefined;
-    if (photo) {
-      // The agent exists by now, so a failed photo must not send the user back to create it twice.
-      try {
-        agent = await api.setAgentAvatar(agent.id, base64Of(photo));
-      } catch {
-        error = "Agent saved, but the photo didn't upload. Try again here.";
-      }
-    }
+  const create = async (draft: AgentDraft, opening: AgentOpening) => {
+    const agent = await createAgentFromDraft(api, draft);
     reload();
     onAgentsChanged?.();
-    setScreen({ kind: "edit", agent, ...(error ? { error } : {}) });
+    // Someone who went back while it was saving stays where they went.
+    setScreen((now) => (now.kind === "create" ? { kind: "edit", agent, opening } : now));
   };
 
   const remove = async (agent: AgentDto) => {
@@ -82,9 +73,7 @@ export function AgentsView({
   };
 
   if (screen.kind === "create") {
-    return (
-      <CreateAgentView api={api} initialDraft={screen.draft} onBack={toList} onCreate={create} />
-    );
+    return <AgentStart api={api} onBack={toList} onCreate={create} />;
   }
   if (screen.kind === "edit") {
     return (
@@ -92,7 +81,8 @@ export function AgentsView({
         key={screen.agent.id}
         api={api}
         agent={screen.agent}
-        initialError={screen.error}
+        initialLog={screen.opening?.log}
+        {...(screen.opening?.section ? { initialSection: screen.opening.section } : {})}
         onBack={toList}
         onSaved={() => {
           reload();

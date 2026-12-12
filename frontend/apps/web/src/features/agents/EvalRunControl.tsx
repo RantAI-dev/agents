@@ -43,7 +43,7 @@ export function EvalRunControl({
   const estimate = callEstimate(evals.cases, trials);
   const noCases = evals.cases.length === 0;
   return (
-    <section className="ag-eval-run" aria-label="Run evals">
+    <section className="ag-eval-run" aria-label="Run tests">
       <div
         className={cx(
           "ag-gate",
@@ -78,7 +78,7 @@ export function EvalRunControl({
             icon={<Icon name="zap" size={13} />}
             onClick={onRun}
           >
-            {starting ? "Starting…" : "Run evals"}
+            {starting ? "Starting…" : "Run tests"}
           </Button>
         </div>
       )}

@@ -70,15 +70,7 @@ describe("AI builder", () => {
     const out = await draftWithAi(api, draftFromAgent(AGENT), "make answers short");
     expect(out.source).toBe("offline");
     expect(out.draft.answerLength).toBe("short");
-    expect(out.changes).toEqual([{ label: "Answer length", from: "balanced", to: "short" }]);
-  });
-
-  test("Publish agent creates it published; Save draft creates a draft", async () => {
-    const { api, seen } = mockApi((req) => json({ ...AGENT, ...(req.body as object) }, 201));
-    await createAgentFromDraft(api, emptyDraft(), true);
-    await createAgentFromDraft(api, emptyDraft());
-    expect(seen[0]?.body).toMatchObject({ status: "published" });
-    expect(seen[1]?.body).toMatchObject({ status: "draft" });
+    expect(out.changes).toEqual([{ label: "Answer length", from: "Balanced", to: "Short" }]);
   });
 
   test("glyphs follow the agent's words", () => {
@@ -166,10 +158,6 @@ describe("access grants", () => {
       <AccessPane
         api={mockApi(() => json({})).api}
         agentId={AGENT_ID}
-        draft={draftFromAgent(AGENT)}
-        onChange={() => undefined}
-        onDelete={() => undefined}
-        deleting={false}
         initialAccess={{
           grants: [
             GRANT,

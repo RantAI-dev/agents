@@ -1,8 +1,7 @@
 import type { AgentGrantDto, RantaiApi } from "@rantai/api-client";
-import { Button, Eyebrow, Icon, Segmented, SelectMenu, Switch } from "@rantai/ui";
+import { Button, Eyebrow, Icon, SelectMenu, Switch } from "@rantai/ui";
 import { type FormEvent, useEffect, useState } from "react";
 import { failureOf } from "../../lib/resource";
-import { type AgentDraft, RISK_TIERS } from "./agentDraft";
 import {
   type AccessData,
   GRANT_LEVELS,
@@ -13,7 +12,6 @@ import {
   revokeAccess,
 } from "./agentsApi";
 
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const KIND_LABEL: Record<string, string> = {
   user: "Person",
   org_unit: "Team",
@@ -23,25 +21,11 @@ const KIND_LABEL: Record<string, string> = {
 export interface AccessPaneProps {
   api: RantaiApi;
   agentId: string;
-  draft: AgentDraft;
-  onChange: (draft: AgentDraft) => void;
-  onDelete: () => void;
-  deleting: boolean;
-  canDelete?: boolean;
   /** Preloaded grants (tests); otherwise fetched on mount. */
   initialAccess?: AccessData;
 }
 
-export function AccessPane({
-  api,
-  agentId,
-  draft,
-  onChange,
-  onDelete,
-  deleting,
-  canDelete = true,
-  initialAccess,
-}: AccessPaneProps) {
+export function AccessPane({ api, agentId, initialAccess }: AccessPaneProps) {
   const [access, setAccess] = useState<AccessData | null>(initialAccess ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,16 +80,6 @@ export function AccessPane({
 
   return (
     <div className="ag-pane">
-      <div className="ag-field">
-        <span>Risk tier</span>
-        <Segmented
-          label="Risk tier"
-          options={RISK_TIERS.map((t) => ({ value: t, label: cap(t) }))}
-          value={draft.riskTier}
-          onChange={(v) => onChange({ ...draft, riskTier: v })}
-        />
-      </div>
-
       <div className="ag-group">
         <div className="ag-switch-row">
           <span className="ag-switch-row__text">
@@ -159,30 +133,6 @@ export function AccessPane({
           </p>
         ) : null}
       </section>
-
-      {canDelete ? (
-        <div className="ag-danger">
-          <span className="ag-switch-row__text">
-            <b>Delete agent</b>
-            <span>Removes every version. Chats that used it stay.</span>
-          </span>
-          <Button variant="danger" size="sm" disabled={deleting} onClick={onDelete}>
-            {deleting ? "Deleting…" : "Delete"}
-          </Button>
-        </div>
-      ) : (
-        <div className="ag-group">
-          <div className="ag-switch-row">
-            <span className="ag-switch-row__text">
-              <b>Workspace default</b>
-              <span>
-                You can customize this agent&apos;s instructions, model, knowledge bases, and tools,
-                but it cannot be deleted.
-              </span>
-            </span>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
