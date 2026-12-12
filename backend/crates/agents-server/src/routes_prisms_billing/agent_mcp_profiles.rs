@@ -426,11 +426,14 @@ async fn lock_binding(
         ),
         ("SELECT id FROM agents WHERE id = $1 FOR UPDATE", agent_id),
     ] {
-        sqlx::query(sql)
+        let locked: Option<Uuid> = sqlx::query_scalar(sql)
             .bind(id)
-            .execute(tx.conn())
+            .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
+        if locked.is_none() {
+            return Err(ApiError::new(ErrorCode::NotFound));
+        }
     }
     Ok(())
 }

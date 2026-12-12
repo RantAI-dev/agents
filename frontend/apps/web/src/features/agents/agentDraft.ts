@@ -374,7 +374,7 @@ export function applyBuilderAnswer(
   }
 }
 
-/** `toolIds` without the tools that belong to `server`. */
+/** `toolIds` without the tools of one server, given as the server or as its profile here. */
 export function withoutServerTools(
   toolIds: readonly string[],
   server: Pick<McpServerDto, "tools">,

@@ -1207,14 +1207,14 @@ async fn detaching_a_server_keeps_its_tools_off_until_the_next_publish() -> Test
     Ok(())
 }
 
-/// Detaching a server while it is being deleted: one of them waits, neither fails with a deadlock.
+/// Changing or detaching a profile while its server is deleted: one waits, neither answers 500.
 #[tokio::test]
 async fn detaching_a_server_while_it_is_deleted_never_deadlocks() -> TestResult {
     let Some(f) = Fixture::new().await? else {
         return Ok(());
     };
     let (base, _mock) = spawn_mcp().await?;
-    for round in 0..16 {
+    for round in 0..24 {
         let (server_id, _) = f.create_server(&base, "tenant_service").await?;
         let agent = f
             .expect(
@@ -1235,14 +1235,21 @@ async fn detaching_a_server_while_it_is_deleted_never_deadlocks() -> TestResult 
         )
         .await?;
         let server = format!("/v1/mcp/servers/{server_id}");
-        let (detached, deleted) = tokio::join!(
-            f.request(Method::DELETE, &profile, &f.admin, None),
+        // Half the rounds change the profile instead, which must not trip over the missing server.
+        let (method, body, done) = if round % 2 == 0 {
+            (Method::DELETE, None, StatusCode::NO_CONTENT)
+        } else {
+            let body = json!({ "isEnabled": true });
+            (Method::PUT, Some(body), StatusCode::OK)
+        };
+        let (changed, deleted) = tokio::join!(
+            f.request(method, &profile, &f.admin, body),
             f.request(Method::DELETE, &server, &f.admin, None),
         );
-        let (detached, deleted) = (detached?, deleted?);
+        let (changed, deleted) = (changed?, deleted?);
         assert!(
-            matches!(detached.0, StatusCode::NO_CONTENT | StatusCode::NOT_FOUND),
-            "round {round}: {detached:?}"
+            changed.0 == done || changed.0 == StatusCode::NOT_FOUND,
+            "round {round}: {changed:?}"
         );
         assert_eq!(deleted.0, StatusCode::NO_CONTENT, "round {round}");
     }

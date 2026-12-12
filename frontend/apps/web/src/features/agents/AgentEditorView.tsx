@@ -2,6 +2,7 @@ import type {
   AgentAnalyticsDto,
   AgentDto,
   AgentEvalsResponse,
+  AgentMcpProfileDto,
   AgentVersionDto,
   PipelineDto,
   RantaiApi,
@@ -146,11 +147,9 @@ export function AgentEditorView({
   };
 
   // The API dropped these from the saved draft; sending them again would switch them back on.
-  const dropServerTools = (serverId: string) => {
-    const server = sources.servers.find((s) => s.id === serverId);
-    if (!server) return;
-    setAgent((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, server) }));
-    setDraft((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, server) }));
+  const dropServerTools = (profile: AgentMcpProfileDto) => {
+    setAgent((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, profile) }));
+    setDraft((current) => ({ ...current, toolIds: withoutServerTools(current.toolIds, profile) }));
   };
 
   const save = (publish: boolean, changeSummary?: string, skipEvalGate = false) => {
