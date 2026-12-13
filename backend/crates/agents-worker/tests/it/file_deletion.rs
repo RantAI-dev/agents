@@ -565,7 +565,16 @@ async fn cascades_and_replaced_keys_queue_their_objects() -> TestResult {
     assert_eq!(fx.run(&sql).await?, 1);
     assert!(fx.queued().await?.contains(&replaced));
 
-    assert_eq!(fx.delete().await?, deleted(6));
+    let (agent, old_photo) = fx.agent_with_photo().await?;
+    let sql = format!(
+        "UPDATE avatar_images SET object_key = '{}' \
+         WHERE agent_id = '{agent}' AND tenant_id = $1 AND $2::uuid IS NOT NULL",
+        fx.key("new-photo")
+    );
+    assert_eq!(fx.run(&sql).await?, 1);
+    assert!(fx.queued().await?.contains(&old_photo));
+
+    assert_eq!(fx.delete().await?, deleted(7));
     assert!(fx.store.has(&page_2));
     Ok(())
 }

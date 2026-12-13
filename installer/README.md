@@ -71,6 +71,10 @@ variables (`RANTAI_PG_*`, `RANTAI_REDIS_PASSWORD`, `RANTAI_KEK_BASE64`), so the 
 commit. Images are pinned by immutable tag or by digest from the signed bundle; the
 pull-always policy is prohibited.
 
+Uploaded files are stored on the `files` volume, mounted at `/var/lib/rantai/files` in
+`agents-server` and `agents-worker`. Back it up together with `pg_data`. Both images must run as a
+user who can write there.
+
 ### Air-gapped bundle
 
 ```json
