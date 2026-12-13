@@ -27,6 +27,7 @@ agents-prism.workspace = true
 agents-prompts = { path = "../agents-prompts" }
 agents-runtime.workspace = true
 agents-sandbox.workspace = true
+agents-storage.workspace = true
 agents-telemetry.workspace = true
 agents-worker = { path = "../agents-worker" }
 axum.workspace = true

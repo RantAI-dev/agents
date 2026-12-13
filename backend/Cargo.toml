@@ -15,6 +15,7 @@ agents-kernel = { path = "crates/agents-kernel" }
 agents-egress = { path = "crates/agents-egress" }
 agents-auth = { path = "crates/agents-auth" }
 agents-sandbox = { path = "crates/agents-sandbox" }
+agents-storage = { path = "crates/agents-storage" }
 agents-prism = { path = "crates/agents-prism" }
 agents-runtime = { path = "crates/agents-runtime" }
 agents-core = { path = "crates/agents-core" }

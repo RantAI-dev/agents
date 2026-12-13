@@ -13,7 +13,6 @@ pub mod routes_me;
 pub mod routes_parity;
 pub mod routes_prisms_billing;
 pub mod routes_workspace;
-pub mod storage;
 
 use std::sync::Arc;
 
@@ -21,6 +20,7 @@ use agents_auth::csrf::CsrfPolicy;
 use agents_db::DbPool;
 use agents_kernel::{ApiError, ErrorCode, Money, format_iso_utc};
 use agents_sandbox::{HostSandboxCapabilities, probe_host};
+pub use agents_storage as storage;
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};

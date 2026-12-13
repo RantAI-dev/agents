@@ -17,6 +17,10 @@ pub const CONTENT_ORIGIN_IMAGE: &str = "ghcr.io/rantai-dev/content-origin:2.0.0"
 
 const KEK_LEN_BYTES: usize = 32;
 
+/// Uploads live on a volume that the server and the worker both mount: the worker deletes the files
+/// the server stored, and neither may lose them with its container.
+const STORAGE_DIR: &str = "/var/lib/rantai/files";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OnPremConfig {
@@ -159,7 +163,13 @@ fn resolved_image(config: &OnPremConfig, service: &str, pinned_tag: &str) -> Str
         )
 }
 
-fn common_app_env(lines: &mut Vec<String>, config: &OnPremConfig, indent: &str) {
+fn common_app_env(
+    lines: &mut Vec<String>,
+    config: &OnPremConfig,
+    db_role: &str,
+    db_password_env: &str,
+) {
+    let indent = "      ";
     lines.push(format!("{indent}RANTAI_EDITION: onprem"));
     lines.push(format!("{indent}RANTAI_BILLING_MODE: noop"));
     lines.push(format!(
@@ -179,8 +189,8 @@ fn common_app_env(lines: &mut Vec<String>, config: &OnPremConfig, indent: &str) 
     lines.push(format!(
         "{indent}DATABASE_URL: {}",
         yaml_string(&format!(
-            "postgresql://rantai_app:{}@postgres:5432/rantai_agents",
-            required_env("RANTAI_PG_APP_PASSWORD")
+            "postgresql://{db_role}:{}@postgres:5432/rantai_agents",
+            required_env(db_password_env)
         ))
     ));
     lines.push(format!(
@@ -194,6 +204,7 @@ fn common_app_env(lines: &mut Vec<String>, config: &OnPremConfig, indent: &str) 
         "{indent}RANTAI_KEK_BASE64: {}",
         yaml_string(&required_env("RANTAI_KEK_BASE64"))
     ));
+    lines.push(format!("{indent}RANTAI_STORAGE_DIR: {STORAGE_DIR}"));
     if let Some(endpoint) = config.otlp_endpoint.as_deref() {
         lines.push(format!(
             "{indent}OTEL_EXPORTER_OTLP_ENDPOINT: {}",
@@ -322,7 +333,9 @@ pub fn render_docker_compose(config: &OnPremConfig) -> Result<String, InstallerE
     lines.push("      redis:".to_owned());
     lines.push("        condition: service_healthy".to_owned());
     lines.push("    environment:".to_owned());
-    common_app_env(&mut lines, config, "      ");
+    common_app_env(&mut lines, config, "rantai_app", "RANTAI_PG_APP_PASSWORD");
+    lines.push("    volumes:".to_owned());
+    lines.push(format!("      - files:{STORAGE_DIR}"));
     lines.push("    ports:".to_owned());
     lines.push("      - \"127.0.0.1:8080:8080\"".to_owned());
     lines.push("    networks:".to_owned());
@@ -342,7 +355,15 @@ pub fn render_docker_compose(config: &OnPremConfig) -> Result<String, InstallerE
     lines.push("      redis:".to_owned());
     lines.push("        condition: service_healthy".to_owned());
     lines.push("    environment:".to_owned());
-    common_app_env(&mut lines, config, "      ");
+    // The worker sweeps every tenant, which the application role cannot do.
+    common_app_env(
+        &mut lines,
+        config,
+        "rantai_maintenance",
+        "RANTAI_PG_MAINTENANCE_PASSWORD",
+    );
+    lines.push("    volumes:".to_owned());
+    lines.push(format!("      - files:{STORAGE_DIR}"));
     lines.push("    networks:".to_owned());
     lines.push("      - rantai_internal".to_owned());
     lines.push(String::new());
@@ -379,6 +400,7 @@ pub fn render_docker_compose(config: &OnPremConfig) -> Result<String, InstallerE
     lines.push("volumes:".to_owned());
     lines.push("  pg_data:".to_owned());
     lines.push("  redis_data:".to_owned());
+    lines.push("  files:".to_owned());
     lines.push(String::new());
     lines.push("networks:".to_owned());
     lines.push("  rantai_internal:".to_owned());
@@ -593,6 +615,28 @@ mod tests {
         assert!(compose.contains(AGENTS_SERVER_IMAGE));
         assert!(compose.contains(AGENTS_WORKER_IMAGE));
         assert!(compose.contains(CONTENT_ORIGIN_IMAGE));
+        Ok(())
+    }
+
+    #[test]
+    fn worker_sweeps_as_maintenance_on_the_servers_files() -> Result<(), InstallerError> {
+        let compose = render_docker_compose(&valid_config())?;
+        let service = |name: &str, next: &str| {
+            let start = compose.find(&format!("  {name}:\n"))?;
+            let end = compose.find(&format!("  {next}:\n"))?;
+            compose.get(start..end)
+        };
+        let server = service("agents-server", "agents-worker").unwrap_or_default();
+        let worker = service("agents-worker", "content-origin").unwrap_or_default();
+        assert!(server.contains("postgresql://rantai_app:${RANTAI_PG_APP_PASSWORD"));
+        assert!(
+            worker.contains("postgresql://rantai_maintenance:${RANTAI_PG_MAINTENANCE_PASSWORD")
+        );
+        for block in [server, worker] {
+            assert!(block.contains("RANTAI_STORAGE_DIR: /var/lib/rantai/files\n"));
+            assert!(block.contains("- files:/var/lib/rantai/files\n"));
+        }
+        assert!(compose.contains("  files:\n"));
         Ok(())
     }
 
