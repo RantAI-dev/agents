@@ -5,7 +5,7 @@ use std::fmt::Write;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_guard::CompiledPolicy;
-use agents_kernel::{ApiError, ErrorCode, ProjectId, UserId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, FieldError, ProjectId, UserId, format_iso_utc};
 use agents_memory::{
     MemoryPolicyDecision, MemoryPolicyInputs, MemoryPromptCard, MemoryScope, MemorySection,
     MemorySource, format_structured_memory_block,
@@ -486,6 +486,81 @@ async fn reserve_attachments(
     .await
     .map(|_| ())
     .map_err(|_| internal())
+}
+
+/// Refuses a file that belongs to an incognito chat for a message of a normal one. The file goes
+/// with its chat, so the message would soon name nothing; and it is not kept for longer, because
+/// that is what its owner was promised. A file that was never sent has no chat yet and follows the
+/// one it is sent in.
+pub(super) async fn refuse_incognito_files(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    ids: &[Uuid],
+) -> Result<(), ApiError> {
+    let incognito: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_attachments \
+         WHERE tenant_id = $1 AND user_id = $2 AND id = ANY($3) \
+           AND is_incognito AND chat_id IS NOT NULL \
+           AND (expires_at IS NULL OR expires_at > now())",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(user.as_uuid())
+    .bind(ids)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let errors: Vec<FieldError> = ids
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| incognito.contains(id))
+        .map(|(position, _)| {
+            FieldError::new(
+                format!("/attachmentIds/{position}"),
+                "incognito_file",
+                "This file belongs to an incognito chat and is deleted with it. Upload it again.",
+            )
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::invalid(errors))
+    }
+}
+
+/// The files of a turn that its message may name: those that are still there when it is stored.
+/// Deleting one waits until the message is. A file that an incognito chat took in the meantime is
+/// left out of a normal one, as in [`refuse_incognito_files`].
+pub(super) async fn attachments_still_there(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    (chat_id, is_incognito): (Uuid, bool),
+    attachments: &[ChatAttachmentDto],
+) -> Result<Vec<ChatAttachmentDto>, ApiError> {
+    if attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = attachments.iter().map(|file| file.id).collect();
+    let there: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_attachments \
+         WHERE tenant_id = $1 AND user_id = $2 AND id = ANY($3) \
+           AND (expires_at IS NULL OR expires_at > now()) \
+           AND ($5 OR NOT is_incognito OR chat_id IS NULL OR chat_id = $4) \
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(user.as_uuid())
+    .bind(&ids)
+    .bind(chat_id)
+    .bind(is_incognito)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(attachments
+        .iter()
+        .filter(|file| there.contains(&file.id))
+        .cloned()
+        .collect())
 }
 
 /// Loads caller-owned non-expired attachment metadata & extracted text inside a short DB

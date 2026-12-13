@@ -16,7 +16,7 @@ use super::answer_outcome::replayable_message;
 use super::chat_grounding::{
     LoadedAttachmentMeta, UserContextRequest, UserPromptContext, interpolate_prompt,
     load_attached_prisms_block, load_attachment_metadata, load_design_system_block,
-    load_user_context_scoped,
+    load_user_context_scoped, refuse_incognito_files,
 };
 use super::common::{ChatAttachmentDto, ChatCitationDto, PostMessageRequest, internal};
 use super::kb_tools::kb_tool_definitions;
@@ -274,6 +274,9 @@ impl ChatContext {
         };
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
+                if !is_incognito {
+                    refuse_incognito_files(tx, user, file_ids).await?;
+                }
                 load_attachment_metadata(tx, user, file_ids).await?
             }
             _ => LoadedAttachmentMeta::default(),
