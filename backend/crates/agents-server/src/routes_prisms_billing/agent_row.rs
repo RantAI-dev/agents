@@ -62,7 +62,7 @@ impl AgentRow {
 /// The live version's value of every field a draft can change.
 #[derive(sqlx::FromRow)]
 struct PublishedConfig {
-    agent_id: Uuid,
+    version_id: Uuid,
     name: String,
     description: String,
     intended_purpose: String,
@@ -100,48 +100,82 @@ impl AgentRow {
         self.tool_ids = live.tool_ids;
         self.pipeline_ids = live.pipeline_ids;
         self.has_unpublished_changes = false;
+        // Counts saves, so it would tell that editors are at work. Only a save sends it back.
+        self.draft_revision = self.version;
     }
 }
 
+/// Drops the never-published agents the caller may not know about, see [`hide_drafts`].
+pub(super) async fn without_hidden_drafts(
+    tx: &mut TenantTx<'_>,
+    viewer: UserId,
+    mut ids: Vec<Uuid>,
+) -> Result<Vec<Uuid>, ApiError> {
+    let drafts: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM agents \
+         WHERE id = ANY($1) AND published_version_id IS NULL AND owner_user_id <> $2 \
+           AND deleted_at IS NULL",
+    )
+    .bind(&ids)
+    .bind(viewer.as_uuid())
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    for draft in drafts {
+        if !may_read_agent_draft(tx, viewer, draft).await? {
+            ids.retain(|id| *id != draft);
+        }
+    }
+    Ok(ids)
+}
+
 /// Leaves only what the caller may read of rows they can already view: without edit access, an
-/// agent shows its live version, and one that was never published is dropped.
+/// agent shows its live version, and one that was never published is dropped. A member whose role
+/// cannot edit may still create agents, so the one who made it always sees the draft.
 pub(super) async fn hide_drafts(
     tx: &mut TenantTx<'_>,
+    tenant_id: Uuid,
     viewer: UserId,
     rows: Vec<AgentRow>,
 ) -> Result<Vec<AgentRow>, ApiError> {
     let mut hidden: Vec<Uuid> = Vec::new();
     for row in &rows {
         let has_draft = row.has_unpublished_changes || row.published_version_id.is_none();
-        if has_draft && !may_read_agent_draft(tx, viewer, row.id).await? {
+        let made_it = row.owner_user_id == viewer.as_uuid()
+            && !default_agents::is_default_agent(tenant_id, row.id);
+        if has_draft && !made_it && !may_read_agent_draft(tx, viewer, row.id).await? {
             hidden.push(row.id);
         }
     }
     if hidden.is_empty() {
         return Ok(rows);
     }
+    // By the version each row names, so a publish in between cannot mix two versions.
+    let versions: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| hidden.contains(&row.id))
+        .filter_map(|row| row.published_version_id)
+        .collect();
     let live: Vec<PublishedConfig> = sqlx::query_as(
-        "SELECT a.id AS agent_id, v.name, v.description, v.intended_purpose, v.risk_tier, \
+        "SELECT v.id AS version_id, v.name, v.description, v.intended_purpose, v.risk_tier, \
                 v.system_prompt, v.model_id, v.opening_questions, v.route_examples, \
                 v.cite_sources, v.only_from_sources, v.memory_enabled, v.answer_length, \
                 v.refused_topics, v.kb_ids, v.tool_ids, v.pipeline_ids \
-         FROM agents a \
-         JOIN agent_versions v ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
-         WHERE a.id = ANY($1)",
+         FROM agent_versions v WHERE v.id = ANY($1)",
     )
-    .bind(&hidden)
+    .bind(&versions)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     let mut live: HashMap<Uuid, PublishedConfig> = live
         .into_iter()
-        .map(|config| (config.agent_id, config))
+        .map(|config| (config.version_id, config))
         .collect();
     Ok(rows
         .into_iter()
         .filter_map(|mut row| {
             if hidden.contains(&row.id) {
-                row.show_published(live.remove(&row.id)?);
+                row.show_published(live.remove(&row.published_version_id?)?);
             }
             Some(row)
         })

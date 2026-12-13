@@ -92,7 +92,7 @@ pub(crate) async fn may_read_agent_draft(
 }
 
 /// For agent reads. An agent that was never published is all draft, so to anyone who cannot edit
-/// it, it does not exist.
+/// it or made it, it does not exist.
 pub(crate) async fn authorize_agent_view(
     tx: &mut TenantTx<'_>,
     user_id: UserId,
@@ -108,10 +108,11 @@ pub(crate) async fn authorize_agent_view(
     );
     authorize(tx, &req, ErrorCode::NotFound).await?;
     let published: Option<bool> = sqlx::query_scalar(
-        "SELECT published_version_id IS NOT NULL FROM agents \
+        "SELECT published_version_id IS NOT NULL OR owner_user_id = $2 FROM agents \
          WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(agent_id)
+    .bind(user_id.as_uuid())
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;

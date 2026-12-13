@@ -579,11 +579,16 @@ pub(crate) async fn resolve_default_agent(
 }
 
 async fn agent_name(tx: &mut TenantTx<'_>, id: Uuid) -> Result<Option<String>, ApiError> {
-    sqlx::query_scalar("SELECT name FROM agents WHERE id = $1 AND deleted_at IS NULL")
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())
+    // The published name: a rename nobody published belongs to the agent's editors.
+    sqlx::query_scalar(
+        "SELECT v.name FROM agents a \
+         JOIN agent_versions v ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
+         WHERE a.id = $1 AND a.deleted_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())
 }
 
 /// The last few turns, as the decision call's context (oldest first).

@@ -15,7 +15,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::agent_eval_grading::load_publish_check;
-use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto, hide_drafts};
+use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto, hide_drafts, without_hidden_drafts};
 use super::agent_versions::insert_version_snapshot;
 use super::default_agents;
 use super::dto::{
@@ -129,6 +129,11 @@ async fn list_agents(
             Ok(ids) => ids,
             Err(err) => return err.into_response(&req_id),
         };
+    // Before paging: a draft left out afterwards would shorten the page and name itself as cursor.
+    let visible_ids = match without_hidden_drafts(&mut tx, principal.user_id, visible_ids).await {
+        Ok(ids) => ids,
+        Err(err) => return err.into_response(&req_id),
+    };
     let rows: Vec<AgentRow> = if visible_ids.is_empty() {
         Vec::new()
     } else {
@@ -162,12 +167,11 @@ async fn list_agents(
     } else {
         None
     };
-    // After the cursor, which has to count the rows read and not the ones shown.
-    let rows = match hide_drafts(&mut tx, principal.user_id, rows).await {
+    let tenant_id = principal.tenant_id.as_uuid();
+    let rows = match hide_drafts(&mut tx, tenant_id, principal.user_id, rows).await {
         Ok(rows) => rows,
         Err(err) => return err.into_response(&req_id),
     };
-    let tenant_id = principal.tenant_id.as_uuid();
     let viewer_id = principal.user_id.as_uuid();
     // One query for the whole page: a per-agent lookup would be N+1 on every list.
     let agent_ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
@@ -401,7 +405,14 @@ async fn get_agent(
     {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
-    let row = match hide_drafts(&mut tx, principal.user_id, vec![row]).await {
+    let row = match hide_drafts(
+        &mut tx,
+        principal.tenant_id.as_uuid(),
+        principal.user_id,
+        vec![row],
+    )
+    .await
+    {
         Ok(rows) => match rows.into_iter().next() {
             Some(row) => row,
             None => return ApiError::new(ErrorCode::NotFound).into_response(&req_id),

@@ -68,14 +68,8 @@ async fn a_viewer_reads_the_live_version_while_editors_read_the_draft() -> TestR
     let row = listed(&f, &viewer, agent)
         .await?
         .ok_or("missing for a viewer")?;
-    for mut seen in [one, row] {
+    for seen in [one, row] {
         assert!(!seen.to_string().contains("DRAFT_"), "{seen}");
-        // The save counter moves on; everything else is what the viewer saw before the edit.
-        let fields = seen.as_object_mut().ok_or("not an object")?;
-        fields.insert(
-            "draftRevision".to_owned(),
-            at(&before, "/draftRevision")?.clone(),
-        );
         assert_eq!(seen, before);
     }
     Ok(())
@@ -100,6 +94,36 @@ async fn an_agent_never_published_exists_only_for_its_editors() -> TestResult {
     ]
     .map(|tail| format!("/v1/agents/{agent}{tail}"));
     assert!(listed(&f, &viewer, agent).await?.is_none());
+    let page = f
+        .call(
+            &viewer,
+            Method::GET,
+            "/v1/agents?limit=1",
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    assert!(!page.to_string().contains(&agent.to_string()), "{page}");
+    // Someone whose role cannot edit still reads the draft they made themselves.
+    let own = f
+        .call(
+            &viewer,
+            Method::POST,
+            "/v1/agents",
+            Some(json!({"name": "Mine", "systemPrompt": "MY_DRAFT", "status": "draft"})),
+            StatusCode::OK,
+        )
+        .await?;
+    let own = id(&own)?;
+    assert!(listed(&f, &viewer, own).await?.is_some());
+    f.call(
+        &viewer,
+        Method::GET,
+        &format!("/v1/agents/{own}"),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
     assert!(listed(&f, &editor, agent).await?.is_some());
     for path in &reads {
         f.call(&viewer, Method::GET, path, None, StatusCode::NOT_FOUND)
