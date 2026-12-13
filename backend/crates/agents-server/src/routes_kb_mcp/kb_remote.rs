@@ -33,7 +33,7 @@ use super::dto::{
 use super::kb::{MAX_DOC_PAGES, require_kb};
 use super::kb_deletion_queue::hold_kb;
 use super::kb_indexing::{
-    Engine, FailedTwin, Indexed, KbBackend, NewDocument, send, store_document, to_the_end,
+    Engine, Indexed, KbBackend, NewDocument, send, store_document, to_the_end,
 };
 use super::kb_local_reader::{LocalDocument, build_local_structure, read_local};
 use super::retrieval::caller_acl_principals;
@@ -295,7 +295,7 @@ async fn upload_kb_file(
                     }
                 }
             };
-            store_document(&state, &principal, id, &document, indexed, FailedTwin::Keep).await
+            store_document(&state, &principal, id, &document, indexed).await
         })
         .await?;
         Ok((StatusCode::CREATED, Json(dto)).into_response())

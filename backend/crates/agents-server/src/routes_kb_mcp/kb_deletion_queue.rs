@@ -64,9 +64,24 @@ impl RemoteIds {
 /// remote id asks for this before touching the document: [`queue_kb`] holds the base first and the
 /// documents second, so an id is either stored before it looks or not at all.
 pub(super) async fn hold_kb(tx: &mut TenantTx<'_>, kb_id: Uuid) -> Result<(), ApiError> {
-    sqlx::query_scalar::<_, i32>(
-        "SELECT 1 FROM knowledge_base_refs WHERE tenant_id = $1 AND id = $2 FOR KEY SHARE",
-    )
+    lock_kb(tx, kb_id, "KEY SHARE").await
+}
+
+/// [`hold_kb`] for an item of a feed: also keeps other items out, so that of two with one text the
+/// second finds the first. Taken at once and not after [`hold_kb`], because two transactions that
+/// both hold that would wait for each other.
+pub(super) async fn hold_kb_for_item(tx: &mut TenantTx<'_>, kb_id: Uuid) -> Result<(), ApiError> {
+    lock_kb(tx, kb_id, "NO KEY UPDATE").await
+}
+
+async fn lock_kb(
+    tx: &mut TenantTx<'_>,
+    kb_id: Uuid,
+    strength: &'static str,
+) -> Result<(), ApiError> {
+    sqlx::query_scalar::<_, i32>(&format!(
+        "SELECT 1 FROM knowledge_base_refs WHERE tenant_id = $1 AND id = $2 FOR {strength}"
+    ))
     .bind(tx.tenant_id().as_uuid())
     .bind(kb_id)
     .fetch_optional(tx.conn())

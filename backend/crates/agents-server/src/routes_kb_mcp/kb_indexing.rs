@@ -9,14 +9,14 @@ use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::{IngestOutcome, KnowledgeError, RantaiKbService, RemoteUploadOptions};
 use agents_kernel::{ApiError, format_iso_utc};
+use agents_worker::kb_deletions::Pick;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::dto::KbDocumentDto;
 use super::kb::{DOCUMENT_COLUMNS, DocumentRow, require_kb};
-use super::kb_deletion_queue::{RemoteIds, discard_remote, hold_kb};
-use super::kb_evidence::hash_document_content;
-use super::kb_remote::REMOTE_PREVIEW_CHARS;
+use super::kb_deletion_queue::{RemoteIds, discard_remote, finish_now, hold_kb, hold_kb_for_item};
+use super::kb_evidence::{content_sha256, find_duplicate_doc, hash_document_content};
 use super::retrieval::caller_acl_principals;
 use super::{not_found, write_error};
 use crate::AppState;
@@ -188,24 +188,24 @@ pub(super) async fn index_text(
         .unwrap_or_else(|_| Indexed::local("failed", Some("rantai-kb ingest failed".to_owned())))
 }
 
-/// What storing a document does to one with the same text that failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FailedTwin {
-    Keep,
-    /// The new document is the next try of it.
-    Replace,
-}
-
-/// Stores the row. Access is checked again, because indexing can take a minute.
+/// Stores the row of a document that a person added. Access is checked again, because indexing can
+/// take a minute.
 pub(super) async fn store_document(
     state: &AppState,
     principal: &Principal,
     kb_id: Uuid,
     document: &NewDocument,
     indexed: Indexed,
-    twin: FailedTwin,
 ) -> Result<KbDocumentDto, ApiError> {
-    let stored = insert_document(state, principal, kb_id, document, &indexed, twin).await;
+    let stored = async {
+        let mut tx = tenant_tx(state, principal).await?;
+        require_kb(&mut tx, principal.user_id, kb_id, AccessLevel::Edit).await?;
+        hold_kb(&mut tx, kb_id).await?;
+        let dto = insert_document(&mut tx, principal, kb_id, document, &indexed, None).await?;
+        tx.commit().await.map_err(|_| internal())?;
+        Ok(dto)
+    }
+    .await;
     if stored.is_err()
         && let Some(remote) = &indexed.external_doc_id
     {
@@ -214,14 +214,76 @@ pub(super) async fn store_document(
     stored
 }
 
-/// Removes the failed documents with this text and this ACL. One with another ACL is another
-/// document: in its place, the new one would open the text to more people, or to fewer. And so is a
-/// longer file of which only the beginning is kept here.
-async fn remove_failed_twins(
+/// What became of an item of a feed.
+pub(super) enum StoredItem {
+    Added,
+    /// The same text was stored while this one was being indexed.
+    Known,
+}
+
+/// Stores the row of an item that `connector_id` pushed, in the place of an earlier try that failed.
+/// Pushes of one text at the same time store it once: the later one gives up its remote copy.
+pub(super) async fn store_item(
+    state: &AppState,
+    principal: &Principal,
+    (kb_id, connector_id): (Uuid, Uuid),
+    document: &NewDocument,
+    indexed: Indexed,
+) -> Result<StoredItem, ApiError> {
+    let stored = async {
+        let mut tx = tenant_tx(state, principal).await?;
+        require_kb(&mut tx, principal.user_id, kb_id, AccessLevel::Edit).await?;
+        hold_kb_for_item(&mut tx, kb_id).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
+        let sha = content_sha256(&document.content_text);
+        let known = find_duplicate_doc(&mut tx, kb_id, &sha, &principals).await?;
+        let queued = if known.is_some() {
+            let copy = RemoteIds {
+                external_doc_id: indexed.external_doc_id.clone(),
+                replacement_doc_id: None,
+                ingest_job_id: indexed.ingest_job_id.clone(),
+            };
+            copy.queue(&mut tx, kb_id, document.id).await?
+        } else {
+            remove_failed_try(&mut tx, kb_id, connector_id, &sha, document).await?;
+            let feed = Some(connector_id);
+            insert_document(&mut tx, principal, kb_id, document, &indexed, feed).await?;
+            Vec::new()
+        };
+        tx.commit().await.map_err(|_| internal())?;
+        Ok((known, queued))
+    }
+    .await;
+    match stored {
+        Ok((known, queued)) => {
+            for entry in queued {
+                finish_now(state, principal, Pick::Entry(entry)).await;
+            }
+            Ok(match known {
+                Some(_) => StoredItem::Known,
+                None => StoredItem::Added,
+            })
+        }
+        Err(error) => {
+            if let Some(remote) = &indexed.external_doc_id {
+                discard_remote(state, principal, kb_id, document.id, remote).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Removes the earlier try of `document`: what the same feed pushed under the same key and version,
+/// with this text and this ACL, and what then failed. Anything else with the text is another
+/// document, whose version data or readers would be lost with it. A feed sends no effective dates.
+async fn remove_failed_try(
     tx: &mut TenantTx<'_>,
     kb_id: Uuid,
+    connector_id: Uuid,
     sha: &str,
-    acl: &[String],
+    document: &NewDocument,
 ) -> Result<(), ApiError> {
     #[derive(sqlx::FromRow)]
     struct Removed {
@@ -231,58 +293,54 @@ async fn remove_failed_twins(
     }
     let removed: Vec<Removed> = sqlx::query_as(
         "DELETE FROM kb_documents \
-         WHERE tenant_id = $1 AND kb_id = $2 AND content_sha256 = $3 AND status = 'failed' \
-           AND acl_principals = $4 \
-           AND COALESCE(is_text_complete, char_length(content_text) <> $5) \
+         WHERE tenant_id = $1 AND kb_id = $2 AND feed_connector_id = $3 AND content_sha256 = $4 \
+           AND status = 'failed' AND acl_principals = $5 \
+           AND doc_key IS NOT DISTINCT FROM $6 AND doc_version IS NOT DISTINCT FROM $7 \
          RETURNING id, external_doc_id, replacement_doc_id, ingest_job_id",
     )
     .bind(tx.tenant_id().as_uuid())
     .bind(kb_id)
+    .bind(connector_id)
     .bind(sha)
-    .bind(acl)
-    .bind(i32::try_from(REMOTE_PREVIEW_CHARS).unwrap_or(i32::MAX))
+    .bind(&document.acl_principals)
+    .bind(&document.doc_key)
+    .bind(&document.doc_version)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
-    for twin in removed {
-        twin.remote.queue(tx, kb_id, twin.id).await?;
+    for earlier in removed {
+        earlier.remote.queue(tx, kb_id, earlier.id).await?;
     }
     Ok(())
 }
 
 async fn insert_document(
-    state: &AppState,
+    tx: &mut TenantTx<'_>,
     principal: &Principal,
     kb_id: Uuid,
     document: &NewDocument,
     indexed: &Indexed,
-    twin: FailedTwin,
+    feed_connector_id: Option<Uuid>,
 ) -> Result<KbDocumentDto, ApiError> {
-    let mut tx = tenant_tx(state, principal).await?;
-    require_kb(&mut tx, principal.user_id, kb_id, AccessLevel::Edit).await?;
-    hold_kb(&mut tx, kb_id).await?;
     // Two files without text are not copies of each other.
     let (sha, duplicate_of) = if document.content_text.is_empty() {
         (None, None)
     } else {
         let principals =
-            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
-                .await?;
+            caller_acl_principals(tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
         // Asked before the insert, or the document would find itself.
         let (sha, twin) =
-            hash_document_content(&mut tx, kb_id, &document.content_text, &principals).await?;
+            hash_document_content(tx, kb_id, &document.content_text, &principals).await?;
         (Some(sha), twin)
     };
-    if let (FailedTwin::Replace, Some(sha)) = (twin, &sha) {
-        remove_failed_twins(&mut tx, kb_id, sha, &document.acl_principals).await?;
-    }
     let row: DocumentRow = sqlx::query_as(&format!(
         "INSERT INTO kb_documents \
            (id, tenant_id, kb_id, title, source_type, filename, content_text, page_count, status, \
             error_message, external_doc_id, ingest_job_id, doc_key, doc_version, effective_from, \
-            effective_to, acl_principals, table_privacy, content_sha256, is_text_complete) \
+            effective_to, acl_principals, table_privacy, content_sha256, is_text_complete, \
+            feed_connector_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-                 $19, $20) \
+                 $19, $20, $21) \
          RETURNING {DOCUMENT_COLUMNS}"
     ))
     .bind(document.id)
@@ -305,10 +363,10 @@ async fn insert_document(
     .bind(&document.table_privacy)
     .bind(&sha)
     .bind(document.is_text_complete)
+    .bind(feed_connector_id)
     .fetch_one(tx.conn())
     .await
     .map_err(write_error)?;
-    tx.commit().await.map_err(|_| internal())?;
     let mut dto = KbDocumentDto::from(row);
     dto.duplicate_of_doc_id = duplicate_of;
     Ok(dto)

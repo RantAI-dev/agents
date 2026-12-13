@@ -9,7 +9,7 @@
 //! enforced by a partial unique index on `(tenant, connector, idempotency_key)` rather than by a
 //! check-then-insert, because two pods can replay the same key at the same instant.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
@@ -33,7 +33,7 @@ use super::kb::require_kb;
 use super::kb_deletion_queue::discard_remote;
 use super::kb_evidence::{content_sha256, find_duplicate_doc};
 use super::kb_indexing::{
-    Engine, FailedTwin, KbBackend, NewDocument, index_text, store_document, to_the_end,
+    Engine, KbBackend, NewDocument, StoredItem, index_text, store_item, to_the_end,
 };
 use super::retrieval::caller_acl_principals;
 use super::{invalid, not_found};
@@ -362,27 +362,39 @@ async fn plan_items(
     Ok(plans)
 }
 
+/// How indexing one item ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemEnd {
+    Indexed,
+    /// Another push stored the same text first.
+    Known,
+    Failed,
+}
+
 /// Indexes one item like any other document. One the service refused is not kept, because whoever
 /// pushed it is told and can push it again. One that no service was asked about is kept as failed,
-/// so that its text waits for the service. Returns whether the item is in the base.
+/// so that its text waits for the service.
 async fn index_item(
     state: &AppState,
     principal: &Principal,
-    kb_id: Uuid,
+    (kb_id, connector_id): (Uuid, Uuid),
     backend: &KbBackend,
     document: &NewDocument,
-) -> bool {
+) -> ItemEnd {
     let indexed = index_text(state, backend, document).await;
     let has_failed = indexed.status == "failed";
     if has_failed && !matches!(backend.engine(state), Engine::Away) {
         if let Some(remote) = &indexed.external_doc_id {
             discard_remote(state, principal, kb_id, document.id, remote).await;
         }
-        return false;
+        return ItemEnd::Failed;
     }
-    let replace = FailedTwin::Replace;
-    let stored = store_document(state, principal, kb_id, document, indexed, replace).await;
-    stored.is_ok() && !has_failed
+    let feed = (kb_id, connector_id);
+    match store_item(state, principal, feed, document, indexed).await {
+        Ok(StoredItem::Known) => ItemEnd::Known,
+        Ok(StoredItem::Added) if !has_failed => ItemEnd::Indexed,
+        Ok(StoredItem::Added) | Err(_) => ItemEnd::Failed,
+    }
 }
 
 #[derive(Default)]
@@ -415,13 +427,13 @@ impl Tally {
 async fn index_items(
     state: &AppState,
     principal: &Principal,
-    kb_id: Uuid,
+    feed: (Uuid, Uuid),
     backend: &KbBackend,
     plans: Vec<Plan>,
 ) -> Tally {
-    let mut stored: HashSet<usize> = HashSet::new();
+    let mut ends: HashMap<usize, ItemEnd> = HashMap::new();
     let mut tally = Tally::default();
-    let mut running: JoinSet<Option<usize>> = JoinSet::new();
+    let mut running: JoinSet<(usize, ItemEnd)> = JoinSet::new();
     let mut rest: Vec<(usize, Plan)> = Vec::new();
     for (position, plan) in plans.into_iter().enumerate() {
         let Plan::Index(document) = plan else {
@@ -431,26 +443,29 @@ async fn index_items(
         // For the count below.
         rest.push((position, Plan::CopyOf(position)));
         if running.len() >= SYNC_CONCURRENCY
-            && let Some(Ok(Some(done))) = running.join_next().await
+            && let Some(Ok((done, end))) = running.join_next().await
         {
-            stored.insert(done);
+            ends.insert(done, end);
         }
         let (state, principal, backend) = (state.clone(), *principal, backend.clone());
         running.spawn(async move {
-            index_item(&state, &principal, kb_id, &backend, &document)
-                .await
-                .then_some(position)
+            let end = index_item(&state, &principal, feed, &backend, &document).await;
+            (position, end)
         });
     }
     while let Some(done) = running.join_next().await {
-        stored.extend(done.ok().flatten());
+        ends.extend(done.ok());
     }
     for (position, plan) in rest {
         match plan {
             Plan::Invalid => tally.fail(position, "invalid title or content"),
-            Plan::CopyOf(first) if !stored.contains(&first) => tally.fail(position, "index failed"),
-            Plan::CopyOf(first) if first == position => tally.indexed += 1,
-            Plan::CopyOf(_) | Plan::Known | Plan::Index(_) => tally.deduped += 1,
+            // An item whose task ended early has no end.
+            Plan::CopyOf(first) => match ends.get(&first) {
+                None | Some(ItemEnd::Failed) => tally.fail(position, "index failed"),
+                Some(ItemEnd::Indexed) if first == position => tally.indexed += 1,
+                Some(ItemEnd::Indexed | ItemEnd::Known) => tally.deduped += 1,
+            },
+            Plan::Known | Plan::Index(_) => tally.deduped += 1,
         }
     }
     tally
@@ -548,7 +563,7 @@ async fn sync(
     let plans = plan_items(&mut tx, &principal, id, request.items).await?;
     tx.commit().await.map_err(|_| internal())?;
 
-    let tally = index_items(&state, &principal, id, &backend, plans).await;
+    let tally = index_items(&state, &principal, (id, connector_id), &backend, plans).await;
 
     let status = tally.status();
     let error_summary = (!tally.errors.is_empty()).then(|| tally.errors.join("; "));

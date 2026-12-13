@@ -56,9 +56,33 @@ struct CurrentDocument {
     replacement_doc_id: Option<String>,
     ingest_job_id: Option<String>,
     ingest_started_at: DateTime<Utc>,
+    /// The copy that the service names for `ingest_job_id` when the row has only that.
+    #[sqlx(skip)]
+    found_doc_id: Option<String>,
 }
 
 impl CurrentDocument {
+    /// The copy that is served now.
+    fn held_doc_id(&self) -> Option<&String> {
+        self.external_doc_id.as_ref().or(self.found_doc_id.as_ref())
+    }
+
+    /// Asks the service for a copy that only a job names, which would otherwise be deleted before
+    /// the new one is ready. No answer is a refusal. A job that is not known any more has none.
+    async fn find_copy(&mut self, service: &RantaiKbService) -> Result<(), ApiError> {
+        let (None, Some(job)) = (&self.external_doc_id, &self.ingest_job_id) else {
+            return Ok(());
+        };
+        match service.get_job(job).await {
+            Ok(job) => {
+                self.found_doc_id = job.document_id.filter(|id| !id.trim().is_empty());
+                Ok(())
+            }
+            Err(KnowledgeError::NotFound) => Ok(()),
+            Err(error) => Err(upstream_failed(error)),
+        }
+    }
+
     /// For a caller who may read the document. An editor of the base who may not gets a 404.
     async fn readable(
         tx: &mut TenantTx<'_>,
@@ -139,11 +163,11 @@ impl Next {
         let Self::Copy(indexed) = self else {
             return None;
         };
-        let had = [&current.external_doc_id, &current.replacement_doc_id];
+        let had = [current.held_doc_id(), current.replacement_doc_id.as_ref()];
         indexed
             .external_doc_id
             .as_ref()
-            .filter(|new| !had.into_iter().flatten().any(|old| old == *new))
+            .filter(|new| !had.contains(&Some(*new)))
     }
 
     /// Where the copies and the job go: what is served stays, and a new copy waits next to it.
@@ -155,13 +179,13 @@ impl Next {
                 ingest_job_id: None,
             },
             Self::Again(job) => RemoteIds {
-                external_doc_id: current.external_doc_id.clone(),
+                external_doc_id: current.held_doc_id().cloned(),
                 replacement_doc_id: current.replacement_doc_id.clone(),
                 ingest_job_id: Some(job.clone()),
             },
             Self::Copy(indexed) => {
                 let new = indexed.external_doc_id.clone();
-                let served = current.external_doc_id.clone().or_else(|| new.clone());
+                let served = current.held_doc_id().cloned().or_else(|| new.clone());
                 RemoteIds {
                     replacement_doc_id: new.filter(|new| served.as_ref() != Some(new)),
                     external_doc_id: served,
@@ -172,7 +196,7 @@ impl Next {
     }
 
     /// What nothing names any more once `stored` is in the row: an earlier replacement that never
-    /// got ready, or a copy that was only ever known by its job.
+    /// got ready, or a copy whose job does not say which document it made.
     fn superseded(&self, current: &CurrentDocument, stored: &RemoteIds) -> RemoteIds {
         let is_copy = matches!(self, Self::Copy(_));
         RemoteIds {
@@ -184,7 +208,7 @@ impl Next {
             ingest_job_id: current
                 .ingest_job_id
                 .clone()
-                .filter(|_| is_copy && current.external_doc_id.is_none()),
+                .filter(|_| is_copy && current.held_doc_id().is_none()),
         }
     }
 }
@@ -195,7 +219,7 @@ async fn run_again(
     service: &RantaiKbService,
     current: &CurrentDocument,
 ) -> Result<Option<Next>, ApiError> {
-    let (Some(_), Some(job)) = (&current.external_doc_id, &current.ingest_job_id) else {
+    let (Some(_), Some(job)) = (current.held_doc_id(), &current.ingest_job_id) else {
         return Ok(None);
     };
     match service.retry_job(job).await {
@@ -209,7 +233,7 @@ async fn index_again(
     state: &AppState,
     backend: &KbBackend,
     doc_id: Uuid,
-    current: &CurrentDocument,
+    current: &mut CurrentDocument,
 ) -> Result<Next, ApiError> {
     let service = match backend.engine(state) {
         Engine::Service(service) => service,
@@ -225,6 +249,7 @@ async fn index_again(
             return Ok(Next::Local);
         }
     };
+    current.find_copy(service).await?;
     if let Some(next) = run_again(service, current).await? {
         return Ok(next);
     }
@@ -339,10 +364,10 @@ async fn reindex(
 ) -> Result<KbDocumentDto, ApiError> {
     let mut tx = tenant_tx(&state, &principal).await?;
     let backend = KbBackend::editable(&mut tx, &principal, kb_id).await?;
-    let current = CurrentDocument::readable(&mut tx, &principal, kb_id, doc_id).await?;
+    let mut current = CurrentDocument::readable(&mut tx, &principal, kb_id, doc_id).await?;
     tx.commit().await.map_err(|_| internal())?;
 
-    let next = index_again(&state, &backend, doc_id, &current).await?;
+    let next = index_again(&state, &backend, doc_id, &mut current).await?;
     match store_again(&state, &principal, (kb_id, doc_id), &current, &next).await {
         Ok((row, queued)) => {
             for entry in queued {
