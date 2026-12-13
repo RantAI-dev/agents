@@ -1,16 +1,19 @@
-//! Stateless async worker boundary: fair job dequeue, tenant erasure, dead-lease sweeping, and the
-//! deletion of files that are gone.
+//! Stateless async worker boundary: fair job dequeue, tenant erasure, dead-lease sweeping, the
+//! deletion of files that are gone, and what is still open with `rantai-kb`.
 //!
 //! The `jobs` table is deliberately global (no RLS); a claimed job is re-authorized with a fresh
 //! tenant transaction by the handler that executes it.
 
 pub mod erasure;
 pub mod files;
+pub mod kb_deletions;
+pub mod kb_ingest;
 pub mod queue;
 pub mod sweeper;
 
 use std::time::Duration;
 
+use agents_kb::RantaiKbService;
 use agents_storage::ObjectStore;
 use thiserror::Error;
 
@@ -36,7 +39,11 @@ pub enum WorkerError {
 /// lease sweep.
 const FILE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Runs the maintenance half of the worker until Ctrl-C: the dead-lease sweep and the file sweep.
+/// Somebody may be waiting to see a document become ready.
+const KNOWLEDGE_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Runs the maintenance half of the worker until Ctrl-C: the dead-lease sweep, the file sweep and
+/// the knowledge sweep.
 ///
 /// Job handlers are attached by the composition root and call `queue::dequeue_next_fair`
 /// themselves; the worker loop deliberately never executes a claimed job's side effects.
@@ -59,12 +66,13 @@ pub async fn run() -> Result<(), WorkerError> {
         .filter(|value| *value > 0)
         .unwrap_or(5);
 
-    // Separate loops: a store that times out must not hold up the lease sweep. Both are safe to
-    // drop half-way, because a transaction rolls back and a claimed deletion returns by its lease.
+    // Separate loops: a store that times out must not hold up the lease sweep. All are safe to drop
+    // half-way, because a transaction rolls back and claimed work returns by its lease.
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         () = sweep_leases(&pool, Duration::from_secs(tick_secs)) => {}
         () = sweep_files(&pool) => {}
+        () = sweep_knowledge(&pool) => {}
     }
     Ok(())
 }
@@ -124,4 +132,75 @@ async fn sweep_files(pool: &agents_db::DbPool) {
             Err(error) => tracing::error!(error = %error, "stored files are not being deleted"),
         }
     }
+}
+
+/// The service is looked up again for every sweep, so one that moved or was away at startup is found
+/// without a restart. While there is none, deletions wait and are never counted as done.
+async fn sweep_knowledge(pool: &agents_db::DbPool) {
+    let mut ticker = ticker(KNOWLEDGE_SWEEP_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let service = match RantaiKbService::from_env().await {
+            Ok(service) => service,
+            Err(error) => {
+                tracing::error!(error = error.code(), "rantai-kb cannot be used");
+                None
+            }
+        };
+        if let Err(error) = delete_knowledge(pool, service.as_ref()).await {
+            tracing::error!(error = %error, "remote knowledge is not being deleted");
+        }
+        if let Err(error) = follow_indexing(pool, service.as_ref()).await {
+            tracing::error!(error = %error, "indexing status is not being followed");
+        }
+    }
+}
+
+async fn delete_knowledge(
+    pool: &agents_db::DbPool,
+    service: Option<&RantaiKbService>,
+) -> Result<(), WorkerError> {
+    let tenants = kb_deletions::due_tenants(pool).await?;
+    let Some(service) = service else {
+        if !tenants.is_empty() {
+            tracing::error!(
+                tenants = tenants.len(),
+                "remote knowledge waits to be deleted and rantai-kb is not configured"
+            );
+        }
+        return Ok(());
+    };
+    for tenant in tenants {
+        match kb_deletions::drain_tenant(pool, service, tenant, kb_deletions::Pick::Due).await {
+            Ok(report) => {
+                if report.deleted > 0 {
+                    tracing::info!(tenant_id = %tenant, deleted = report.deleted, "deleted remote knowledge");
+                }
+                if report.unreachable {
+                    break;
+                }
+            }
+            Err(error) => {
+                tracing::error!(tenant_id = %tenant, error = %error, "remote knowledge sweep failed for a tenant");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn follow_indexing(
+    pool: &agents_db::DbPool,
+    mut service: Option<&RantaiKbService>,
+) -> Result<(), WorkerError> {
+    for tenant in kb_ingest::due_tenants(pool).await? {
+        match kb_ingest::follow_tenant(pool, service, tenant).await {
+            // Documents past their age are still settled without it.
+            Ok(report) if report.unreachable => service = None,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(tenant_id = %tenant, error = %error, "indexing sweep failed for a tenant");
+            }
+        }
+    }
+    Ok(())
 }

@@ -18,10 +18,10 @@ pub use rrf::{
 };
 pub use service::RantaiKbService;
 pub use types::{
-    ContentSelector, KbScope, RemoteBackendHealth, RemoteBackendStatus, RemoteChunkDto,
-    RemoteConfidenceDto, RemoteContentRange, RemoteContentResponse, RemoteFigureDto,
-    RemoteFormatsResponse, RemoteHealthResponse, RemoteIngestResponse, RemoteJobView, RemoteKbView,
-    RemoteMultiVersionWarningDto, RemotePageRangeDto, RemoteSearchRequest, RemoteSearchResponse,
-    RemoteSectionDto, RemoteStructureResponse, RemoteTableDto, RemoteTableQueryResult,
-    RemoteTableRefDto, RemoteUploadOptions,
+    ContentSelector, IngestOutcome, KbScope, RemoteBackendHealth, RemoteBackendStatus,
+    RemoteChunkDto, RemoteConfidenceDto, RemoteContentRange, RemoteContentResponse,
+    RemoteFigureDto, RemoteFormatsResponse, RemoteHealthResponse, RemoteIngestResponse,
+    RemoteJobView, RemoteKbView, RemoteMultiVersionWarningDto, RemotePageRangeDto,
+    RemoteSearchRequest, RemoteSearchResponse, RemoteSectionDto, RemoteStructureResponse,
+    RemoteTableDto, RemoteTableQueryResult, RemoteTableRefDto, RemoteUploadOptions,
 };

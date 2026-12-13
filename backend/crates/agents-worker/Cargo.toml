@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 agents-db = { path = "../agents-db" }
+agents-kb = { path = "../agents-kb" }
 agents-kernel.workspace = true
 agents-storage.workspace = true
 agents-telemetry.workspace = true

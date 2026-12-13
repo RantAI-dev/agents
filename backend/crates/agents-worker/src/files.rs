@@ -127,7 +127,7 @@ pub async fn purge_tenant_rows(pool: &DbPool, tenant: TenantId) -> Result<u64, W
     Ok(purged)
 }
 
-async fn on_legal_hold(tx: &mut TenantTx<'_>) -> Result<bool, WorkerError> {
+pub(crate) async fn on_legal_hold(tx: &mut TenantTx<'_>) -> Result<bool, WorkerError> {
     let tenant_id = tx.tenant_id().as_uuid();
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM tenant_retention_policies WHERE tenant_id = $1 AND legal_hold)",

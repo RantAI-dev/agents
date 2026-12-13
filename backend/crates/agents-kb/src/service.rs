@@ -32,6 +32,29 @@ pub struct RantaiKbService {
 }
 
 impl RantaiKbService {
+    /// The service `RANTAI_KB_URL` and `RANTAI_KB_API_KEY` name, or `None` when one of them is
+    /// missing. `RANTAI_KB_ALLOW_PRIVATE=true` accepts a private or loopback address.
+    ///
+    /// The API server and the worker both read their configuration here, so they cannot disagree.
+    ///
+    /// # Errors
+    /// Returns [`KnowledgeError`] when the address is malformed, refused or does not resolve.
+    pub async fn from_env() -> Result<Option<Self>, KnowledgeError> {
+        let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let (Some(url), Some(api_key)) = (set("RANTAI_KB_URL"), set("RANTAI_KB_API_KEY")) else {
+            return Ok(None);
+        };
+        let allow_private = set("RANTAI_KB_ALLOW_PRIVATE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+        if allow_private {
+            Self::with_pinned_origin(&url, api_key).map(Some)
+        } else {
+            Self::new(&url, api_key, EgressPolicy::default())
+                .await
+                .map(Some)
+        }
+    }
+
     /// Connects to a public `rantai-kb` origin through `agents-egress` DNS pinning.
     pub async fn new(
         origin: impl AsRef<str>,
@@ -102,8 +125,8 @@ impl RantaiKbService {
     ) -> Result<T, KnowledgeError> {
         let status = res.status();
         if !status.is_success() {
-            let body = res.text().await.unwrap_or_default();
-            warn!(status = %status, body = %body.chars().take(240).collect::<String>(), "rantai-kb upstream error");
+            // Not the body: it can repeat a file name or the text of a document.
+            warn!(status = %status, "rantai-kb upstream error");
             return Err(KnowledgeError::from_status(status.as_u16()));
         }
         res.json::<T>().await.map_err(|err| {
