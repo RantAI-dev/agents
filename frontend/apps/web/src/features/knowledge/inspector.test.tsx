@@ -158,7 +158,7 @@ describe("document inspector", () => {
   test("the inspector opens on the outline tab, titled with the document and its version", () => {
     const { api } = mockApi(() => json({}));
     const html = renderToStaticMarkup(
-      <DocumentInspector api={api} kbId={DOC.kbId} doc={DOC} onClose={noop} />,
+      <DocumentInspector api={api} kbId={DOC.kbId} doc={DOC} onClose={noop} onChanged={noop} />,
     );
     expect(html).toContain("POJK 22 2023");
     expect(html).toContain("v2026.1");

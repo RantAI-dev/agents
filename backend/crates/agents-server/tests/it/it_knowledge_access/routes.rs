@@ -138,7 +138,7 @@ async fn a_connectors_configuration_never_leaves_the_server() -> TestResult {
         "apiKey": "hunter2"
     });
     let create = async |name: &str, config: Option<&Value>| -> TestResult<Value> {
-        let body = json!({ "kind": "url_crawl", "name": name, "configJson": config });
+        let body = json!({ "kind": "webhook_feed", "name": name, "configJson": config });
         f.ok(&f.owner, Method::POST, &path, Some(body)).await
     };
     let created = create("Docs", Some(&config)).await?;
@@ -311,7 +311,7 @@ async fn a_sync_skips_only_the_copies_its_caller_may_read() -> TestResult {
     for (by_owner, deduped) in [(false, 0), (true, 1)] {
         let m = mixed(&f).await?;
         let path = format!("/v1/kb/{}/connectors", m.kb);
-        let body = json!({ "kind": "url_crawl", "name": "Crawl" });
+        let body = json!({ "kind": "webhook_feed", "name": "Crawl" });
         let connector = id(&f.ok(&f.owner, Method::POST, &path, Some(body)).await?)?;
         let sync = format!("{path}/{connector}/sync");
         let item =

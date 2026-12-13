@@ -169,6 +169,7 @@
 }
 .kb-col__acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 0 10px 10px 48px;
 }
@@ -492,6 +493,26 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.kb-feed-new {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.kb-feed-new .field {
+  flex: 1;
+  min-width: 0;
+}
+.kb-connectors .kb-col__acts,
+.kb-feed__run {
+  padding-left: 10px;
+}
+.kb-connectors .kb-col__main:hover {
+  background: transparent;
+}
+.kb-connectors .kb-col__desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .kb-diag__head {
   display: flex;

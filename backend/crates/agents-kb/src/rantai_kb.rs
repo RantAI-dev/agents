@@ -78,6 +78,21 @@ impl KnowledgeError {
     pub fn is_unavailable(&self) -> bool {
         matches!(self, Self::Transport | Self::Upstream)
     }
+
+    /// A fixed name to store or log. It never holds anything the service said.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidEndpoint => "invalid_endpoint",
+            Self::Egress(_) => "egress_refused",
+            Self::Transport => "unreachable",
+            Self::Upstream => "upstream_failed",
+            Self::Rejected => "rejected",
+            Self::Forbidden => "forbidden",
+            Self::NotFound => "not_found",
+            Self::Decode => "undecodable",
+        }
+    }
 }
 
 /// Wire contract of `rantai-kb`'s search endpoint: a conventional list envelope.

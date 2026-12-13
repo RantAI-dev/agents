@@ -21,7 +21,7 @@ pub(crate) type DocRef = (Uuid, Uuid);
 
 /// SQL condition on `kb_documents`: the document's ACL is open, or lists one of the principals bound
 /// to `param` (for example `"$3"`).
-pub(super) fn document_acl(param: &str) -> String {
+pub(crate) fn document_acl(param: &str) -> String {
     format!("(cardinality(acl_principals) = 0 OR acl_principals && {param}::text[])")
 }
 

@@ -1,25 +1,77 @@
 import type { KbConnectorDto, KbDiagnosticsDto, KbDto, KbSyncRunDto } from "@rantai/api-client";
-import { Badge, Button, SelectMenu } from "@rantai/ui";
+import { Badge, Button } from "@rantai/ui";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
 
-const CONNECTOR_KINDS = [
-  { value: "url_crawl", label: "Website / URL crawl" },
-  { value: "s3_bucket", label: "S3 / RustFS bucket" },
-  { value: "webhook_feed", label: "Webhook feed" },
-  { value: "git_repo", label: "Git repository" },
-] as const;
+/** The only kind that works: callers push items to it. Older kinds were never fetched. */
+const FEED_KIND = "webhook_feed";
 
-/** Collection diagnostics, outbox reconciliation, and enterprise corpus connectors (Wave 2 & 3). */
+function runSummary(run: KbSyncRunDto): string {
+  return `Latest sync ${run.status}: ${run.itemsIndexed} indexed, ${run.itemsDeduped} already there, ${run.itemsFailed} failed.`;
+}
+
+export function FeedRow({
+  connector: c,
+  runs,
+  canEdit,
+  busy,
+  onLatest,
+  onRemove,
+}: {
+  connector: KbConnectorDto;
+  runs: readonly KbSyncRunDto[] | undefined;
+  canEdit: boolean;
+  busy: boolean;
+  onLatest: () => void;
+  onRemove: () => void;
+}) {
+  const isFeed = c.kind === FEED_KIND;
+  return (
+    <li className="kb-col">
+      <div className="kb-col__main">
+        <span className="kb-col__meta">
+          <span className="kb-col__name">{c.name}</span>
+          <span className="kb-col__desc rai-mono">
+            {isFeed ? `POST /v1/kb/${c.kbId}/connectors/${c.id}/sync` : (c.sourceHost ?? c.kind)}
+          </span>
+          <span className="kb-col__desc">
+            {isFeed
+              ? c.lastSyncAt
+                ? `Last synced ${new Date(c.lastSyncAt).toLocaleString()}`
+                : "Nothing received yet"
+              : "This source was never fetched. Remove it and use a feed."}
+          </span>
+        </span>
+        {c.status === "error" ? <Badge tone="danger">Last sync failed</Badge> : null}
+      </div>
+      <div className="kb-col__acts">
+        <Button size="sm" variant="ghost" onClick={() => onLatest()}>
+          Latest sync
+        </Button>
+        {canEdit ? (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => onRemove()}>
+            Remove
+          </Button>
+        ) : null}
+      </div>
+      {runs ? (
+        <p className="kb-note kb-feed__run">
+          {runs[0] ? runSummary(runs[0]) : "No syncs yet."}
+          {runs[0]?.errorSummary ? ` ${runs[0].errorSummary}` : ""}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+/** Collection diagnostics, waiting remote deletions, and the feeds that push documents in. */
 export function KbCorpusPanel({
   api,
   kb,
-  onDocumentsChanged,
 }: {
   api: RantaiApi;
   kb: KbDto;
-  onDocumentsChanged: () => void;
 }) {
   const [diag, setDiag] = useState<KbDiagnosticsDto | null>(null);
   const [connectors, setConnectors] = useState<KbConnectorDto[]>([]);
@@ -29,10 +81,7 @@ export function KbCorpusPanel({
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [kind, setKind] = useState<string>("webhook_feed");
   const [name, setName] = useState("");
-  const [sourceUrl, setSourceUrl] = useState("");
-  const [scheduleCron, setScheduleCron] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -62,7 +111,9 @@ export function KbCorpusPanel({
     try {
       const res = await api.reconcileKb(kb.id);
       setNote(
-        `Reconciled outbox: ${res.succeeded}/${res.processed} succeeded, ${res.remaining} remaining.`,
+        res.remaining === 0
+          ? "Nothing is waiting to be deleted."
+          : `${res.succeeded} deleted. ${res.remaining} still waiting; they are retried automatically.`,
       );
       await load();
     } catch (err) {
@@ -80,38 +131,13 @@ export function KbCorpusPanel({
     setNote(null);
     try {
       const created = await api.createKbConnector(kb.id, {
-        kind,
+        kind: FEED_KIND,
         name: name.trim(),
-        configJson: sourceUrl.trim() ? { url: sourceUrl.trim() } : {},
-        ...(scheduleCron.trim() ? { scheduleCron: scheduleCron.trim() } : {}),
+        configJson: {},
       });
       setConnectors((cur) => [created, ...cur]);
       setName("");
-      setSourceUrl("");
-      setScheduleCron("");
-      setNote(`Connector "${created.name}" added.`);
-      await load();
-    } catch (err) {
-      setError(failureOf(err).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSync = async (connector: KbConnectorDto) => {
-    setBusy(true);
-    setError(null);
-    setNote(null);
-    try {
-      const run = await api.triggerKbSync(kb.id, connector.id, {
-        idempotencyKey: `ui-${connector.id}-${Date.now()}`,
-      });
-      setNote(
-        `Sync ${run.status}: ${run.itemsIndexed} indexed, ${run.itemsDeduped} deduped, ${run.itemsFailed} failed.`,
-      );
-      const runs = await api.listKbSyncRuns(kb.id, connector.id);
-      setRunsByConnector((cur) => ({ ...cur, [connector.id]: runs.data }));
-      onDocumentsChanged();
+      setNote(`Feed "${created.name}" added.`);
       await load();
     } catch (err) {
       setError(failureOf(err).message);
@@ -143,7 +169,7 @@ export function KbCorpusPanel({
   };
 
   return (
-    <section className="kb-corpus" aria-label="Diagnostics and connectors">
+    <section className="kb-corpus" aria-label="Diagnostics and feeds">
       {loading ? <p className="kb-note">Loading diagnostics…</p> : null}
       {error ? (
         <p className="kb-doc__error" role="alert">
@@ -157,14 +183,14 @@ export function KbCorpusPanel({
           <div className="kb-diag__head">
             <strong>Collection diagnostics</strong>
             <span className="rai-mono">{diag.backendKind}</span>
-            {kb.canEdit !== false ? (
+            {kb.canEdit !== false && diag.pendingOutboxDeletions > 0 ? (
               <Button
                 size="sm"
                 variant="secondary"
                 disabled={busy}
                 onClick={() => void handleReconcile()}
               >
-                Reconcile outbox ({diag.pendingOutboxDeletions})
+                Finish deletions ({diag.pendingOutboxDeletions})
               </Button>
             ) : null}
           </div>
@@ -183,115 +209,42 @@ export function KbCorpusPanel({
       ) : null}
 
       <div className="kb-connectors">
-        <strong>Enterprise corpus connectors ({connectors.length})</strong>
+        <strong>Feeds ({connectors.length})</strong>
+        <p className="kb-note">
+          Your systems push documents to a feed through the API. Nothing is fetched from a source.
+        </p>
         {kb.canEdit !== false ? (
-          <form className="kb-new" onSubmit={(e) => void handleCreateConnector(e)}>
-            <div className="grid-2">
-              <label className="field">
-                <span className="field__label">Connector name</span>
-                <input
-                  className="field__input"
-                  placeholder="Policy wiki feed"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              <div className="field">
-                <span className="field__label">Source type</span>
-                <SelectMenu
-                  ariaLabel="Source type"
-                  value={kind}
-                  options={CONNECTOR_KINDS.map((c) => ({ value: c.value, label: c.label }))}
-                  onChange={setKind}
-                />
-              </div>
-            </div>
-            <div className="grid-2">
-              <label className="field">
-                <span className="field__label">Source URL / URI (optional)</span>
-                <input
-                  className="field__input rai-mono"
-                  placeholder="https://docs.company.com"
-                  value={sourceUrl}
-                  onChange={(e) => setSourceUrl(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span className="field__label">Schedule cron (optional)</span>
-                <input
-                  className="field__input rai-mono"
-                  placeholder="0 */6 * * *"
-                  value={scheduleCron}
-                  onChange={(e) => setScheduleCron(e.target.value)}
-                />
-              </label>
-            </div>
-            <div className="kb-new__actions">
-              <Button type="submit" size="sm" variant="primary" disabled={busy || !name.trim()}>
-                Add connector
-              </Button>
-            </div>
+          <form className="kb-feed-new" onSubmit={(e) => void handleCreateConnector(e)}>
+            <label className="field">
+              <span className="field__label">Feed name</span>
+              <input
+                className="field__input"
+                placeholder="Policy wiki"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <Button type="submit" variant="secondary" disabled={busy || !name.trim()}>
+              Add feed
+            </Button>
           </form>
         ) : null}
 
-        {connectors.length === 0 ? (
-          <p className="kb-note">No external connectors configured for this collection yet.</p>
-        ) : (
+        {connectors.length > 0 ? (
           <ul className="kb-cols__list">
-            {connectors.map((c) => {
-              const runs = runsByConnector[c.id];
-              return (
-                <li key={c.id} className="kb-col">
-                  <div className="kb-col__main">
-                    <span className="kb-col__meta">
-                      <span className="kb-col__name">{c.name}</span>
-                      <span className="kb-col__desc rai-mono">
-                        {c.kind}
-                        {c.sourceHost ? ` · ${c.sourceHost}` : ""}
-                        {c.scheduleCron ? ` · ${c.scheduleCron}` : ""}
-                        {c.lastSyncAt
-                          ? ` · synced ${new Date(c.lastSyncAt).toLocaleString()}`
-                          : " · never synced"}
-                      </span>
-                    </span>
-                    <Badge tone={c.status === "error" ? "danger" : "neutral"}>{c.status}</Badge>
-                  </div>
-                  <div className="kb-col__acts">
-                    {kb.canEdit !== false ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() => void handleSync(c)}
-                      >
-                        Sync now
-                      </Button>
-                    ) : null}
-                    <Button size="sm" variant="ghost" onClick={() => void loadRuns(c.id)}>
-                      History
-                    </Button>
-                    {kb.canEdit !== false ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => void handleDeleteConnector(c.id)}
-                      >
-                        Remove
-                      </Button>
-                    ) : null}
-                  </div>
-                  {runs && runs.length > 0 ? (
-                    <div className="kb-note">
-                      Latest run: {runs[0]?.status} ({runs[0]?.itemsIndexed} indexed,{" "}
-                      {runs[0]?.itemsDeduped} deduped, {runs[0]?.itemsFailed} failed)
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
+            {connectors.map((c) => (
+              <FeedRow
+                key={c.id}
+                connector={c}
+                runs={runsByConnector[c.id]}
+                canEdit={kb.canEdit !== false}
+                busy={busy}
+                onLatest={() => void loadRuns(c.id)}
+                onRemove={() => void handleDeleteConnector(c.id)}
+              />
+            ))}
           </ul>
-        )}
+        ) : null}
       </div>
     </section>
   );

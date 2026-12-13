@@ -134,6 +134,55 @@ pub struct RemoteJobView {
     pub error: Option<String>,
 }
 
+/// What a job says about the document it works on, in the words `kb_documents` uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestOutcome {
+    /// `indexing`, `ready` or `failed`.
+    pub status: &'static str,
+    /// Set exactly when the job failed.
+    pub error_message: Option<String>,
+}
+
+/// The document status behind a job status. A word this version does not know counts as running, so
+/// it is asked about again.
+#[must_use]
+fn document_status(job_status: &str) -> &'static str {
+    match job_status {
+        "success" | "succeeded" | "completed" | "ready" => "ready",
+        "failed" | "cancelled" | "error" => "failed",
+        _ => "indexing",
+    }
+}
+
+impl IngestOutcome {
+    /// What a job status means, with the reason the service gave when the job failed.
+    #[must_use]
+    pub fn new(job_status: &str, error: Option<&str>) -> Self {
+        const MAX_ERROR_CHARS: usize = 500;
+        let status = document_status(job_status);
+        let error_message = (status == "failed").then(|| {
+            error
+                .map(str::trim)
+                .filter(|error| !error.is_empty())
+                .unwrap_or("The knowledge service could not index this document.")
+                .chars()
+                .take(MAX_ERROR_CHARS)
+                .collect()
+        });
+        Self {
+            status,
+            error_message,
+        }
+    }
+}
+
+impl RemoteJobView {
+    #[must_use]
+    pub fn outcome(&self) -> IngestOutcome {
+        IngestOutcome::new(&self.status, self.error.as_deref())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteConfidenceDto {
@@ -397,4 +446,45 @@ pub enum ContentSelector {
     PageRange { start: i32, end: i32 },
     ChunkRange { start: i32, end: i32 },
     Cursor(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(status: &str, error: Option<&str>) -> RemoteJobView {
+        RemoteJobView {
+            id: "job".to_owned(),
+            document_id: None,
+            status: status.to_owned(),
+            step: None,
+            step_current: None,
+            step_total: None,
+            progress: None,
+            eta_seconds: None,
+            attempt: None,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn only_a_failed_job_carries_a_message_and_it_always_has_one() {
+        for (status, error, expected, message) in [
+            ("succeeded", None, "ready", None),
+            ("succeeded", Some("an earlier try"), "ready", None),
+            ("queued", None, "indexing", None),
+            ("running", Some("slow page"), "indexing", None),
+            ("a_new_word", None, "indexing", None),
+            ("failed", Some(" No text. "), "failed", Some("No text.")),
+        ] {
+            let outcome = job(status, error).outcome();
+            assert_eq!(outcome.status, expected, "{status}");
+            assert_eq!(outcome.error_message.as_deref(), message, "{status}");
+        }
+        for error in [None, Some("  ")] {
+            assert!(job("cancelled", error).outcome().error_message.is_some());
+        }
+        let long = job("failed", Some(&"é".repeat(2_000))).outcome();
+        assert_eq!(long.error_message.map(|m| m.chars().count()), Some(500));
+    }
 }

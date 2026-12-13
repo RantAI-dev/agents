@@ -374,6 +374,7 @@ name = "agents-worker"
 version = "0.1.0"
 dependencies = [
  "agents-db",
+ "agents-kb",
  "agents-kernel",
  "agents-storage",
  "agents-telemetry",

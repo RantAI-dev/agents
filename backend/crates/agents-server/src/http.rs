@@ -30,6 +30,11 @@ pub mod request_id {
             .unwrap_or_else(|_| new_id())
     }
 
+    /// Keeps the current request's id while `work` runs in a task of its own.
+    pub fn keep<F: Future>(work: F) -> impl Future<Output = F::Output> {
+        REQUEST_ID.scope(current(), work)
+    }
+
     pub async fn middleware(req: Request, next: Next) -> Response {
         let id = sent_request_id(req.headers()).map_or_else(new_id, str::to_owned);
         let mut res = REQUEST_ID.scope(id.clone(), next.run(req)).await;

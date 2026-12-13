@@ -279,10 +279,12 @@ fn relaxed_or_tsquery(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" | "))
 }
 
+/// Searches the text stored here in the `visible` bases, or in just the `documents` of them.
 pub(crate) async fn search_local_visible_kbs(
     tx: &mut TenantTx<'_>,
     visible: &[Uuid],
     acl_principals: &[String],
+    documents: Option<&[Uuid]>,
     query: &str,
     limit: usize,
 ) -> Result<Vec<ChatCitationDto>, ApiError> {
@@ -301,6 +303,7 @@ pub(crate) async fn search_local_visible_kbs(
             SELECT id FROM kb_documents
             WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
               AND (cardinality(acl_principals) = 0 OR acl_principals && $5::text[])
+              AND ($7::uuid[] IS NULL OR id = ANY($7))
               AND content_tsv @@ websearch_to_tsquery('simple', $3)
             ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('simple', $3)) DESC, id
             LIMIT $6
@@ -308,6 +311,7 @@ pub(crate) async fn search_local_visible_kbs(
             SELECT id FROM kb_documents
             WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
               AND (cardinality(acl_principals) = 0 OR acl_principals && $5::text[])
+              AND ($7::uuid[] IS NULL OR id = ANY($7))
               AND (title ILIKE $4 OR content_text ILIKE $4)
             ORDER BY (title ILIKE $4) DESC, id
             LIMIT $6
@@ -319,6 +323,7 @@ pub(crate) async fn search_local_visible_kbs(
     .bind(pattern)
     .bind(acl_principals)
     .bind(probe_limit)
+    .bind(documents)
     .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -329,6 +334,7 @@ pub(crate) async fn search_local_visible_kbs(
             "SELECT id FROM kb_documents
              WHERE tenant_id = $1 AND kb_id = ANY($2) AND status = 'ready'
                AND (cardinality(acl_principals) = 0 OR acl_principals && $4::text[])
+               AND ($6::uuid[] IS NULL OR id = ANY($6))
                AND content_tsv @@ to_tsquery('simple', $3)
              ORDER BY ts_rank_cd(content_tsv, to_tsquery('simple', $3)) DESC, id
              LIMIT $5",
@@ -338,6 +344,7 @@ pub(crate) async fn search_local_visible_kbs(
         .bind(&or_query)
         .bind(acl_principals)
         .bind(probe_limit)
+        .bind(documents)
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;

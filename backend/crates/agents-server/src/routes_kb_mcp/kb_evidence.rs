@@ -1,19 +1,14 @@
-//! Wave 2 — verifiable evidence, document version timeline, KB diagnostics, reconcile & reindex.
+//! Wave 2 — verifiable evidence, document version timeline and KB diagnostics.
 //!
-//! Two rules drive this file:
-//!
-//! 1. **A cached quote is not a permission.** `kb_evidence_items` stores the text a model cited.
-//!    Reading it re-checks the KB grant AND the document ACL on every request, so revoking either
-//!    one, or deleting the document that carries the ACL, makes the receipt unreadable instead of
-//!    leaving a copy of the document outside the ACL.
-//! 2. **A failed upstream delete is work, not an error to swallow.** Deletes that cannot reach
-//!    `rantai-kb` land in `kb_deletion_outbox` and are drained by `POST /v1/kb/{id}/reconcile`.
+//! **A cached quote is not a permission.** `kb_evidence_items` stores the text a model cited.
+//! Reading it re-checks the KB grant AND the document ACL on every request, so revoking either one,
+//! or deleting the document that carries the ACL, makes the receipt unreadable instead of leaving a
+//! copy of the document outside the ACL.
 
 use std::fmt::Write as _;
 
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
-use agents_db::audit::{AuditOutcome, AuditRecordInput, AuditStore};
 use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
 use axum::Json;
@@ -27,11 +22,11 @@ use uuid::Uuid;
 
 use super::doc_access::document_acl;
 use super::dto::{
-    EvidenceDetailDto, KbDiagnosticsDto, KbDocumentDto, KbDocumentVersionDto,
-    KbDocumentVersionsResponse, KbReconcileResponse,
+    EvidenceDetailDto, KbDiagnosticsDto, KbDocumentVersionDto, KbDocumentVersionsResponse,
 };
-use super::kb::{DOCUMENT_COLUMNS, DocumentRow, MAX_DOC_PAGES, require_kb, split_pages};
+use super::kb::{MAX_DOC_PAGES, require_kb};
 use super::kb_grants::require_kb_access;
+use super::kb_local_reader::split_pages;
 use super::kb_remote::MAX_KB_RAW_FILE_BYTES;
 use super::not_found;
 use super::retrieval::caller_acl_principals;
@@ -39,9 +34,6 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, ChatCitationDto, internal};
-
-/// A single reconcile pass is bounded so one tenant cannot pin a request for minutes.
-const MAX_RECONCILE_BATCH: i64 = 200;
 
 /// Lowercase hex SHA-256, the wire form stored in `kb_documents.content_sha256`.
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
@@ -71,17 +63,6 @@ pub(super) async fn hash_document_content(
     let sha = content_sha256(content);
     let duplicate = find_duplicate_doc(tx, kb_id, &sha, principals).await?;
     Ok((sha, duplicate))
-}
-
-/// Builds the created-document DTO with its duplicate flag. Kept here so `kb_remote` (at its line
-/// budget) can express the whole response in one call.
-pub(super) fn created_document_dto(
-    row: super::kb::DocumentRow,
-    duplicate_of: Option<Uuid>,
-) -> super::dto::KbDocumentDto {
-    let mut dto = super::dto::KbDocumentDto::from(row);
-    dto.duplicate_of_doc_id = duplicate_of;
-    dto
 }
 
 /// Finds another document in the same KB with identical content. Scoped to `(tenant, kb)` so a
@@ -204,37 +185,6 @@ async fn open_tx<'a>(state: &'a AppState, principal: &Principal) -> Result<Tenan
     pool.begin_tenant(principal.tenant_id, Some(principal.user_id))
         .await
         .map_err(|_| internal())
-}
-
-/// Queues a remote deletion that could not be performed now. The local delete proceeds; the
-/// outbox is the durable promise that the upstream object will be removed.
-pub(super) async fn enqueue_deletion(
-    tx: &mut TenantTx<'_>,
-    resource_kind: &str,
-    local_id: Uuid,
-    kb_id: Option<Uuid>,
-    external_kb_id: &str,
-    external_doc_id: Option<&str>,
-    error: &str,
-) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO kb_deletion_outbox \
-           (id, tenant_id, resource_kind, local_id, kb_id, external_kb_id, external_doc_id, \
-            attempts, last_error) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
-    )
-    .bind(Uuid::now_v7())
-    .bind(tx.tenant_id().as_uuid())
-    .bind(resource_kind)
-    .bind(local_id)
-    .bind(kb_id)
-    .bind(external_kb_id)
-    .bind(external_doc_id)
-    .bind(error.chars().take(500).collect::<String>())
-    .execute(tx.conn())
-    .await
-    .map(|_| ())
-    .map_err(|_| internal())
 }
 
 #[derive(sqlx::FromRow)]
@@ -528,309 +478,11 @@ async fn kb_diagnostics(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-#[derive(sqlx::FromRow)]
-struct OutboxRow {
-    id: Uuid,
-    resource_kind: String,
-    local_id: Uuid,
-    external_kb_id: String,
-    external_doc_id: Option<String>,
-}
-
-#[utoipa::path(
-    post, path = "/v1/kb/{id}/reconcile", tag = "kb",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path)),
-    responses((status = 200, body = KbReconcileResponse), (status = 403), (status = 404))
-)]
-async fn reconcile_deletions(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let result: ApiResult = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let pending: Vec<OutboxRow> = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let rows: Vec<OutboxRow> = sqlx::query_as(
-                "SELECT id, resource_kind, local_id, external_kb_id, external_doc_id \
-                 FROM kb_deletion_outbox \
-                 WHERE kb_id = $1 AND completed_at IS NULL ORDER BY created_at LIMIT $2",
-            )
-            .bind(id)
-            .bind(MAX_RECONCILE_BATCH)
-            .fetch_all(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            tx.commit().await.map_err(|_| internal())?;
-            rows
-        };
-
-        let mut processed = 0i64;
-        let mut succeeded = 0i64;
-        for row in &pending {
-            processed += 1;
-            // Local-only deployment: there is no upstream object left to delete, so the entry is
-            // reconciled instead of being retried forever against a backend that is not configured.
-            let (done, error) = match state.rantai_kb.as_ref() {
-                None => (true, None),
-                Some(rkb) if row.resource_kind == "document" => {
-                    let remote = row.external_doc_id.as_deref().unwrap_or_default();
-                    match rkb.delete_document(remote).await {
-                        Ok(()) => (true, None),
-                        Err(err) => (false, Some(format!("delete_document: {err:?}"))),
-                    }
-                }
-                Some(rkb) => {
-                    // Deleting a live collection would take a working KB offline, so a row whose
-                    // local KB still exists is a stale queue entry, not an orphan to clean up.
-                    if kb_exists(&state, &principal, row.local_id).await? {
-                        (false, Some("kb still exists locally".to_owned()))
-                    } else {
-                        match rkb.delete_kb(&row.external_kb_id).await {
-                            Ok(()) => (true, None),
-                            Err(err) => (false, Some(format!("delete_kb: {err:?}"))),
-                        }
-                    }
-                }
-            };
-            let mut tx = tenant_tx(&state, &principal).await?;
-            if done {
-                sqlx::query(
-                    "UPDATE kb_deletion_outbox SET completed_at = now(), last_error = NULL \
-                     WHERE id = $1",
-                )
-                .bind(row.id)
-                .execute(tx.conn())
-                .await
-                .map_err(|_| internal())?;
-                succeeded += 1;
-            } else {
-                sqlx::query(
-                    "UPDATE kb_deletion_outbox SET attempts = attempts + 1, last_error = $2 \
-                     WHERE id = $1",
-                )
-                .bind(row.id)
-                .bind(
-                    error
-                        .unwrap_or_default()
-                        .chars()
-                        .take(500)
-                        .collect::<String>(),
-                )
-                .execute(tx.conn())
-                .await
-                .map_err(|_| internal())?;
-            }
-            tx.commit().await.map_err(|_| internal())?;
-        }
-
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let remaining: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM kb_deletion_outbox WHERE kb_id = $1 AND completed_at IS NULL",
-        )
-        .bind(id)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(KbReconcileResponse {
-            processed,
-            succeeded,
-            remaining,
-        })
-        .into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
-#[derive(sqlx::FromRow)]
-struct ReindexRow {
-    ingest_job_id: Option<String>,
-    filename: String,
-    title: String,
-    content_text: String,
-    acl_principals: Vec<String>,
-    doc_key: Option<String>,
-    doc_version: Option<String>,
-}
-
-#[utoipa::path(
-    post, path = "/v1/kb/{id}/documents/{docId}/reindex", tag = "kb",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path), ("docId" = Uuid, Path)),
-    responses((status = 200, body = KbDocumentDto), (status = 403), (status = 404))
-)]
-async fn reindex_document(
-    State(state): State<AppState>,
-    Path((id, doc_id)): Path<(Uuid, Uuid)>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response {
-    let result: ApiResult = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let (backend_kind, external_kb_id, row) = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let kb: (String, String) = sqlx::query_as(
-                "SELECT backend_kind, external_kb_id FROM knowledge_base_refs WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?
-            .ok_or_else(not_found)?;
-            let principals =
-                caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
-                    .await?;
-            let row: Option<ReindexRow> = sqlx::query_as(
-                "SELECT ingest_job_id, filename, title, content_text, \
-                        acl_principals, doc_key, doc_version \
-                 FROM kb_documents WHERE kb_id = $1 AND id = $2",
-            )
-            .bind(id)
-            .bind(doc_id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-            let row = row.ok_or_else(not_found)?;
-            // An editor without the document ACL cannot re-index a document they cannot read.
-            if !acl_allows(&row.acl_principals, &principals) {
-                return Err(not_found());
-            }
-            tx.commit().await.map_err(|_| internal())?;
-            (kb.0, kb.1, row)
-        };
-
-        // Re-index strictly OUTSIDE the tenant transaction: the upstream call can take seconds.
-        let mut status = "ready".to_owned();
-        let mut error_message: Option<String> = None;
-        let mut new_job_id: Option<String> = None;
-        if backend_kind == "rantai_kb"
-            && let Some(rkb) = state.rantai_kb.as_ref()
-        {
-            status = "indexing".to_owned();
-            match row.ingest_job_id.as_deref() {
-                Some(job) => match rkb.retry_job(job).await {
-                    Ok(next) => new_job_id = Some(next),
-                    Err(err) => {
-                        status = "failed".to_owned();
-                        error_message = Some(format!("rantai-kb retry failed: {err:?}"));
-                    }
-                },
-                None => {
-                    let kb_ids = vec![external_kb_id];
-                    let ext_ref = doc_id.to_string();
-                    let upload_name = if row.filename.contains('.') {
-                        row.filename.clone()
-                    } else {
-                        format!("{}.md", row.filename)
-                    };
-                    let ingest = rkb
-                        .upload_document(&agents_kb::RemoteUploadOptions {
-                            filename: &upload_name,
-                            bytes: row.content_text.as_bytes(),
-                            title: Some(&row.title),
-                            knowledge_base_ids: &kb_ids,
-                            external_ref: Some(&ext_ref),
-                            doc_key: row.doc_key.as_deref(),
-                            version: row.doc_version.as_deref(),
-                            effective_from: None,
-                            effective_to: None,
-                            acl_principals: &[],
-                            table_privacy: None,
-                        })
-                        .await;
-                    match ingest {
-                        Ok(ingest) => {
-                            new_job_id = Some(ingest.job_id);
-                            status =
-                                super::kb_remote::normalize_job_status(&ingest.status).to_owned();
-                        }
-                        Err(err) => {
-                            status = "failed".to_owned();
-                            error_message = Some(format!("rantai-kb upload failed: {err:?}"));
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let updated: DocumentRow = sqlx::query_as(&format!(
-            "UPDATE kb_documents \
-             SET status = $3, error_message = $4, ingest_job_id = COALESCE($5, ingest_job_id) \
-             WHERE kb_id = $1 AND id = $2 RETURNING {DOCUMENT_COLUMNS}",
-        ))
-        .bind(id)
-        .bind(doc_id)
-        .bind(&status)
-        .bind(&error_message)
-        .bind(&new_job_id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?
-        .ok_or_else(not_found)?;
-        record_reindexed(&mut tx, principal.user_id, id, doc_id, &status).await?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok(Json(KbDocumentDto::from(updated)).into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&request_id::current()))
-}
-
-async fn record_reindexed(
-    tx: &mut TenantTx<'_>,
-    actor: UserId,
-    kb_id: Uuid,
-    doc_id: Uuid,
-    status: &str,
-) -> Result<(), ApiError> {
-    AuditStore::record(
-        tx,
-        &AuditRecordInput {
-            actor_user_id: Some(actor),
-            action: "kb.document.reindexed".to_owned(),
-            resource_kind: "kb".to_owned(),
-            resource_id: Some(kb_id),
-            outcome: AuditOutcome::Allowed,
-            ip_addr: None,
-            request_id: request_id::current(),
-            metadata: serde_json::json!({ "docId": doc_id, "status": status }),
-        },
-    )
-    .await
-    .map(|_| ())
-    .map_err(|_| internal())
-}
-
-/// True when the KB row still exists in this tenant. Used by reconcile to refuse deleting an
-/// upstream collection that a live KB still points at.
-async fn kb_exists(state: &AppState, principal: &Principal, kb_id: Uuid) -> Result<bool, ApiError> {
-    let mut tx = open_tx(state, principal).await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_base_refs WHERE id = $1)")
-            .bind(kb_id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-    tx.commit().await.map_err(|_| internal())?;
-    Ok(exists)
-}
-
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_evidence))
         .routes(routes!(list_document_versions))
         .routes(routes!(kb_diagnostics))
-        .routes(routes!(reconcile_deletions))
-        .routes(routes!(reindex_document))
 }
 
 #[cfg(test)]

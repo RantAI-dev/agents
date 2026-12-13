@@ -413,12 +413,15 @@ export function DocumentInspector({
   kbId,
   doc,
   onClose,
+  onChanged,
   defaultTab = "outline",
 }: {
   api: RantaiApi;
   kbId: string;
   doc: KbDocumentDto;
   onClose: () => void;
+  /** The document after a reindex; the list polls its new job. */
+  onChanged: (doc: KbDocumentDto) => void;
   defaultTab?: Tab;
 }) {
   const [tab, setTab] = useState<Tab>(defaultTab);
@@ -541,7 +544,7 @@ export function DocumentInspector({
       ) : tab === "tables" ? (
         <TablesPane tables={tables} results={results} onRun={run} />
       ) : (
-        <DocumentVersionsPane api={api} kbId={kbId} doc={doc} />
+        <DocumentVersionsPane api={api} kbId={kbId} doc={doc} onChanged={onChanged} />
       )}
     </Modal>
   );

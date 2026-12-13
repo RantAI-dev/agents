@@ -244,25 +244,14 @@ function DocumentsPanel({
             variant={showCorpus ? "secondary" : "ghost"}
             onClick={() => setShowCorpus((cur) => !cur)}
           >
-            {showCorpus ? "Hide diagnostics" : "Diagnostics & connectors"}
+            {showCorpus ? "Hide diagnostics" : "Diagnostics & feeds"}
           </Button>
           <span className="kb-panel__count">
             {kb.documentCount} {kb.documentCount === 1 ? "document" : "documents"}
           </span>
         </div>
       </header>
-      {showCorpus ? (
-        <KbCorpusPanel
-          api={api}
-          kb={kb}
-          onDocumentsChanged={() => {
-            void api.listKbDocuments(kb.id).then((page) => {
-              setDocs(page.data);
-              setDocCursor(page.nextCursor ?? null);
-            });
-          }}
-        />
-      ) : null}
+      {showCorpus ? <KbCorpusPanel api={api} kb={kb} /> : null}
       <KbSearchBar
         state={search}
         onQueryChange={(query) => setSearch((s) => ({ ...s, query }))}
@@ -382,6 +371,10 @@ function DocumentsPanel({
           kbId={kb.id}
           doc={inspecting}
           onClose={() => setInspecting(null)}
+          onChanged={(doc) => {
+            setInspecting(doc);
+            setDocs((cur) => (cur ? patchDoc(cur, doc.id, doc) : cur));
+          }}
         />
       ) : null}
     </div>
