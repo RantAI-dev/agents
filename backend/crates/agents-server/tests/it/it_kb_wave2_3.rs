@@ -521,7 +521,7 @@ async fn version_timeline_diagnostics_dedupe_reindex_and_outbox() -> TestResult 
     assert_eq!(str_of(&reindexed, "status")?, "ready");
     assert_eq!(uuid_of(&reindexed, "id")?, v1_id);
 
-    // --- Outbox: a queued remote deletion is drained by reconcile.
+    // --- Outbox: without a service, a queued remote deletion stays queued.
     {
         // Committed through a real tenant transaction: an uncommitted insert would be rolled back
         // on drop and the assertion below would pass against an empty table.
@@ -569,9 +569,10 @@ async fn version_timeline_diagnostics_dedupe_reindex_and_outbox() -> TestResult 
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(reconciled.get("processed").and_then(Value::as_i64), Some(1));
-    assert_eq!(reconciled.get("succeeded").and_then(Value::as_i64), Some(1));
-    assert_eq!(reconciled.get("remaining").and_then(Value::as_i64), Some(0));
+    // Nobody confirmed that the remote copy is gone, because no service is configured here.
+    assert_eq!(reconciled.get("processed").and_then(Value::as_i64), Some(0));
+    assert_eq!(reconciled.get("succeeded").and_then(Value::as_i64), Some(0));
+    assert_eq!(reconciled.get("remaining").and_then(Value::as_i64), Some(1));
 
     // A peer without a grant must never be able to read the timeline or drain the outbox.
     f.json(
@@ -614,16 +615,15 @@ async fn connectors_sync_idempotently_and_require_edit_access() -> TestResult {
             &format!("/v1/kb/{kb_id}/connectors"),
             &f.owner,
             Some(json!({
-                "kind": "url_crawl",
-                "name": "  Handbook crawl  ",
+                "kind": "webhook_feed",
+                "name": "  Handbook feed  ",
                 "configJson": { "url": "https://example.test/handbook" },
-                "scheduleCron": "0 * * * *",
             })),
             StatusCode::CREATED,
         )
         .await?;
     let connector_id = uuid_of(&connector, "id")?;
-    assert_eq!(str_of(&connector, "name")?, "Handbook crawl");
+    assert_eq!(str_of(&connector, "name")?, "Handbook feed");
     assert_eq!(str_of(&connector, "status")?, "idle");
 
     // Rejected shapes: unknown kind, blank name, non-object config.
@@ -639,7 +639,7 @@ async fn connectors_sync_idempotently_and_require_edit_access() -> TestResult {
         Method::POST,
         &format!("/v1/kb/{kb_id}/connectors"),
         &f.owner,
-        Some(json!({ "kind": "git_repo", "name": "   " })),
+        Some(json!({ "kind": "webhook_feed", "name": "   " })),
         StatusCode::BAD_REQUEST,
     )
     .await?;
@@ -727,7 +727,7 @@ async fn connectors_sync_idempotently_and_require_edit_access() -> TestResult {
         Method::POST,
         &format!("/v1/kb/{kb_id}/connectors"),
         &f.peer,
-        Some(json!({ "kind": "s3_bucket", "name": "Peer bucket" })),
+        Some(json!({ "kind": "webhook_feed", "name": "Peer feed" })),
         StatusCode::FORBIDDEN,
     )
     .await?;

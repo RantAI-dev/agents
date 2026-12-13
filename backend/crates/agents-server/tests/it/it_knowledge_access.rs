@@ -5,6 +5,8 @@
 //! | citations in history, replayed runs and pipeline runs | `citations` |
 //! | a turn that is still running when access goes away, and what upstream refuses | `turns` |
 //! | receipts, documents, jobs, connectors, projects, diagnostics, downloads | `routes` |
+//! | deletes, reindexes and syncs that reach `rantai-kb`, or do not | `sync` |
+//! | which part of a stored document is read, and the numbers of its citations | `local_reading` |
 //!
 //! Every refusal stands next to the person who may read, so a route that is simply broken fails here
 //! too.
@@ -32,7 +34,9 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 mod citations;
+mod local_reading;
 mod routes;
+mod sync;
 mod turns;
 
 const LONG: Duration = Duration::from_secs(20);
@@ -291,6 +295,8 @@ fn text_at<'a>(value: &'a Value, pointer: &str) -> TestResult<&'a str> {
 struct Upstream {
     origin: String,
     shared: Arc<Mutex<UpstreamState>>,
+    asked: Arc<Semaphore>,
+    go: Arc<Semaphore>,
 }
 
 #[derive(Default)]
@@ -299,21 +305,64 @@ struct UpstreamState {
     documents: usize,
     /// What reading and searching answer with, when not 200.
     refuse: Option<u16>,
+    /// Calls that start with one of these fail with the code.
+    fail: Vec<(String, u16)>,
+    /// Calls that start with this wait for [`Upstream::release`].
+    hold: Option<String>,
+    /// What was uploaded, as it came over the wire.
+    uploads: Vec<String>,
+    /// What each search asked for.
+    searches: Vec<Value>,
     search: Value,
+    /// What the next search answers with, once.
+    first_search: Option<Value>,
 }
 
 impl Upstream {
     async fn spawn() -> TestResult<Self> {
         let shared = Arc::new(Mutex::new(UpstreamState::default()));
-        let state = Arc::clone(&shared);
-        let router = Router::new().fallback(move |method: Method, uri: Uri, _body: Bytes| {
-            let state = Arc::clone(&state);
-            async move { upstream_answer(&state, &method, uri.path()) }
+        let (asked, go) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+        let (state, told, wait) = (Arc::clone(&shared), Arc::clone(&asked), Arc::clone(&go));
+        let router = Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+            let (state, told, wait) = (Arc::clone(&state), Arc::clone(&told), Arc::clone(&wait));
+            async move {
+                let answer = upstream_answer(&state, &method, uri.path(), &body);
+                let call = format!("{method} {}", uri.path());
+                let held = state
+                    .lock()
+                    .is_ok_and(|s| s.hold.as_ref().is_some_and(|start| call.starts_with(start)));
+                if held {
+                    told.add_permits(1);
+                    if let Ok(permit) = wait.acquire().await {
+                        permit.forget();
+                    }
+                }
+                // Long enough for calls that run at the same time to overlap.
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                answer
+            }
         });
         Ok(Self {
             origin: serve(router).await?,
             shared,
+            asked,
+            go,
         })
+    }
+
+    /// Resolves once `count` calls wait.
+    async fn held(&self, count: u32) -> TestResult {
+        tokio::time::timeout(LONG, self.asked.acquire_many(count))
+            .await??
+            .forget();
+        Ok(())
+    }
+
+    /// Lets `count` waiting calls go, and holds no more.
+    fn release(&self, count: usize) -> TestResult {
+        self.set(|state| state.hold = None)?;
+        self.go.add_permits(count);
+        Ok(())
     }
 
     fn set(&self, change: impl FnOnce(&mut UpstreamState)) -> TestResult {
@@ -328,11 +377,26 @@ impl Upstream {
     }
 }
 
-fn upstream_answer(state: &Mutex<UpstreamState>, method: &Method, path: &str) -> Response {
+fn upstream_answer(
+    state: &Mutex<UpstreamState>,
+    method: &Method,
+    path: &str,
+    body: &[u8],
+) -> Response {
     let Ok(mut state) = state.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    state.calls.push(format!("{method} {path}"));
+    let call = format!("{method} {path}");
+    state.calls.push(call.clone());
+    let sent = String::from_utf8_lossy(body).into_owned();
+    let failure = state
+        .fail
+        .iter()
+        .find(|(start, _)| call.starts_with(start.as_str()))
+        .and_then(|(_, code)| StatusCode::from_u16(*code).ok());
+    if let Some(status) = failure {
+        return status.into_response();
+    }
     let segments: Vec<&str> = path.trim_matches('/').split('/').skip(1).collect();
     let reads = matches!(
         segments.as_slice(),
@@ -351,13 +415,20 @@ fn upstream_answer(state: &Mutex<UpstreamState>, method: &Method, path: &str) ->
         } }),
         ["documents"] => {
             state.documents += 1;
+            state.uploads.push(sent);
             let number = state.documents;
             json!({
                 "id": format!("rkb_doc_{number}"), "jobId": format!("rkb_job_{number}"),
                 "status": "queued", "title": "doc", "knowledgeBaseIds": []
             })
         }
-        ["search"] => state.search.clone(),
+        ["search"] => {
+            state
+                .searches
+                .push(serde_json::from_str(&sent).unwrap_or_default());
+            let first = state.first_search.take();
+            first.unwrap_or_else(|| state.search.clone())
+        }
         ["documents", doc, "structure"] => json!({
             "documentId": doc, "title": "t", "outlineVersion": 2, "sections": [], "figures": [],
             "pages": [], "estimatedChars": 1, "truncated": false
@@ -368,7 +439,7 @@ fn upstream_answer(state: &Mutex<UpstreamState>, method: &Method, path: &str) ->
         }),
         ["tables"] => json!({ "tables": [] }),
         ["jobs", job] => json!({
-            "id": job, "documentId": "", "status": "succeeded", "step": "done", "progress": 1.0
+            "id": job, "documentId": job.replace("job", "doc"), "status": "succeeded", "step": "done", "progress": 1.0
         }),
         ["jobs", _, "retry"] => json!({ "jobId": "rkb_job_again" }),
         _ => json!({}),
