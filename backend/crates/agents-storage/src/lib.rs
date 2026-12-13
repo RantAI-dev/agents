@@ -1,5 +1,8 @@
 //! S3-compatible object storage (AWS SigV4 for RustFS, MinIO, Cloudflare R2, AWS S3)
 //! with a local filesystem fallback for tests and unconfigured local runs.
+//!
+//! `agents-server` writes and reads through it; `agents-worker` deletes through it. Object keys end
+//! in a person's file name, so nothing in this crate logs a key, a request URL or an upstream body.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -108,6 +111,18 @@ impl ObjectStore {
         Ok(Self::local(dir))
     }
 
+    /// As [`Self::from_env`], but refuses the temp-directory fallback. A process that did not write
+    /// the objects must not guess where they are.
+    pub fn from_env_explicit() -> Result<Self, String> {
+        let is_set = |name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+        if !is_set("S3_ENDPOINT") && !is_set("RANTAI_STORAGE_DIR") {
+            return Err(
+                "set S3_ENDPOINT or RANTAI_STORAGE_DIR to the API server's value".to_owned(),
+            );
+        }
+        Self::from_env()
+    }
+
     pub async fn put(&self, key: &str, bytes: &[u8], content_type: &str) -> Result<(), ApiError> {
         let clean = sanitize_key(key)?;
         match &self.inner {
@@ -159,24 +174,38 @@ impl ObjectStore {
         }
     }
 
+    /// Succeeds only when the object is gone, including when it was gone already. Any other outcome
+    /// is an error, so a caller never forgets a key that still names stored bytes.
     pub async fn delete(&self, key: &str) -> Result<(), ApiError> {
         let clean = sanitize_key(key)?;
         match &self.inner {
             StoreInner::S3(backend) => {
-                let _ = backend
-                    .signed_request(
-                        Method::DELETE,
-                        &format!("/{}/{clean}", backend.cfg.bucket),
-                        &[],
-                        None,
-                    )
-                    .await;
-                Ok(())
+                let bucket = format!("/{}", backend.cfg.bucket);
+                let path = format!("{bucket}/{clean}");
+                match backend
+                    .signed_request(Method::DELETE, &path, &[], None)
+                    .await
+                {
+                    Ok(_) => Ok(()),
+                    // 404 also means "no such bucket", which says nothing about the object.
+                    Err(err) if err.code == ErrorCode::NotFound => backend
+                        .signed_request(Method::HEAD, &bucket, &[], None)
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| ApiError::new(ErrorCode::Internal)),
+                    Err(err) => Err(err),
+                }
             }
             StoreInner::Local(root) => {
                 let path = local_path(root, &clean)?;
-                let _ = tokio::fs::remove_file(&path).await;
-                Ok(())
+                match tokio::fs::remove_file(&path).await {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(err) => {
+                        warn!(error = %err.kind(), "local object delete failed");
+                        Err(ApiError::new(ErrorCode::Internal))
+                    }
+                }
             }
         }
     }
@@ -265,7 +294,7 @@ impl S3Backend {
             req = req.body(body.to_vec());
         }
         let res = req.send().await.map_err(|err| {
-            warn!(error = %err, "S3 request failed");
+            warn!(error = %err.without_url(), "S3 request failed");
             ApiError::new(ErrorCode::Internal)
         })?;
         let status = res.status();
@@ -278,10 +307,20 @@ impl S3Backend {
         } else if status.as_u16() == 404 {
             Err(ApiError::new(ErrorCode::NotFound))
         } else {
-            warn!(status = %status, body = %String::from_utf8_lossy(&bytes), "S3 error response");
+            warn!(status = %status, code = s3_error_code(&bytes), "S3 error response");
             Err(ApiError::new(ErrorCode::Internal))
         }
     }
+}
+
+/// The `<Code>` of an S3 error document. The rest of it repeats the object key.
+fn s3_error_code(body: &[u8]) -> &str {
+    std::str::from_utf8(body)
+        .ok()
+        .and_then(|text| text.split_once("<Code>")?.1.split_once("</Code>"))
+        .map(|(code, _)| code)
+        .filter(|code| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("unknown")
 }
 
 fn sanitize_key(key: &str) -> Result<String, ApiError> {
@@ -342,7 +381,8 @@ fn sigv4_sign(
     Ok(hex_encode(&sig))
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     hex_encode(&digest)
 }
@@ -357,7 +397,70 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ObjectStore, sanitize_key, sigv4_sign};
+    use agents_kernel::ErrorCode;
+    use axum::http::{Method, StatusCode};
+
+    use super::{ObjectStore, S3Config, s3_error_code, sanitize_key, sigv4_sign};
+
+    /// An S3 endpoint that answers every DELETE and every bucket HEAD with a fixed status.
+    async fn s3_answering(delete: StatusCode, head: StatusCode) -> Result<ObjectStore, String> {
+        let app = axum::Router::new().fallback(move |method: Method| async move {
+            if method == Method::DELETE {
+                delete
+            } else {
+                head
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|err| err.to_string())?;
+        let endpoint = format!(
+            "http://{}",
+            listener.local_addr().map_err(|err| err.to_string())?
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        ObjectStore::s3(S3Config {
+            endpoint,
+            bucket: "b".to_owned(),
+            region: "us-east-1".to_owned(),
+            access_key: "k".to_owned(),
+            secret_key: "s".to_owned(),
+        })
+    }
+
+    #[tokio::test]
+    async fn s3_delete_reports_everything_but_a_missing_object() -> Result<(), String> {
+        for (delete, head, gone) in [
+            (StatusCode::NO_CONTENT, StatusCode::OK, true),
+            (StatusCode::NOT_FOUND, StatusCode::OK, true),
+            (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, false),
+            (StatusCode::FORBIDDEN, StatusCode::OK, false),
+            (StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK, false),
+        ] {
+            let result = s3_answering(delete, head)
+                .await?
+                .delete("tenants/t/f")
+                .await;
+            assert_eq!(
+                result.map_err(|err| err.code),
+                if gone {
+                    Ok(())
+                } else {
+                    Err(ErrorCode::Internal)
+                },
+                "DELETE {delete}, bucket HEAD {head}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn s3_error_code_never_repeats_the_key() {
+        let body = b"<Error><Code>AccessDenied</Code><Key>tenants/t/files/f/cv.pdf</Key></Error>";
+        assert_eq!(s3_error_code(body), "AccessDenied");
+        assert_eq!(s3_error_code(b"<Code>tenants/t/cv.pdf</Code>"), "unknown");
+        assert_eq!(s3_error_code(b"cv.pdf"), "unknown");
+    }
 
     #[test]
     fn sanitize_key_rejects_traversal_and_accepts_tenant_paths() {

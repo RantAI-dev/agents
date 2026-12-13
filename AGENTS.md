@@ -24,6 +24,7 @@ Dependencies point strictly downward; vertical crates never import each other di
 - `backend/crates/agents-kernel/` — Branded UUID v7 IDs, generated `ErrorCode`, `Money`, `Clock`, `TenantTx` handle. Leaf crate; rarely changes.
 - `backend/crates/agents-crypto/` — Envelope AES-256-GCM + AAD + KMS/Vault/File KEK.
 - `backend/crates/agents-egress/` — SSRF DNS-pinning HTTP client (`net.rs`, `.no_proxy()`, `redirect::Policy::none()`).
+- `backend/crates/agents-storage/` — Object store client (S3 SigV4 or a local directory), shared by `agents-server` and `agents-worker`. Never logs an object key: it ends in a file name.
 - `backend/crates/agents-core/` — Pure zero-I/O domain logic: 5-layer authz, validation (`FieldError`), weighted tokens, prompt prefix order.
 - `backend/crates/agents-db/` — `sqlx` pool, PostgreSQL 18 migrations, `TenantTx` (`set_config`), `app_tenant_id()`, `SECURITY DEFINER` pre-tenant lookups. The **only** crate allowed to hold `sqlx::PgPool`.
 - `backend/crates/agents-{auth,llm,memory,mcp,kb,sandbox,prism,pipeline,billing}/` — Vertical domain crates owning their domain logic, `&mut TenantTx` store, and `utoipa_axum::OpenApiRouter`.

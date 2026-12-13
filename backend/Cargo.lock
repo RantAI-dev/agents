@@ -315,6 +315,7 @@ dependencies = [
  "agents-prompts",
  "agents-runtime",
  "agents-sandbox",
+ "agents-storage",
  "agents-telemetry",
  "agents-worker",
  "axum",
@@ -342,6 +343,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "agents-storage"
+version = "0.1.0"
+dependencies = [
+ "agents-kernel",
+ "axum",
+ "chrono",
+ "hmac",
+ "reqwest",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "agents-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -358,7 +375,9 @@ version = "0.1.0"
 dependencies = [
  "agents-db",
  "agents-kernel",
+ "agents-storage",
  "agents-telemetry",
+ "axum",
  "chrono",
  "serde",
  "serde_json",
