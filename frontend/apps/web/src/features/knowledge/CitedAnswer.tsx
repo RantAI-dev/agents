@@ -3,7 +3,14 @@ import { Button, Icon, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import "../../styles/citations.css";
 import { MarkdownBody, copyText } from "../workspace/MarkdownBody";
-import { citedIndices, orderedSources, parseCitedText } from "./citations";
+import {
+  WITHHELD_NOTE,
+  WITHHELD_TITLE,
+  citedIndices,
+  isWithheld,
+  orderedSources,
+  parseCitedText,
+} from "./citations";
 
 interface CitePillProps {
   citation: ChatCitationDto;
@@ -37,6 +44,7 @@ export function CopyQuoteButton({ text, label = "Copy quote" }: { text: string; 
 /** Inline `[N]` superscript; hover/focus previews the passage, click pins it open. */
 function CitePill({ citation, occKey, open, active, onOpenChange, onOpenSource }: CitePillProps) {
   const popId = `cite-pop-${occKey}-${citation.index}`;
+  const withheld = isWithheld(citation);
   return (
     <span
       className="cite"
@@ -48,16 +56,26 @@ function CitePill({ citation, occKey, open, active, onOpenChange, onOpenSource }
     >
       <button
         type="button"
-        className={cx("cite-pill", active && "is-active")}
+        className={cx("cite-pill", active && "is-active", withheld && "is-withheld")}
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
-        aria-label={`Source ${citation.index}: ${citation.title}, page ${citation.page}`}
+        aria-label={
+          withheld
+            ? `Source ${citation.index}: unavailable`
+            : `Source ${citation.index}: ${citation.title}, page ${citation.page}`
+        }
         onFocus={() => onOpenChange(true)}
         onClick={() => onOpenChange(!open)}
       >
         {citation.index}
       </button>
-      {open ? (
+      {open && withheld ? (
+        <span className="cite-pop" id={popId}>
+          <b>{WITHHELD_TITLE}</b>
+          <span className="cite-pop__note">{WITHHELD_NOTE}</span>
+        </span>
+      ) : null}
+      {open && !withheld ? (
         <span className="cite-pop" id={popId}>
           <span className="cite-pop__head">
             <span className="cite-pop__tile" aria-hidden="true">
@@ -194,23 +212,30 @@ export function SourcesCard({ text, citations, activeSource, onOpenSource }: Sou
         {hasInlineMarkers ? "Sources" : "Retrieved context (not cited inline)"}
       </span>
       <ul className="src-list">
-        {rows.map((s) => (
-          <li key={s.index}>
-            <button
-              type="button"
-              className="src"
-              aria-current={activeSource === s.index ? "true" : undefined}
-              onClick={() => onOpenSource(s.index)}
-            >
+        {rows.map((s) =>
+          isWithheld(s) ? (
+            <li key={s.index} className="src is-withheld">
               <span className="src__n">{s.index}</span>
-              <span className="src__m">
-                <span className="src__t">{s.title || s.filename}</span>
-                <span className="src__pg">p.{s.page}</span>
-              </span>
-              <Icon name="chevron-right" size={14} className="src__go" />
-            </button>
-          </li>
-        ))}
+              <span className="src__t">{WITHHELD_TITLE}</span>
+            </li>
+          ) : (
+            <li key={s.index}>
+              <button
+                type="button"
+                className="src"
+                aria-current={activeSource === s.index ? "true" : undefined}
+                onClick={() => onOpenSource(s.index)}
+              >
+                <span className="src__n">{s.index}</span>
+                <span className="src__m">
+                  <span className="src__t">{s.title || s.filename}</span>
+                  <span className="src__pg">p.{s.page}</span>
+                </span>
+                <Icon name="chevron-right" size={14} className="src__go" />
+              </button>
+            </li>
+          ),
+        )}
         {unused.length > 0 && !showAll ? (
           <li>
             <button type="button" className="src-more" onClick={() => setShowAll(true)}>

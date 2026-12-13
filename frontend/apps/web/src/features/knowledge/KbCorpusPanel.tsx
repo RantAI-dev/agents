@@ -247,6 +247,7 @@ export function KbCorpusPanel({
                       <span className="kb-col__name">{c.name}</span>
                       <span className="kb-col__desc rai-mono">
                         {c.kind}
+                        {c.sourceHost ? ` · ${c.sourceHost}` : ""}
                         {c.scheduleCron ? ` · ${c.scheduleCron}` : ""}
                         {c.lastSyncAt
                           ? ` · synced ${new Date(c.lastSyncAt).toLocaleString()}`

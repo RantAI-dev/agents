@@ -40,6 +40,7 @@ export const EMPTY_INSIGHTS: SearchInsights = {
 
 const DEGRADE_COPY: Record<string, string> = {
   upstream_unavailable_fell_back_to_local_fts: "RantAI-KB was unreachable; local search answered.",
+  upstream_gave_no_results: "RantAI-KB could not answer this search.",
   reranker_unavailable: "Reranker unavailable; results are not reranked.",
   embedder_unavailable: "Embedder unavailable; keyword search only.",
 };
