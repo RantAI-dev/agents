@@ -29,6 +29,8 @@ use super::mcp_invocations::{AbandonedRequest, withdraw_pending};
 use super::pipeline_execution::{
     RealStepResult, StepRunInput, active_epoch, definitions, is_mcp_step, run_real_step, validate,
 };
+use super::pipeline_runs_api::settled_run;
+use super::pipeline_sources::{SOURCE_LOST, cited_steps, uses_a_lost_source};
 use super::pipeline_store::{self, InvocationDecision, Lease, RunRow};
 use super::retrieval::AuthorizedKbScope;
 use super::{invalid, not_found};
@@ -114,6 +116,7 @@ pub(super) async fn start(
             invocation_id: None,
             attempt: Some(0),
             error: None,
+            output_withheld: None,
         })
         .collect();
 
@@ -277,6 +280,21 @@ pub(super) async fn advance(
                 Some(row.step_index),
                 None,
                 "Authorization revoked",
+            )
+            .await;
+        }
+
+        // A run can wait for days, and a passage an earlier step found is only as readable as its
+        // document is now.
+        let version = (run.pipeline_id, run.pipeline_version);
+        if uses_a_lost_source(state, principal, version, &outputs, index).await? {
+            return fail_run(
+                state,
+                principal,
+                run_id,
+                Some(row.step_index),
+                None,
+                SOURCE_LOST,
             )
             .await;
         }
@@ -494,6 +512,8 @@ pub(crate) struct BoundPipelineRun {
     pub awaiting_approval: bool,
     pub summary: String,
     pub payload: Value,
+    /// For each step, the steps whose sources its text can cite.
+    pub cites: Vec<Vec<usize>>,
 }
 
 /// Runs an authorized pipeline bound to an agent from inside the agentic tool loop.
@@ -521,6 +541,8 @@ pub(crate) async fn run_bound_pipeline(
         },
     )
     .await?;
+    let run = settled_run(state, principal, run).await?;
+    let cites = cited_steps(state, principal, &run).await?;
     let ok = run.status == pipeline_store::SUCCEEDED;
     let summary = format!("Pipeline {} ({} steps)", run.status, run.step_states.len());
     let payload = json!({
@@ -535,6 +557,7 @@ pub(crate) async fn run_bound_pipeline(
         awaiting_approval: run.status == pipeline_store::AWAITING_APPROVAL,
         summary,
         payload,
+        cites,
     })
 }
 

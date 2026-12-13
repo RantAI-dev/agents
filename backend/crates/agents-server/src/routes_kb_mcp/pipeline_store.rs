@@ -185,6 +185,7 @@ pub(super) fn step_state(row: &StepRow) -> PipelineStepStateDto {
         invocation_id: row.invocation_id,
         attempt: Some(row.attempt),
         error: row.error_summary.clone(),
+        output_withheld: None,
     }
 }
 
@@ -814,6 +815,7 @@ mod tests {
                     invocation_id: None,
                     attempt: Some(0),
                     error: None,
+                    output_withheld: None,
                 })
                 .collect();
             insert_run(

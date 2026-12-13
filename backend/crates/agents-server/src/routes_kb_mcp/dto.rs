@@ -600,6 +600,12 @@ pub(super) struct PipelineStepStateDto {
     /// Step error. Runner-scoped for the same reason as `output`.
     #[serde(default)]
     pub error: Option<String>,
+    /// `true` when the runner's own `output` is left out because the step was made from a source
+    /// they can no longer read; absent otherwise.
+    // Absent and not null, because this type is also what `pipeline_runs.step_states_json` holds,
+    // and a server from before this field refuses a row that names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_withheld: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

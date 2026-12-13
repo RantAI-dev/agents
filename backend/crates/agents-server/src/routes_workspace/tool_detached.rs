@@ -15,6 +15,8 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use super::common::ChatCitationDto;
+use super::kb_citations::number_pipeline;
 use super::kb_tool_output::ToolExecOutput;
 use super::kb_tools::AgenticLoopContext;
 use super::mcp_dispatch::{
@@ -216,6 +218,7 @@ pub(super) async fn pipeline_call(
     pipeline: AuthorizedBoundPipeline,
     scope: AuthorizedKbScope,
     input: Option<String>,
+    citations: Vec<ChatCitationDto>,
 ) -> CallEnd {
     let run = run_bound_pipeline(
         &state,
@@ -231,17 +234,21 @@ pub(super) async fn pipeline_call(
             ok,
             awaiting_approval,
             summary,
-            payload,
-        }) => CallEnd {
-            exec: ToolExecOutput {
-                ok,
-                summary,
-                payload,
-                new_citations: Vec::new(),
-            },
-            approval_request: None,
-            waiting: awaiting_approval.then_some(Waiting::Pipeline(run_id)),
-        },
+            mut payload,
+            cites,
+        }) => {
+            let new_citations = number_pipeline(&citations, &mut payload, &cites);
+            CallEnd {
+                exec: ToolExecOutput {
+                    ok,
+                    summary,
+                    payload,
+                    new_citations,
+                },
+                approval_request: None,
+                waiting: awaiting_approval.then_some(Waiting::Pipeline(run_id)),
+            }
+        }
         Err(_) => CallEnd::without_approval(tool_error(
             &format!("Pipeline '{}' failed", pipeline.name),
             "pipeline_execution_failed",

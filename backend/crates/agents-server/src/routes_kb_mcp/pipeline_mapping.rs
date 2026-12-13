@@ -144,6 +144,36 @@ fn walk(value: &Value, path: &[&str]) -> Option<Value> {
     Some(current.clone())
 }
 
+/// Adds the steps that the mapping of step `step_index` takes something from.
+pub(super) fn referenced_steps(mapping: &Value, step_index: usize, into: &mut Vec<usize>) {
+    match mapping {
+        Value::String(text) => {
+            for rest in text.split("{{").skip(1) {
+                let expression = rest.split("}}").next().unwrap_or_default();
+                let mut segments = expression.split('.').map(str::trim);
+                into.extend(match segments.next() {
+                    Some("prev") => step_index.checked_sub(1),
+                    Some("steps") => segments
+                        .find(|segment| !segment.is_empty())
+                        .and_then(|index| index.parse().ok()),
+                    _ => None,
+                });
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                referenced_steps(item, step_index, into);
+            }
+        }
+        Value::Object(fields) => {
+            for value in fields.values() {
+                referenced_steps(value, step_index, into);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Statically validates one step's mapping before it is persisted.
 ///
 /// Rejects an expression the evaluator would silently drop (an unknown root, an unclosed

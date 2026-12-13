@@ -5292,6 +5292,9 @@ export interface components {
             /** @description Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,
              *     because a step may have used that runner's personal MCP credentials or private KBs. */
             output?: unknown;
+            /** @description `true` when the runner's own `output` is left out because the step was made from a source
+             *     they can no longer read; absent otherwise. */
+            outputWithheld?: boolean | null;
             status: string;
         };
         PipelinesPage: {
@@ -11757,6 +11760,18 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
