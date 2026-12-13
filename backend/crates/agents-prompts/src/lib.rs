@@ -44,6 +44,7 @@ pub enum PromptId {
     OnlyFromSources,
     ToolLoop,
     ToolBudget,
+    ToolSearch,
     JustChat,
     KnowledgeChat,
     DecisionSystem,
@@ -81,6 +82,7 @@ impl PromptId {
             Self::OnlyFromSources => "only_from_sources",
             Self::ToolLoop => "tool_loop",
             Self::ToolBudget => "tool_budget",
+            Self::ToolSearch => "tool_search",
             Self::JustChat => "just_chat",
             Self::KnowledgeChat => "knowledge_chat",
             Self::DecisionSystem => "decision_system",
@@ -119,6 +121,7 @@ impl PromptId {
             Self::OnlyFromSources,
             Self::ToolLoop,
             Self::ToolBudget,
+            Self::ToolSearch,
             Self::JustChat,
             Self::KnowledgeChat,
             Self::DecisionSystem,
@@ -213,6 +216,11 @@ const TOOL_BUDGET: Prompt = Prompt {
     id: PromptId::ToolBudget,
     rev: 1,
     text: include_str!("../prompts/chat/tool_budget.md"),
+};
+const TOOL_SEARCH: Prompt = Prompt {
+    id: PromptId::ToolSearch,
+    rev: 1,
+    text: include_str!("../prompts/chat/tool_search.md"),
 };
 const JUST_CHAT: Prompt = Prompt {
     id: PromptId::JustChat,
@@ -314,6 +322,7 @@ pub const fn prompt(id: PromptId) -> &'static Prompt {
         PromptId::OnlyFromSources => &ONLY_FROM_SOURCES,
         PromptId::ToolLoop => &TOOL_LOOP,
         PromptId::ToolBudget => &TOOL_BUDGET,
+        PromptId::ToolSearch => &TOOL_SEARCH,
         PromptId::JustChat => &JUST_CHAT,
         PromptId::KnowledgeChat => &KNOWLEDGE_CHAT,
         PromptId::DecisionSystem => &DECISION_SYSTEM,

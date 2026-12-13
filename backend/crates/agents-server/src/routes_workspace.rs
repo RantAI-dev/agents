@@ -60,6 +60,7 @@ mod stream_store;
 pub(crate) mod tool_call_masking;
 mod tool_calls;
 mod tool_detached;
+mod tool_search;
 pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;
