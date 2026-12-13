@@ -1,4 +1,8 @@
-import type { ChatAttachmentDto, UploadFileRequest } from "@rantai/api-client";
+import {
+  ApiRequestError,
+  type ChatAttachmentDto,
+  type UploadFileRequest,
+} from "@rantai/api-client";
 
 /** Plain-text files that can be inlined into a message when no upload API is available. */
 export const INLINE_EXTENSIONS = [
@@ -328,7 +332,8 @@ export async function uploadStaged(
       uploaded,
     };
   } catch (err) {
-    const reason = err instanceof Error && err.message ? err.message : "Upload failed";
+    const message = err instanceof ApiRequestError ? err.detail : (err as Error | null)?.message;
+    const reason = message || "Upload failed";
     return { ...staged, status: "error", error: reason };
   }
 }
