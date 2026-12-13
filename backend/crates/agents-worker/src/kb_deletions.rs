@@ -22,6 +22,53 @@ const LEASE_SECS: i64 = 120;
 /// Entries per tenant and pass, so one tenant's emptied knowledge base cannot hold up the others.
 const PASS_LIMIT: usize = 200;
 
+/// What the service holds for one document, by the name we have for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteCopy<'a> {
+    Document(&'a str),
+    /// Documents reindexed by an older version have only their job. The service says which document
+    /// it worked on, when it can be asked.
+    Job(&'a str),
+}
+
+/// Queues the deletion of one copy of a document, in the transaction that removes its last name.
+/// Returns the entry.
+///
+/// # Errors
+/// Returns a database error on failure.
+pub async fn queue_copy(
+    tx: &mut TenantTx<'_>,
+    kb_id: Uuid,
+    document_id: Uuid,
+    copy: RemoteCopy<'_>,
+) -> Result<Uuid, WorkerError> {
+    let id = Uuid::now_v7();
+    let tenant = tx.tenant_id().as_uuid();
+    let (document, job) = match copy {
+        RemoteCopy::Document(id) => (Some(id), None),
+        RemoteCopy::Job(id) => (None, Some(id)),
+    };
+    // The base can be gone, and the copy has to go all the same.
+    sqlx::query(
+        "INSERT INTO kb_deletion_outbox \
+           (id, tenant_id, resource_kind, local_id, kb_id, external_kb_id, external_doc_id, \
+            external_job_id) \
+         SELECT $1, $2, 'document', $3, $4, \
+                COALESCE((SELECT external_kb_id FROM knowledge_base_refs \
+                          WHERE tenant_id = $2 AND id = $4), ''), \
+                $5, $6",
+    )
+    .bind(id)
+    .bind(tenant)
+    .bind(document_id)
+    .bind(kb_id)
+    .bind(document)
+    .bind(job)
+    .execute(tx.conn())
+    .await?;
+    Ok(id)
+}
+
 /// Which entries of a tenant to work on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
@@ -70,20 +117,17 @@ pub async fn drain_tenant(
     // An entry that failed is not tried twice in one pass, also when the pick ignores its backoff.
     let mut tried: Vec<Uuid> = Vec::new();
     while tried.len() < PASS_LIMIT {
-        let Some((entry, in_use)) = claim(pool, tenant, pick, &tried).await? else {
+        let Some(entry) = claim(pool, tenant, pick, &tried).await? else {
             break;
         };
         tried.push(entry.id);
-        let failure = if in_use {
-            Some("still_in_use")
-        } else {
-            match delete_one(service, &entry).await {
-                Ok(()) => None,
-                Err(DeleteError::NoRemoteId) => Some("no_remote_id"),
-                Err(DeleteError::Service(error)) => {
-                    report.unreachable = matches!(error, KnowledgeError::Transport);
-                    Some(error.code())
-                }
+        let failure = match finish(pool, service, tenant, &entry).await {
+            Ok(()) => None,
+            Err(DeleteError::Worker(error)) => return Err(error),
+            Err(DeleteError::Refused(code)) => Some(code),
+            Err(DeleteError::Service(error)) => {
+                report.unreachable = matches!(error, KnowledgeError::Transport);
+                Some(error.code())
             }
         };
         match failure {
@@ -117,16 +161,17 @@ struct Entry {
     resource_kind: String,
     external_kb_id: String,
     external_doc_id: Option<String>,
+    external_job_id: Option<String>,
     attempts: i32,
 }
 
-/// Leases one entry, and says whether a live row still names what it would delete.
+/// Leases one entry.
 async fn claim(
     pool: &DbPool,
     tenant: TenantId,
     pick: Pick,
     tried: &[Uuid],
-) -> Result<Option<(Entry, bool)>, WorkerError> {
+) -> Result<Option<Entry>, WorkerError> {
     let (only_due, entry, kb) = match pick {
         Pick::Due => (true, None, None),
         Pick::Entry(id) => (false, Some(id), None),
@@ -149,7 +194,7 @@ async fn claim(
              AND ($5::uuid IS NULL OR kb_id = $5) \
              AND id <> ALL($6) \
            ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) \
-         RETURNING id, resource_kind, external_kb_id, external_doc_id, attempts",
+         RETURNING id, resource_kind, external_kb_id, external_doc_id, external_job_id, attempts",
     )
     .bind(tenant.as_uuid())
     .bind(LEASE_SECS)
@@ -159,55 +204,98 @@ async fn claim(
     .bind(tried)
     .fetch_optional(tx.conn())
     .await?;
-    let Some(entry) = claimed else {
-        return Ok(None);
-    };
-    let in_use = is_in_use(&mut tx, &entry).await?;
     tx.commit().await?;
-    Ok(Some((entry, in_use)))
+    Ok(claimed)
 }
 
-async fn is_in_use(tx: &mut TenantTx<'_>, entry: &Entry) -> Result<bool, WorkerError> {
-    let tenant = tx.tenant_id().as_uuid();
-    let sql = if entry.resource_kind == "document" {
-        "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE tenant_id = $1 AND external_doc_id = $2)"
+/// Whether a live row still names what an entry would delete.
+async fn is_in_use(
+    pool: &DbPool,
+    tenant: TenantId,
+    is_document: bool,
+    remote_id: &str,
+) -> Result<bool, WorkerError> {
+    let sql = if is_document {
+        "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE tenant_id = $1 \
+                       AND (external_doc_id = $2 OR replacement_doc_id = $2))"
     } else {
         "SELECT EXISTS(SELECT 1 FROM knowledge_base_refs \
                        WHERE tenant_id = $1 AND external_kb_id = $2)"
     };
-    let remote_id = if entry.resource_kind == "document" {
-        entry.external_doc_id.as_deref()
-    } else {
-        Some(entry.external_kb_id.as_str())
-    };
-    Ok(sqlx::query_scalar(sql)
-        .bind(tenant)
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let in_use = sqlx::query_scalar(sql)
+        .bind(tenant.as_uuid())
         .bind(remote_id)
         .fetch_one(tx.conn())
-        .await?)
+        .await?;
+    tx.commit().await?;
+    Ok(in_use)
 }
 
 enum DeleteError {
-    NoRemoteId,
+    Worker(WorkerError),
     Service(KnowledgeError),
+    /// Nothing was asked of the service; the code says why.
+    Refused(&'static str),
+}
+
+impl From<WorkerError> for DeleteError {
+    fn from(error: WorkerError) -> Self {
+        Self::Worker(error)
+    }
+}
+
+/// The document a job worked on, or `None` when there is none left to delete.
+async fn document_of_job(
+    service: &RantaiKbService,
+    entry: &Entry,
+    job: &str,
+) -> Result<Option<String>, DeleteError> {
+    let job = match service.get_job(job).await {
+        Ok(job) => job,
+        Err(KnowledgeError::NotFound) => {
+            tracing::warn!(deletion_id = %entry.id, "the job of a deleted document is not known any more");
+            return Ok(None);
+        }
+        Err(error) => return Err(DeleteError::Service(error)),
+    };
+    let is_running = job.outcome().status == "indexing";
+    match job.document_id.filter(|id| !id.trim().is_empty()) {
+        Some(id) => Ok(Some(id)),
+        None if is_running => Err(DeleteError::Refused("job_has_no_document_yet")),
+        None => Ok(None),
+    }
 }
 
 /// The client reports a `404` as success: what does not exist is deleted.
-async fn delete_one(service: &RantaiKbService, entry: &Entry) -> Result<(), DeleteError> {
+async fn finish(
+    pool: &DbPool,
+    service: &RantaiKbService,
+    tenant: TenantId,
+    entry: &Entry,
+) -> Result<(), DeleteError> {
     let is_document = entry.resource_kind == "document";
-    let remote_id = if is_document {
-        entry.external_doc_id.as_deref().unwrap_or_default()
-    } else {
-        &entry.external_kb_id
+    let remote_id = match (&entry.external_doc_id, &entry.external_job_id) {
+        _ if !is_document => entry.external_kb_id.clone(),
+        (None, Some(job)) if !job.trim().is_empty() => {
+            match document_of_job(service, entry, job).await? {
+                Some(id) => id,
+                None => return Ok(()),
+            }
+        }
+        (id, _) => id.clone().unwrap_or_default(),
     };
     // An empty id would name the whole collection of documents or bases.
     if remote_id.trim().is_empty() {
-        return Err(DeleteError::NoRemoteId);
+        return Err(DeleteError::Refused("no_remote_id"));
+    }
+    if is_in_use(pool, tenant, is_document, &remote_id).await? {
+        return Err(DeleteError::Refused("still_in_use"));
     }
     let deleted = if is_document {
-        service.delete_document(remote_id).await
+        service.delete_document(&remote_id).await
     } else {
-        service.delete_kb(remote_id).await
+        service.delete_kb(&remote_id).await
     };
     deleted.map_err(DeleteError::Service)
 }

@@ -19,11 +19,12 @@ use super::dto::{
     KbDto, KbPage, KbSearchRequest, KbSearchResponse, UpdateKbRequest,
 };
 use super::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
-use super::kb_deletion_queue::{discard_remote, finish_now, queue_document, queue_kb};
+use super::kb_deletion_queue::{RemoteIds, finish_now, queue_kb};
 use super::kb_grants::{KbAccess, evaluate_kb_access, kb_visibility_summary, require_kb_access};
-use super::kb_indexing::{KbBackend, NewDocument, index_text, store_document, to_the_end};
+use super::kb_indexing::{
+    FailedTwin, KbBackend, NewDocument, index_text, store_document, to_the_end,
+};
 use super::kb_local_reader::split_pages;
-use super::kb_reindex::document_of_job;
 use super::kb_remote::{filled, parse_optional_rfc3339};
 use super::retrieval::{caller_acl_principals, resolve_authorized_kb_scope, visible_kbs};
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
@@ -538,6 +539,7 @@ async fn create_document(
             source_type: source_type.to_owned(),
             filename,
             content_text: body.content_text,
+            is_text_complete: true,
             page_count,
             doc_key: filled(body.doc_key),
             doc_version: filled(body.doc_version),
@@ -548,7 +550,7 @@ async fn create_document(
         };
         let dto = to_the_end(async move {
             let indexed = index_text(&state, &backend, &document).await;
-            store_document(&state, &principal, id, &backend, &document, indexed).await
+            store_document(&state, &principal, id, &document, indexed, FailedTwin::Keep).await
         })
         .await?;
         Ok((StatusCode::CREATED, Json(dto)).into_response())
@@ -573,14 +575,14 @@ async fn delete_document(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let backend = KbBackend::editable(&mut tx, &principal, id).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
         let principals =
             caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
                 .await?;
         // An editor without the document ACL cannot delete a document they cannot read.
-        let deleted: Option<(Option<String>, Option<String>)> = sqlx::query_as(&format!(
+        let deleted: Option<RemoteIds> = sqlx::query_as(&format!(
             "DELETE FROM kb_documents WHERE tenant_id = $1 AND kb_id = $2 AND id = $3 AND {} \
-             RETURNING external_doc_id, ingest_job_id",
+             RETURNING external_doc_id, replacement_doc_id, ingest_job_id",
             document_acl("$4")
         ))
         .bind(principal.tenant_id.as_uuid())
@@ -590,26 +592,11 @@ async fn delete_document(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let (external_doc_id, job_id) = deleted.ok_or_else(not_found)?;
-        let queued = match &external_doc_id {
-            Some(remote) => {
-                Some(queue_document(&mut tx, id, doc_id, &backend.external_kb_id, remote).await?)
-            }
-            None => None,
-        };
+        let remote = deleted.ok_or_else(not_found)?;
+        let queued = remote.queue(&mut tx, id, doc_id).await?;
         tx.commit().await.map_err(|_| internal())?;
-        if let Some(entry) = queued {
+        for entry in queued {
             finish_now(&state, &principal, Pick::Entry(entry)).await;
-        } else if let Some(remote) = document_of_job(&state, job_id.as_deref()).await {
-            discard_remote(
-                &state,
-                &principal,
-                id,
-                doc_id,
-                &backend.external_kb_id,
-                &remote,
-            )
-            .await;
         }
         Ok(StatusCode::NO_CONTENT.into_response())
     }

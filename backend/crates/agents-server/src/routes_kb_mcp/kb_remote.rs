@@ -8,7 +8,8 @@ use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
-    KnowledgeError, RemoteContentResponse, RemoteStructureResponse, RemoteTableQueryResult,
+    KnowledgeError, RemoteContentResponse, RemoteJobView, RemoteStructureResponse,
+    RemoteTableQueryResult,
 };
 use agents_kernel::{ApiError, ErrorCode};
 use agents_worker::kb_ingest::{IngestRun, store_outcome};
@@ -30,7 +31,10 @@ use super::dto::{
     KbTableQueryRequest, KbTablesResponse, UploadKbFileRequest,
 };
 use super::kb::{MAX_DOC_PAGES, require_kb};
-use super::kb_indexing::{Indexed, KbBackend, NewDocument, send, store_document, to_the_end};
+use super::kb_deletion_queue::hold_kb;
+use super::kb_indexing::{
+    Engine, FailedTwin, Indexed, KbBackend, NewDocument, send, store_document, to_the_end,
+};
 use super::kb_local_reader::{LocalDocument, build_local_structure, read_local};
 use super::retrieval::caller_acl_principals;
 use super::{invalid, not_found};
@@ -177,12 +181,29 @@ async fn get_kb_capabilities(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+/// Keeps the text of a text file that the service holds, or its beginning when it is long. Of any
+/// other file nothing is kept.
+fn keep_preview(document: &mut NewDocument, bytes: &[u8]) {
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'));
+    let cut = text.and_then(|text| text.char_indices().nth(REMOTE_PREVIEW_CHARS));
+    document.is_text_complete = text.is_some() && cut.is_none();
+    let text = text.unwrap_or_default();
+    text.get(..cut.map_or(text.len(), |(end, _)| end))
+        .unwrap_or_default()
+        .clone_into(&mut document.content_text);
+}
+
 #[utoipa::path(
     post, path = "/v1/kb/{id}/upload", tag = "kb",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
     request_body = UploadKbFileRequest,
-    responses((status = 201, body = KbDocumentDto), (status = 400), (status = 404))
+    responses(
+        (status = 201, body = KbDocumentDto),
+        (status = 400), (status = 404), (status = 502), (status = 503)
+    )
 )]
 async fn upload_kb_file(
     State(state): State<AppState>,
@@ -232,6 +253,7 @@ async fn upload_kb_file(
             source_type: "document".to_owned(),
             filename: filename.to_owned(),
             content_text: String::new(),
+            is_text_complete: true,
             page_count: 1,
             doc_key: filled(body.doc_key),
             doc_version: filled(body.version),
@@ -241,31 +263,38 @@ async fn upload_kb_file(
             table_privacy: body.table_privacy,
         };
         let dto = to_the_end(async move {
-            let indexed = if let Some(service) = backend.service(&state) {
-                document.content_text = std::str::from_utf8(&bytes)
-                    .ok()
-                    .filter(|text| !text.contains('\0'))
-                    .map(|text| text.chars().take(REMOTE_PREVIEW_CHARS).collect())
-                    .unwrap_or_default();
-                send(service, &backend, &document, &document.filename, &bytes)
-                    .await
-                    .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?
-            } else {
-                let extracted = state
-                    .file_extractor
-                    .extract(&document.filename, &bytes, Pages::TextOnly)
-                    .await
-                    .ok_or_else(invalid)?;
-                document.page_count = extracted.page_count.clamp(1, MAX_DOC_PAGES);
-                match extracted.text {
-                    Ok(text) => {
-                        document.content_text = text;
-                        Indexed::local("ready", None)
+            let indexed = match backend.engine(&state) {
+                Engine::Service(service) => {
+                    keep_preview(&mut document, &bytes);
+                    send(service, &backend, &document, &document.filename, &bytes)
+                        .await
+                        .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?
+                }
+                Engine::Away => {
+                    keep_preview(&mut document, &bytes);
+                    // Without its whole text, nothing could ever index this file again.
+                    if !document.is_text_complete {
+                        return Err(ApiError::new(ErrorCode::Unavailable));
                     }
-                    Err(reason) => Indexed::local("failed", Some(reason.message().to_owned())),
+                    Indexed::away()
+                }
+                Engine::Local => {
+                    let extracted = state
+                        .file_extractor
+                        .extract(&document.filename, &bytes, Pages::TextOnly)
+                        .await
+                        .ok_or_else(invalid)?;
+                    document.page_count = extracted.page_count.clamp(1, MAX_DOC_PAGES);
+                    match extracted.text {
+                        Ok(text) => {
+                            document.content_text = text;
+                            Indexed::local("ready", None)
+                        }
+                        Err(reason) => Indexed::local("failed", Some(reason.message().to_owned())),
+                    }
                 }
             };
-            store_document(&state, &principal, id, &backend, &document, indexed).await
+            store_document(&state, &principal, id, &document, indexed, FailedTwin::Keep).await
         })
         .await?;
         Ok((StatusCode::CREATED, Json(dto)).into_response())
@@ -274,28 +303,61 @@ async fn upload_kb_file(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-/// The document an ingest job works on, for a caller who may read it. A job says what its document
-/// is called and how it fares, so it is as hidden as the document.
-async fn readable_job_document(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    kb_id: Uuid,
-    job_id: &str,
-) -> Result<IngestRun, ApiError> {
-    let principals =
-        caller_acl_principals(tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
-    sqlx::query_as(&format!(
-        "SELECT id, ingest_job_id, ingest_started_at FROM kb_documents \
-         WHERE kb_id = $1 AND ingest_job_id = $2 AND {}",
-        document_acl("$3")
-    ))
-    .bind(kb_id)
-    .bind(job_id)
-    .bind(&principals)
-    .fetch_optional(tx.conn())
-    .await
-    .map_err(|_| internal())?
-    .ok_or_else(not_found)
+/// The document an ingest job works on.
+#[derive(sqlx::FromRow)]
+struct JobDocument {
+    #[sqlx(flatten)]
+    run: IngestRun,
+    status: String,
+    error_message: Option<String>,
+}
+
+impl JobDocument {
+    /// For a caller who may read it. A job says what its document is called and how it fares, so it
+    /// is as hidden as the document.
+    async fn readable(
+        tx: &mut TenantTx<'_>,
+        principal: &Principal,
+        kb_id: Uuid,
+        job_id: &str,
+    ) -> Result<Self, ApiError> {
+        let principals =
+            caller_acl_principals(tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
+        sqlx::query_as(&format!(
+            "SELECT id, ingest_job_id, ingest_started_at, status, error_message \
+             FROM kb_documents \
+             WHERE tenant_id = $1 AND kb_id = $2 \
+               AND (ingest_job_id = $3 OR replacement_failed_job_id = $3) AND {}",
+            document_acl("$4")
+        ))
+        .bind(principal.tenant_id.as_uuid())
+        .bind(kb_id)
+        .bind(job_id)
+        .bind(&principals)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(not_found)
+    }
+
+    /// The end of a job whose copy was dropped. The service may not know it any more.
+    fn dropped(&self, job_id: &str) -> Option<KbJobDto> {
+        (self.run.job_id.as_deref() != Some(job_id)).then(|| KbJobDto {
+            job: RemoteJobView {
+                id: job_id.to_owned(),
+                document_id: None,
+                status: "failed".to_owned(),
+                step: None,
+                step_current: None,
+                step_total: None,
+                progress: None,
+                eta_seconds: None,
+                attempt: None,
+                error: self.error_message.clone(),
+            },
+            document_status: self.status.clone(),
+        })
+    }
 }
 
 #[utoipa::path(
@@ -316,25 +378,36 @@ async fn get_kb_job(
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
-        let run = readable_job_document(&mut tx, &principal, id, &job_id).await?;
+        let before = JobDocument::readable(&mut tx, &principal, id, &job_id).await?;
         tx.commit().await.map_err(|_| internal())?;
-
-        let job = rkb.get_job(&job_id).await.map_err(kb_upstream_error)?;
-        let outcome = job.outcome();
-
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let stored = store_outcome(&mut tx, &run, &outcome)
-            .await
-            .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
-        // A reindex or a delete came first, and this answer is about a job nobody waits for.
-        if !stored {
-            return Err(not_found());
+        if let Some(end) = before.dropped(&job_id) {
+            return Ok(Json(end).into_response());
         }
 
+        let job = rkb.get_job(&job_id).await.map_err(kb_upstream_error)?;
+
+        // Asked again: the answer is about the document as much as its text is.
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let now = JobDocument::readable(&mut tx, &principal, id, &job_id).await?;
+        if let Some(end) = now.dropped(&job_id) {
+            return Ok(Json(end).into_response());
+        }
+        // A reindex came first, and this answer is about a run nobody waits for.
+        if now.run.started_at != before.run.started_at {
+            return Err(not_found());
+        }
+        store_outcome(&mut tx, &before.run, &job.outcome())
+            .await
+            .map_err(|_| internal())?;
+        // What is stored, which can be more than this answer knows.
+        let document_status = JobDocument::readable(&mut tx, &principal, id, &job_id)
+            .await?
+            .status;
+        tx.commit().await.map_err(|_| internal())?;
         Ok(Json(KbJobDto {
             job,
-            document_status: outcome.status.to_owned(),
+            document_status,
         })
         .into_response())
     }
@@ -360,12 +433,20 @@ async fn retry_kb_job(
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let run = readable_job_document(&mut tx, &principal, id, &job_id).await?;
+        let before = JobDocument::readable(&mut tx, &principal, id, &job_id).await?;
         tx.commit().await.map_err(|_| internal())?;
+        // Its copy is gone or about to be, so there is nothing left to run it on.
+        if before.dropped(&job_id).is_some() {
+            return Err(ApiError::new(ErrorCode::Conflict)
+                .message("This job cannot be run again. Reindex the document instead."));
+        }
 
         let new_job_id = rkb.retry_job(&job_id).await.map_err(kb_upstream_error)?;
 
         let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        hold_kb(&mut tx, id).await?;
+        JobDocument::readable(&mut tx, &principal, id, &job_id).await?;
         // Fenced on the run that was retried: a reindex may have replaced it in the meantime.
         let updated = sqlx::query(
             "UPDATE kb_documents \
@@ -376,9 +457,9 @@ async fn retry_kb_job(
         )
         .bind(&new_job_id)
         .bind(principal.tenant_id.as_uuid())
-        .bind(run.document_id)
-        .bind(&run.job_id)
-        .bind(run.started_at)
+        .bind(before.run.document_id)
+        .bind(&before.run.job_id)
+        .bind(before.run.started_at)
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?
