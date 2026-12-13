@@ -17,13 +17,22 @@ use super::retrieval::{AuthorizedKbScope, search_local_visible_kbs};
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 use crate::routes_workspace::common::{ChatCitationDto, internal};
+use crate::routes_workspace::kb_citations::is_same;
+
+/// A document to search in, by our id and, when the service holds it, by the service's.
+#[derive(Debug, Clone)]
+pub(crate) struct SearchedDocument {
+    pub id: Uuid,
+    pub external_id: Option<String>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HybridSearchOptions {
     pub query: String,
     pub limit: usize,
     pub max_per_document: Option<u32>,
-    pub document_ids: Option<Vec<String>>,
+    /// Search in these documents only.
+    pub documents: Option<Vec<SearchedDocument>>,
     pub page_range: Option<RemotePageRangeDto>,
     pub section: Option<String>,
     pub as_of: Option<String>,
@@ -129,7 +138,16 @@ pub(crate) async fn hybrid_kb_search(
         });
     }
     let limit = opts.limit.clamp(1, 50);
-    let remote_kb_ids = scope.remote_kb_ids();
+    let mut remote_kb_ids = scope.remote_kb_ids();
+    let remote_documents: Option<Vec<String>> = opts.documents.as_ref().map(|only| {
+        only.iter()
+            .filter_map(|document| document.external_id.clone())
+            .collect()
+    });
+    // An empty list would mean every document to the service.
+    if state.rantai_kb.is_some() && remote_documents.as_ref().is_some_and(Vec::is_empty) {
+        remote_kb_ids.clear();
+    }
     let local_kb_ids = scope.local_kb_ids();
 
     let mut out = HybridSearchResult {
@@ -150,7 +168,7 @@ pub(crate) async fn hybrid_kb_search(
             max_chunks: Some(u32::try_from(limit).unwrap_or(10)),
             max_per_document: opts.max_per_document,
             knowledge_base_ids: Some(remote_kb_ids),
-            document_ids: opts.document_ids.clone(),
+            document_ids: remote_documents,
             page_range: opts.page_range.clone(),
             section: opts.section.clone(),
             include_history: opts.include_history,
@@ -204,7 +222,7 @@ pub(crate) async fn hybrid_kb_search(
                         .take(360)
                         .collect();
                     let next_idx = u32::try_from(out.hits.len().saturating_add(1)).unwrap_or(1);
-                    out.hits.push(ChatCitationDto {
+                    let hit = ChatCitationDto {
                         index: next_idx,
                         doc_id: *doc_id,
                         kb_id: *kb_id,
@@ -215,7 +233,10 @@ pub(crate) async fn hybrid_kb_search(
                         score: chunk.similarity.unwrap_or(0.0),
                         evidence_id: None,
                         available: true,
-                    });
+                    };
+                    if !out.hits.iter().any(|seen| is_same(seen, &hit)) {
+                        out.hits.push(hit);
+                    }
                 }
             }
             Err(error) if error.is_unavailable() => {
@@ -239,11 +260,16 @@ pub(crate) async fn hybrid_kb_search(
 
     if !fallback_local_ids.is_empty() && out.hits.len() < limit {
         let remaining = limit.saturating_sub(out.hits.len());
+        let local_documents: Option<Vec<Uuid>> = opts
+            .documents
+            .as_ref()
+            .map(|only| only.iter().map(|document| document.id).collect());
         let mut tx = tenant_tx(state, &principal).await?;
         let local_hits = search_local_visible_kbs(
             &mut tx,
             &fallback_local_ids,
             &scope.principals,
+            local_documents.as_deref(),
             query,
             remaining,
         )

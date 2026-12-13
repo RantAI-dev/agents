@@ -12,6 +12,7 @@ use agents_llm::client::Cancel;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::common::ChatCitationDto;
 use super::kb_tool_output::ToolExecOutput;
 use super::kb_tools::{AgenticLoopContext, MAX_KB_TOOL_CALLS, execute_kb_tool, is_kb_tool};
 use super::memory_stage::StagedMemory;
@@ -84,7 +85,7 @@ pub(super) async fn run_tool_call(
     args: &Value,
     budget: &mut ToolBudget,
     memory: &mut StagedMemory,
-    citation_offset: usize,
+    citations: &[ChatCitationDto],
     stop: &Cancel,
 ) -> ToolRun {
     // Tool dispatch takes a session principal; a turn's tools run as the background one.
@@ -111,7 +112,7 @@ pub(super) async fn run_tool_call(
         } else {
             budget.kb = budget.kb.saturating_add(1);
             budget.total = budget.total.saturating_add(1);
-            let call = execute_kb_tool(state, actor, ctx.kb_scope, name, args, citation_offset);
+            let call = execute_kb_tool(state, actor, ctx.kb_scope, name, args, citations);
             run.exec = unless_stopped(stop, call).await.unwrap_or_else(stopped);
         }
     } else if is_memory_tool(name)

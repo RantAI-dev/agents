@@ -5807,6 +5807,9 @@
               }
             }
           },
+          "400": {
+            "description": ""
+          },
           "404": {
             "description": ""
           }
@@ -5911,6 +5914,15 @@
             "description": ""
           },
           "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "502": {
+            "description": ""
+          },
+          "503": {
             "description": ""
           }
         },
@@ -6321,6 +6333,9 @@
             }
           },
           "404": {
+            "description": ""
+          },
+          "409": {
             "description": ""
           }
         },

@@ -256,9 +256,9 @@ pub(super) struct KbRetryJobResponse {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct KbContentQuery {
+pub(crate) struct KbContentQuery {
     #[serde(default)]
     pub section: Option<String>,
     #[serde(default)]

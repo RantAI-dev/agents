@@ -8,10 +8,10 @@ use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
-    ContentSelector, KnowledgeError, RemoteContentRange, RemoteContentResponse, RemoteSectionDto,
-    RemoteStructureResponse, RemoteTableQueryResult, RemoteUploadOptions,
+    KnowledgeError, RemoteContentResponse, RemoteStructureResponse, RemoteTableQueryResult,
 };
-use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode};
+use agents_worker::kb_ingest::{IngestRun, store_outcome};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -29,10 +29,11 @@ use super::dto::{
     KbCapabilitiesDto, KbContentQuery, KbDocumentDto, KbJobDto, KbRetryJobResponse,
     KbTableQueryRequest, KbTablesResponse, UploadKbFileRequest,
 };
-use super::kb::{DOCUMENT_COLUMNS, DocumentRow, MAX_DOC_PAGES, require_kb};
-use super::kb_evidence::{created_document_dto, hash_document_content};
+use super::kb::{MAX_DOC_PAGES, require_kb};
+use super::kb_indexing::{Indexed, KbBackend, NewDocument, send, store_document, to_the_end};
+use super::kb_local_reader::{LocalDocument, build_local_structure, read_local};
 use super::retrieval::caller_acl_principals;
-use super::{invalid, not_found, write_error};
+use super::{invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
@@ -41,12 +42,14 @@ use crate::routes_workspace::file_extract::Pages;
 
 const MAX_KB_UPLOAD_BODY_BYTES: usize = 24 * 1024 * 1024;
 pub(super) const MAX_KB_RAW_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// How much of a text file is kept here when the service holds the file itself.
+pub(super) const REMOTE_PREVIEW_CHARS: usize = 120_000;
 const LOCAL_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "csv", "json", "yaml", "yml", "xml", "html", "pdf", "docx", "xlsx",
     "pptx",
 ];
 
-fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, ApiError> {
+pub(super) fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, ApiError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -55,12 +58,10 @@ fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, Ap
         .map_err(|_| invalid())
 }
 
-pub(super) fn normalize_job_status(remote_status: &str) -> &'static str {
-    match remote_status {
-        "success" | "succeeded" | "completed" | "ready" => "ready",
-        "failed" | "cancelled" | "error" => "failed",
-        _ => "indexing",
-    }
+/// A text somebody filled in, without the blanks around it.
+pub(super) fn filled(raw: Option<String>) -> Option<String> {
+    raw.map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// Maps a `rantai-kb` failure onto a caller-visible code without leaking upstream text.
@@ -103,102 +104,6 @@ pub(crate) fn normalize_table_query(raw: &Value, default_columns: &[String]) -> 
         map.insert("include_derived".to_owned(), Value::Bool(false));
     }
     Value::Object(map)
-}
-
-/// Synthesizes a clean Outline v2 response from markdown headings or paragraphs for local PG docs.
-pub(crate) fn build_local_structure(
-    doc_id: Uuid,
-    title: &str,
-    content: &str,
-    page_count: i32,
-) -> RemoteStructureResponse {
-    let mut sections = Vec::new();
-    let mut current_title = title.to_owned();
-    let mut current_level = 1;
-    let mut current_chars = 0_i64;
-    let mut chunk_idx = 0_i32;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') {
-            let level = i32::try_from(trimmed.chars().take_while(|&c| c == '#').count())
-                .unwrap_or(1)
-                .clamp(1, 6);
-            let heading = trimmed.trim_start_matches('#').trim();
-            if !heading.is_empty() {
-                if current_chars > 0 || !sections.is_empty() {
-                    let idx = sections.len().saturating_add(1);
-                    sections.push(RemoteSectionDto {
-                        id: format!("sec-{idx}"),
-                        title: current_title.clone(),
-                        level: current_level,
-                        path: vec![current_title.clone()],
-                        page_start: Some(1),
-                        page_end: Some(page_count.max(1)),
-                        chunk_start: chunk_idx,
-                        chunk_end: chunk_idx,
-                        estimated_chars: current_chars,
-                        marker: None,
-                    });
-                    chunk_idx = chunk_idx.saturating_add(1);
-                }
-                current_title = heading.to_owned();
-                current_level = level;
-                current_chars = 0;
-                continue;
-            }
-        }
-        current_chars = current_chars.saturating_add(i64::try_from(line.len()).unwrap_or(0));
-    }
-    let idx = sections.len().saturating_add(1);
-    sections.push(RemoteSectionDto {
-        id: format!("sec-{idx}"),
-        title: current_title.clone(),
-        level: current_level,
-        path: vec![current_title],
-        page_start: Some(1),
-        page_end: Some(page_count.max(1)),
-        chunk_start: chunk_idx,
-        chunk_end: chunk_idx,
-        estimated_chars: current_chars,
-        marker: None,
-    });
-
-    RemoteStructureResponse {
-        document_id: doc_id.to_string(),
-        title: title.to_owned(),
-        outline_version: Some(2),
-        sections,
-        figures: Vec::new(),
-        pages: Vec::new(),
-        estimated_chars: Some(i64::try_from(content.chars().count()).unwrap_or(0)),
-        truncated: false,
-    }
-}
-
-/// Reads a bounded slice of local PG document text (matching `rantai-kb` content contract).
-pub(crate) fn build_local_content(
-    doc_id: Uuid,
-    content: &str,
-    max_chars: Option<u32>,
-) -> RemoteContentResponse {
-    let limit = usize::try_from(max_chars.unwrap_or(12_000).clamp(500, 50_000)).unwrap_or(12_000);
-    let total = content.chars().count();
-    let text: String = content.chars().take(limit).collect();
-    RemoteContentResponse {
-        document_id: doc_id.to_string(),
-        text,
-        range: Some(RemoteContentRange {
-            chunk_start: 0,
-            chunk_end: 0,
-            page_start: Some(1),
-            page_end: Some(1),
-        }),
-        truncated: total > limit,
-        next_cursor: None,
-        refs: Vec::new(),
-        degrades: Vec::new(),
-    }
 }
 
 #[utoipa::path(
@@ -317,128 +222,53 @@ async fn upload_kb_file(
             .take(200)
             .collect::<String>();
 
-        // 1. Short auth tx: verify Edit permission & read KB backend kind.
-        let (external_kb_id, backend_kind): (String, String) = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let row = sqlx::query_as(
-                "SELECT external_kb_id, backend_kind FROM knowledge_base_refs WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?
-            .ok_or_else(not_found)?;
-            tx.commit().await.map_err(|_| internal())?;
-            row
+        let mut tx = tenant_tx(&state, &principal).await?;
+        let backend = KbBackend::editable(&mut tx, &principal, id).await?;
+        tx.commit().await.map_err(|_| internal())?;
+
+        let mut document = NewDocument {
+            id: Uuid::now_v7(),
+            title,
+            source_type: "document".to_owned(),
+            filename: filename.to_owned(),
+            content_text: String::new(),
+            page_count: 1,
+            doc_key: filled(body.doc_key),
+            doc_version: filled(body.version),
+            effective_from,
+            effective_to,
+            acl_principals: body.acl_principals.unwrap_or_default(),
+            table_privacy: body.table_privacy,
         };
-
-        let doc_id = Uuid::now_v7();
-        let acl_principals = body.acl_principals.unwrap_or_default();
-
-        // 2. Network/extraction strictly OUTSIDE TenantTx.
-        let (external_doc_id, ingest_job_id, status, error_message, extracted_text, page_count) =
-            if backend_kind == "rantai_kb"
-                && let Some(rkb) = state.rantai_kb.as_ref()
-            {
-                let kb_ids = vec![external_kb_id];
-                let ext_ref = doc_id.to_string();
-                let eff_from_str = effective_from.map(format_iso_utc);
-                let eff_to_str = effective_to.map(format_iso_utc);
-                let ingest = rkb
-                    .upload_document(&RemoteUploadOptions {
-                        filename,
-                        bytes: &bytes,
-                        title: Some(&title),
-                        knowledge_base_ids: &kb_ids,
-                        external_ref: Some(&ext_ref),
-                        doc_key: body.doc_key.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                        version: body.version.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                        effective_from: eff_from_str.as_deref(),
-                        effective_to: eff_to_str.as_deref(),
-                        acl_principals: &acl_principals,
-                        table_privacy: body.table_privacy.as_deref(),
-                    })
-                    .await
-                    .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?;
-                let local_status = normalize_job_status(&ingest.status);
-                let preview_text = std::str::from_utf8(&bytes)
+        let dto = to_the_end(async move {
+            let indexed = if let Some(service) = backend.service(&state) {
+                document.content_text = std::str::from_utf8(&bytes)
                     .ok()
-                    .filter(|s| !s.contains('\0'))
-                    .map(|s| s.chars().take(120_000).collect::<String>())
+                    .filter(|text| !text.contains('\0'))
+                    .map(|text| text.chars().take(REMOTE_PREVIEW_CHARS).collect())
                     .unwrap_or_default();
-                (
-                    Some(ingest.id),
-                    Some(ingest.job_id),
-                    local_status.to_owned(),
-                    None,
-                    preview_text,
-                    1,
-                )
+                send(service, &backend, &document, &document.filename, &bytes)
+                    .await
+                    .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?
             } else {
                 let extracted = state
                     .file_extractor
-                    .extract(filename, &bytes, Pages::TextOnly)
+                    .extract(&document.filename, &bytes, Pages::TextOnly)
                     .await
                     .ok_or_else(invalid)?;
-                let (status, error_message, text) = match extracted.text {
-                    Ok(text) => ("ready", None, text),
-                    Err(reason) => ("failed", Some(reason.message()), String::new()),
-                };
-                (
-                    None,
-                    None,
-                    status.to_owned(),
-                    error_message,
-                    text,
-                    extracted.page_count.clamp(1, MAX_DOC_PAGES),
-                )
+                document.page_count = extracted.page_count.clamp(1, MAX_DOC_PAGES);
+                match extracted.text {
+                    Ok(text) => {
+                        document.content_text = text;
+                        Indexed::local("ready", None)
+                    }
+                    Err(reason) => Indexed::local("failed", Some(reason.message().to_owned())),
+                }
             };
-
-        // 3. Short write tx: persist local document row.
-        let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let principals =
-            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
-                .await?;
-        // Two files without text are not copies of each other.
-        let (sha, duplicate_of) = if extracted_text.is_empty() {
-            (None, None)
-        } else {
-            let (sha, twin) =
-                hash_document_content(&mut tx, id, &extracted_text, &principals).await?;
-            (Some(sha), twin)
-        };
-        let row: DocumentRow = sqlx::query_as(&format!(
-            "INSERT INTO kb_documents \
-             (id, tenant_id, kb_id, title, source_type, filename, content_text, page_count, status, \
-              external_doc_id, ingest_job_id, doc_key, doc_version, effective_from, effective_to, \
-              acl_principals, content_sha256, error_message) \
-             VALUES ($1, $2, $3, $4, 'document', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
-             RETURNING {DOCUMENT_COLUMNS}"
-        ))
-        .bind(doc_id)
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .bind(&title)
-        .bind(filename)
-        .bind(extracted_text)
-        .bind(page_count)
-        .bind(status)
-        .bind(external_doc_id)
-        .bind(ingest_job_id)
-        .bind(body.doc_key.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-        .bind(body.version.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-        .bind(effective_from)
-        .bind(effective_to)
-        .bind(&acl_principals)
-        .bind(&sha)
-        .bind(error_message)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(write_error)?;
-        tx.commit().await.map_err(|_| internal())?;
-        Ok((StatusCode::CREATED, Json(created_document_dto(row, duplicate_of))).into_response())
+            store_document(&state, &principal, id, &backend, &document, indexed).await
+        })
+        .await?;
+        Ok((StatusCode::CREATED, Json(dto)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -451,11 +281,12 @@ async fn readable_job_document(
     principal: &Principal,
     kb_id: Uuid,
     job_id: &str,
-) -> Result<Uuid, ApiError> {
+) -> Result<IngestRun, ApiError> {
     let principals =
         caller_acl_principals(tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
-    sqlx::query_scalar(&format!(
-        "SELECT id FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2 AND {}",
+    sqlx::query_as(&format!(
+        "SELECT id, ingest_job_id, ingest_started_at FROM kb_documents \
+         WHERE kb_id = $1 AND ingest_job_id = $2 AND {}",
         document_acl("$3")
     ))
     .bind(kb_id)
@@ -483,41 +314,27 @@ async fn get_kb_job(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
-        {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
-            readable_job_document(&mut tx, &principal, id, &job_id).await?;
-            tx.commit().await.map_err(|_| internal())?;
-        }
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let run = readable_job_document(&mut tx, &principal, id, &job_id).await?;
+        tx.commit().await.map_err(|_| internal())?;
 
         let job = rkb.get_job(&job_id).await.map_err(kb_upstream_error)?;
-        let document_status = normalize_job_status(&job.status).to_owned();
+        let outcome = job.outcome();
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        // Scope the status write to the exact job we just polled: a retry can swap
-        // `ingest_job_id` between the read above and this write, and an unscoped write by
-        // (kb_id, doc_id) would then mark the fresh job with the stale result.
-        let updated = sqlx::query(
-            "UPDATE kb_documents SET status = $1, error_message = $2 \
-             WHERE tenant_id = $3 AND kb_id = $4 AND ingest_job_id = $5",
-        )
-        .bind(&document_status)
-        .bind(job.error.as_deref())
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .bind(&job_id)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?
-        .rows_affected();
+        let stored = store_outcome(&mut tx, &run, &outcome)
+            .await
+            .map_err(|_| internal())?;
         tx.commit().await.map_err(|_| internal())?;
-        if updated == 0 {
+        // A reindex or a delete came first, and this answer is about a job nobody waits for.
+        if !stored {
             return Err(not_found());
         }
 
         Ok(Json(KbJobDto {
             job,
-            document_status,
+            document_status: outcome.status.to_owned(),
         })
         .into_response())
     }
@@ -529,7 +346,7 @@ async fn get_kb_job(
     post, path = "/v1/kb/{id}/jobs/{jobId}/retry", tag = "kb",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path), ("jobId" = String, Path)),
-    responses((status = 200, body = KbRetryJobResponse), (status = 404))
+    responses((status = 200, body = KbRetryJobResponse), (status = 404), (status = 409))
 )]
 async fn retry_kb_job(
     State(state): State<AppState>,
@@ -541,28 +358,35 @@ async fn retry_kb_job(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let rkb = state.rantai_kb.as_ref().ok_or_else(not_found)?;
-        let doc_id: Uuid = {
-            let mut tx = tenant_tx(&state, &principal).await?;
-            require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let row = readable_job_document(&mut tx, &principal, id, &job_id).await?;
-            tx.commit().await.map_err(|_| internal())?;
-            row
-        };
+        let mut tx = tenant_tx(&state, &principal).await?;
+        require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+        let run = readable_job_document(&mut tx, &principal, id, &job_id).await?;
+        tx.commit().await.map_err(|_| internal())?;
 
         let new_job_id = rkb.retry_job(&job_id).await.map_err(kb_upstream_error)?;
 
         let mut tx = tenant_tx(&state, &principal).await?;
-        sqlx::query(
-            "UPDATE kb_documents SET ingest_job_id = $1, status = 'indexing', error_message = NULL \
-             WHERE kb_id = $2 AND id = $3",
+        // Fenced on the run that was retried: a reindex may have replaced it in the meantime.
+        let updated = sqlx::query(
+            "UPDATE kb_documents \
+             SET ingest_job_id = $1, status = 'indexing', error_message = NULL, \
+                 ingest_started_at = now(), ingest_poll_attempts = 0, \
+                 ingest_next_poll_at = now(), updated_at = now() \
+             WHERE tenant_id = $2 AND id = $3 AND ingest_job_id = $4 AND ingest_started_at = $5",
         )
         .bind(&new_job_id)
-        .bind(id)
-        .bind(doc_id)
+        .bind(principal.tenant_id.as_uuid())
+        .bind(run.document_id)
+        .bind(&run.job_id)
+        .bind(run.started_at)
         .execute(tx.conn())
         .await
-        .map_err(|_| internal())?;
+        .map_err(|_| internal())?
+        .rows_affected();
         tx.commit().await.map_err(|_| internal())?;
+        if updated == 0 {
+            return Err(ApiError::new(ErrorCode::Conflict));
+        }
 
         Ok(Json(KbRetryJobResponse {
             job_id: new_job_id,
@@ -581,6 +405,16 @@ struct DocReadRef {
     page_count: i32,
     external_doc_id: Option<String>,
     principals: Vec<String>,
+}
+
+impl DocReadRef {
+    fn local(&self) -> LocalDocument<'_> {
+        LocalDocument {
+            id: self.id,
+            content: &self.content_text,
+            page_count: self.page_count,
+        }
+    }
 }
 
 async fn load_doc_for_read(
@@ -641,13 +475,7 @@ async fn get_document_structure(
                 .map_err(kb_upstream_error)?;
             return Ok(Json(structure).into_response());
         }
-        Ok(Json(build_local_structure(
-            doc.id,
-            &doc.title,
-            &doc.content_text,
-            doc.page_count,
-        ))
-        .into_response())
+        Ok(Json(build_local_structure(&doc.local(), &doc.title)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -667,7 +495,7 @@ async fn get_document_structure(
         ("cursor" = Option<String>, Query),
         ("maxChars" = Option<u32>, Query),
     ),
-    responses((status = 200, body = RemoteContentResponse), (status = 404))
+    responses((status = 200, body = RemoteContentResponse), (status = 400), (status = 404))
 )]
 async fn get_document_content(
     State(state): State<AppState>,
@@ -679,33 +507,18 @@ async fn get_document_content(
 ) -> Response {
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let selector = query.selector();
         let doc = load_doc_for_read(&state, &principal, id, doc_id).await?;
         if let (Some(rkb), Some(ext_id)) =
             (state.rantai_kb.as_ref(), doc.external_doc_id.as_deref())
         {
-            let selector = if let Some(cursor) = query.cursor.filter(|s| !s.trim().is_empty()) {
-                ContentSelector::Cursor(cursor)
-            } else if let Some(sec) = query.section.filter(|s| !s.trim().is_empty()) {
-                ContentSelector::Section(sec)
-            } else if let (Some(start), Some(end)) = (query.page_start, query.page_end) {
-                ContentSelector::PageRange { start, end }
-            } else if let (Some(start), Some(end)) = (query.chunk_start, query.chunk_end) {
-                ContentSelector::ChunkRange { start, end }
-            } else {
-                ContentSelector::Whole
-            };
             let content = rkb
                 .get_document_content(ext_id, &selector, query.max_chars, &doc.principals)
                 .await
                 .map_err(kb_upstream_error)?;
             return Ok(Json(content).into_response());
         }
-        Ok(Json(build_local_content(
-            doc.id,
-            &doc.content_text,
-            query.max_chars,
-        ))
-        .into_response())
+        Ok(Json(read_local(&doc.local(), &selector, query.max_chars)?).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

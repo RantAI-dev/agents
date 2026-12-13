@@ -8,8 +8,12 @@ pub(crate) mod dto;
 pub(crate) mod hybrid_search;
 mod kb;
 mod kb_connectors;
+mod kb_deletion_queue;
 pub(crate) mod kb_evidence;
 pub(crate) mod kb_grants;
+mod kb_indexing;
+pub(crate) mod kb_local_reader;
+mod kb_reindex;
 pub(crate) mod kb_remote;
 pub(crate) mod mcp_catalog;
 mod mcp_connection_routes;
@@ -51,7 +55,9 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(kb::router())
         .merge(kb_connectors::router())
+        .merge(kb_deletion_queue::router())
         .merge(kb_evidence::router())
+        .merge(kb_reindex::router())
         .merge(kb_grants::router())
         .merge(kb_remote::router())
         .merge(mcp_servers::router())
