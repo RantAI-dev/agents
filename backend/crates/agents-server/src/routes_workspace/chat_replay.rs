@@ -12,17 +12,19 @@ use agents_runtime::stream::{StreamEventEnvelope, StreamEventKind};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
+use serde_json::Value;
 use tokio::sync::mpsc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+use super::citation_access::settle_citations_in_json;
 use super::common::{ApiResult, envelope_for, frame, internal, sse_stream_response};
 use super::run_log::{LiveSender, LogTail, RunLogReader};
 use super::run_store::{RunKey, RunStatus, state_of};
 use super::stream_store::StoreError;
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_prisms_billing::shared::authenticate;
+use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 const WAIT: Duration = Duration::from_secs(1);
 /// Failed reads of the log in a row before the follower gives up on it.
@@ -157,7 +159,7 @@ impl Follower {
     async fn step(&mut self) -> Result<Step, StoreError> {
         let frames = self.log.after(self.after, WAIT).await?;
         if !frames.is_empty() {
-            return Ok(self.forward(frames).await);
+            return self.forward(frames).await;
         }
         let ended = self.log.tail().await? == LogTail::Ended;
         if !ended {
@@ -172,7 +174,7 @@ impl Follower {
         // Frames stored since the read above.
         let frames = self.log.after(self.after, Duration::ZERO).await?;
         if !frames.is_empty() {
-            return Ok(self.forward(frames).await);
+            return self.forward(frames).await;
         }
         // `done` is never made up here, whatever the row says: a missing frame may have been the
         // withdrawal of the answer this client is showing.
@@ -182,18 +184,32 @@ impl Follower {
         Ok(Step::End)
     }
 
-    async fn forward(&mut self, frames: Vec<StreamEventEnvelope>) -> Step {
-        for envelope in frames {
+    async fn forward(&mut self, frames: Vec<StreamEventEnvelope>) -> Result<Step, StoreError> {
+        for mut envelope in frames {
             if envelope.seq != self.after.saturating_add(1) {
                 self.give_up("part of the run is no longer available").await;
-                return Step::End;
+                return Ok(Step::End);
+            }
+            if let StreamEventKind::Citations { citations } = &mut envelope.kind {
+                // The log holds what could be read when the answer was made. Until that is checked
+                // again the frame is not sent, and the next step comes back to it.
+                self.settle(citations)
+                    .await
+                    .map_err(|_| StoreError::Transport)?;
             }
             self.after = envelope.seq;
             if self.tx.send(Ok(frame(&envelope))).is_err() || envelope.kind.is_terminal() {
-                return Step::End;
+                return Ok(Step::End);
             }
         }
-        Step::Continue
+        Ok(Step::Continue)
+    }
+
+    async fn settle(&self, citations: &mut [Value]) -> Result<(), ApiError> {
+        let mut tx = tenant_tx(&self.state, &self.principal).await?;
+        let mut values: Vec<&mut Value> = citations.iter_mut().collect();
+        settle_citations_in_json(&mut tx, self.principal.user_id, &mut values).await?;
+        tx.commit().await.map_err(|_| internal())
     }
 
     /// Ends a stream whose frames cannot be had. `reason` stands unless the run's row says that the

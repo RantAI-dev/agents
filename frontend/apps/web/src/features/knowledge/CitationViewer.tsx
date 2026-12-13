@@ -1,14 +1,22 @@
-import type { ChatCitationDto, EvidenceDetailDto, KbDocumentDetailDto } from "@rantai/api-client";
+import {
+  ApiRequestError,
+  type ChatCitationDto,
+  type EvidenceDetailDto,
+  type KbDocumentDetailDto,
+} from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import "../../styles/citations.css";
 import { Glyph } from "../workspace/glyphs";
 import { CopyQuoteButton } from "./CitedAnswer";
 import {
+  WITHHELD_NOTE,
+  WITHHELD_TITLE,
   clampPage,
   documentText,
   highlightPassage,
+  isWithheld,
   matchesInDocument,
   orderedSources,
   stepSource,
@@ -31,7 +39,13 @@ export interface CitationViewerProps {
 type DocState =
   | { kind: "loading" }
   | { kind: "ready"; doc: KbDocumentDetailDto }
+  /** The server refused: what this screen already holds must go too. */
+  | { kind: "denied" }
   | { kind: "failed" };
+
+function refused(err: unknown): boolean {
+  return err instanceof ApiRequestError && (err.status === 403 || err.status === 404);
+}
 
 /** Saves `text` as a local `.txt` file through a temporary object URL. */
 export function downloadText(filename: string, text: string): void {
@@ -46,26 +60,35 @@ export function downloadText(filename: string, text: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-/** Full documents per `kbId/docId`, so stepping between sources of one file loads it once. */
+/**
+ * The full document of a source. Nothing is kept once the viewer moves to another document: coming
+ * back asks the server again, because access may have ended in between.
+ */
 function useDocument(api: DocumentLoader | undefined, citation: ChatCitationDto | undefined) {
-  const cache = useRef(new Map<string, DocState>());
-  const [, bump] = useState(0);
-  const key = citation ? `${citation.kbId}/${citation.docId}` : "";
+  const kbId = citation?.kbId;
+  const docId = citation?.docId;
+  const key = `${kbId}/${docId}`;
+  const [loaded, setLoaded] = useState<{ key: string; state: DocState } | null>(null);
 
   useEffect(() => {
-    if (!api || !citation || cache.current.has(key)) return;
-    cache.current.set(key, { kind: "loading" });
-    bump((n) => n + 1);
-    void api
-      .getKbDocument(citation.kbId, citation.docId)
-      .then(
-        (doc) => cache.current.set(key, { kind: "ready", doc }),
-        () => cache.current.set(key, { kind: "failed" }),
-      )
-      .finally(() => bump((n) => n + 1));
-  }, [api, citation, key]);
+    setLoaded(null);
+    if (!api || !kbId || !docId) return;
+    let alive = true;
+    const settle = (state: DocState) => {
+      if (alive) setLoaded({ key: `${kbId}/${docId}`, state });
+    };
+    api.getKbDocument(kbId, docId).then(
+      (doc) => settle({ kind: "ready", doc }),
+      (err) => settle({ kind: refused(err) ? "denied" : "failed" }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, kbId, docId]);
 
-  return api && key ? (cache.current.get(key) ?? { kind: "loading" }) : null;
+  if (!api || !citation) return null;
+  const loading: DocState = { kind: "loading" };
+  return loaded?.key === key ? loaded.state : loading;
 }
 
 export interface DocumentPagesProps {
@@ -158,7 +181,7 @@ export function CitationViewer({
   const sources = orderedSources(citations);
   const active = sources.find((s) => s.index === activeIndex) ?? sources[0];
   const position = active ? sources.indexOf(active) : -1;
-  const docState = useDocument(api, active);
+  const docState = useDocument(api, active && !isWithheld(active) ? active : undefined);
   const [evidence, setEvidence] = useState<EvidenceDetailDto | null>(null);
   const [evidenceDenied, setEvidenceDenied] = useState(false);
   const [page, setPage] = useState(active?.page ?? 1);
@@ -174,8 +197,8 @@ export function CitationViewer({
       .then((res) => {
         if (alive) setEvidence(res);
       })
-      .catch(() => {
-        if (alive) setEvidenceDenied(true);
+      .catch((err) => {
+        if (alive) setEvidenceDenied(refused(err));
       });
     return () => {
       alive = false;
@@ -199,8 +222,9 @@ export function CitationViewer({
   }, [onClose]);
 
   if (!active) return null;
+  const withheld = isWithheld(active) || evidenceDenied || docState?.kind === "denied";
   const matches = matchesInDocument(sources, active);
-  const doc = docState?.kind === "ready" ? docState.doc : null;
+  const doc = !withheld && docState?.kind === "ready" ? docState.doc : null;
   const pageCount = doc ? Math.max(1, doc.pages.length) : 0;
   const shownPage = doc ? clampPage(page, pageCount) : active.page;
 
@@ -211,16 +235,20 @@ export function CitationViewer({
           <Icon name="doc" size={14} />
         </span>
         <div className="src-viewer__titles">
-          <span className="src-viewer__title">{active.title || active.filename}</span>
-          <span className="src-viewer__file rai-mono">{active.filename}</span>
+          <span className="src-viewer__title">
+            {withheld ? WITHHELD_TITLE : active.title || active.filename}
+          </span>
+          {withheld ? null : <span className="src-viewer__file rai-mono">{active.filename}</span>}
         </div>
-        <span className="src-viewer__page">
-          {doc
-            ? active.page <= pageCount
-              ? `Page ${shownPage} of ${pageCount}`
-              : `Cited p.${active.page}`
-            : `Page ${active.page}`}
-        </span>
+        {withheld ? null : (
+          <span className="src-viewer__page">
+            {doc
+              ? active.page <= pageCount
+                ? `Page ${shownPage} of ${pageCount}`
+                : `Cited p.${active.page}`
+              : `Page ${active.page}`}
+          </span>
+        )}
         {doc ? (
           <Button
             size="sm"
@@ -241,52 +269,55 @@ export function CitationViewer({
         />
       </header>
       <div className="src-viewer__doc">
-        <article className="src-paper">
-          <div className="src-paper__head">
-            <span>
-              {active.filename} · p.{shownPage}
-            </span>
-            <span className="src-paper__tools">
-              <CopyQuoteButton text={active.snippet} />
-              <span className="match-pill">
-                {matches} {matches === 1 ? "match" : "matches"}
+        {withheld ? (
+          <p className="src-viewer__note" aria-live="polite">
+            {WITHHELD_NOTE}
+          </p>
+        ) : (
+          <article className="src-paper">
+            <div className="src-paper__head">
+              <span>
+                {active.filename} · p.{shownPage}
               </span>
-            </span>
-          </div>
-          <h3 className="src-paper__title">{active.title || active.filename}</h3>
-          {evidence ? (
-            <p className="kb-note">
-              Verified receipt · {evidence.kind}
-              {evidence.docVersion ? ` · ${evidence.docVersion}` : ""}
-              {evidence.effectiveFrom ? ` · effective ${evidence.effectiveFrom.slice(0, 10)}` : ""}
-            </p>
-          ) : null}
-          {evidenceDenied ? (
-            <p className="kb-doc__error" role="alert">
-              Source access was revoked or removed; cached quote cannot be re-verified.
-            </p>
-          ) : null}
-          {doc ? (
-            <DocumentPages doc={doc} citation={active} page={page} onPage={setPage} />
-          ) : (
-            <>
-              <blockquote className="src-paper__quote" data-cite={active.index}>
-                <span className="src-paper__qnum" aria-hidden="true">
-                  {active.index}
+              <span className="src-paper__tools">
+                <CopyQuoteButton text={active.snippet} />
+                <span className="match-pill">
+                  {matches} {matches === 1 ? "match" : "matches"}
                 </span>
-                {active.snippet}
-              </blockquote>
-              {docState?.kind === "loading" ? (
-                <p className="src-paper__status">Loading the full document…</p>
-              ) : null}
-              {docState?.kind === "failed" ? (
-                <p className="src-paper__status">
-                  The full document isn't available; showing the cited passage.
-                </p>
-              ) : null}
-            </>
-          )}
-        </article>
+              </span>
+            </div>
+            <h3 className="src-paper__title">{active.title || active.filename}</h3>
+            {evidence ? (
+              <p className="kb-note">
+                Verified receipt · {evidence.kind}
+                {evidence.docVersion ? ` · ${evidence.docVersion}` : ""}
+                {evidence.effectiveFrom
+                  ? ` · effective ${evidence.effectiveFrom.slice(0, 10)}`
+                  : ""}
+              </p>
+            ) : null}
+            {doc ? (
+              <DocumentPages doc={doc} citation={active} page={page} onPage={setPage} />
+            ) : (
+              <>
+                <blockquote className="src-paper__quote" data-cite={active.index}>
+                  <span className="src-paper__qnum" aria-hidden="true">
+                    {active.index}
+                  </span>
+                  {active.snippet}
+                </blockquote>
+                {docState?.kind === "loading" ? (
+                  <p className="src-paper__status">Loading the full document…</p>
+                ) : null}
+                {docState?.kind === "failed" ? (
+                  <p className="src-paper__status">
+                    The full document isn't available; showing the cited passage.
+                  </p>
+                ) : null}
+              </>
+            )}
+          </article>
+        )}
       </div>
       <footer className="src-viewer__pager">
         <Button

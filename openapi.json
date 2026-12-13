@@ -14067,6 +14067,10 @@
           "score"
         ],
         "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether the reader may open this source now. Worked out for every response and never taken\nfrom what is stored. When `false`, `title`, `filename` and `snippet` are empty, `evidenceId`\nis `null` and `score` is 0; `index` still matches the marker in the answer."
+          },
           "docId": {
             "type": "string",
             "format": "uuid"
@@ -16695,13 +16699,11 @@
           "kbId",
           "kind",
           "name",
-          "configJson",
           "status",
           "createdAt",
           "updatedAt"
         ],
         "properties": {
-          "configJson": {},
           "createdAt": {
             "type": "string"
           },
@@ -16736,6 +16738,13 @@
               "string",
               "null"
             ]
+          },
+          "sourceHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Host of the configured `url`. The configuration itself is write-only: it can hold secrets."
           },
           "status": {
             "type": "string"

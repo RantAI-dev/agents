@@ -21,6 +21,7 @@ use super::dto::{
 use super::pipeline_execution::{definitions, is_mcp_step};
 use super::pipeline_mapping;
 use super::pipeline_runs::{StartRun, start};
+use super::pipeline_runs_api::settled_run;
 use super::{grant_creator, invalid, not_found, valid_name, visible_resource_ids, write_error};
 use crate::AppState;
 use crate::http::request_id;
@@ -360,7 +361,7 @@ async fn run_pipeline(
             },
         )
         .await?;
-        Ok(Json(run).into_response())
+        Ok(Json(settled_run(&state, &principal, run).await?).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

@@ -150,6 +150,54 @@ describe("source viewer", () => {
   });
 });
 
+describe("a source the reader may no longer open", () => {
+  const gone = cite(2, { title: "", filename: "", snippet: "", score: 0, available: false });
+  const sources = [cite(1), gone];
+
+  test("the card names it unavailable and offers nothing to open", () => {
+    const html = renderToStaticMarkup(
+      <SourcesCard text={ANSWER} citations={sources} activeSource={null} onOpenSource={noop} />,
+    );
+    expect(html).toContain("Source unavailable");
+    expect(html).not.toContain("p.20");
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toContain("Policy 1");
+  });
+
+  test("its marker stays in the answer and explains itself without a quote", () => {
+    const html = renderToStaticMarkup(
+      <CitedText
+        text={ANSWER}
+        citations={sources}
+        activeSource={null}
+        onOpenSource={noop}
+        defaultOpenCite={2}
+      />,
+    );
+    expect(html).toContain('aria-label="Source 2: unavailable"');
+    expect(html).toContain("you no longer have access");
+    expect(html).not.toContain("Open source");
+    expect(html).not.toContain("Copy quote");
+  });
+
+  test("the viewer keeps its place in the list and never asks for the document", () => {
+    const api = { getKbDocument: () => new Promise<never>(() => undefined) };
+    const html = renderToStaticMarkup(
+      <CitationViewer
+        citations={sources}
+        activeIndex={2}
+        onSelect={noop}
+        onClose={noop}
+        api={api}
+      />,
+    );
+    expect(html).toContain("Source unavailable");
+    expect(html).toContain("Source 2 of 2");
+    expect(html).not.toContain("Loading the full document");
+    expect(html).not.toContain("src-paper");
+  });
+});
+
 describe("full-document viewer", () => {
   const PAGES = [
     "Clause 1. Definitions apply throughout.",

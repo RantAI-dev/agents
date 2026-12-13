@@ -14,6 +14,7 @@ pub(crate) mod chat_guard;
 mod chat_replay;
 pub(crate) mod chat_replies;
 mod chats;
+pub(crate) mod citation_access;
 pub(crate) mod common;
 mod decision;
 pub mod decision_engine;

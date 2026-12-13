@@ -19,6 +19,7 @@ mod turn_store;
 
 use super::answer_scores::{AnswerScoreDto, SCORABLE, ScoreReason};
 use super::chat_context::{load_agent, project_instructions};
+use super::citation_access::settle_citations;
 use super::common::{
     ApiResult, ChatAttachmentDto, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto,
     ChatPage, ChatRow, ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest,
@@ -254,7 +255,7 @@ async fn get_chat(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let messages = rows
+        let mut messages: Vec<ChatMessageDto> = rows
             .into_iter()
             .map(|row| ChatMessageDto {
                 id: row.0,
@@ -277,6 +278,11 @@ async fn get_chat(
                 }),
             })
             .collect();
+        let mut citations: Vec<&mut ChatCitationDto> = messages
+            .iter_mut()
+            .flat_map(|message| &mut message.citations)
+            .collect();
+        settle_citations(&mut tx, principal.user_id, &mut citations).await?;
         tx.commit().await.map_err(|_| ApiError::new(ErrorCode::Internal))?;
         Ok(Json(ChatDetailDto {
             session: chat_dto(session),

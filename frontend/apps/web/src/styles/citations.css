@@ -36,6 +36,10 @@
   background: var(--rai-accent);
   color: var(--rai-on-accent);
 }
+.cite-pill.is-withheld {
+  background: var(--rai-hover);
+  color: var(--rai-text-secondary);
+}
 .cite-pill[aria-expanded="true"] {
   box-shadow: 0 0 0 2px var(--rai-bg-base), 0 0 0 4px var(--rai-accent-ring);
 }
@@ -102,6 +106,9 @@
 .cite-pop__quote::after {
   content: "";
 }
+.cite-pop__note {
+  color: var(--rai-text-secondary);
+}
 .cite-pop__actions {
   display: flex;
   gap: 6px;
@@ -151,6 +158,17 @@
 }
 .src:hover {
   background: var(--rai-hover);
+}
+.src.is-withheld {
+  box-sizing: border-box;
+  cursor: default;
+}
+.src.is-withheld:hover {
+  background: transparent;
+}
+.src.is-withheld .src__t {
+  font-weight: 400;
+  color: var(--rai-text-secondary);
 }
 .src[aria-current="true"] {
   background: var(--rai-accent-subtle);
@@ -302,6 +320,11 @@
   overflow: auto;
   padding: 24px;
 }
+.src-viewer__note {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--rai-text-secondary);
+}
 .src-paper {
   max-width: 540px;
   margin: 0 auto;
@@ -336,7 +359,6 @@
   position: relative;
   margin: 2px -12px;
   padding: 10px 38px 10px 16px;
-  border-left: 3px solid var(--rai-accent);
   border-radius: 10px;
   background: var(--rai-accent-subtle);
   color: var(--rai-text-primary);
@@ -373,7 +395,6 @@
   padding: 2px 26px 2px 4px;
   border-radius: 4px;
   background: var(--rai-accent-subtle);
-  box-shadow: inset 3px 0 0 var(--rai-accent);
   color: var(--rai-text-primary);
 }
 .src-paper__mark .src-paper__qnum {

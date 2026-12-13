@@ -3,7 +3,9 @@
 pub(crate) mod agent_binding;
 pub(crate) mod ai_policy;
 pub(crate) mod decision_models;
+pub(crate) mod doc_access;
 pub(crate) mod dto;
+pub(crate) mod hybrid_search;
 mod kb;
 mod kb_connectors;
 pub(crate) mod kb_evidence;

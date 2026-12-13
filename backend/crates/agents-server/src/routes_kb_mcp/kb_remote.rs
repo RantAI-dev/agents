@@ -1,18 +1,15 @@
-//! `rantai-kb` v1.0.2 integration routes and hybrid search orchestration.
+//! `rantai-kb` v1.0.2 integration routes.
 //!
 //! All outbound HTTP calls execute strictly OUTSIDE any Postgres `TenantTx` and pass
 //! server-derived `X-KB-Principals` (`user:<uid>`, `group:<org_unit>`) rather than trusting
 //! client headers or model-supplied scopes.
 
-use std::collections::HashMap;
-
-use agents_auth::sessions::{ActorRef, Principal};
+use agents_auth::sessions::Principal;
+use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
-    ContentSelector, KnowledgeError, RemoteConfidenceDto, RemoteContentRange,
-    RemoteContentResponse, RemoteMultiVersionWarningDto, RemotePageRangeDto, RemoteSearchRequest,
-    RemoteSectionDto, RemoteStructureResponse, RemoteTableQueryResult, RemoteTableRefDto,
-    RemoteUploadOptions,
+    ContentSelector, KnowledgeError, RemoteContentRange, RemoteContentResponse, RemoteSectionDto,
+    RemoteStructureResponse, RemoteTableQueryResult, RemoteUploadOptions,
 };
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
@@ -26,18 +23,19 @@ use serde_json::{Value, json};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+use super::doc_access::document_acl;
 use super::dto::{
     KbCapabilitiesDto, KbContentQuery, KbDocumentDto, KbJobDto, KbRetryJobResponse,
     KbTableQueryRequest, KbTablesResponse, UploadKbFileRequest,
 };
 use super::kb::{DOCUMENT_COLUMNS, DocumentRow, MAX_DOC_PAGES, require_kb};
-use super::kb_evidence::{created_document_dto, hash_document_content, persist_citation_evidence};
-use super::retrieval::{AuthorizedKbScope, caller_acl_principals, search_local_visible_kbs};
+use super::kb_evidence::{created_document_dto, hash_document_content};
+use super::retrieval::caller_acl_principals;
 use super::{invalid, not_found, write_error};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
-use crate::routes_workspace::common::{ApiResult, ChatCitationDto, internal};
+use crate::routes_workspace::common::{ApiResult, internal};
 use crate::routes_workspace::file_extract::extract_file;
 
 const MAX_KB_UPLOAD_BODY_BYTES: usize = 24 * 1024 * 1024;
@@ -46,28 +44,6 @@ const LOCAL_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "csv", "json", "yaml", "yml", "xml", "html", "pdf", "docx", "xlsx",
     "pptx",
 ];
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HybridSearchOptions {
-    pub query: String,
-    pub limit: usize,
-    pub max_per_document: Option<u32>,
-    pub document_ids: Option<Vec<String>>,
-    pub page_range: Option<RemotePageRangeDto>,
-    pub section: Option<String>,
-    pub as_of: Option<String>,
-    pub include_history: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HybridSearchResult {
-    pub hits: Vec<ChatCitationDto>,
-    pub confidence: Option<RemoteConfidenceDto>,
-    pub degrades: Vec<Value>,
-    pub multi_version_warning: Vec<RemoteMultiVersionWarningDto>,
-    pub tables: Vec<RemoteTableRefDto>,
-    pub backend: String,
-}
 
 fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, ApiError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -97,6 +73,7 @@ pub(super) fn kb_upstream_error(err: KnowledgeError) -> ApiError {
         | KnowledgeError::Egress(_)
         | KnowledgeError::Transport
         | KnowledgeError::Upstream
+        | KnowledgeError::Rejected
         | KnowledgeError::Decode => ApiError::new(ErrorCode::UpstreamFailed),
     }
 }
@@ -125,153 +102,6 @@ pub(crate) fn normalize_table_query(raw: &Value, default_columns: &[String]) -> 
         map.insert("include_derived".to_owned(), Value::Bool(false));
     }
     Value::Object(map)
-}
-
-/// Runs authorized hybrid search across `rantai-kb` (for remote KBs) and PG18 FTS (for local KBs).
-///
-/// Guarantees ZERO outbound HTTP or DB queries when `scope.is_empty()`.
-pub(crate) async fn hybrid_kb_search(
-    state: &AppState,
-    actor: &ActorRef,
-    scope: &AuthorizedKbScope,
-    opts: &HybridSearchOptions,
-) -> Result<HybridSearchResult, ApiError> {
-    // Helpers below take a session principal; they get the background one (no session).
-    let principal = Principal::background(*actor);
-    let query = opts.query.trim();
-    if scope.is_empty() || query.is_empty() {
-        return Ok(HybridSearchResult {
-            backend: if state.rantai_kb.is_some() {
-                "rantai_kb".to_owned()
-            } else {
-                "local".to_owned()
-            },
-            ..HybridSearchResult::default()
-        });
-    }
-    let limit = opts.limit.clamp(1, 50);
-    let remote_kb_ids = scope.remote_kb_ids();
-    let local_kb_ids = scope.local_kb_ids();
-
-    let mut out = HybridSearchResult {
-        backend: if !remote_kb_ids.is_empty() && state.rantai_kb.is_some() {
-            "rantai_kb".to_owned()
-        } else {
-            "local".to_owned()
-        },
-        ..HybridSearchResult::default()
-    };
-
-    let mut fallback_local_ids = local_kb_ids;
-    if !remote_kb_ids.is_empty()
-        && let Some(rkb) = state.rantai_kb.as_ref()
-    {
-        let remote_req = RemoteSearchRequest {
-            query: query.to_owned(),
-            max_chunks: Some(u32::try_from(limit).unwrap_or(10)),
-            max_per_document: opts.max_per_document,
-            knowledge_base_ids: Some(remote_kb_ids),
-            document_ids: opts.document_ids.clone(),
-            page_range: opts.page_range.clone(),
-            section: opts.section.clone(),
-            include_history: opts.include_history,
-            as_of: opts.as_of.clone(),
-            min_score: None,
-        };
-        match rkb.search(&remote_req, &scope.principals).await {
-            Ok(resp) => {
-                out.confidence = resp.confidence;
-                out.degrades = resp.degrades;
-                out.multi_version_warning = resp.multi_version_warning;
-                out.tables = resp.tables;
-
-                // Map external document IDs back to local (doc_id, kb_id, title, filename) in one
-                // short tenant-scoped SQL query.
-                let ext_ids: Vec<String> =
-                    resp.chunks.iter().map(|c| c.document_id.clone()).collect();
-                let mut doc_map: HashMap<String, (Uuid, Uuid, String, String)> = HashMap::new();
-                if !ext_ids.is_empty() {
-                    let mut tx = tenant_tx(state, &principal).await?;
-                    let rows: Vec<(String, Uuid, Uuid, String, String)> = sqlx::query_as(
-                        "SELECT external_doc_id, id, kb_id, title, filename \
-                         FROM kb_documents \
-                         WHERE kb_id = ANY($1) AND external_doc_id = ANY($2)",
-                    )
-                    .bind(scope.all_local_ids())
-                    .bind(&ext_ids)
-                    .fetch_all(tx.conn())
-                    .await
-                    .map_err(|_| internal())?;
-                    tx.commit().await.map_err(|_| internal())?;
-                    for (ext, id, kb_id, title, filename) in rows {
-                        doc_map.insert(ext, (id, kb_id, title, filename));
-                    }
-                }
-                for chunk in resp.chunks {
-                    // A remote chunk with no local mapping must be DROPPED: fabricating a nil or
-                    // first-KB UUID would attribute another collection's text to this tenant.
-                    let Some((doc_id, kb_id, title, filename)) = doc_map.get(&chunk.document_id)
-                    else {
-                        continue;
-                    };
-                    let snippet: String = chunk
-                        .content
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(360)
-                        .collect();
-                    let next_idx = u32::try_from(out.hits.len().saturating_add(1)).unwrap_or(1);
-                    out.hits.push(ChatCitationDto {
-                        index: next_idx,
-                        doc_id: *doc_id,
-                        kb_id: *kb_id,
-                        title: title.clone(),
-                        filename: filename.clone(),
-                        snippet,
-                        page: chunk.page.unwrap_or(1).max(1),
-                        score: chunk.similarity.unwrap_or(0.0),
-                        evidence_id: None,
-                    });
-                }
-            }
-            Err(_) => {
-                // Graceful degrade: record degrade notice and fall back to local PG search for
-                // any text stored locally in those KBs.
-                out.degrades.push(json!({
-                    "component": "rantai_kb",
-                    "reason": "upstream_unavailable_fell_back_to_local_fts"
-                }));
-                fallback_local_ids = scope.all_local_ids();
-            }
-        }
-    } else if !remote_kb_ids.is_empty() {
-        fallback_local_ids = scope.all_local_ids();
-    }
-
-    if !fallback_local_ids.is_empty() && out.hits.len() < limit {
-        let remaining = limit.saturating_sub(out.hits.len());
-        let mut tx = tenant_tx(state, &principal).await?;
-        let local_hits = search_local_visible_kbs(
-            &mut tx,
-            &fallback_local_ids,
-            &scope.principals,
-            query,
-            remaining,
-        )
-        .await?;
-        tx.commit().await.map_err(|_| internal())?;
-        for mut hit in local_hits {
-            hit.index = u32::try_from(out.hits.len().saturating_add(1)).unwrap_or(1);
-            out.hits.push(hit);
-        }
-    }
-
-    // Receipts are written once, after the whole result is assembled, so the REST search route and
-    // the chat tool loop both hand out verifiable citations.
-    persist_citation_evidence(state, &principal, &mut out.hits).await;
-    Ok(out)
 }
 
 /// Synthesizes a clean Outline v2 response from markdown headings or paragraphs for local PG docs.
@@ -563,7 +393,11 @@ async fn upload_kb_file(
         // 3. Short write tx: persist local document row.
         let mut tx = tenant_tx(&state, &principal).await?;
         require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let (sha, duplicate_of) = hash_document_content(&mut tx, id, &extracted_text).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
+        let (sha, duplicate_of) =
+            hash_document_content(&mut tx, id, &extracted_text, &principals).await?;
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents \
              (id, tenant_id, kb_id, title, source_type, filename, content_text, page_count, status, \
@@ -598,6 +432,29 @@ async fn upload_kb_file(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+/// The document an ingest job works on, for a caller who may read it. A job says what its document
+/// is called and how it fares, so it is as hidden as the document.
+async fn readable_job_document(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    kb_id: Uuid,
+    job_id: &str,
+) -> Result<Uuid, ApiError> {
+    let principals =
+        caller_acl_principals(tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
+    sqlx::query_scalar(&format!(
+        "SELECT id FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2 AND {}",
+        document_acl("$3")
+    ))
+    .bind(kb_id)
+    .bind(job_id)
+    .bind(&principals)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?
+    .ok_or_else(not_found)
+}
+
 #[utoipa::path(
     get, path = "/v1/kb/{id}/jobs/{jobId}", tag = "kb",
     security(("cookieAuth" = []), ("bearerAuth" = [])),
@@ -617,18 +474,8 @@ async fn get_kb_job(
         {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2)",
-            )
-            .bind(id)
-            .bind(&job_id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| internal())?;
+            readable_job_document(&mut tx, &principal, id, &job_id).await?;
             tx.commit().await.map_err(|_| internal())?;
-            if !exists {
-                return Err(not_found());
-            }
         }
 
         let job = rkb.get_job(&job_id).await.map_err(kb_upstream_error)?;
@@ -685,15 +532,7 @@ async fn retry_kb_job(
         let doc_id: Uuid = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let row = sqlx::query_scalar(
-                "SELECT id FROM kb_documents WHERE kb_id = $1 AND ingest_job_id = $2",
-            )
-            .bind(id)
-            .bind(&job_id)
-            .fetch_optional(tx.conn())
-            .await
-            .map_err(|_| internal())?
-            .ok_or_else(not_found)?;
+            let row = readable_job_document(&mut tx, &principal, id, &job_id).await?;
             tx.commit().await.map_err(|_| internal())?;
             row
         };

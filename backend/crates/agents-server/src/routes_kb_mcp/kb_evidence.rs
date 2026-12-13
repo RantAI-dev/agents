@@ -4,7 +4,8 @@
 //!
 //! 1. **A cached quote is not a permission.** `kb_evidence_items` stores the text a model cited.
 //!    Reading it re-checks the KB grant AND the document ACL on every request, so revoking either
-//!    one makes the receipt unreadable instead of leaving a copy of the document outside the ACL.
+//!    one, or deleting the document that carries the ACL, makes the receipt unreadable instead of
+//!    leaving a copy of the document outside the ACL.
 //! 2. **A failed upstream delete is work, not an error to swallow.** Deletes that cannot reach
 //!    `rantai-kb` land in `kb_deletion_outbox` and are drained by `POST /v1/kb/{id}/reconcile`.
 
@@ -24,6 +25,7 @@ use sha2::{Digest, Sha256};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+use super::doc_access::document_acl;
 use super::dto::{
     EvidenceDetailDto, KbDiagnosticsDto, KbDocumentDto, KbDocumentVersionDto,
     KbDocumentVersionsResponse, KbReconcileResponse,
@@ -64,9 +66,10 @@ pub(super) async fn hash_document_content(
     tx: &mut TenantTx<'_>,
     kb_id: Uuid,
     content: &str,
+    principals: &[String],
 ) -> Result<(String, Option<Uuid>), ApiError> {
     let sha = content_sha256(content);
-    let duplicate = find_duplicate_doc(tx, kb_id, &sha).await?;
+    let duplicate = find_duplicate_doc(tx, kb_id, &sha, principals).await?;
     Ok((sha, duplicate))
 }
 
@@ -82,20 +85,24 @@ pub(super) fn created_document_dto(
 }
 
 /// Finds another document in the same KB with identical content. Scoped to `(tenant, kb)` so a
-/// duplicate scan can never observe another tenant's or another KB's document ids.
+/// duplicate scan can never observe another tenant's or another KB's document ids, and to the
+/// documents the caller may read: a hidden twin counts as none.
 pub(super) async fn find_duplicate_doc(
     tx: &mut TenantTx<'_>,
     kb_id: Uuid,
     sha: &str,
+    principals: &[String],
 ) -> Result<Option<Uuid>, ApiError> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT id FROM kb_documents
-         WHERE tenant_id = $1 AND kb_id = $2 AND content_sha256 = $3
+         WHERE tenant_id = $1 AND kb_id = $2 AND content_sha256 = $3 AND {}
          ORDER BY created_at ASC, id ASC LIMIT 1",
-    )
+        document_acl("$4")
+    ))
     .bind(tx.tenant_id().as_uuid())
     .bind(kb_id)
     .bind(sha)
+    .bind(principals)
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())
@@ -255,7 +262,6 @@ struct EvidenceDocRow {
     effective_from: Option<DateTime<Utc>>,
     effective_to: Option<DateTime<Utc>>,
     doc_version: Option<String>,
-    acl_principals: Vec<String>,
 }
 
 #[utoipa::path(
@@ -291,37 +297,24 @@ async fn get_evidence(
         let principals =
             caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
                 .await?;
-        let doc: Option<EvidenceDocRow> = sqlx::query_as(
-            "SELECT content_text, page_count, status, effective_from, effective_to, doc_version, \
-                    acl_principals \
-             FROM kb_documents WHERE kb_id = $1 AND id = $2",
-        )
+        // The ACL lives on the document. Once that is gone nobody can be shown to have been allowed
+        // to read it, so the cached quote is refused just like a document that hides this caller.
+        let doc: EvidenceDocRow = sqlx::query_as(&format!(
+            "SELECT content_text, page_count, status, effective_from, effective_to, doc_version \
+             FROM kb_documents WHERE kb_id = $1 AND id = $2 AND {}",
+            document_acl("$3")
+        ))
         .bind(row.kb_id)
         .bind(row.doc_id)
+        .bind(&principals)
         .fetch_optional(tx.conn())
         .await
-        .map_err(|_| internal())?;
-
-        // A document that still exists but no longer lists this caller is a denial, NOT a deleted
-        // document: returning the cached quote here is exactly the leak this endpoint must prevent.
-        if let Some(doc) = doc.as_ref()
-            && !acl_allows(&doc.acl_principals, &principals)
-        {
-            return Err(not_found());
-        }
-
-        let (page_text, page_count, document_status) = match doc.as_ref() {
-            Some(doc) => {
-                let pages = split_pages(&doc.content_text, doc.page_count);
-                let index = usize::try_from(row.page_number.max(1) - 1).unwrap_or(0);
-                (
-                    pages.get(index).cloned(),
-                    Some(doc.page_count),
-                    doc.status.clone(),
-                )
-            }
-            None => (None, None, "missing".to_owned()),
-        };
+        .map_err(|_| internal())?
+        .ok_or_else(not_found)?;
+        let index = usize::try_from(row.page_number.max(1) - 1).unwrap_or(0);
+        let page_text = split_pages(&doc.content_text, doc.page_count)
+            .get(index)
+            .cloned();
 
         let detail = EvidenceDetailDto {
             id: row.id,
@@ -335,15 +328,12 @@ async fn get_evidence(
             quote: row.quote,
             table_receipt: row.table_receipt,
             score: row.score,
-            doc_version: doc
-                .as_ref()
-                .and_then(|d| d.doc_version.clone())
-                .or(row.doc_version),
-            effective_from: doc.as_ref().and_then(|d| d.effective_from).map(format_iso_utc),
-            effective_to: doc.as_ref().and_then(|d| d.effective_to).map(format_iso_utc),
-            document_status,
+            doc_version: doc.doc_version.or(row.doc_version),
+            effective_from: doc.effective_from.map(format_iso_utc),
+            effective_to: doc.effective_to.map(format_iso_utc),
+            document_status: doc.status,
             page_text,
-            page_count,
+            page_count: Some(doc.page_count),
             created_at: format_iso_utc(row.created_at),
         };
         tx.commit().await.map_err(|_| internal())?;
@@ -477,24 +467,31 @@ async fn kb_diagnostics(
                 .await
                 .map_err(|_| internal())?
                 .ok_or_else(not_found)?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
+        // A count that includes a document the caller cannot list says that it exists.
+        let readable = document_acl("$2");
 
         type Counts = (i64, i64, i64, i64, i64, Option<DateTime<Utc>>);
-        let (total, ready, indexing, failed, duplicates, last_ingest): Counts = sqlx::query_as(
-            "SELECT count(*), \
+        let (total, ready, indexing, failed, duplicates, last_ingest): Counts =
+            sqlx::query_as(&format!(
+                "SELECT count(*), \
                     count(*) FILTER (WHERE status = 'ready'), \
                     count(*) FILTER (WHERE status = 'indexing'), \
                     count(*) FILTER (WHERE status = 'failed'), \
                     count(*) FILTER (WHERE content_sha256 IS NOT NULL AND content_sha256 IN ( \
                       SELECT content_sha256 FROM kb_documents \
-                      WHERE kb_id = $1 AND content_sha256 IS NOT NULL \
+                      WHERE kb_id = $1 AND content_sha256 IS NOT NULL AND {readable} \
                       GROUP BY content_sha256 HAVING count(*) > 1)), \
                     max(created_at) \
-             FROM kb_documents WHERE kb_id = $1",
-        )
-        .bind(id)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+             FROM kb_documents WHERE kb_id = $1 AND {readable}"
+            ))
+            .bind(id)
+            .bind(&principals)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|_| internal())?;
 
         let pending: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM kb_deletion_outbox WHERE kb_id = $1 AND completed_at IS NULL",

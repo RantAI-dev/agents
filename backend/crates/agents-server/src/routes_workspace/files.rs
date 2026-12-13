@@ -242,7 +242,7 @@ async fn get_file_content(
         );
         h.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("private, max-age=3600"),
+            HeaderValue::from_static("private, no-store"),
         );
         h.insert(
             header::CONTENT_SECURITY_POLICY,

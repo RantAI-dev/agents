@@ -913,6 +913,7 @@ mod tests {
             page: 3,
             score: 1.0,
             evidence_id: None,
+            available: true,
         }
     }
 

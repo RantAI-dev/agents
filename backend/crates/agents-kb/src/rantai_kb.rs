@@ -49,12 +49,35 @@ pub enum KnowledgeError {
     Transport,
     #[error("rantai-kb search returned an error status")]
     Upstream,
+    #[error("rantai-kb did not accept the request")]
+    Rejected,
     #[error("rantai-kb denied this principal access to the resource")]
     Forbidden,
     #[error("rantai-kb resource not found")]
     NotFound,
     #[error("rantai-kb search response could not be decoded")]
     Decode,
+}
+
+impl KnowledgeError {
+    /// The error for a response whose status is not a success.
+    pub(crate) fn from_status(status: u16) -> Self {
+        match status {
+            401 | 403 => Self::Forbidden,
+            404 => Self::NotFound,
+            408 | 429 | 500..=599 => Self::Upstream,
+            _ => Self::Rejected,
+        }
+    }
+
+    /// Whether the service could not be reached or could not answer right now.
+    ///
+    /// Only then may the text stored on our side stand in for its answer. Every other failure is an
+    /// answer, and showing our copy after "you may not read this" would go around it.
+    #[must_use]
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Transport | Self::Upstream)
+    }
 }
 
 /// Wire contract of `rantai-kb`'s search endpoint: a conventional list envelope.
@@ -171,11 +194,7 @@ impl KnowledgePort for RantaiKbClient {
         if !response.status().is_success() {
             let status = response.status().as_u16();
             tracing::warn!(msg = "rantai_kb_upstream_failed", status = %response.status());
-            return Err(match status {
-                401 | 403 => KnowledgeError::Forbidden,
-                404 => KnowledgeError::NotFound,
-                _ => KnowledgeError::Upstream,
-            });
+            return Err(KnowledgeError::from_status(status));
         }
         let payload: SearchResponse = response.json().await.map_err(|err| {
             tracing::warn!(msg = "rantai_kb_decode_failed", error = %err);

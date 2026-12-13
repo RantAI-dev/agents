@@ -21,7 +21,8 @@ use super::agent_evals::EvalCaseRow;
 use super::agent_evals_dto::{EvalHistoryTurnDto, EvalToolStatusDto, EvalTrialOutcomeDto};
 use super::shared::tenant_tx_for_actor;
 use crate::AppState;
-use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::retrieval::current_scope;
 use crate::routes_workspace::answer_outcome::{MODEL_REFUSAL_REASON, RunAnswer};
 use crate::routes_workspace::chat_context::append_sources_to_prompt;
 use crate::routes_workspace::chat_guard::{OutputGuard, mask_history_message, scan_input};
@@ -170,12 +171,16 @@ pub(crate) async fn run_trial(
     };
 
     let mut prompt_for_case = prepared.base_prompt.clone();
-    let initial_citations = if !prepared.kb_scope.is_empty() {
+    // The scope was worked out when the whole run started; this trial may be minutes later.
+    let kb_scope = current_scope(state, actor, &prepared.kb_scope)
+        .await
+        .unwrap_or_default();
+    let initial_citations = if !kb_scope.is_empty() {
         let query: String = question.masked.trim().chars().take(1000).collect();
         if let Ok(search) = hybrid_kb_search(
             state,
             actor,
-            &prepared.kb_scope,
+            &kb_scope,
             &HybridSearchOptions {
                 query,
                 limit: 5,

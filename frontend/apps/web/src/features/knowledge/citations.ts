@@ -31,6 +31,14 @@ export function parseCitedText(
   return out;
 }
 
+/** The reader may no longer open this source, so the server sent its number and nothing else. */
+export function isWithheld(citation: ChatCitationDto): boolean {
+  return citation.available === false;
+}
+
+export const WITHHELD_TITLE = "Source unavailable";
+export const WITHHELD_NOTE = "It was removed, or you no longer have access.";
+
 /** Sources in citation order, one row per index (the server may repeat a passage). */
 export function orderedSources(citations: readonly ChatCitationDto[]): ChatCitationDto[] {
   const seen = new Map<number, ChatCitationDto>();

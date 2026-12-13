@@ -24,6 +24,7 @@ mod it_decision_routing;
 mod it_default_behaviour;
 mod it_kb_sota;
 mod it_kb_wave2_3;
+mod it_knowledge_access;
 mod it_mcp_easy_connect;
 mod it_mcp_hardening;
 mod it_mcp_skills_and_gates;

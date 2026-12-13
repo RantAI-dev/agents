@@ -12,13 +12,15 @@ use chrono::{DateTime, Utc};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+use super::doc_access::document_acl;
 use super::dto::{
     CreateKbDocumentRequest, CreateKbRequest, KbDocumentDetailDto, KbDocumentDto, KbDocumentsPage,
     KbDto, KbPage, KbSearchRequest, KbSearchResponse, UpdateKbRequest,
 };
+use super::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
 use super::kb_evidence::{content_sha256, enqueue_deletion, find_duplicate_doc};
 use super::kb_grants::{KbAccess, evaluate_kb_access, kb_visibility_summary, require_kb_access};
-use super::kb_remote::{HybridSearchOptions, hybrid_kb_search, normalize_job_status};
+use super::kb_remote::normalize_job_status;
 use super::retrieval::{caller_acl_principals, resolve_authorized_kb_scope, visible_kbs};
 use super::{grant_creator, invalid, not_found, valid_name, write_error};
 use crate::AppState;
@@ -699,7 +701,10 @@ async fn create_document(
         // Dedupe is checked before the insert: computing it afterwards would race a concurrent
         // paste and always report `None` on the first duplicate.
         let sha = content_sha256(&body.content_text);
-        let duplicate_of = find_duplicate_doc(&mut tx, id, &sha).await?;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
+        let duplicate_of = find_duplicate_doc(&mut tx, id, &sha, &principals).await?;
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents (id, tenant_id, kb_id, title, source_type, filename,
                                        content_text, page_count, status, error_message,
@@ -767,13 +772,20 @@ async fn delete_document(
         let (external_doc_id, external_kb_id): (Option<String>, String) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             require_kb(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-            let row: Option<(Option<String>, String)> = sqlx::query_as(
+            let principals =
+                caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                    .await?;
+            // An editor without the document ACL cannot delete a document they cannot read. Asked
+            // here, before the upstream copy is touched.
+            let row: Option<(Option<String>, String)> = sqlx::query_as(&format!(
                 "SELECT d.external_doc_id, k.external_kb_id FROM kb_documents d \
                  JOIN knowledge_base_refs k ON k.id = d.kb_id \
-                 WHERE d.kb_id = $1 AND d.id = $2",
-            )
+                 WHERE d.kb_id = $1 AND d.id = $2 AND {}",
+                document_acl("$3")
+            ))
             .bind(id)
             .bind(doc_id)
+            .bind(&principals)
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
