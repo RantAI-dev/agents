@@ -1,7 +1,6 @@
 //! Immutable agent version history listing and 1-click rollback.
 
 use agents_db::TenantTx;
-use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -15,7 +14,7 @@ use uuid::Uuid;
 
 use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::{AgentDto, AgentVersionDto, AgentVersionsResponse, RollbackAgentRequest};
-use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize_agent_view, authorize_agent_write, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
@@ -120,15 +119,7 @@ async fn list_agent_versions(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "view",
-            AccessLevel::View,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_view(&mut tx, principal.user_id, id).await?;
 
         let published_version_id: Option<Uuid> = sqlx::query_scalar(
             "SELECT published_version_id FROM agents WHERE id = $1 AND deleted_at IS NULL",

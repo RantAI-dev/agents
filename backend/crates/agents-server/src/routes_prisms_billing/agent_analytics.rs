@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use agents_db::TenantTx;
-use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, UserId};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -15,7 +14,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::agent_evals_dto::{AgentAnalyticsDto, AgentAnalyticsToolDto, AgentAnalyticsVersionDto};
-use super::shared::{authenticate, authorize, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize_agent_view, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::mcp_grants::visible_among;
@@ -98,26 +97,7 @@ async fn get_agent_analytics(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "view",
-            AccessLevel::View,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
-
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agents WHERE id = $1 AND deleted_at IS NULL)",
-        )
-        .bind(id)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if !exists {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
+        authorize_agent_view(&mut tx, principal.user_id, id).await?;
 
         // Map version UUID -> integer version number for clean reporting.
         let version_rows: Vec<(Uuid, i32)> =

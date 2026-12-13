@@ -12,7 +12,9 @@ use uuid::Uuid;
 use super::dto::{AgentGrantDto, AgentGrantsResponse, UpsertAgentGrantRequest};
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_prisms_billing::shared::{authenticate, authorize, tenant_tx};
+use crate::routes_prisms_billing::shared::{
+    authenticate, authorize, authorize_agent_view, tenant_tx,
+};
 use crate::routes_workspace::common::{ApiResult, internal};
 use crate::routes_workspace::grant_principals::describe_principal;
 
@@ -86,12 +88,7 @@ async fn list_grants(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        authorize(
-            &mut tx,
-            &request(principal.user_id, id, "view", AccessLevel::View),
-            ErrorCode::NotFound,
-        )
-        .await?;
+        authorize_agent_view(&mut tx, principal.user_id, id).await?;
         type Row = (String, Uuid, String);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT principal_kind, principal_id, access_level FROM resource_grants \

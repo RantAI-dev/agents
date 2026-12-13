@@ -1,7 +1,6 @@
 //! Tenant-scoped agent eval cases and async multi-trial runs. Execution lives in
 //! `agent_eval_runner`; grading and the publish check live in `agent_eval_grading`.
 
-use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -23,7 +22,7 @@ use super::agent_evals_dto::{
     AgentEvalCaseDto, AgentEvalRunDto, AgentEvalsResponse, CreateEvalCaseRequest,
     EvalCaseOutcomeDto, EvalHistoryTurnDto, RunAgentEvalsRequest, UpdateEvalCaseRequest,
 };
-use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize_agent_view, authorize_agent_write, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -241,15 +240,7 @@ async fn list_agent_evals(
     let result: Result<Response, ApiError> = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "view",
-            AccessLevel::View,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_view(&mut tx, principal.user_id, id).await?;
 
         // A dead run must never wedge the agent behind the one-active-run index.
         reconcile_stale_runs(&mut tx, Some(id))
