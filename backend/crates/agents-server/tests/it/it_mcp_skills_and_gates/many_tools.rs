@@ -103,7 +103,7 @@ async fn a_tool_that_was_looked_up_still_asks_for_approval() -> TestResult {
     };
     many.attach(json!({})).await?;
     let answer = many.ask("FIND_TOOL:notion_search").await?;
-    assert!(answer.contains("approval_required"), "{answer}");
+    assert!(answer.contains("approval_request"), "{answer}");
     assert_eq!(many.mock.calls.load(Ordering::SeqCst), 0);
     Ok(())
 }
