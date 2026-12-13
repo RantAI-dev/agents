@@ -3,6 +3,8 @@
 //!
 //! All live phases share one test so parallel nextest processes cannot steal one another's jobs.
 
+mod file_deletion;
+
 use std::collections::HashSet;
 use std::error::Error;
 use std::sync::Arc;

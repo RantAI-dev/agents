@@ -8,8 +8,10 @@
 
 use std::collections::HashMap;
 
+use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode, FieldError};
+use agents_worker::files::enqueue_object_deletion;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -395,19 +397,50 @@ async fn delete_avatar_row(
     Ok(replaced)
 }
 
+/// Removes an uploaded object no row names. Only a row's own deletion queues its key by itself, so
+/// when the store refuses, the key is queued here for the sweeper.
+async fn discard_object(state: &AppState, principal: &Principal, key: &str) {
+    if state.storage.delete(key).await.is_ok() {
+        return;
+    }
+    let queued = async {
+        let mut tx = tenant_tx(state, principal).await.map_err(|_| "tx")?;
+        enqueue_object_deletion(&mut tx, key)
+            .await
+            .map_err(|_| "insert")?;
+        tx.commit().await.map_err(|_| "commit")
+    }
+    .await;
+    if let Err(step) = queued {
+        tracing::error!(
+            error = step,
+            "an unused avatar object was not queued for deletion"
+        );
+    }
+}
+
 /// Stores the object with no transaction open: a slow store must not hold a row lock or a pooled
 /// connection. A failed put may still have landed, so its key is cleared too.
 async fn put_object(
     state: &AppState,
+    principal: &Principal,
     key: &str,
     bytes: &[u8],
     mime_type: &str,
 ) -> Result<(), ApiError> {
     if let Err(err) = state.storage.put(key, bytes, mime_type).await {
-        let _ = state.storage.delete(key).await;
+        discard_object(state, principal, key).await;
         return Err(err);
     }
     Ok(())
+}
+
+/// Removes the object of a row that is gone, so it does not wait for the sweeper. The row's trigger
+/// has queued the key, so a failure here loses nothing.
+async fn delete_replaced(state: &AppState, replaced: Option<String>) {
+    if let Some(key) = replaced {
+        let _ = state.storage.delete(&key).await;
+    }
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -451,7 +484,7 @@ async fn put_me_avatar(
         let key = object_key(tenant_id, avatar_id);
         let byte_size = i64::try_from(bytes.len()).unwrap_or(0);
 
-        put_object(&state, &key, &bytes, mime).await?;
+        put_object(&state, &principal, &key, &bytes, mime).await?;
         let uploaded = UploadedAvatar {
             avatar_id,
             mime_type: mime,
@@ -473,7 +506,7 @@ async fn put_me_avatar(
         let (tx, replaced, profile) = match stored {
             Ok(stored) => stored,
             Err(err) => {
-                let _ = state.storage.delete(&key).await;
+                discard_object(&state, &principal, &key).await;
                 return Err(err);
             }
         };
@@ -482,9 +515,7 @@ async fn put_me_avatar(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if let Some(old_key) = replaced {
-            let _ = state.storage.delete(&old_key).await;
-        }
+        delete_replaced(&state, replaced).await;
         Ok(Json(profile).into_response())
     }
     .await;
@@ -520,9 +551,7 @@ async fn delete_me_avatar(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if let Some(old_key) = replaced {
-            let _ = state.storage.delete(&old_key).await;
-        }
+        delete_replaced(&state, replaced).await;
         Ok(Json(profile).into_response())
     }
     .await;
@@ -570,7 +599,7 @@ async fn put_agent_avatar(
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
 
-        put_object(&state, &key, &bytes, mime).await?;
+        put_object(&state, &principal, &key, &bytes, mime).await?;
         let uploaded = UploadedAvatar {
             avatar_id,
             mime_type: mime,
@@ -593,7 +622,7 @@ async fn put_agent_avatar(
         let (tx, replaced, row) = match stored {
             Ok(stored) => stored,
             Err(err) => {
-                let _ = state.storage.delete(&key).await;
+                discard_object(&state, &principal, &key).await;
                 return Err(err);
             }
         };
@@ -601,9 +630,7 @@ async fn put_agent_avatar(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if let Some(old_key) = replaced {
-            let _ = state.storage.delete(&old_key).await;
-        }
+        delete_replaced(&state, replaced).await;
         Ok(Json(agent_dto(
             row,
             tenant_id,
@@ -646,9 +673,7 @@ async fn delete_agent_avatar(
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if let Some(old_key) = replaced {
-            let _ = state.storage.delete(&old_key).await;
-        }
+        delete_replaced(&state, replaced).await;
         Ok(Json(agent_dto(row, tenant_id, principal.user_id.as_uuid(), None)).into_response())
     }
     .await;

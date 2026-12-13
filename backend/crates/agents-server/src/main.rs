@@ -201,6 +201,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..AppState::default()
     };
     let (router, _) = build_router_and_openapi(state.clone());
+    let object_store_pool = state.db.clone();
+    let object_store = state.storage.clone();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %bind, "agents-server listening");
 
@@ -212,6 +214,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state,
         shutdown.clone(),
     ));
+
+    // Until this succeeds the worker deletes no stored file, so it is retried, and the server does
+    // not wait for it: uploads and downloads do not need it.
+    if let Some(pool) = object_store_pool {
+        tokio::spawn(async move {
+            while let Err(err) = agents_worker::files::register_store(&pool, &object_store).await {
+                tracing::error!(error = %err, "object storage is not registered; retrying");
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        });
+    }
 
     axum::serve(
         listener,

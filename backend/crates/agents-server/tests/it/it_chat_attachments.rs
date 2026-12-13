@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use agents_db::DbPool;
 use agents_db::rbac::{AccessLevel, PrincipalKind, RbacStore};
 use agents_kernel::{TenantId, UserId};
-use agents_server::storage::ObjectStore;
+use agents_server::storage::{ObjectStore, S3Config};
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
 use axum::body::Body;
@@ -408,6 +408,139 @@ async fn chat_attachments_enforce_isolation_and_route_multimodal_vision() -> Tes
 
     let after_del = call(&app, Method::GET, &content_path, Some(&owner_token), None).await?;
     assert_eq!(after_del.status(), StatusCode::NOT_FOUND);
+
+    let _ = tokio::fs::remove_dir_all(&storage_dir).await;
+    Ok(())
+}
+
+/// Every handler deletes the object itself for speed. When the store refuses, the key has to be in
+/// `object_deletions`, whether a row named it or the upload never got that far.
+#[tokio::test]
+async fn a_refusing_store_never_loses_a_key() -> TestResult {
+    let (Some((migrator_url, app_url)), Ok(maintenance_url)) =
+        (pg_urls(), std::env::var("MAINTENANCE_DATABASE_URL"))
+    else {
+        assert!(
+            std::env::var("CI").is_err(),
+            "the three database URLs must be set in CI"
+        );
+        return Ok(());
+    };
+    let migrator = DbPool::connect(&migrator_url, 2).await?;
+    migrator.migrate().await?;
+    // The worker's `file_deletion` tests sweep every tenant, this one included, under this lock.
+    let mut lock = migrator.raw_pool().begin().await?;
+    sqlx::raw_sql("SET LOCAL lock_timeout = 0; SELECT pg_advisory_xact_lock(4800048)")
+        .execute(&mut *lock)
+        .await?;
+    let pool = DbPool::connect(&app_url, 4).await?;
+    let maintenance = DbPool::connect(&maintenance_url, 1).await?;
+
+    let (tenant, user) = (TenantId::new(), UserId::new());
+    sqlx::query("INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'Refusing store')")
+        .bind(tenant.as_uuid())
+        .bind(format!("refusing-{tenant}"))
+        .execute(migrator.raw_pool())
+        .await?;
+    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Owner')")
+        .bind(user.as_uuid())
+        .bind(format!("refusing-{user}@example.test"))
+        .execute(migrator.raw_pool())
+        .await?;
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    sqlx::query(
+        "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug) \
+         VALUES ($1, $2, $3, 'admin')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(user.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let token = token(&pool, tenant, user).await?;
+
+    let app_on = |storage: ObjectStore| {
+        build_router_and_openapi(AppState {
+            db: Some(pool.clone()),
+            storage,
+            ..AppState::default()
+        })
+        .0
+    };
+    let queued = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT object_key FROM object_deletions WHERE tenant_id = $1 ORDER BY created_at",
+        )
+        .bind(tenant.as_uuid())
+        .fetch_all(maintenance.raw_pool())
+        .await
+    };
+    let storage_dir = std::env::temp_dir().join(format!("rantai-it-refusing-{}", Uuid::now_v7()));
+    let working = app_on(ObjectStore::local(&storage_dir));
+    // Nothing listens on port 1, so every request fails.
+    let refusing = app_on(ObjectStore::s3(S3Config {
+        endpoint: "http://127.0.0.1:1".to_owned(),
+        bucket: "b".to_owned(),
+        region: "us-east-1".to_owned(),
+        access_key: "k".to_owned(),
+        secret_key: "s".to_owned(),
+    })?);
+
+    let uploaded = call(
+        &working,
+        Method::POST,
+        "/v1/files",
+        Some(&token),
+        Some(json!({ "filename": "cv.png", "dataBase64": STANDARD.encode(TINY_PNG) })),
+    )
+    .await?;
+    assert_eq!(uploaded.status(), StatusCode::CREATED);
+    let uploaded: Value =
+        serde_json::from_slice(&uploaded.into_body().collect().await?.to_bytes())?;
+    let file = field_id(&uploaded)?;
+    assert!(queued().await?.is_empty());
+
+    let deleted = call(
+        &refusing,
+        Method::DELETE,
+        &format!("/v1/files/{file}"),
+        Some(&token),
+        None,
+    )
+    .await?;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let file_key = format!("tenants/{tenant}/files/{file}/cv.png");
+    assert_eq!(queued().await?, [file_key]);
+
+    let photo = json!({ "dataBase64": STANDARD.encode(TINY_PNG) });
+    let refused = call(
+        &refusing,
+        Method::PUT,
+        "/v1/me/avatar",
+        Some(&token),
+        Some(photo.clone()),
+    )
+    .await?;
+    assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let keys = queued().await?;
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert!(
+        keys.last()
+            .is_some_and(|key| key.starts_with(&format!("tenants/{tenant}/avatars/"))),
+        "{keys:?}"
+    );
+
+    let stored = call(
+        &working,
+        Method::PUT,
+        "/v1/me/avatar",
+        Some(&token),
+        Some(photo),
+    )
+    .await?;
+    assert_eq!(stored.status(), StatusCode::OK);
+    assert_eq!(queued().await?.len(), 2, "a stored photo queues nothing");
 
     let _ = tokio::fs::remove_dir_all(&storage_dir).await;
     Ok(())

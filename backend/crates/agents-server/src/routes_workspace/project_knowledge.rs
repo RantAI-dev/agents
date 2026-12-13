@@ -377,6 +377,7 @@ async fn delete_project_file(
             tx.commit().await.map_err(|_| internal())?;
             deleted.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?
         };
+        // For speed only: the row's trigger has queued the key, so a failure here loses nothing.
         let _ = state.storage.delete(&object_key).await;
         Ok(StatusCode::NO_CONTENT.into_response())
     }

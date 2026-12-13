@@ -289,6 +289,7 @@ async fn delete_file(
         let Some((object_key, visual_keys)) = row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        // For speed only: the row's trigger has queued every key, so a failure here loses nothing.
         let _ = state.storage.delete(&object_key).await;
         for key in visual_keys.0 {
             let _ = state.storage.delete(&key).await;
