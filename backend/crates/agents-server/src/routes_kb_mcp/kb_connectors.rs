@@ -32,7 +32,9 @@ use super::dto::{
 use super::kb::require_kb;
 use super::kb_deletion_queue::discard_remote;
 use super::kb_evidence::{content_sha256, find_duplicate_doc};
-use super::kb_indexing::{KbBackend, NewDocument, index_text, store_document, to_the_end};
+use super::kb_indexing::{
+    Engine, FailedTwin, KbBackend, NewDocument, index_text, store_document, to_the_end,
+};
 use super::retrieval::caller_acl_principals;
 use super::{invalid, not_found};
 use crate::AppState;
@@ -306,6 +308,7 @@ fn prepare_item(item: SyncItemInput) -> Option<NewDocument> {
         doc_key: optional_key(item.doc_key.as_deref(), 200).ok()?,
         doc_version: optional_key(item.doc_version.as_deref(), 100).ok()?,
         content_text: item.content_text,
+        is_text_complete: true,
         page_count: 1,
         effective_from: None,
         effective_to: None,
@@ -359,8 +362,9 @@ async fn plan_items(
     Ok(plans)
 }
 
-/// Indexes one item like any other document. A failed one is not kept: its copy would count as
-/// known when the item is pushed again.
+/// Indexes one item like any other document. One the service refused is not kept, because whoever
+/// pushed it is told and can push it again. One that no service was asked about is kept as failed,
+/// so that its text waits for the service. Returns whether the item is in the base.
 async fn index_item(
     state: &AppState,
     principal: &Principal,
@@ -369,16 +373,16 @@ async fn index_item(
     document: &NewDocument,
 ) -> bool {
     let indexed = index_text(state, backend, document).await;
-    if indexed.status == "failed" {
+    let has_failed = indexed.status == "failed";
+    if has_failed && !matches!(backend.engine(state), Engine::Away) {
         if let Some(remote) = &indexed.external_doc_id {
-            let collection = &backend.external_kb_id;
-            discard_remote(state, principal, kb_id, document.id, collection, remote).await;
+            discard_remote(state, principal, kb_id, document.id, remote).await;
         }
         return false;
     }
-    store_document(state, principal, kb_id, backend, document, indexed)
-        .await
-        .is_ok()
+    let replace = FailedTwin::Replace;
+    let stored = store_document(state, principal, kb_id, document, indexed, replace).await;
+    stored.is_ok() && !has_failed
 }
 
 #[derive(Default)]

@@ -3,14 +3,12 @@
 use std::collections::HashMap;
 
 use agents_auth::sessions::Principal;
-use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode, UserId};
+use agents_kernel::{ApiError, ErrorCode};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
-use serde_json::Value;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
@@ -20,29 +18,14 @@ use super::dto::{
 };
 use super::not_found;
 use super::pipeline_runs::{StartRun, advance, cancel, start};
+use super::pipeline_sources::settle_runs;
 use super::pipeline_store::{self, clamp_limit};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
-use crate::routes_workspace::citation_access::settle_citations_in_json;
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal};
 
-/// A step keeps the passages its search found. They are shown only to a runner who may still read
-/// their documents.
-async fn settle_runs(
-    tx: &mut TenantTx<'_>,
-    user: UserId,
-    runs: &mut [PipelineRunDto],
-) -> Result<(), ApiError> {
-    let mut outputs: Vec<&mut Value> = runs
-        .iter_mut()
-        .flat_map(|run| &mut run.step_states)
-        .filter_map(|step| step.output.as_mut())
-        .collect();
-    settle_citations_in_json(tx, user, &mut outputs).await
-}
-
-/// The same for the run a start, a resume or a cancel answers with.
+/// What the runner may still see of the run that a start, a resume or a cancel answers with.
 pub(super) async fn settled_run(
     state: &AppState,
     principal: &Principal,

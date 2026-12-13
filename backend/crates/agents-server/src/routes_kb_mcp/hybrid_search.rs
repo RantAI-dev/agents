@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::doc_access::document_acl;
 use super::kb_evidence::persist_citation_evidence;
 use super::retrieval::{AuthorizedKbScope, search_local_visible_kbs};
+use super::service_notices::safe_degrades;
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx;
 use crate::routes_workspace::common::{ChatCitationDto, internal};
@@ -178,7 +179,7 @@ pub(crate) async fn hybrid_kb_search(
         match rkb.search(&remote_req, &scope.principals).await {
             Ok(resp) => {
                 out.confidence = resp.confidence;
-                out.degrades = resp.degrades;
+                out.degrades = safe_degrades(&resp.degrades);
 
                 // Map external document IDs back to local (doc_id, kb_id, title, filename) in one
                 // short tenant-scoped SQL query. The answer is only as good as the principals the

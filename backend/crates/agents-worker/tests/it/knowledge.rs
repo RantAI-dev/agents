@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use agents_db::DbPool;
-use agents_kb::RantaiKbService;
+use agents_kb::{IngestOutcome, RantaiKbService};
 use agents_kernel::{TenantId, UserId};
 use agents_worker::kb_deletions::{self, DeletionReport, Pick, drain_tenant};
-use agents_worker::kb_ingest::{self, IngestReport, follow_tenant};
+use agents_worker::kb_ingest::{self, IngestReport, IngestRun, follow_tenant, store_outcome};
 use axum::Router;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -33,6 +33,8 @@ struct Script {
     refuse: BTreeMap<String, u16>,
     /// `(status, error)` by job id; a job without an entry is running.
     jobs: BTreeMap<String, (String, Option<String>)>,
+    /// The document each job works on.
+    documents: BTreeMap<String, String>,
     /// The path whose answer waits for [`Service::go`].
     hold: Option<String>,
 }
@@ -82,7 +84,8 @@ impl Service {
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| ("running".to_owned(), None));
-                json!({ "id": id, "status": status, "error": error })
+                let document = script.documents.get(id);
+                json!({ "id": id, "status": status, "error": error, "documentId": document })
             });
             let held = script.hold.as_deref() == Some(path.as_str());
             ((refused, job), held)
@@ -283,6 +286,57 @@ impl Fx {
 
     async fn follow(&self, service: &Service) -> TestResult<IngestReport> {
         Ok(follow_tenant(&self.worker, Some(&service.client), self.tenant).await?)
+    }
+}
+
+/// What a document has at the service.
+#[derive(Debug, FromRow, PartialEq)]
+struct Copies {
+    status: String,
+    external_doc_id: Option<String>,
+    replacement_doc_id: Option<String>,
+    ingest_job_id: Option<String>,
+}
+
+impl Fx {
+    async fn copies(&self, id: Uuid) -> TestResult<Copies> {
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        let copies = sqlx::query_as(
+            "SELECT status, external_doc_id, replacement_doc_id, ingest_job_id \
+             FROM kb_documents WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(copies)
+    }
+
+    /// A document that was ready, and that `job` is indexing again as `new_{job}`.
+    async fn replacing(&self, job: &str) -> TestResult<Uuid> {
+        let id = self.indexing(job).await?;
+        self.run(
+            &format!(
+                "UPDATE kb_documents SET replacement_doc_id = 'new_{job}', replaces_ready = true \
+                 WHERE tenant_id = $1 AND id = $2"
+            ),
+            id,
+        )
+        .await?;
+        Ok(id)
+    }
+
+    /// The remote documents that wait to be deleted.
+    async fn waiting(&self) -> TestResult<Vec<String>> {
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        let waiting = sqlx::query_scalar(
+            "SELECT external_doc_id FROM kb_deletion_outbox \
+             WHERE completed_at IS NULL AND external_doc_id IS NOT NULL ORDER BY external_doc_id",
+        )
+        .fetch_all(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(waiting)
     }
 }
 
@@ -487,6 +541,94 @@ async fn what_a_live_row_still_names_is_not_deleted() -> TestResult {
     .await?;
     for id in entries.iter().take(2) {
         assert_eq!(f.drain(&service, Pick::Entry(*id)).await?.deleted, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copy_known_only_by_its_job_is_looked_up_and_deleted() -> TestResult {
+    let Some(f) = Fx::new().await? else {
+        return Ok(());
+    };
+    let service = Service::start().await?;
+    let queue = async |job: &str| -> TestResult<Uuid> {
+        let id = f.queue("col", None, "document").await?;
+        f.run(
+            &format!(
+                "UPDATE kb_deletion_outbox SET external_job_id = '{job}' \
+                 WHERE tenant_id = $1 AND id = $2"
+            ),
+            id,
+        )
+        .await?;
+        Ok(id)
+    };
+    let live = f.indexing("job_other").await?;
+    for (job, document, status, code, deleted, why) in [
+        (
+            "job_1",
+            Some("doc_1".to_owned()),
+            "succeeded",
+            200,
+            true,
+            None,
+        ),
+        // Nothing to delete: the job never got to a document, or nobody knows it.
+        ("job_2", None, "failed", 200, true, None),
+        ("job_3", None, "running", 404, true, None),
+        // Not yet, or not at all while a live row names it.
+        (
+            "job_4",
+            None,
+            "running",
+            200,
+            false,
+            Some("job_has_no_document_yet"),
+        ),
+        (
+            "job_5",
+            None,
+            "running",
+            500,
+            false,
+            Some("upstream_failed"),
+        ),
+        (
+            "job_6",
+            Some(format!("doc_{live}")),
+            "succeeded",
+            200,
+            false,
+            Some("still_in_use"),
+        ),
+    ] {
+        service.job(job, status, None);
+        if let Some(document) = &document {
+            let mut script = service.lock();
+            script.documents.insert(job.to_owned(), document.clone());
+        }
+        if code != 200 {
+            service.refuse(&format!("/v1/jobs/{job}"), code);
+        }
+        let entry = queue(job).await?;
+        f.drain(&service, Pick::Entry(entry)).await?;
+        let entry = f.entry(entry).await?;
+        assert_eq!(
+            (entry.done, entry.last_error.as_deref()),
+            (deleted, why),
+            "{job}"
+        );
+        let deletes: Vec<String> = service
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("DELETE"))
+            .collect();
+        let expected: &[&str] = if job == "job_1" {
+            &["DELETE /v1/documents/doc_1"]
+        } else {
+            &[]
+        };
+        assert_eq!(deletes, expected, "{job}");
     }
     Ok(())
 }
@@ -706,5 +848,127 @@ async fn two_workers_ask_about_each_document_once() -> TestResult {
     let (a, b) = tokio::join!(f.follow(&service), f.follow(&service));
     assert_eq!(a?.waiting + b?.waiting, 10);
     assert_eq!(service.calls(), expected);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Replacements
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_worker_ends_a_replacement_for_better_or_worse() -> TestResult {
+    let Some(f) = Fx::new().await? else {
+        return Ok(());
+    };
+    let service = Service::start().await?;
+    let (good, bad, late) = (
+        f.replacing("job_good").await?,
+        f.replacing("job_bad").await?,
+        f.replacing("job_late").await?,
+    );
+    f.run(
+        "UPDATE kb_documents SET ingest_started_at = now() - interval '25 hours' \
+         WHERE tenant_id = $1 AND id = $2",
+        late,
+    )
+    .await?;
+    service.job("job_good", "succeeded", None);
+    service.job("job_bad", "failed", Some("No text found."));
+    // While it lasts, neither copy may be deleted.
+    let early = f.queue("col", Some("new_job_good"), "document").await?;
+    f.drain(&service, Pick::Entry(early)).await?;
+    assert_eq!(
+        f.entry(early).await?.last_error.as_deref(),
+        Some("still_in_use")
+    );
+    f.run(
+        "DELETE FROM kb_deletion_outbox WHERE tenant_id = $1 AND id = $2",
+        early,
+    )
+    .await?;
+
+    assert_eq!(f.follow(&service).await?.settled, 3);
+    let copies = |external: String, job: Option<&str>| Copies {
+        status: "ready".to_owned(),
+        external_doc_id: Some(external),
+        replacement_doc_id: None,
+        ingest_job_id: job.map(str::to_owned),
+    };
+    let swapped = copies("new_job_good".to_owned(), Some("job_good"));
+    assert_eq!(f.copies(good).await?, swapped);
+    assert_eq!(f.copies(bad).await?, copies(format!("doc_{bad}"), None));
+    assert_eq!(f.copies(late).await?, copies(format!("doc_{late}"), None));
+    for (id, why) in [(bad, "No text found."), (late, "24 hours")] {
+        let message = f.document(id).await?.error_message.unwrap_or_default();
+        assert!(message.contains("Reindexing failed"), "{message}");
+        assert!(message.contains(why), "{message}");
+    }
+    let mut unused = vec![
+        format!("doc_{good}"),
+        "new_job_bad".to_owned(),
+        "new_job_late".to_owned(),
+    ];
+    unused.sort();
+    assert_eq!(f.waiting().await?, unused);
+    Ok(())
+}
+
+#[tokio::test]
+async fn of_two_answers_about_one_run_the_first_end_stands() -> TestResult {
+    let Some(f) = Fx::new().await? else {
+        return Ok(());
+    };
+    let says = |status: &str| IngestOutcome::new(status, Some("Broke."));
+    for (first, second, kept) in [
+        ("succeeded", "running", "ready"),
+        ("succeeded", "failed", "ready"),
+        ("failed", "running", "failed"),
+        // The one that may still turn out well.
+        ("failed", "succeeded", "ready"),
+    ] {
+        let id = f.indexing("job").await?;
+        let mut tx = f.app.begin_tenant(f.tenant, Some(f.user)).await?;
+        let run: IngestRun = sqlx::query_as(
+            "SELECT id, ingest_job_id, ingest_started_at FROM kb_documents WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(tx.conn())
+        .await?;
+        assert!(store_outcome(&mut tx, &run, &says(first)).await?);
+        let stored = store_outcome(&mut tx, &run, &says(second)).await?;
+        tx.commit().await?;
+        assert_eq!(stored, (first, second) == ("failed", "succeeded"));
+        assert_eq!(f.document(id).await?.status, kept, "{first}, {second}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_workers_end_one_replacement_once() -> TestResult {
+    let Some(f) = Fx::new().await? else {
+        return Ok(());
+    };
+    let id = f.replacing("job").await?;
+    let mut tx = f.app.begin_tenant(f.tenant, Some(f.user)).await?;
+    let run: IngestRun = sqlx::query_as(
+        "SELECT id, ingest_job_id, ingest_started_at FROM kb_documents WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    let end = async || -> TestResult<bool> {
+        let mut tx = f.worker.begin_tenant(f.tenant, None).await?;
+        let failed = IngestOutcome::new("failed", Some("Broke."));
+        let stored = store_outcome(&mut tx, &run, &failed).await?;
+        // Until the other one waits for this transaction.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tx.commit().await?;
+        Ok(stored)
+    };
+    let (a, b) = tokio::join!(end(), end());
+    assert_eq!(u8::from(a?) + u8::from(b?), 1);
+    assert_eq!(f.copies(id).await?.status, "ready");
+    assert_eq!(f.waiting().await?, ["new_job"]);
     Ok(())
 }

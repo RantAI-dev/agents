@@ -6548,6 +6548,12 @@
           },
           "404": {
             "description": ""
+          },
+          "502": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
           }
         },
         "security": [
@@ -19930,6 +19936,13 @@
           },
           "output": {
             "description": "Step output. `null` on a same-tenant view of another user's run: outputs are runner-scoped,\nbecause a step may have used that runner's personal MCP credentials or private KBs."
+          },
+          "outputWithheld": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when the runner's own `output` is left out because the step was made from a source\nthey can no longer read; absent otherwise."
           },
           "status": {
             "type": "string"

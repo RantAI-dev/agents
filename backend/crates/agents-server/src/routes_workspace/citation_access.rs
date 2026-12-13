@@ -82,7 +82,7 @@ pub(super) async fn settled_for_display(
 
 /// The citation `value` is, if it is one. The cheap look at the keys keeps a large tool output from
 /// being decoded at every level.
-fn as_citation(value: &Value) -> Option<ChatCitationDto> {
+pub(super) fn as_citation(value: &Value) -> Option<ChatCitationDto> {
     let fields = value.as_object()?;
     if !["docId", "kbId", "snippet"]
         .iter()
@@ -93,7 +93,8 @@ fn as_citation(value: &Value) -> Option<ChatCitationDto> {
     serde_json::from_value(value.clone()).ok()
 }
 
-fn collect_sources(value: &Value, sources: &mut HashSet<DocRef>) {
+/// The documents that the citations inside `value` name.
+pub(crate) fn collect_sources(value: &Value, sources: &mut HashSet<DocRef>) {
     if let Some(cite) = as_citation(value) {
         sources.insert(cite.source());
         return;

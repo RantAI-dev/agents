@@ -35,10 +35,12 @@ pub(crate) mod pipeline_execution;
 pub(crate) mod pipeline_mapping;
 pub(crate) mod pipeline_runs;
 mod pipeline_runs_api;
+mod pipeline_sources;
 mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
 pub(crate) mod safety_model;
+pub(crate) mod service_notices;
 pub(crate) mod workspace_features;
 
 use agents_db::TenantTx;

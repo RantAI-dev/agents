@@ -6,13 +6,17 @@
 //! | a turn that is still running when access goes away, and what upstream refuses | `turns` |
 //! | receipts, documents, jobs, connectors, projects, diagnostics, downloads | `routes` |
 //! | deletes, reindexes and syncs that reach `rantai-kb`, or do not | `sync` |
+//! | the old and the new copy while a document is replaced, and runs that end twice | `replacement` |
+//! | what the service's own diagnostics and the deletion queue tell whom | `diagnostics` |
+//! | a turn that waits for its files, and the sweep that may take them | `files` |
+//! | what a pipeline made of passages, and the numbers it cites by | `pipelines` |
 //! | which part of a stored document is read, and the numbers of its citations | `local_reading` |
 //!
 //! Every refusal stands next to the person who may read, so a route that is simply broken fails here
 //! too.
 use crate::common::*;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,7 +38,11 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 mod citations;
+mod diagnostics;
+mod files;
 mod local_reading;
+mod pipelines;
+mod replacement;
 mod routes;
 mod sync;
 mod turns;
@@ -316,6 +324,10 @@ struct UpstreamState {
     search: Value,
     /// What the next search answers with, once.
     first_search: Option<Value>,
+    /// `(status, error)` by job id; a job without an entry has succeeded.
+    jobs: BTreeMap<String, (String, Option<String>)>,
+    /// What reading a document reports besides its text.
+    degrades: Option<Value>,
 }
 
 impl Upstream {
@@ -368,6 +380,13 @@ impl Upstream {
     fn set(&self, change: impl FnOnce(&mut UpstreamState)) -> TestResult {
         change(&mut *self.shared.lock().map_err(|_| "poisoned")?);
         Ok(())
+    }
+
+    fn job(&self, id: &str, status: &str, error: Option<&str>) -> TestResult {
+        let answer = (status.to_owned(), error.map(str::to_owned));
+        self.set(|state| {
+            state.jobs.insert(id.to_owned(), answer);
+        })
     }
 
     /// The calls since the last time this was asked.
@@ -435,12 +454,21 @@ fn upstream_answer(
         }),
         ["documents", doc, "content"] => json!({
             "documentId": doc, "text": "upstream text", "range": {}, "truncated": false,
-            "nextCursor": null, "refs": [], "degrades": []
+            "nextCursor": null, "refs": [],
+            "degrades": state.degrades.clone().unwrap_or_else(|| json!([]))
         }),
         ["tables"] => json!({ "tables": [] }),
-        ["jobs", job] => json!({
-            "id": job, "documentId": job.replace("job", "doc"), "status": "succeeded", "step": "done", "progress": 1.0
-        }),
+        ["jobs", job] => {
+            let (status, error) = state
+                .jobs
+                .get(*job)
+                .cloned()
+                .unwrap_or_else(|| ("succeeded".to_owned(), None));
+            json!({
+                "id": job, "documentId": job.replace("job", "doc"), "status": status,
+                "step": "done", "progress": 1.0, "error": error
+            })
+        }
         ["jobs", _, "retry"] => json!({ "jobId": "rkb_job_again" }),
         _ => json!({}),
     };

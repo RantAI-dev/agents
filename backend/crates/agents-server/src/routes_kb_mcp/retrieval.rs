@@ -8,6 +8,7 @@ use agents_kernel::{ApiError, UserId};
 use uuid::Uuid;
 
 use super::kb_grants::evaluate_kb_access;
+use super::kb_local_reader::marked_page_at;
 use crate::AppState;
 use crate::routes_prisms_billing::shared::tenant_tx_for_actor;
 use crate::routes_workspace::common::{ChatCitationDto, internal};
@@ -425,6 +426,9 @@ fn snippet_and_page(text: &str, phrase: &str, terms: &[&str], page_count: i32) -
         .saturating_sub(WIDTH / 2)
         .min(count.saturating_sub(WIDTH));
     let snippet: String = clean.chars().skip(start).take(WIDTH).collect();
+    if let Some(page) = marked_page_at(text, page_count, center) {
+        return (snippet.trim().to_owned(), page);
+    }
     let page = (center as u64 * u64::try_from(page_count).unwrap_or(1))
         / u64::try_from(count.max(1)).unwrap_or(1)
         + 1;

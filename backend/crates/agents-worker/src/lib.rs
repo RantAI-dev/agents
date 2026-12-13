@@ -122,7 +122,7 @@ async fn sweep_files(pool: &agents_db::DbPool) {
             }
         };
         match deleted {
-            Ok(report) if report == files::ObjectReport::default() => {}
+            Ok(report) if report.deleted + report.kept + report.failed == 0 => {}
             Ok(report) => tracing::info!(
                 deleted = report.deleted,
                 kept = report.kept,

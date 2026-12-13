@@ -230,6 +230,36 @@ describe("approvals", () => {
     expect(seen[1]?.body).toMatchObject({ approvalId: base.approvalId, resourceVersion: 3 });
   });
 
+  test("a request whose arguments are withheld says why and cannot be approved", () => {
+    const html = renderToStaticMarkup(
+      <PendingInvocationList
+        busyId={null}
+        onDecide={noop}
+        requests={[
+          {
+            id: "inv-2",
+            serverId: SERVER.id,
+            serverName: "Linear",
+            toolId: TOOL.id,
+            toolName: "create_issue",
+            originKind: "pipeline",
+            originCallId: "run-1:2",
+            securityRevision: 2,
+            approvedSchemaSha256: SHA,
+            argsPreview: null,
+            decision: "pending",
+            executionState: "pending",
+            expiresAt: "2026-12-01T05:10:00Z",
+            createdAt: "2026-12-01T05:00:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("Arguments withheld");
+    expect(html).not.toContain("No arguments supplied");
+    expect(html.match(/<button[^>]*disabled/g)).toHaveLength(1);
+  });
+
   test("pending durable invocation list renders server, tool, redacted args and decision buttons", () => {
     const html = renderToStaticMarkup(
       <PendingInvocationList

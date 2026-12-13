@@ -26,6 +26,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
+use super::pipeline_sources::{SOURCE_LOST, lost_origins};
 use crate::AppState;
 use crate::http::request_id;
 use crate::oauth_config::{open_stored_secret, seal_stored_secret};
@@ -132,12 +133,55 @@ struct InvocationRow {
     created_at: DateTime<Utc>,
 }
 
+/// `origin_kind` of a call that a pipeline step makes; its origin is `{run_id}:{step_index}`.
+const PIPELINE_ORIGIN: &str = "pipeline";
+
 const INVOCATION_SELECT: &str = "SELECT i.id, i.server_id, s.name AS server_name, i.tool_id, \
      i.tool_name, i.origin_kind, i.origin_call_id, i.security_revision, i.approved_schema_sha256, \
      i.args_preview_json, i.decision, i.execution_state, i.expires_at, i.decided_at, \
      i.executed_at, i.result_summary, i.output_json, i.tool_call_id, i.created_at \
      FROM mcp_invocations i \
      JOIN mcp_servers s ON s.tenant_id = i.tenant_id AND s.id = i.server_id";
+
+/// Takes back the arguments and the result of a pipeline's call that was made from a source the
+/// person can no longer read.
+async fn settled(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    rows: Vec<InvocationRow>,
+) -> Result<Vec<McpInvocationDto>, ApiError> {
+    let origins = rows
+        .iter()
+        .filter(|row| row.origin_kind == PIPELINE_ORIGIN)
+        .map(|row| row.origin_call_id.as_str());
+    let lost = lost_origins(tx, user, origins).await?;
+    let lost: Vec<bool> = rows
+        .iter()
+        .map(|row| lost.contains(row.origin_call_id.as_str()))
+        .collect();
+    let mut shown = Vec::with_capacity(rows.len());
+    for (row, is_lost) in rows.into_iter().zip(lost) {
+        let mut dto = invocation_dto(row);
+        if is_lost {
+            dto.args_preview = Value::Null;
+            dto.result_summary = None;
+            dto.output = None;
+        }
+        shown.push(dto);
+    }
+    Ok(shown)
+}
+
+async fn settled_one(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    row: InvocationRow,
+) -> Result<McpInvocationDto, ApiError> {
+    settled(tx, user, vec![row])
+        .await?
+        .pop()
+        .ok_or_else(internal)
+}
 
 fn invocation_dto(row: InvocationRow) -> McpInvocationDto {
     McpInvocationDto {
@@ -506,7 +550,7 @@ async fn list_requests(
             .await
             .map_err(|_| internal())?;
         let next_cursor = next_cursor(&rows, |row| row.id, limit);
-        let data = rows.into_iter().map(invocation_dto).collect();
+        let data = settled(&mut tx, principal.user_id, rows).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(McpInvocationsPage { data, next_cursor }).into_response())
     }
@@ -537,11 +581,10 @@ async fn get_request(
             .fetch_optional(tx.conn())
             .await
             .map_err(|_| internal())?;
+        let row = row.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        let shown = settled_one(&mut tx, principal.user_id, row).await?;
         tx.commit().await.map_err(|_| internal())?;
-        let Some(row) = row else {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        };
-        Ok(Json(invocation_dto(row)).into_response())
+        Ok(Json(shown).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -626,7 +669,7 @@ async fn decide_in_transaction(
         let current = load_invocation(tx, id)
             .await?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-        return Ok(invocation_dto(current));
+        return settled_one(tx, principal.user_id, current).await;
     }
     if row.expires_at <= Utc::now() {
         sqlx::query(
@@ -681,7 +724,7 @@ async fn decide_in_transaction(
     let updated = load_invocation(tx, id)
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-    Ok(invocation_dto(updated))
+    settled_one(tx, principal.user_id, updated).await
 }
 
 #[utoipa::path(
@@ -737,13 +780,15 @@ async fn execute_approved_invocation(
         args_sealed_envelope: Option<Value>,
         agent_id: Option<Uuid>,
         agent_detached_at: Option<DateTime<Utc>>,
+        origin_kind: String,
+        origin_call_id: String,
     }
     let row = {
         let mut tx = tenant_tx(state, principal).await?;
         let row: Option<ExecuteRow> = sqlx::query_as(
             "SELECT server_id, tool_id, security_revision, decision, execution_state, \
                     consumed_at, expires_at, jcs_args_hash, args_sealed_envelope, agent_id, \
-                    agent_detached_at \
+                    agent_detached_at, origin_kind, origin_call_id \
              FROM mcp_invocations WHERE id = $1 AND actor_user_id = $2",
         )
         .bind(invocation_id)
@@ -788,7 +833,15 @@ async fn execute_approved_invocation(
         let mut tx = tenant_tx(state, principal).await?;
         let loaded =
             load_live_tool_state(&mut tx, principal.user_id, row.server_id, row.tool_id).await?;
-        // The approval says yes to the call, not to an agent that no longer has the server.
+        // The approval says yes to the call, not to passing on what the person can no longer read.
+        let origin = (row.origin_kind == PIPELINE_ORIGIN).then_some(row.origin_call_id.as_str());
+        if !lost_origins(&mut tx, principal.user_id, origin.into_iter())
+            .await?
+            .is_empty()
+        {
+            return Err(ApiError::new(ErrorCode::Conflict).message(SOURCE_LOST));
+        }
+        // Nor to an agent that no longer has the server.
         let refused = match agent {
             Some(agent) => check_agent_binding(&mut tx, agent, row.server_id, row.tool_id)
                 .await?
@@ -856,8 +909,9 @@ async fn execute_approved_invocation(
     let updated = load_invocation(&mut tx, invocation_id)
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    let shown = settled_one(&mut tx, principal.user_id, updated).await?;
     tx.commit().await.map_err(|_| internal())?;
-    Ok(invocation_dto(updated))
+    Ok(shown)
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {

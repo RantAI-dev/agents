@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
@@ -100,6 +101,13 @@ impl Store {
         self.objects.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The id it carries since it was registered.
+    fn id(&self) -> TestResult<Uuid> {
+        let objects = self.lock();
+        let id = objects.stored.get("system/store-id").ok_or("no id")?;
+        Ok(Uuid::try_parse_ascii(id)?)
+    }
+
     fn fail(&self, failing: bool) {
         self.lock().failing = failing;
     }
@@ -162,11 +170,13 @@ impl Fx {
         let app = DbPool::connect(&app_url, 4).await?;
         let (tenant, user) = (TenantId::new(), UserId::new());
         seed_tenant(&app, tenant, user, "files").await?;
+        let store = Store::start().await?;
+        register_store(&app, &store.client).await?;
         Ok(Some(Self {
             migrator,
             app,
             maint: DbPool::connect(&maint_url, 6).await?,
-            store: Store::start().await?,
+            store,
             tenant,
             user,
             _lock: lock,
@@ -337,7 +347,8 @@ impl Fx {
     }
 
     async fn delete(&self) -> TestResult<ObjectReport> {
-        Ok(delete_tenant_objects(&self.maint, &self.store.client, self.tenant).await?)
+        let store = &self.store.client;
+        Ok(delete_tenant_objects(&self.maint, store, self.store.id()?, self.tenant).await?)
     }
 
     async fn hold(&self, on: bool) -> TestResult {
@@ -709,9 +720,10 @@ async fn sweepers_at_once_delete_each_object_once_and_lose_none() -> TestResult 
     tx.commit().await?;
 
     let mut sweepers = tokio::task::JoinSet::new();
+    let id = fx.store.id()?;
     for _ in 0..3 {
         let (pool, store, tenant) = (fx.maint.clone(), fx.store.client.clone(), fx.tenant);
-        sweepers.spawn(async move { delete_tenant_objects(&pool, &store, tenant).await });
+        sweepers.spawn(async move { delete_tenant_objects(&pool, &store, id, tenant).await });
     }
     let mut total = 0;
     while let Some(report) = sweepers.join_next().await {
@@ -784,6 +796,126 @@ async fn a_key_outside_the_tenant_is_never_deleted() -> TestResult {
     assert_eq!((report.deleted, report.failed), (1, 1));
     assert!(fx.store.has(&foreign));
     assert!(!fx.store.has(&own));
+    Ok(())
+}
+
+/// The row is gone from the sweep's sight only while somebody holds it, and for a limited time.
+#[tokio::test]
+async fn a_file_a_turn_has_accepted_is_kept_until_its_time_is_over() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat().await?;
+    let key = fx.key("accepted");
+    let in_chat = Attachment {
+        chat: Some(chat),
+        ..Attachment::default()
+    };
+    let file = fx.attach(&key, &in_chat).await?;
+    fx.run("UPDATE chat_sessions SET deleted_at = now() WHERE tenant_id = $1 AND user_id = $2")
+        .await?;
+    // The turn has not committed yet when the sweep gets to the row.
+    let reserve = format!(
+        "UPDATE chat_attachments SET reserved_until = now() + interval '1 hour' WHERE id = '{file}'"
+    );
+    let mut accepting = fx.app.begin_tenant(fx.tenant, Some(fx.user)).await?;
+    sqlx::query(&reserve).execute(accepting.conn()).await?;
+    let accept = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        accepting.commit().await?;
+        TestResult::Ok(())
+    };
+    let (purged, accepted) = tokio::join!(fx.purge(), accept);
+    accepted?;
+    assert_eq!(purged?, 0);
+    assert_eq!(fx.purge().await?, 0);
+
+    // A turn that crashed never stores a message, and its time passes all the same.
+    fx.run(
+        "UPDATE chat_attachments SET reserved_until = now() - interval '1 second' \
+         WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .await?;
+    assert_eq!(fx.purge().await?, 1);
+    assert_eq!(fx.queued().await?, set([&key]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_waits_for_the_store_it_was_queued_for() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let expired = Attachment {
+        expires_in: Some(-1),
+        ..Attachment::default()
+    };
+    let (old, new) = (fx.key("old"), fx.key("new"));
+    fx.attach(&old, &expired).await?;
+    assert_eq!(fx.purge().await?, 1);
+
+    // The API and the worker move to an empty store before the worker got to the key.
+    let empty = Store::start().await?;
+    register_store(&fx.app, &empty.client).await?;
+    let report = delete_objects(&fx.maint, &empty.client).await?;
+    assert!(report.elsewhere >= 1, "{report:?}");
+    assert_eq!(report.deleted, 0);
+    assert_eq!(fx.queued().await?, set([&old]));
+    assert!(fx.store.has(&old));
+
+    // What is queued from now on is for the new store.
+    fx.attach(&new, &expired).await?;
+    empty
+        .client
+        .put(&new, b"bytes", "text/plain")
+        .await
+        .map_err(|err| err.code.as_str())?;
+    assert_eq!(fx.purge().await?, 1);
+
+    // A worker started on the old store finishes what was meant for it, and nothing else.
+    assert!(delete_objects(&fx.maint, &fx.store.client).await?.deleted >= 1);
+    assert_eq!(fx.queued().await?, set([&new]));
+    assert!(!fx.store.has(&old) && empty.has(&new));
+    let done = delete_objects(&fx.maint, &fx.store.client).await;
+    assert!(matches!(done, Err(WorkerError::WrongStore)), "{done:?}");
+
+    assert!(delete_objects(&fx.maint, &empty.client).await?.deleted >= 1);
+    assert!(fx.queued().await?.is_empty() && !empty.has(&new));
+
+    // Going back is the same store again, with the keys that wait for it.
+    register_store(&fx.app, &fx.store.client).await?;
+    fx.attach(&old, &expired).await?;
+    fx.purge().await?;
+    register_store(&fx.app, &empty.client).await?;
+    register_store(&fx.app, &fx.store.client).await?;
+    assert!(delete_objects(&fx.maint, &fx.store.client).await?.deleted >= 1);
+    assert!(fx.queued().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_queued_before_any_store_was_registered_belongs_to_the_first_one() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    sqlx::query("DELETE FROM object_store_identities")
+        .execute(fx.migrator.raw_pool())
+        .await?;
+    let key = fx.key("early");
+    let expired = Attachment {
+        expires_in: Some(-1),
+        ..Attachment::default()
+    };
+    fx.attach(&key, &expired).await?;
+    fx.purge().await?;
+    register_store(&fx.app, &fx.store.client).await?;
+    let empty = Store::start().await?;
+    register_store(&fx.app, &empty.client).await?;
+    delete_objects(&fx.maint, &empty.client).await?;
+    assert_eq!(fx.queued().await?, set([&key]));
+    delete_objects(&fx.maint, &fx.store.client).await?;
+    assert!(fx.queued().await?.is_empty());
+    assert!(!fx.store.has(&key));
     Ok(())
 }
 

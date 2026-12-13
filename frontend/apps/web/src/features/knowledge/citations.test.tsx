@@ -9,11 +9,13 @@ import {
   clampPage,
   documentText,
   highlightPassage,
+  isWithheld,
   matchesInDocument,
   orderedSources,
   parseCitedText,
   stepSource,
   textFilename,
+  withhold,
 } from "./citations";
 
 function cite(index: number, over: Partial<ChatCitationDto> = {}): ChatCitationDto {
@@ -153,6 +155,16 @@ describe("source viewer", () => {
 describe("a source the reader may no longer open", () => {
   const gone = cite(2, { title: "", filename: "", snippet: "", score: 0, available: false });
   const sources = [cite(1), gone];
+
+  test("a refusal empties every citation of that document and no other", () => {
+    const list = [cite(1, { docId: "a" }), cite(2, { docId: "b" }), cite(3, { docId: "a" })];
+    const left = withhold(list, new Set(["a"]));
+    expect(left.map(isWithheld)).toEqual([true, false, true]);
+    expect(left.map((c) => c.index)).toEqual([1, 2, 3]);
+    expect(left[0]).toMatchObject({ title: "", filename: "", snippet: "", evidenceId: null });
+    expect(left[1]).toBe(list[1] as ChatCitationDto);
+    expect(withhold(list, new Set())).toBe(list);
+  });
 
   test("the card names it unavailable and offers nothing to open", () => {
     const html = renderToStaticMarkup(

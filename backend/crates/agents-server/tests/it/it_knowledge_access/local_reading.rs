@@ -347,3 +347,92 @@ async fn a_source_has_one_number_for_the_model_and_the_reader() -> TestResult {
     assert_eq!(order, [&json!(1), &json!(2), &json!(3), &json!(4)]);
     Ok(())
 }
+
+/// A PDF with one line of text on each page, small enough to be written by hand.
+fn pdf(lines: &[&str]) -> Vec<u8> {
+    let first_page = 4;
+    let kids: Vec<String> = (0..lines.len())
+        .map(|at| format!("{} 0 R", first_page + 2 * at))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            lines.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for (at, line) in lines.iter().enumerate() {
+        let content = first_page + 2 * at + 1;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4000 200] /Contents {content} 0 R \
+               /Resources << /Font << /F1 3 0 R >> >> >>"
+        ));
+        let stream = format!("BT /F1 12 Tf 20 100 Td ({line}) Tj ET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+    }
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (at, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", at + 1));
+    }
+    let start = out.len();
+    out.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for offset in offsets {
+        out.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    out.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    out.into_bytes()
+}
+
+#[tokio::test]
+async fn every_page_of_a_pdf_is_found_where_it_is() -> TestResult {
+    let Some(f) = Fx::local().await? else {
+        return Ok(());
+    };
+    let kb = f.kb("Manuals").await?;
+    let lines = [
+        "The first page talks about Merbabu and goes on about it for a good while, twice.",
+        // Much longer, so that its first words are in the first half of the whole text.
+        &format!(
+            "Lawu. {}",
+            "The second page has many more words to count. ".repeat(6)
+        ),
+    ];
+    let body = json!({ "filename": "hills.pdf", "dataBase64": BASE64.encode(pdf(&lines)) });
+    let path = format!("/v1/kb/{kb}/upload");
+    let doc = f.ok(&f.owner, Method::POST, &path, Some(body)).await?;
+    assert_eq!(at(&doc, "/pageCount")?, &json!(2), "{doc}");
+    assert_eq!(text_at(&doc, "/status")?, "ready", "{doc}");
+    let doc = id(&doc)?;
+    let base = format!("/v1/kb/{kb}/documents/{doc}");
+    for (page, word, other) in [(1, "Merbabu", "Lawu"), (2, "Lawu", "Merbabu")] {
+        let part = f
+            .get(&f.owner, &format!("{base}/content?pageStart={page}"))
+            .await?;
+        let text = text_at(&part, "/text")?;
+        assert!(text.contains(word) && !text.contains(other), "{part}");
+        assert_eq!(at(&part, "/range/pageStart")?, &json!(page));
+        // The receipt of a search names the page its words are on.
+        let body = json!({ "query": word, "kbIds": [kb] });
+        let found = f
+            .ok(&f.owner, Method::POST, "/v1/kb/search", Some(body))
+            .await?;
+        assert_eq!(at(&found, "/hits/0/page")?, &json!(page), "{found}");
+        let receipt = text_at(&found, "/hits/0/evidenceId")?;
+        let receipt = f.get(&f.owner, &format!("/v1/evidence/{receipt}")).await?;
+        assert!(text_at(&receipt, "/pageText")?.contains(word), "{receipt}");
+    }
+    Ok(())
+}

@@ -67,7 +67,8 @@ pub(super) async fn hash_document_content(
 
 /// Finds another document in the same KB with identical content. Scoped to `(tenant, kb)` so a
 /// duplicate scan can never observe another tenant's or another KB's document ids, and to the
-/// documents the caller may read: a hidden twin counts as none.
+/// documents the caller may read: a hidden twin counts as none. So does one that failed, because
+/// nothing finds it.
 pub(super) async fn find_duplicate_doc(
     tx: &mut TenantTx<'_>,
     kb_id: Uuid,
@@ -76,7 +77,7 @@ pub(super) async fn find_duplicate_doc(
 ) -> Result<Option<Uuid>, ApiError> {
     sqlx::query_scalar(&format!(
         "SELECT id FROM kb_documents
-         WHERE tenant_id = $1 AND kb_id = $2 AND content_sha256 = $3 AND {}
+         WHERE tenant_id = $1 AND kb_id = $2 AND content_sha256 = $3 AND status <> 'failed' AND {}
          ORDER BY created_at ASC, id ASC LIMIT 1",
         document_acl("$4")
     ))
@@ -409,7 +410,7 @@ async fn kb_diagnostics(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        require_kb(&mut tx, principal.user_id, id, AccessLevel::View).await?;
+        let access = require_kb_access(&mut tx, principal.user_id, id, AccessLevel::View).await?;
         let backend_kind: String =
             sqlx::query_scalar("SELECT backend_kind FROM knowledge_base_refs WHERE id = $1")
                 .bind(id)
@@ -443,10 +444,14 @@ async fn kb_diagnostics(
             .await
             .map_err(|_| internal())?;
 
+        // Nobody can say whether the caller was allowed to see what is being deleted.
         let pending: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM kb_deletion_outbox WHERE kb_id = $1 AND completed_at IS NULL",
+            "SELECT count(*) FROM kb_deletion_outbox \
+             WHERE tenant_id = $1 AND kb_id = $2 AND completed_at IS NULL AND $3",
         )
+        .bind(principal.tenant_id.as_uuid())
         .bind(id)
+        .bind(access.can_manage_access)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;

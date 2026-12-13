@@ -122,9 +122,11 @@ function DocumentRowList({
                 {d.docKey ? <span className="rai-mono">{d.docKey}</span> : null}
               </div>
               {indexing && d.ingestJobId ? <JobProgress job={jobs[d.id]} /> : null}
-              {d.status === "failed" && d.errorMessage ? (
+              {/* A ready document keeps the message of a reindex that failed. */}
+              {!indexing && d.errorMessage ? (
                 <p className="kb-doc__error">{d.errorMessage}</p>
-              ) : !indexing || d.contentText ? (
+              ) : null}
+              {d.status === "failed" && d.errorMessage ? null : !indexing || d.contentText ? (
                 <p className="kb-doc__snippet">{snippetOf(d.contentText)}</p>
               ) : null}
             </div>

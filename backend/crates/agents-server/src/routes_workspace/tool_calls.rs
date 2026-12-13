@@ -150,7 +150,15 @@ pub(super) async fn run_tool_call(
         budget.total = budget.total.saturating_add(1);
         let input = args.get("input").and_then(Value::as_str).map(str::to_owned);
         let scope = ctx.kb_scope.clone();
-        let call = pipeline_call(state.clone(), principal, pipeline.clone(), scope, input);
+        let known = citations.to_vec();
+        let call = pipeline_call(
+            state.clone(),
+            principal,
+            pipeline.clone(),
+            scope,
+            input,
+            known,
+        );
         let end = run_detached(stop, audit, "pipeline", run.canonical_name.clone(), call).await;
         run.exec = end.map_or_else(stopped, |end| end.exec);
         return run;

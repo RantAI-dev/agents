@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::WorkerError;
+use crate::kb_deletions::{RemoteCopy, queue_copy};
 
 /// How long a document may be indexing before it counts as failed.
 const MAX_AGE_HOURS: i32 = 24;
@@ -43,8 +44,76 @@ pub struct IngestReport {
     pub unreachable: bool,
 }
 
-/// Stores what the service said about `run`, unless the document has started another one since.
-/// Returns whether it was stored. The polling route and the worker both write through this.
+/// The copies of a document at the moment its run ends.
+#[derive(sqlx::FromRow)]
+struct Copies {
+    kb_id: Uuid,
+    status: String,
+    external_doc_id: Option<String>,
+    replacement_doc_id: Option<String>,
+    replaces_ready: bool,
+}
+
+/// What becomes of the document, and the copy that is of no use any more.
+struct End {
+    status: &'static str,
+    error_message: Option<String>,
+    external_doc_id: Option<String>,
+    job_id: Option<String>,
+    failed_job_id: Option<String>,
+    unused: Option<String>,
+}
+
+/// A replacement takes over only once it is ready. One that failed leaves the document as it was
+/// before, except that it says so.
+fn end_of(run: &IngestRun, copies: Copies, outcome: &IngestOutcome) -> End {
+    let is_ready = outcome.status == "ready";
+    match copies.replacement_doc_id {
+        None => End {
+            status: outcome.status,
+            error_message: outcome.error_message.clone(),
+            external_doc_id: copies.external_doc_id,
+            job_id: run.job_id.clone(),
+            failed_job_id: None,
+            unused: None,
+        },
+        Some(new) if is_ready => End {
+            status: "ready",
+            error_message: None,
+            external_doc_id: Some(new),
+            job_id: run.job_id.clone(),
+            failed_job_id: None,
+            unused: copies.external_doc_id,
+        },
+        Some(new) => {
+            let (status, what) = if copies.replaces_ready {
+                (
+                    "ready",
+                    "Reindexing failed, and the earlier version is still in use.",
+                )
+            } else {
+                ("failed", "Reindexing failed.")
+            };
+            let why = outcome.error_message.as_deref().unwrap_or_default();
+            End {
+                status,
+                error_message: Some(format!("{what} {why}")),
+                external_doc_id: copies.external_doc_id,
+                // The job belongs to the copy that goes, so nothing may run it again.
+                job_id: None,
+                failed_job_id: run.job_id.clone(),
+                unused: Some(new),
+            }
+        }
+    }
+}
+
+/// Ends `run` with what the service said, unless the document has started another one since or is
+/// ready already. An answer that says the job still runs ends nothing. Returns whether something was
+/// stored. The polling route and the worker both write through this.
+///
+/// The document takes over its replacement, or drops it, in the same transaction that queues the
+/// other copy for deletion.
 ///
 /// # Errors
 /// Returns a database error on failure.
@@ -53,22 +122,51 @@ pub async fn store_outcome(
     run: &IngestRun,
     outcome: &IngestOutcome,
 ) -> Result<bool, WorkerError> {
+    if outcome.status == "indexing" {
+        return Ok(false);
+    }
     let tenant = tx.tenant_id().as_uuid();
-    let stored = sqlx::query(
-        "UPDATE kb_documents SET status = $5, error_message = $6, updated_at = now() \
+    let copies: Option<Copies> = sqlx::query_as(
+        "SELECT kb_id, status, external_doc_id, replacement_doc_id, replaces_ready \
+         FROM kb_documents \
          WHERE tenant_id = $1 AND id = $2 AND ingest_job_id IS NOT DISTINCT FROM $3 \
-           AND ingest_started_at = $4",
+           AND ingest_started_at = $4 FOR UPDATE",
     )
     .bind(tenant)
     .bind(run.document_id)
     .bind(&run.job_id)
     .bind(run.started_at)
-    .bind(outcome.status)
-    .bind(&outcome.error_message)
+    .fetch_optional(tx.conn())
+    .await?;
+    // A failure may still turn out well: the worker stops waiting after a day, the service does not.
+    let Some(copies) = copies.filter(|now| {
+        now.status == "indexing" || (now.status == "failed" && outcome.status == "ready")
+    }) else {
+        return Ok(false);
+    };
+    let kb_id = copies.kb_id;
+    let end = end_of(run, copies, outcome);
+    sqlx::query(
+        "UPDATE kb_documents \
+         SET status = $3, error_message = $4, external_doc_id = $5, ingest_job_id = $6, \
+             replacement_failed_job_id = $7, replacement_doc_id = NULL, replaces_ready = false, \
+             updated_at = now() \
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(run.document_id)
+    .bind(end.status)
+    .bind(&end.error_message)
+    .bind(&end.external_doc_id)
+    .bind(&end.job_id)
+    .bind(&end.failed_job_id)
     .execute(tx.conn())
-    .await?
-    .rows_affected();
-    Ok(stored == 1)
+    .await?;
+    if let Some(unused) = &end.unused {
+        let copy = RemoteCopy::Document(unused);
+        queue_copy(tx, kb_id, run.document_id, copy).await?;
+    }
+    Ok(true)
 }
 
 /// The tenants with documents to ask about.
@@ -125,7 +223,13 @@ pub async fn follow_tenant(
         let mut tx = pool.begin_tenant(tenant, None).await?;
         let settled = match outcome {
             Some(outcome) => store_outcome(&mut tx, &claimed.run, &outcome).await?,
-            None if claimed.is_expired => expire(&mut tx, &claimed.run).await?,
+            None if claimed.is_expired => {
+                let expired = IngestOutcome {
+                    status: "failed",
+                    error_message: Some(EXPIRED.to_owned()),
+                };
+                store_outcome(&mut tx, &claimed.run, &expired).await?
+            }
             None => {
                 ask_later(&mut tx, &claimed).await?;
                 false
@@ -175,25 +279,6 @@ async fn claim(
     .await?;
     tx.commit().await?;
     Ok(claimed)
-}
-
-/// Only while the document is still indexing: somebody may have stored the real result since.
-async fn expire(tx: &mut TenantTx<'_>, run: &IngestRun) -> Result<bool, WorkerError> {
-    let tenant = tx.tenant_id().as_uuid();
-    let expired = sqlx::query(
-        "UPDATE kb_documents SET status = 'failed', error_message = $5, updated_at = now() \
-         WHERE tenant_id = $1 AND id = $2 AND ingest_job_id IS NOT DISTINCT FROM $3 \
-           AND ingest_started_at = $4 AND status = 'indexing'",
-    )
-    .bind(tenant)
-    .bind(run.document_id)
-    .bind(&run.job_id)
-    .bind(run.started_at)
-    .bind(EXPIRED)
-    .execute(tx.conn())
-    .await?
-    .rows_affected();
-    Ok(expired == 1)
 }
 
 /// Asks again after 15, 30, 60… seconds, and every 10 minutes at most.
