@@ -41,6 +41,11 @@ export class ApiRequestError extends Error {
     return this.status === 403;
   }
 
+  /** What is wrong with the one thing that was sent, when the server says so. */
+  get detail(): string {
+    return this.fieldErrors[0]?.message || this.message;
+  }
+
   get isNetwork(): boolean {
     return this.code === "network_error";
   }

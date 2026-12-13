@@ -4833,7 +4833,7 @@
             }
           },
           "400": {
-            "description": "Unsupported file type, invalid base64, or file too large"
+            "description": "Unsupported file type, invalid base64, file too large, or a file that could not be read"
           },
           "401": {
             "description": "Authentication required"
@@ -11289,13 +11289,16 @@
             }
           },
           "400": {
-            "description": ""
+            "description": "Invalid base64, unsupported type, over 10 MiB, or a file without readable text"
           },
           "401": {
             "description": ""
           },
           "404": {
             "description": ""
+          },
+          "413": {
+            "description": "Request body over the upload limit"
           }
         },
         "security": [

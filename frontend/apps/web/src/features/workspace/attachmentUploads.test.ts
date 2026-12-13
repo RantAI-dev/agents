@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatAttachmentDto, UploadFileRequest } from "@rantai/api-client";
+import {
+  ApiRequestError,
+  type ChatAttachmentDto,
+  type UploadFileRequest,
+} from "@rantai/api-client";
 import {
   MAX_ATTACH_BYTES,
   type StagedFile,
@@ -137,6 +141,22 @@ describe("base64 upload", () => {
     const failed = await uploadStaged(failing, staged, file("scan.pdf"), false);
     expect(failed).toMatchObject({ status: "error", error: "File type not supported." });
     expect(stagedMeta(failed)).toBe("File type not supported.");
+
+    const unreadable = new ApiRequestError({
+      status: 400,
+      code: "invalid_request",
+      message: "Invalid request.",
+      fieldErrors: [
+        { field: "file", code: "unreadable_file", message: "The file could not be read." },
+      ],
+    });
+    const named = await uploadStaged(
+      { uploadFile: () => Promise.reject(unreadable) },
+      staged,
+      file("scan.pdf"),
+      false,
+    );
+    expect(named.error).toBe("The file could not be read.");
   });
 
   test("only server-accepted files are sent; offline text is inlined instead", () => {

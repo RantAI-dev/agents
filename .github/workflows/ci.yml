@@ -62,6 +62,11 @@ jobs:
         with:
           tool: cargo-nextest,cargo-deny
 
+      - name: Install PDF and Office readers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils unzip
+
       - name: Bootstrap PostgreSQL 18 roles
         run: |
           PGPASSWORD=rantai_dev_password psql -h 127.0.0.1 -p 55433 -U postgres -d rantai_agents -f infra/postgres/init-roles.sql

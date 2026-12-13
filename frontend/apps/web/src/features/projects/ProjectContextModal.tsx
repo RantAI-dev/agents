@@ -9,10 +9,11 @@ import { Button, EmptyState, Icon, Modal } from "@rantai/ui";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ProjectKbSubpanel, ProjectTextSubpanel } from "./ProjectContextPanels";
 import {
-  MAX_PROJECT_FILE_BYTES,
-  fileToBase64,
+  PROJECT_FILE_ACCEPT,
   formatBytes,
   formatShortDate,
+  refusedLines,
+  uploadProjectFiles,
 } from "./projectHelpers";
 
 export interface ProjectContextModalProps {
@@ -47,6 +48,7 @@ export function ProjectContextModal({
   const [textBody, setTextBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState<readonly string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
@@ -87,29 +89,15 @@ export function ProjectContextModal({
     if (!list || list.length === 0 || !project.canEdit) return;
     setBusy(true);
     setError(null);
-    let uploaded = 0;
-    const skipped: string[] = [];
+    setRefused([]);
     try {
-      for (const file of Array.from(list)) {
-        if (file.size > MAX_PROJECT_FILE_BYTES) {
-          skipped.push(`${file.name} (>10 MB)`);
-          continue;
-        }
-        const dataBase64 = await fileToBase64(file);
-        await api.uploadProjectFile(project.id, {
-          filename: file.webkitRelativePath || file.name,
-          dataBase64,
-        });
-        uploaded += 1;
-      }
-      if (skipped.length > 0) setError(`Skipped files over 10 MB: ${skipped.join(", ")}`);
-      if (uploaded > 0) {
-        await loadAll();
-        onChanged();
-      }
+      setRefused(await uploadProjectFiles(api, project.id, Array.from(list)));
     } catch {
-      setError("Couldn't upload one or more files.");
+      setError("Couldn't upload all files. Try again.");
     } finally {
+      // Also after a failure: the files before it are in.
+      await loadAll();
+      onChanged();
       setBusy(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
       if (folderInputRef.current) folderInputRef.current.value = "";
@@ -372,7 +360,14 @@ export function ProjectContextModal({
           </div>
         </div>
 
-        <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileChange} />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={PROJECT_FILE_ACCEPT}
+          multiple
+          hidden
+          onChange={handleFileChange}
+        />
         <input ref={folderInputRef} type="file" multiple hidden onChange={handleFileChange} />
 
         {subPanel === "text" ? (
@@ -400,6 +395,19 @@ export function ProjectContextModal({
           <p className="cmodal__error" role="alert">
             {error}
           </p>
+        ) : null}
+
+        {refused.length > 0 ? (
+          <div className="cmodal__error" role="alert">
+            {refused.length === 1
+              ? "1 file wasn't added."
+              : `${refused.length} files weren't added.`}
+            <ul className="pw-ctx__refused">
+              {refusedLines(refused).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
         ) : null}
 
         <div className="pw-ctx__table-wrap">

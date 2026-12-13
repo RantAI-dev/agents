@@ -542,6 +542,24 @@ async fn a_refusing_store_never_loses_a_key() -> TestResult {
     assert_eq!(stored.status(), StatusCode::OK);
     assert_eq!(queued().await?.len(), 2, "a stored photo queues nothing");
 
+    let refused = call(
+        &refusing,
+        Method::POST,
+        "/v1/files",
+        Some(&token),
+        Some(json!({ "filename": "cv.png", "dataBase64": STANDARD.encode(TINY_PNG) })),
+    )
+    .await?;
+    assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let keys = queued().await?;
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert!(
+        keys.last()
+            .is_some_and(|key| key.starts_with(&format!("tenants/{tenant}/files/"))
+                && key.ends_with("/cv.png")),
+        "{keys:?}"
+    );
+
     let _ = tokio::fs::remove_dir_all(&storage_dir).await;
     Ok(())
 }

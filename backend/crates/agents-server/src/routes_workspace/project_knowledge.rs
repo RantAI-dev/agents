@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::KbScope;
-use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
+use agents_kernel::{ApiError, ErrorCode, FieldError, UserId, format_iso_utc};
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -18,7 +19,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
 use super::common::{ApiResult, internal};
-use super::file_extract::{MAX_FILE_BYTES, extract_file};
+use super::file_extract::{Pages, Unreadable};
 use super::project_access::require_project_access;
 use super::project_dto::{
     CreateProjectTextRequest, LinkProjectKbRequest, PROJECT_CAPACITY_TOKENS, ProjectFileDto,
@@ -29,8 +30,12 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::kb_grants::require_kb_access;
 use crate::routes_kb_mcp::retrieval::visible_kbs_in_scope;
-use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
+use crate::routes_prisms_billing::shared::{authenticate, discard_object, put_object, tenant_tx};
 
+/// What the upload dialog promises (`MAX_PROJECT_FILE_BYTES`).
+const MAX_PROJECT_FILE_BYTES: usize = 10 * 1024 * 1024;
+/// 10 MiB is 13.3 MiB in base64; the rest is for the file name and the JSON around it.
+const UPLOAD_BODY_LIMIT: usize = 14 * 1024 * 1024;
 const MAX_TEXT_SNIPPET_BYTES: usize = 512 * 1024;
 const PREVIEW_CHARS: usize = 240;
 
@@ -149,7 +154,13 @@ async fn list_project_files(
     security(("cookieAuth" = []), ("bearerAuth" = [])),
     params(("id" = Uuid, Path)),
     request_body = UploadProjectFileRequest,
-    responses((status = 201, body = ProjectFileDto), (status = 400), (status = 401), (status = 404))
+    responses(
+        (status = 201, body = ProjectFileDto),
+        (status = 400, description = "Invalid base64, unsupported type, over 10 MiB, or a file without readable text"),
+        (status = 401),
+        (status = 404),
+        (status = 413, description = "Request body over the upload limit")
+    )
 )]
 async fn upload_project_file(
     State(state): State<AppState>,
@@ -172,12 +183,24 @@ async fn upload_project_file(
         let raw = STANDARD
             .decode(body.data_base64.trim())
             .map_err(|_| ApiError::new(ErrorCode::InvalidRequest))?;
-        if raw.is_empty() || raw.len() > MAX_FILE_BYTES {
+        if raw.is_empty() {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        let extracted = extract_file(&filename, &raw)
+        if raw.len() > MAX_PROJECT_FILE_BYTES {
+            return Err(ApiError::invalid(vec![FieldError::new(
+                "file",
+                "too_large",
+                "The file must be 10 MiB or smaller.",
+            )]));
+        }
+        let raw = Bytes::from(raw);
+        let extracted = state
+            .file_extractor
+            .extract(&filename, &raw, Pages::TextOnly)
             .await
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
+        // A project gives the model text only, so a file without any would be silently useless.
+        let text = extracted.text.map_err(Unreadable::refusal)?;
 
         let file_id = Uuid::now_v7();
         let tenant = principal.tenant_id.as_uuid();
@@ -185,37 +208,46 @@ async fn upload_project_file(
             "tenants/{tenant}/projects/{id}/files/{file_id}/{}",
             key_slug(&filename)
         );
-        state
-            .storage
-            .put(&object_key, &raw, &extracted.mime_type)
-            .await?;
+        put_object(&state, &principal, &object_key, &raw, &extracted.mime_type).await?;
 
         let size_bytes = i64::try_from(raw.len()).unwrap_or(0);
-        let token_estimate = estimate_tokens(&extracted.extracted_text);
+        let token_estimate = estimate_tokens(&text);
 
-        let mut tx = tenant_tx(&state, &principal).await?;
-        require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let row: ProjectFileRow = sqlx::query_as(
-            "INSERT INTO project_files \
-               (id, tenant_id, project_id, uploaded_by_user_id, filename, content_type, \
-                source_kind, size_bytes, object_key, extracted_text, token_estimate, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'file', $7, $8, $9, $10, 'ready') \
-             RETURNING id, project_id, filename, content_type, source_kind, size_bytes, \
-                       token_estimate, status, extracted_text, created_at",
-        )
-        .bind(file_id)
-        .bind(tenant)
-        .bind(id)
-        .bind(principal.user_id.as_uuid())
-        .bind(&filename)
-        .bind(&extracted.mime_type)
-        .bind(size_bytes)
-        .bind(&object_key)
-        .bind(&extracted.extracted_text)
-        .bind(token_estimate)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+        let stored = async {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
+            let row: ProjectFileRow = sqlx::query_as(
+                "INSERT INTO project_files \
+                   (id, tenant_id, project_id, uploaded_by_user_id, filename, content_type, \
+                    source_kind, size_bytes, object_key, extracted_text, token_estimate, status) \
+                 VALUES ($1, $2, $3, $4, $5, $6, 'file', $7, $8, $9, $10, 'ready') \
+                 RETURNING id, project_id, filename, content_type, source_kind, size_bytes, \
+                           token_estimate, status, extracted_text, created_at",
+            )
+            .bind(file_id)
+            .bind(tenant)
+            .bind(id)
+            .bind(principal.user_id.as_uuid())
+            .bind(&filename)
+            .bind(&extracted.mime_type)
+            .bind(size_bytes)
+            .bind(&object_key)
+            .bind(&text)
+            .bind(token_estimate)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            Ok::<_, ApiError>((tx, row))
+        }
+        .await;
+        let (tx, row) = match stored {
+            Ok(stored) => stored,
+            Err(err) => {
+                discard_object(&state, &principal, &object_key).await;
+                return Err(err);
+            }
+        };
+        // A failed commit may still have gone through, so the object stays.
         tx.commit().await.map_err(|_| internal())?;
 
         Ok((StatusCode::CREATED, Json(row_to_file_dto(row))).into_response())
@@ -574,6 +606,7 @@ pub(super) async fn visible_kb_counts(
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_project_files, upload_project_file))
+        .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT))
         .routes(routes!(create_project_text))
         .routes(routes!(get_project_file_content))
         .routes(routes!(delete_project_file))

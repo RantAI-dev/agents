@@ -1,4 +1,10 @@
-import type { ProjectDetailDto, ProjectDto } from "@rantai/api-client";
+import {
+  ApiRequestError,
+  type ProjectDetailDto,
+  type ProjectDto,
+  type RantaiApi,
+} from "@rantai/api-client";
+import { DOCUMENT_EXTENSIONS, INLINE_EXTENSIONS } from "../workspace/attachments";
 
 /** Server limit for base64 project file uploads (10 MiB raw). */
 export const MAX_PROJECT_FILE_BYTES = 10 * 1024 * 1024;
@@ -67,4 +73,48 @@ export async function fileToBase64(file: File): Promise<string> {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+/** No images: a project gives the model text only, and the server refuses a file without any. */
+export const PROJECT_FILE_ACCEPT = [...DOCUMENT_EXTENSIONS, ...INLINE_EXTENSIONS].join(",");
+
+function refusal(err: ApiRequestError): string {
+  if (err.status === 413) return "Larger than 10 MB.";
+  return err.fieldErrors.length > 0 ? err.detail : "This file type is not supported.";
+}
+
+/**
+ * Uploads files one after another and returns `name: why` for each one that was not added. A file
+ * the server refuses does not stop the rest; anything else (no connection, no access any more)
+ * would hit every file and is thrown.
+ */
+export async function uploadProjectFiles(
+  api: Pick<RantaiApi, "uploadProjectFile">,
+  projectId: string,
+  files: readonly File[],
+): Promise<string[]> {
+  const refused: string[] = [];
+  for (const file of files) {
+    const filename = file.webkitRelativePath || file.name;
+    if (file.size === 0 || file.size > MAX_PROJECT_FILE_BYTES) {
+      refused.push(`${filename}: ${file.size === 0 ? "The file is empty." : "Larger than 10 MB."}`);
+      continue;
+    }
+    try {
+      await api.uploadProjectFile(projectId, { filename, dataBase64: await fileToBase64(file) });
+    } catch (err) {
+      if (!(err instanceof ApiRequestError) || (err.status !== 400 && err.status !== 413))
+        throw err;
+      refused.push(`${filename}: ${refusal(err)}`);
+    }
+  }
+  return refused;
+}
+
+const REFUSALS_SHOWN = 5;
+
+/** The refused files as lines; a folder of photos must not fill the dialog. */
+export function refusedLines(refused: readonly string[]): string[] {
+  const more = refused.length - REFUSALS_SHOWN;
+  return more > 0 ? [...refused.slice(0, REFUSALS_SHOWN), `And ${more} more.`] : [...refused];
 }

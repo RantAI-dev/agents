@@ -13,6 +13,7 @@ use agents_kb::{
 };
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -36,7 +37,7 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::common::{ApiResult, internal};
-use crate::routes_workspace::file_extract::extract_file;
+use crate::routes_workspace::file_extract::Pages;
 
 const MAX_KB_UPLOAD_BODY_BYTES: usize = 24 * 1024 * 1024;
 pub(super) const MAX_KB_RAW_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -299,6 +300,7 @@ async fn upload_kb_file(
         }
         let bytes = BASE64
             .decode(body.data_base64.trim())
+            .map(Bytes::from)
             .map_err(|_| invalid())?;
         if bytes.is_empty() || bytes.len() > MAX_KB_RAW_FILE_BYTES {
             return Err(invalid());
@@ -335,7 +337,7 @@ async fn upload_kb_file(
         let acl_principals = body.acl_principals.unwrap_or_default();
 
         // 2. Network/extraction strictly OUTSIDE TenantTx.
-        let (external_doc_id, ingest_job_id, status, extracted_text, page_count) =
+        let (external_doc_id, ingest_job_id, status, error_message, extracted_text, page_count) =
             if backend_kind == "rantai_kb"
                 && let Some(rkb) = state.rantai_kb.as_ref()
             {
@@ -369,22 +371,25 @@ async fn upload_kb_file(
                     Some(ingest.id),
                     Some(ingest.job_id),
                     local_status.to_owned(),
+                    None,
                     preview_text,
                     1,
                 )
             } else {
-                let extracted = extract_file(filename, &bytes)
+                let extracted = state
+                    .file_extractor
+                    .extract(filename, &bytes, Pages::TextOnly)
                     .await
                     .ok_or_else(invalid)?;
-                let text = if extracted.extracted_text.trim().is_empty() {
-                    format!("Uploaded file: {filename}")
-                } else {
-                    extracted.extracted_text
+                let (status, error_message, text) = match extracted.text {
+                    Ok(text) => ("ready", None, text),
+                    Err(reason) => ("failed", Some(reason.message()), String::new()),
                 };
                 (
                     None,
                     None,
-                    "ready".to_owned(),
+                    status.to_owned(),
+                    error_message,
                     text,
                     extracted.page_count.clamp(1, MAX_DOC_PAGES),
                 )
@@ -396,14 +401,20 @@ async fn upload_kb_file(
         let principals =
             caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
                 .await?;
-        let (sha, duplicate_of) =
-            hash_document_content(&mut tx, id, &extracted_text, &principals).await?;
+        // Two files without text are not copies of each other.
+        let (sha, duplicate_of) = if extracted_text.is_empty() {
+            (None, None)
+        } else {
+            let (sha, twin) =
+                hash_document_content(&mut tx, id, &extracted_text, &principals).await?;
+            (Some(sha), twin)
+        };
         let row: DocumentRow = sqlx::query_as(&format!(
             "INSERT INTO kb_documents \
              (id, tenant_id, kb_id, title, source_type, filename, content_text, page_count, status, \
               external_doc_id, ingest_job_id, doc_key, doc_version, effective_from, effective_to, \
-              acl_principals, content_sha256) \
-             VALUES ($1, $2, $3, $4, 'document', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+              acl_principals, content_sha256, error_message) \
+             VALUES ($1, $2, $3, $4, 'document', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
              RETURNING {DOCUMENT_COLUMNS}"
         ))
         .bind(doc_id)
@@ -422,6 +433,7 @@ async fn upload_kb_file(
         .bind(effective_to)
         .bind(&acl_principals)
         .bind(&sha)
+        .bind(error_message)
         .fetch_one(tx.conn())
         .await
         .map_err(write_error)?;

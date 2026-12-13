@@ -53,5 +53,6 @@ mod it_settings_sota;
 mod it_settings_wave2_3;
 mod it_side_usage;
 mod it_sso_oauth;
+mod it_upload_safety;
 mod it_workspace;
 mod server_tenancy;

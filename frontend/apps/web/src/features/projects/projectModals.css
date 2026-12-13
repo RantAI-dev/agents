@@ -54,6 +54,11 @@
   margin-left: auto;
   position: relative;
 }
+.pw-ctx__refused {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
 .pw-ctx__table-wrap {
   max-height: 360px;
   overflow-y: auto;

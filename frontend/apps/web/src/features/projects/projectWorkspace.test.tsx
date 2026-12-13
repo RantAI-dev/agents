@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ProjectDetailDto } from "@rantai/api-client";
+import { ApiRequestError, type ProjectDetailDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
 import { ProjectsView } from "../workspace/ProjectsView";
@@ -7,7 +7,15 @@ import { ProjectContextModal } from "./ProjectContextModal";
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal";
 import { ProjectMemoryModal } from "./ProjectMemoryModal";
 import { ProjectShareModal } from "./ProjectShareModal";
-import { formatBytes, projectContextSummary, roleLabel, visibilityLabel } from "./projectHelpers";
+import {
+  PROJECT_FILE_ACCEPT,
+  formatBytes,
+  projectContextSummary,
+  refusedLines,
+  roleLabel,
+  uploadProjectFiles,
+  visibilityLabel,
+} from "./projectHelpers";
 
 const noop = () => undefined;
 
@@ -49,6 +57,54 @@ describe("project workspace helpers and modals", () => {
     expect(roleLabel("admin")).toBe("Admin");
     expect(roleLabel("edit")).toBe("Can edit");
     expect(roleLabel("view")).toBe("Can view");
+  });
+
+  test("a refused file is named with its reason and the rest still upload", async () => {
+    const sent: string[] = [];
+    const refuse = (status: number, field?: string) =>
+      new ApiRequestError({
+        status,
+        code: "invalid_request",
+        message: "Invalid request.",
+        fieldErrors: field ? [{ field: "file", code: "no_readable_text", message: field }] : [],
+      });
+    const api = {
+      uploadProjectFile: async (_: string, body: { filename: string }) => {
+        sent.push(body.filename);
+        if (body.filename === "scan.pdf")
+          throw refuse(400, "No readable text was found in this file.");
+        if (body.filename === "app.bin") throw refuse(400);
+        if (body.filename === "denied.md") throw refuse(403);
+        return {} as never;
+      },
+    };
+    const file = (name: string, body = "x") => new File([body], name);
+
+    const refused = await uploadProjectFiles(api, "p1", [
+      file("scan.pdf"),
+      file("empty.md", ""),
+      file("app.bin"),
+      file("huge.md", "x".repeat(10 * 1024 * 1024 + 1)),
+      file("notes.md"),
+    ]);
+    expect(sent).toEqual(["scan.pdf", "app.bin", "notes.md"]);
+    expect(refused).toEqual([
+      "scan.pdf: No readable text was found in this file.",
+      "empty.md: The file is empty.",
+      "app.bin: This file type is not supported.",
+      "huge.md: Larger than 10 MB.",
+    ]);
+
+    // Not about one file: stop and let the dialog say so.
+    sent.length = 0;
+    await expect(
+      uploadProjectFiles(api, "p1", [file("denied.md"), file("b.md")]),
+    ).rejects.toThrow();
+    expect(sent).toEqual(["denied.md"]);
+
+    expect(refusedLines(["1", "2", "3", "4", "5", "6", "7"]).at(-1)).toBe("And 2 more.");
+    expect(refusedLines(["1", "2"])).toEqual(["1", "2"]);
+    expect(PROJECT_FILE_ACCEPT).not.toContain(".png");
   });
 
   test("Instructions modal renders editable form vs view-only state", () => {
