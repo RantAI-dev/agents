@@ -103,6 +103,21 @@ pub enum Pages {
     Visual,
 }
 
+// The line above the text of each page of a PDF.
+const PAGE_MARK: &str = "--- Page ";
+const PAGE_END: &str = " ---";
+const SCANNED_PAGE_END: &str = " (visual/scanned) ---";
+
+/// The page whose text starts after `line`, when that is what the line says. A person can type the
+/// same line, so the caller has to look at where it stands.
+pub(crate) fn marked_page(line: &str) -> Option<usize> {
+    let rest = line.trim_end().strip_prefix(PAGE_MARK)?;
+    rest.strip_suffix(SCANNED_PAGE_END)
+        .or_else(|| rest.strip_suffix(PAGE_END))?
+        .parse()
+        .ok()
+}
+
 #[derive(Debug)]
 pub struct ExtractedFile {
     pub mime_type: String,
@@ -442,13 +457,13 @@ impl FileExtractor {
             let page_text = page_text.trim();
             let dense_chars = page_text.chars().filter(|c| !c.is_whitespace()).count();
             if dense_chars >= MIN_DIGITAL_PAGE_CHARS {
-                let _ = writeln!(extracted, "--- Page {page} ---\n{page_text}");
+                let _ = writeln!(extracted, "{PAGE_MARK}{page}{PAGE_END}\n{page_text}");
                 continue;
             }
             if !page_text.is_empty() {
                 let _ = writeln!(
                     extracted,
-                    "--- Page {page} (visual/scanned) ---\n{page_text}"
+                    "{PAGE_MARK}{page}{SCANNED_PAGE_END}\n{page_text}"
                 );
             }
             if pages == Pages::Visual

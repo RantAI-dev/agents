@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::dto::KbContentQuery;
 use super::kb::MAX_DOC_PAGES;
 use super::kb_evidence::sha256_hex;
+use crate::routes_workspace::file_extract::marked_page;
 
 const DEFAULT_READ_CHARS: u32 = 12_000;
 pub(crate) const MIN_READ_CHARS: u32 = 500;
@@ -108,10 +109,66 @@ impl KbContentQuery {
 // Pages
 // ---------------------------------------------------------------------------
 
-/// Where each page is. Paragraphs are kept whole and packed towards `page_count` pages of roughly
+/// Where each page of a PDF is, from the lines its extraction put above them. `None` for any other
+/// text. A page that had nothing to read has no such line and is empty.
+///
+/// Extraction starts with one, and its numbers only go up, as far as the document has pages. Every
+/// other line that looks like one was typed by somebody and is text like the rest.
+fn marked_spans(content: &str, count: usize) -> Option<Vec<Range<usize>>> {
+    let mut starts: Vec<(usize, usize)> = Vec::new();
+    let mut position = 0;
+    for line in content.split_inclusive('\n') {
+        let last = starts.last().map_or(0, |(page, _)| *page);
+        if let Some(page) = marked_page(line).filter(|page| (last + 1..=count).contains(page)) {
+            starts.push((page, position));
+        } else if position == 0 {
+            return None;
+        }
+        position += line.len();
+    }
+    let mut spans = Vec::with_capacity(count);
+    let mut starts = starts.into_iter().peekable();
+    for page in 1..=count {
+        let own = starts.next_if(|(marked, _)| *marked == page);
+        let next = starts.peek().map_or(content.len(), |(_, start)| *start);
+        // Text before the first marker cannot be: the text starts with it.
+        spans.push(match own {
+            Some((_, start)) => start..next,
+            None if spans.is_empty() => 0..0,
+            None => next..next,
+        });
+    }
+    Some(spans)
+}
+
+/// The page of a PDF that holds a character, counted in the text with one space between its words.
+/// `None` for any other text.
+pub(super) fn marked_page_at(content: &str, page_count: i32, character: usize) -> Option<i32> {
+    let count = usize::try_from(page_count.clamp(1, MAX_DOC_PAGES)).unwrap_or(1);
+    let mut end = 0;
+    let mut found = None;
+    for (index, span) in marked_spans(content, count)?.into_iter().enumerate() {
+        let text = content.get(span).unwrap_or_default();
+        let length: usize = text
+            .split_whitespace()
+            .map(|word| word.chars().count() + 1)
+            .sum();
+        if length > 0 && character >= end {
+            found = Some(number(index).saturating_add(1));
+        }
+        end += length;
+    }
+    found
+}
+
+/// Where each page is. The pages of a PDF are its own; those of any other text are an estimate.
+/// Paragraphs are then kept whole and packed towards `page_count` pages of roughly
 /// the same length; a short text leaves the last pages empty, and a blank one is a single page.
 fn page_spans(content: &str, page_count: i32) -> Vec<Range<usize>> {
     let count = usize::try_from(page_count.clamp(1, MAX_DOC_PAGES)).unwrap_or(1);
+    if let Some(marked) = marked_spans(content, count) {
+        return marked;
+    }
     let mut paragraphs: Vec<(Range<usize>, usize)> = Vec::new();
     let mut position = 0;
     for part in content.split("\n\n") {
@@ -218,12 +275,14 @@ fn section_id(index: usize) -> String {
     format!("sec-{}", index.saturating_add(1))
 }
 
-/// The last span that starts at or before `offset`; empty pages at the end hold nothing.
+/// The last span that starts at or before `offset`. An empty page holds nothing.
 fn index_at<'a>(spans: impl Iterator<Item = &'a Range<usize>>, offset: usize) -> usize {
     spans
-        .take_while(|span| span.start <= offset && (!span.is_empty() || span.start == 0))
-        .count()
-        .saturating_sub(1)
+        .enumerate()
+        .take_while(|(_, span)| span.start <= offset)
+        .filter(|(_, span)| !span.is_empty())
+        .last()
+        .map_or(0, |(index, _)| index)
 }
 
 fn number(index: usize) -> i32 {
@@ -512,6 +571,89 @@ mod tests {
         assert!(!last.truncated);
         let blank = read("", 1, &ContentSelector::Whole)?;
         assert_eq!((blank.text.as_str(), blank.truncated), ("", false));
+        Ok(())
+    }
+
+    fn page_texts(content: &str, pages: i32) -> Result<Vec<String>, LocalReadError> {
+        (1..=pages)
+            .map(|page| {
+                let (start, end) = (page, page);
+                let part = read(content, pages, &ContentSelector::PageRange { start, end })?;
+                assert_eq!(pages_of(&part), Some((page, page)), "{content:?}");
+                Ok(part.text.trim().to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pdf_is_read_by_the_pages_it_has() -> Result<(), LocalReadError> {
+        let two = "--- Page 1 ---\nShort.\n--- Page 2 ---\nA second page.\n\nWith more on it.\n";
+        let pages = page_texts(two, 2)?;
+        assert_eq!(
+            pages,
+            [
+                "--- Page 1 ---\nShort.",
+                two.get(22..).unwrap_or_default().trim()
+            ]
+        );
+        assert_eq!(split_pages(two, 2).len(), 2);
+        assert!(split_pages(two, 2).iter().all(|page| !page.is_empty()));
+        // A page without any text has no marker; one that was drawn has another.
+        let gaps = "--- Page 2 (visual/scanned) ---\nStamp.\n--- Page 4 ---\nLast words.\n";
+        let pages = page_texts(gaps, 5)?;
+        let empty: Vec<bool> = pages.iter().map(String::is_empty).collect();
+        assert_eq!(empty, [true, false, true, false, true], "{pages:?}");
+        let all = read(gaps, 5, &ContentSelector::PageRange { start: 1, end: 5 })?;
+        assert_eq!(all.text, gaps);
+        let outline = build_local_structure(
+            &document("--- Page 1 ---\na\n--- Page 3 ---\n# End\nb", 3),
+            "t",
+        );
+        let end = outline.sections.last().and_then(|s| s.page_start);
+        assert_eq!(end, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn a_marker_somebody_typed_hides_nothing() -> Result<(), LocalReadError> {
+        for (content, pages) in [
+            // Inside a text, so the pages are the estimate.
+            ("One.\n\nTwo.\n--- Page 9 ---\nThree.\n\nFour.", 2),
+            ("Intro.\n--- Page 1 ---\nOne.\n\n--- Page 2 ---\nTwo.", 2),
+            // At its start, with numbers that cannot be pages of it.
+            ("--- Page 7 ---\nOne.\n\nTwo.", 2),
+            (
+                "--- Page 1 ---\nOne.\n--- Page 9 ---\nTwo.\n--- Page 0 ---\nThree.",
+                2,
+            ),
+            // In the middle of a page, before and after the real one.
+            (
+                "--- Page 1 ---\nOne.\n--- Page 2 ---\nTwo.\n--- Page 1 ---\nThree.\n--- Page 2 ---\nFour.",
+                2,
+            ),
+            (
+                "--- Page 1 ---\nSays --- Page 2 --- here.\n--- Page 2 ---\nTwo.",
+                2,
+            ),
+            ("--- Page 99999999999999999999 ---\nOne.", 2),
+        ] {
+            let words = |text: &str| {
+                let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+                words
+            };
+            let joined = page_texts(content, pages)?.join("\n");
+            assert_eq!(words(&joined), words(content), "{content:?}");
+            let shown = split_pages(content, pages).join("\n");
+            assert_eq!(words(&shown), words(content), "{content:?}");
+        }
+        let inline = page_texts(
+            "--- Page 1 ---\nSays --- Page 2 --- here.\n--- Page 2 ---\nTwo.",
+            2,
+        )?;
+        assert_eq!(
+            inline.last().map(String::as_str),
+            Some("--- Page 2 ---\nTwo.")
+        );
         Ok(())
     }
 
