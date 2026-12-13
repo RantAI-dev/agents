@@ -26,6 +26,7 @@ use super::super::run_store::{RunKey, RunStatus, abandon, claim};
 use super::chat_stream::{self, RunRequest};
 use crate::AppState;
 use crate::routes_kb_mcp::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::retrieval::current_scope;
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 pub(super) struct Turn {
@@ -194,9 +195,14 @@ async fn prepare(
             limit: 5,
             ..HybridSearchOptions::default()
         };
+        // Routing and the files took their time, and access may have gone since the scope was made.
+        let search = async {
+            let scope = current_scope(&state, &actor, &chat.kb_scope).await?;
+            hybrid_kb_search(&state, &actor, &scope, &options).await
+        };
         let found = tokio::select! {
             biased;
-            found = hybrid_kb_search(&state, &actor, &chat.kb_scope, &options) => Some(found?),
+            found = search => Some(found?),
             () = stop.cancelled() => None,
         };
         if let Some(search) = found {
