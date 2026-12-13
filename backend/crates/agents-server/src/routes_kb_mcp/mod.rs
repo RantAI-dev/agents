@@ -39,6 +39,7 @@ mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;
 pub(crate) mod safety_model;
+pub(crate) mod service_notices;
 pub(crate) mod workspace_features;
 
 use agents_db::TenantTx;

@@ -37,6 +37,7 @@ use super::kb_indexing::{
 };
 use super::kb_local_reader::{LocalDocument, build_local_structure, read_local};
 use super::retrieval::caller_acl_principals;
+use super::service_notices::{safe_backends, safe_content, safe_table_result};
 use super::{invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
@@ -126,7 +127,7 @@ async fn get_kb_capabilities(
         if let Some(rkb) = state.rantai_kb.as_ref() {
             let (health_res, formats_res) = tokio::join!(rkb.health(), rkb.formats());
             let (healthy, version, tier, backends) = match health_res {
-                Ok(h) => (h.ok, h.version, h.tier, h.backends),
+                Ok(h) => (h.ok, h.version, h.tier, h.backends.map(safe_backends)),
                 Err(_) => (false, "unavailable".to_owned(), "unknown".to_owned(), None),
             };
             let (extensions, max_file_bytes) = match formats_res {
@@ -597,7 +598,7 @@ async fn get_document_content(
                 .get_document_content(ext_id, &selector, query.max_chars, &doc.principals)
                 .await
                 .map_err(kb_upstream_error)?;
-            return Ok(Json(content).into_response());
+            return Ok(Json(safe_content(content)).into_response());
         }
         Ok(Json(read_local(&doc.local(), &selector, query.max_chars)?).into_response())
     }
@@ -723,7 +724,7 @@ async fn query_kb_table(
             .query_table(&table_id, &normalized, &principals)
             .await
             .map_err(kb_upstream_error)?;
-        Ok(Json(res).into_response())
+        Ok(Json(safe_table_result(res)).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

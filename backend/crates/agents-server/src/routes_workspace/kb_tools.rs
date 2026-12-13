@@ -42,6 +42,7 @@ use crate::routes_kb_mcp::kb_local_reader::{
 };
 use crate::routes_kb_mcp::kb_remote::normalize_table_query;
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, current_scope};
+use crate::routes_kb_mcp::service_notices::{safe_content, safe_table_result};
 use crate::routes_prisms_billing::shared::{tenant_tx, tenant_tx_for_actor};
 
 pub(crate) use super::sse_emitter::SseEmitter;
@@ -478,7 +479,7 @@ pub(super) async fn execute_kb_tool(
                 _ => None,
             };
             let content = match remote {
-                Some(Ok(content)) => content,
+                Some(Ok(content)) => safe_content(content),
                 // The local row is a stale mirror, not an authorization source: it may only stand in
                 // when upstream is unreachable, never when upstream said "you may not read this"
                 // (403) or "this does not exist" (404).
@@ -565,6 +566,7 @@ pub(super) async fn execute_kb_tool(
                 .await
             {
                 Ok(result) => {
+                    let result = safe_table_result(result);
                     let summary = format!(
                         "{} rows returned ({} matched)",
                         result.rows.len(),
