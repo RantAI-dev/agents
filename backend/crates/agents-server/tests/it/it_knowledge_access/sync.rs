@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use agents_worker::kb_deletions::{Pick, drain_tenant};
 use agents_worker::kb_ingest::{IngestRun, store_outcome};
 
-async fn remote(upstream: &Upstream) -> TestResult<Option<Fx>> {
+pub(super) async fn remote(upstream: &Upstream) -> TestResult<Option<Fx>> {
     Fx::with(Backends {
         upstream: Some(upstream),
         ..Backends::default()
@@ -17,7 +17,7 @@ async fn remote(upstream: &Upstream) -> TestResult<Option<Fx>> {
 
 impl Fx {
     /// The same workspace served without a configured `rantai-kb`.
-    fn without_service(&self) -> Router {
+    pub(super) fn without_service(&self) -> Router {
         let state = AppState {
             rantai_kb: None,
             ..self.state.clone()
@@ -25,7 +25,7 @@ impl Fx {
         build_router_and_openapi(state).0
     }
 
-    async fn refused(
+    pub(super) async fn refused(
         &self,
         app: &Router,
         path: &str,
@@ -39,7 +39,7 @@ impl Fx {
         Ok(serde_json::from_str(&text)?)
     }
 
-    async fn sql(&self, sql: &str, id: Uuid) -> TestResult {
+    pub(super) async fn sql(&self, sql: &str, id: Uuid) -> TestResult {
         let mut tx = self
             .pool
             .begin_tenant(self.tenant, Some(self.owner.id))
@@ -51,7 +51,7 @@ impl Fx {
     }
 
     /// What is still to be deleted at the service, as `kind:remote id`.
-    async fn pending(&self) -> TestResult<BTreeSet<String>> {
+    pub(super) async fn pending(&self) -> TestResult<BTreeSet<String>> {
         let mut tx = self
             .pool
             .begin_tenant(self.tenant, Some(self.owner.id))
@@ -66,7 +66,7 @@ impl Fx {
         Ok(rows.into_iter().collect())
     }
 
-    async fn drain(&self) -> TestResult {
+    pub(super) async fn drain(&self) -> TestResult {
         let service = self.state.rantai_kb.as_ref().ok_or("no service")?;
         self.sql_all("UPDATE kb_deletion_outbox SET next_attempt_at = now()")
             .await?;
@@ -84,7 +84,7 @@ impl Fx {
         Ok(())
     }
 
-    async fn document(&self, kb: Uuid, doc: Uuid) -> TestResult<Value> {
+    pub(super) async fn document(&self, kb: Uuid, doc: Uuid) -> TestResult<Value> {
         self.get(&self.owner, &format!("/v1/kb/{kb}/documents/{doc}"))
             .await
     }
@@ -99,7 +99,7 @@ impl Fx {
     }
 }
 
-fn set(values: &[&str]) -> BTreeSet<String> {
+pub(super) fn set(values: &[&str]) -> BTreeSet<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
@@ -272,7 +272,7 @@ async fn an_upload_that_cannot_be_stored_takes_its_remote_copy_along() -> TestRe
 // Reindex
 // ---------------------------------------------------------------------------
 
-const RETRY: &str = "POST /v1/jobs";
+pub(super) const RETRY: &str = "POST /v1/jobs";
 
 /// A document with everything that has to survive a reindex.
 async fn restricted(f: &Fx, kb: Uuid) -> TestResult<Value> {
@@ -314,11 +314,24 @@ async fn a_replaced_document_keeps_its_acl_and_version_and_is_found_again() -> T
 
         let again = f.ok(&f.owner, Method::POST, &path, None).await?;
         let (remote, job) = (format!("rkb_doc_{new}"), format!("rkb_job_{new}"));
-        assert_eq!(text_at(&again, "/externalDocId")?, remote);
         assert_eq!(text_at(&again, "/ingestJobId")?, job);
         assert_eq!(text_at(&again, "/status")?, "indexing");
+        // A mapped copy is served until the new one is ready. One that only a job names cannot be.
         let replaced = format!("DELETE /v1/documents/rkb_doc_{old}");
-        assert_eq!(upstream.calls()?.last(), Some(&replaced));
+        let served = if mapped {
+            format!("rkb_doc_{old}")
+        } else {
+            remote.clone()
+        };
+        assert_eq!(text_at(&again, "/externalDocId")?, served);
+        assert_eq!(upstream.calls()?.contains(&replaced), !mapped);
+        let poll = format!("/v1/kb/{kb}/jobs/{job}");
+        f.get(&f.owner, &poll).await?;
+        f.drain().await?;
+        assert_eq!(upstream.calls()?.contains(&replaced), mapped);
+        let now = f.document(kb, doc_id).await?;
+        assert_eq!(text_at(&now, "/externalDocId")?, remote);
+        assert_eq!(text_at(&now, "/status")?, "ready");
 
         let mut uploads = Vec::new();
         upstream.set(|state| uploads = std::mem::take(&mut state.uploads))?;
@@ -500,7 +513,12 @@ async fn of_two_reindexes_at_once_one_wins_and_no_copy_is_left_over() -> TestRes
     assert_eq!(statuses, [200, 409]);
 
     let kept = f.document(kb, doc).await?;
+    let job = text_at(&kept, "/ingestJobId")?.to_owned();
+    f.get(&f.owner, &format!("/v1/kb/{kb}/jobs/{job}")).await?;
+    f.drain().await?;
+    let kept = f.document(kb, doc).await?;
     let kept = text_at(&kept, "/externalDocId")?;
+    assert_eq!(kept, job.replace("job", "doc"));
     let deleted: BTreeSet<String> = upstream
         .calls()?
         .iter()
@@ -610,7 +628,7 @@ fn one_error(field: &str, code: &str) -> Vec<(String, String)> {
     vec![(field.to_owned(), code.to_owned())]
 }
 
-async fn feed(f: &Fx, kb: Uuid) -> TestResult<String> {
+pub(super) async fn feed(f: &Fx, kb: Uuid) -> TestResult<String> {
     let path = format!("/v1/kb/{kb}/connectors");
     let body = json!({ "kind": "webhook_feed", "name": "Feed" });
     let created = f.ok(&f.owner, Method::POST, &path, Some(body)).await?;
@@ -671,7 +689,7 @@ async fn what_would_need_a_crawler_or_a_schedule_is_refused() -> TestResult {
     Ok(())
 }
 
-fn items(texts: &[&str]) -> Value {
+pub(super) fn items(texts: &[&str]) -> Value {
     let items: Vec<Value> = texts
         .iter()
         .map(|text| json!({ "title": "Item", "contentText": text }))
@@ -680,7 +698,7 @@ fn items(texts: &[&str]) -> Value {
 }
 
 /// `[indexed, deduped, failed]` and the status of a run.
-fn tally(run: &Value) -> TestResult<(Vec<i64>, String)> {
+pub(super) fn tally(run: &Value) -> TestResult<(Vec<i64>, String)> {
     let counts = ["/itemsIndexed", "/itemsDeduped", "/itemsFailed"]
         .iter()
         .map(|pointer| Ok(at(run, pointer)?.as_i64().unwrap_or(-1)))
