@@ -29,6 +29,7 @@ use super::chat_grounding::{
 };
 use super::chat_guard::{OutputGuard, PII_INPUT_REASON, compiled_policy, scan_input};
 use super::chat_replies::{build_llm_request, resolve_model_for_turn};
+use super::citation_access::settled_for_display;
 use super::common::{ApiResult, internal, sse_stream_response};
 use super::kb_tools::{AgenticLoopContext, SseEmitter, kb_tool_definitions, run_agentic_llm_loop};
 use super::mcp_dispatch::{
@@ -38,7 +39,7 @@ use super::output_guard::AnswerWatch;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::agent_binding::AgentBindings;
-use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_kb_mcp::mcp_skills::render_mcp_skills_block;
 use crate::routes_kb_mcp::retrieval::resolve_authorized_kb_scope;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -433,8 +434,10 @@ async fn test_agent(
             };
             emitter.emit_outcome(&answer).await;
 
-            if !final_citations.is_empty()
-                && let Ok(values) = final_citations
+            let shown =
+                settled_for_display(&state_clone, &principal.actor(), &final_citations).await;
+            if !shown.is_empty()
+                && let Ok(values) = shown
                     .iter()
                     .map(serde_json::to_value)
                     .collect::<Result<Vec<_>, _>>()

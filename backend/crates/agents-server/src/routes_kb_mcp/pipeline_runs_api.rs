@@ -2,12 +2,15 @@
 
 use std::collections::HashMap;
 
+use agents_auth::sessions::Principal;
+use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode};
+use agents_kernel::{ApiError, ErrorCode, UserId};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
@@ -21,7 +24,35 @@ use super::pipeline_store::{self, clamp_limit};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
+use crate::routes_workspace::citation_access::settle_citations_in_json;
 use crate::routes_workspace::common::{ApiResult, PageQuery, internal};
+
+/// A step keeps the passages its search found. They are shown only to a runner who may still read
+/// their documents.
+async fn settle_runs(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    runs: &mut [PipelineRunDto],
+) -> Result<(), ApiError> {
+    let mut outputs: Vec<&mut Value> = runs
+        .iter_mut()
+        .flat_map(|run| &mut run.step_states)
+        .filter_map(|step| step.output.as_mut())
+        .collect();
+    settle_citations_in_json(tx, user, &mut outputs).await
+}
+
+/// The same for the run a start, a resume or a cancel answers with.
+pub(super) async fn settled_run(
+    state: &AppState,
+    principal: &Principal,
+    mut run: PipelineRunDto,
+) -> Result<PipelineRunDto, ApiError> {
+    let mut tx = tenant_tx(state, principal).await?;
+    settle_runs(&mut tx, principal.user_id, std::slice::from_mut(&mut run)).await?;
+    tx.commit().await.map_err(|_| internal())?;
+    Ok(run)
+}
 
 #[utoipa::path(
     post, path = "/v1/pipelines/{id}/runs", tag = "pipelines",
@@ -54,7 +85,7 @@ async fn start_pipeline_run(
             },
         )
         .await?;
-        Ok(Json(run).into_response())
+        Ok(Json(settled_run(&state, &principal, run).await?).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -103,7 +134,7 @@ async fn list_pipeline_runs(
                 .push(super::pipeline_store::step_state(row));
         }
         let viewer = principal.user_id.as_uuid();
-        let data = rows
+        let mut data: Vec<PipelineRunDto> = rows
             .into_iter()
             .map(|row| {
                 let redact = row.actor_user_id != viewer;
@@ -111,6 +142,7 @@ async fn list_pipeline_runs(
                 pipeline_store::run_dto_for_viewer(row, states, redact)
             })
             .collect();
+        settle_runs(&mut tx, principal.user_id, &mut data).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(PipelineRunsPage { data, next_cursor }).into_response())
     }
@@ -157,7 +189,8 @@ async fn get_pipeline_run(
         let steps = pipeline_store::load_steps(&mut tx, id).await?;
         let states = pipeline_store::step_states(&steps);
         let redact = run.actor_user_id != principal.user_id.as_uuid();
-        let body = pipeline_store::run_dto_for_viewer(run, states, redact);
+        let mut body = pipeline_store::run_dto_for_viewer(run, states, redact);
+        settle_runs(&mut tx, principal.user_id, std::slice::from_mut(&mut body)).await?;
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(body).into_response())
     }
@@ -214,7 +247,7 @@ async fn resume_pipeline_run(
             tx.commit().await.map_err(|_| internal())?;
         }
         let run = advance(&state, &principal, id, &approved, None).await?;
-        Ok(Json(run).into_response())
+        Ok(Json(settled_run(&state, &principal, run).await?).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
@@ -236,7 +269,7 @@ async fn cancel_pipeline_run(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let run = cancel(&state, &principal, id).await?;
-        Ok(Json(run).into_response())
+        Ok(Json(settled_run(&state, &principal, run).await?).into_response())
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))

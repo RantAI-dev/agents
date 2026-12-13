@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::dto::PipelineStepDto;
-use super::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use super::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
 use super::pipeline_mapping::{MappingContext, evaluate};
 use super::retrieval::{AuthorizedKbScope, resolve_authorized_kb_scope};
 use super::visible_resource_ids;
@@ -288,9 +288,12 @@ pub(super) async fn run_real_step(
             };
             let scope = match async {
                 let mut tx = tenant_tx(state, principal).await?;
-                let resolved =
+                let mut resolved =
                     resolve_authorized_kb_scope(&mut tx, principal.user_id, &requested).await?;
                 tx.commit().await.map_err(|_| internal())?;
+                if let Some(ceiling) = caller_kb_scope {
+                    resolved.keep_principals_of(ceiling);
+                }
                 Ok::<_, ApiError>(resolved)
             }
             .await

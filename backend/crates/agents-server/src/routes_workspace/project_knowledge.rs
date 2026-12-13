@@ -1,8 +1,12 @@
 //! Reusable Project Context: uploaded files (PDF/DOCX/TXT/code/images), pasted text snippets,
 //! and linked workspace Knowledge Bases.
 
+use std::collections::HashMap;
+
+use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
-use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
+use agents_kb::KbScope;
+use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
@@ -23,7 +27,9 @@ use super::project_dto::{
 };
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_prisms_billing::shared::{authenticate, authorize, resource_request, tenant_tx};
+use crate::routes_kb_mcp::kb_grants::require_kb_access;
+use crate::routes_kb_mcp::retrieval::visible_kbs_in_scope;
+use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
 const MAX_TEXT_SNIPPET_BYTES: usize = 512 * 1024;
 const PREVIEW_CHARS: usize = 240;
@@ -333,6 +339,11 @@ async fn get_project_file_content(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        // A copy in the browser would outlive the reader's access to the project.
+        hdrs.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
         if let Ok(disp) = HeaderValue::from_str(&format!(
             "attachment; filename=\"{}\"",
             safe_filename(&filename)
@@ -414,9 +425,14 @@ async fn list_project_kbs(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
+        // Seeing the project is not seeing its knowledge: each reader gets the bases they may view.
+        let linked: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+        let visible =
+            visible_kbs_in_scope(&mut tx, principal.user_id, &KbScope::Only(linked)).await?;
         tx.commit().await.map_err(|_| internal())?;
         let data = rows
             .into_iter()
+            .filter(|row| visible.contains(&row.0))
             .map(|(kb_id, name, description, linked_at)| ProjectKbDto {
                 id: kb_id,
                 name,
@@ -449,15 +465,7 @@ async fn link_project_kb(
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
         require_project_access(&mut tx, principal.user_id, id, AccessLevel::Edit).await?;
-        let kb_req = resource_request(
-            principal.user_id,
-            "kb",
-            "kb",
-            body.kb_id,
-            "view",
-            AccessLevel::View,
-        );
-        authorize(&mut tx, &kb_req, ErrorCode::NotFound).await?;
+        require_kb_access(&mut tx, principal.user_id, body.kb_id, AccessLevel::View).await?;
         let kb: Option<(String, String)> = sqlx::query_as(
             "SELECT name, description FROM knowledge_base_refs WHERE id = $1",
         )
@@ -534,6 +542,33 @@ async fn unlink_project_kb(
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+/// How many of each project's linked knowledge bases this person may view: the number
+/// `GET /v1/projects/{id}/kbs` lists for them. A project without one has no entry.
+pub(super) async fn visible_kb_counts(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    project_ids: &[Uuid],
+) -> Result<HashMap<Uuid, i64>, ApiError> {
+    let links: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT project_id, kb_id FROM project_knowledge_bases \
+         WHERE tenant_id = $1 AND project_id = ANY($2)",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(project_ids)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let mut kb_ids: Vec<Uuid> = links.iter().map(|(_, kb_id)| *kb_id).collect();
+    kb_ids.sort_unstable();
+    kb_ids.dedup();
+    let visible = visible_kbs_in_scope(tx, user, &KbScope::Only(kb_ids)).await?;
+    let mut counts = HashMap::new();
+    for (project_id, _) in links.iter().filter(|(_, kb_id)| visible.contains(kb_id)) {
+        *counts.entry(*project_id).or_insert(0) += 1;
+    }
+    Ok(counts)
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {

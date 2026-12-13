@@ -15,6 +15,7 @@ use super::super::answer_outcome::{AnswerOutcome, RunAnswer};
 use super::super::chat_context::ChatContext;
 use super::super::chat_guard::{OutputGuard, PII_INPUT_REASON, PiiTally, scan_input};
 use super::super::chat_replies::build_llm_request;
+use super::super::citation_access::settled_for_display;
 use super::super::decision::RoutedTurn;
 use super::super::decision_engine::{collect_comparison, comparison_budget};
 use super::super::kb_tools::{AgenticLoopContext, SseEmitter, run_agentic_llm_loop};
@@ -256,10 +257,15 @@ pub(super) async fn run(request: RunRequest) {
     }
 
     // Built before the turn is stored, so the stored status and the last frame cannot disagree.
+    // The row keeps the sources as they were found; the reader gets what they may still read.
     let citations = if chat.is_incognito {
         Ok(Vec::new())
     } else {
-        chat.citations.iter().map(serde_json::to_value).collect()
+        settled_for_display(&state, &principal.actor(), &chat.citations)
+            .await
+            .iter()
+            .map(serde_json::to_value)
+            .collect()
     };
     failed = failed || citations.is_err();
     let stored = store_turn(

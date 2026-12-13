@@ -104,13 +104,13 @@ impl RantaiKbService {
         if !status.is_success() {
             let body = res.text().await.unwrap_or_default();
             warn!(status = %status, body = %body.chars().take(240).collect::<String>(), "rantai-kb upstream error");
-            return Err(match status.as_u16() {
-                401 | 403 => KnowledgeError::Forbidden,
-                404 => KnowledgeError::NotFound,
-                _ => KnowledgeError::Upstream,
-            });
+            return Err(KnowledgeError::from_status(status.as_u16()));
         }
         res.json::<T>().await.map_err(|err| {
+            // The connection can also break or time out while the body is read.
+            if err.is_timeout() || err.is_body() {
+                return KnowledgeError::Transport;
+            }
             warn!(error = %err, "rantai-kb decode failed");
             KnowledgeError::Decode
         })
@@ -168,10 +168,7 @@ impl RantaiKbService {
         if res.status().is_success() || res.status().as_u16() == 404 {
             Ok(())
         } else {
-            Err(match res.status().as_u16() {
-                401 | 403 => KnowledgeError::Forbidden,
-                _ => KnowledgeError::Upstream,
-            })
+            Err(KnowledgeError::from_status(res.status().as_u16()))
         }
     }
 
@@ -236,10 +233,7 @@ impl RantaiKbService {
         if res.status().is_success() || res.status().as_u16() == 404 {
             Ok(())
         } else {
-            Err(match res.status().as_u16() {
-                401 | 403 => KnowledgeError::Forbidden,
-                _ => KnowledgeError::Upstream,
-            })
+            Err(KnowledgeError::from_status(res.status().as_u16()))
         }
     }
 
@@ -492,6 +486,24 @@ mod tests {
         );
         assert_eq!(KbScope::narrow(&[], None, true), KbScope::AllVisible);
         assert_eq!(KbScope::narrow(&[], None, false), KbScope::Disabled);
+    }
+
+    #[test]
+    fn only_a_service_that_cannot_answer_is_unavailable() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            assert!(
+                KnowledgeError::from_status(status).is_unavailable(),
+                "{status}"
+            );
+        }
+        for status in [301, 400, 401, 403, 404, 409, 410, 422] {
+            assert!(
+                !KnowledgeError::from_status(status).is_unavailable(),
+                "{status}"
+            );
+        }
+        assert!(KnowledgeError::Transport.is_unavailable());
+        assert!(!KnowledgeError::Decode.is_unavailable());
     }
 
     #[test]

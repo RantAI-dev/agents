@@ -3724,6 +3724,10 @@ export interface components {
             visualPageCount?: number;
         };
         ChatCitationDto: {
+            /** @description Whether the reader may open this source now. Worked out for every response and never taken
+             *     from what is stored. When `false`, `title`, `filename` and `snippet` are empty, `evidenceId`
+             *     is `null` and `score` is 0; `index` still matches the marker in the answer. */
+            available?: boolean;
             /** Format: uuid */
             docId: string;
             /**
@@ -4418,7 +4422,6 @@ export interface components {
             version: string;
         };
         KbConnectorDto: {
-            configJson: unknown;
             createdAt: string;
             /** Format: uuid */
             id: string;
@@ -4429,6 +4432,8 @@ export interface components {
             lastSyncAt?: string | null;
             name: string;
             scheduleCron?: string | null;
+            /** @description Host of the configured `url`. The configuration itself is write-only: it can hold secrets. */
+            sourceHost?: string | null;
             status: string;
             updatedAt: string;
         };

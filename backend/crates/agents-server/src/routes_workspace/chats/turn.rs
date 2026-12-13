@@ -25,7 +25,7 @@ use super::super::run_log::{LiveReceiver, RunOutput};
 use super::super::run_store::{RunKey, RunStatus, abandon, claim};
 use super::chat_stream::{self, RunRequest};
 use crate::AppState;
-use crate::routes_kb_mcp::kb_remote::{HybridSearchOptions, hybrid_kb_search};
+use crate::routes_kb_mcp::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 pub(super) struct Turn {

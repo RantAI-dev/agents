@@ -30,12 +30,12 @@ use super::tool_call_masking::{mask_search_args, transcript_arguments};
 use super::tool_calls::{MAX_TOTAL_TOOL_CALLS, ToolBudget, ToolRun, run_tool_call, tool_error};
 use super::tool_search::{FIND_TOOLS, ToolSearch};
 use crate::AppState;
+use crate::routes_kb_mcp::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
 use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
-    HybridSearchOptions, build_local_content, build_local_structure, hybrid_kb_search,
-    normalize_table_query,
+    build_local_content, build_local_structure, normalize_table_query,
 };
-use crate::routes_kb_mcp::retrieval::AuthorizedKbScope;
+use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, current_scope};
 use crate::routes_prisms_billing::shared::{tenant_tx, tenant_tx_for_actor};
 
 pub(crate) use super::sse_emitter::SseEmitter;
@@ -135,10 +135,23 @@ async fn resolve_scoped_doc(
     row
 }
 
+/// What the model is told when `rantai-kb` refused a document or could not be understood.
+fn kb_refusal(error: &KnowledgeError) -> ToolExecOutput {
+    match error {
+        KnowledgeError::Forbidden => {
+            tool_error("Document access denied upstream", "document_forbidden")
+        }
+        KnowledgeError::NotFound => tool_error("Document not found upstream", "document_not_found"),
+        _ => tool_error("Knowledge backend unavailable", "kb_unavailable"),
+    }
+}
+
+/// Runs one KB tool. `ceiling` is what the turn was allowed when it started; what it may read now is
+/// worked out again for every call.
 pub(super) async fn execute_kb_tool(
     state: &AppState,
     actor: &ActorRef,
-    scope: &AuthorizedKbScope,
+    ceiling: &AuthorizedKbScope,
     name: &str,
     args: &Value,
     citation_offset: usize,
@@ -146,6 +159,10 @@ pub(super) async fn execute_kb_tool(
     // Helpers below that still take a session principal get the background one (no session).
     let background = Principal::background(*actor);
     let principal = &background;
+    let Ok(scope) = current_scope(state, actor, ceiling).await else {
+        return tool_error("Knowledge access could not be checked", "kb_unavailable");
+    };
+    let scope = &scope;
     if scope.is_empty() {
         return ToolExecOutput {
             ok: false,
@@ -343,23 +360,28 @@ pub(super) async fn execute_kb_tool(
                     rkb.get_document_structure(ext, &scope.principals),
                     rkb.list_tables(Some(ext), &scope.principals)
                 );
-                if let Ok(structure) = struct_res {
-                    let tables = tables_res.unwrap_or_default();
-                    let summary = format!(
-                        "{} sections, {} tables",
-                        structure.sections.len(),
-                        tables.len()
-                    );
-                    return ToolExecOutput {
-                        ok: true,
-                        summary,
-                        payload: json!({
-                            "documentId": doc_id,
-                            "structure": structure,
-                            "tables": tables,
-                        }),
-                        new_citations: Vec::new(),
-                    };
+                match struct_res {
+                    // As in `kb_read`: our text stands in only for a service that is away.
+                    Err(error) if error.is_unavailable() => {}
+                    Err(error) => return kb_refusal(&error),
+                    Ok(structure) => {
+                        let tables = tables_res.unwrap_or_default();
+                        let summary = format!(
+                            "{} sections, {} tables",
+                            structure.sections.len(),
+                            tables.len()
+                        );
+                        return ToolExecOutput {
+                            ok: true,
+                            summary,
+                            payload: json!({
+                                "documentId": doc_id,
+                                "structure": structure,
+                                "tables": tables,
+                            }),
+                            new_citations: Vec::new(),
+                        };
+                    }
                 }
             }
             let local = build_local_structure(doc_id, &title, &content_text, page_count);
@@ -388,70 +410,57 @@ pub(super) async fn execute_kb_tool(
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .map(|v| v.clamp(500, 12_000));
-            let content = if let (Some(rkb), Some(ext)) =
-                (state.rantai_kb.as_ref(), ext_id.as_deref())
-            {
-                let selector = if let Some(cursor) = args
-                    .get("cursor")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ContentSelector::Cursor(cursor.to_owned())
-                } else if let Some(sec) = args
-                    .get("section")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ContentSelector::Section(sec.to_owned())
-                } else if let (Some(start), Some(end)) = (
-                    args.get("pageStart")
-                        .and_then(Value::as_i64)
-                        .and_then(|v| i32::try_from(v).ok()),
-                    args.get("pageEnd")
-                        .and_then(Value::as_i64)
-                        .and_then(|v| i32::try_from(v).ok()),
-                ) {
-                    ContentSelector::PageRange { start, end }
-                } else if let (Some(start), Some(end)) = (
-                    args.get("chunkStart")
-                        .and_then(Value::as_i64)
-                        .and_then(|v| i32::try_from(v).ok()),
-                    args.get("chunkEnd")
-                        .and_then(Value::as_i64)
-                        .and_then(|v| i32::try_from(v).ok()),
-                ) {
-                    ContentSelector::ChunkRange { start, end }
+            let content =
+                if let (Some(rkb), Some(ext)) = (state.rantai_kb.as_ref(), ext_id.as_deref()) {
+                    let selector = if let Some(cursor) = args
+                        .get("cursor")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ContentSelector::Cursor(cursor.to_owned())
+                    } else if let Some(sec) = args
+                        .get("section")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ContentSelector::Section(sec.to_owned())
+                    } else if let (Some(start), Some(end)) = (
+                        args.get("pageStart")
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i32::try_from(v).ok()),
+                        args.get("pageEnd")
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i32::try_from(v).ok()),
+                    ) {
+                        ContentSelector::PageRange { start, end }
+                    } else if let (Some(start), Some(end)) = (
+                        args.get("chunkStart")
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i32::try_from(v).ok()),
+                        args.get("chunkEnd")
+                            .and_then(Value::as_i64)
+                            .and_then(|v| i32::try_from(v).ok()),
+                    ) {
+                        ContentSelector::ChunkRange { start, end }
+                    } else {
+                        ContentSelector::Whole
+                    };
+                    match rkb
+                        .get_document_content(ext, &selector, max_chars, &scope.principals)
+                        .await
+                    {
+                        Ok(c) => c,
+                        // The local row is a stale mirror, not an authorization source: it may
+                        // only stand in when upstream is unreachable, never when upstream said
+                        // "you may not read this" (403) or "this does not exist" (404).
+                        Err(error) if error.is_unavailable() => {
+                            build_local_content(doc_id, &content_text, max_chars)
+                        }
+                        Err(error) => return kb_refusal(&error),
+                    }
                 } else {
-                    ContentSelector::Whole
+                    build_local_content(doc_id, &content_text, max_chars)
                 };
-                match rkb
-                    .get_document_content(ext, &selector, max_chars, &scope.principals)
-                    .await
-                {
-                    Ok(c) => c,
-                    // The local row is a stale mirror, not an authorization source: it may
-                    // only stand in when upstream is unreachable, never when upstream said
-                    // "you may not read this" (403) or "this does not exist" (404).
-                    Err(KnowledgeError::Transport | KnowledgeError::Upstream) => {
-                        build_local_content(doc_id, &content_text, max_chars)
-                    }
-                    Err(KnowledgeError::Forbidden) => {
-                        return tool_error("Document access denied upstream", "document_forbidden");
-                    }
-                    Err(KnowledgeError::NotFound) => {
-                        return tool_error("Document not found upstream", "document_not_found");
-                    }
-                    Err(
-                        KnowledgeError::InvalidEndpoint
-                        | KnowledgeError::Egress(_)
-                        | KnowledgeError::Decode,
-                    ) => {
-                        return tool_error("Knowledge backend unavailable", "kb_unavailable");
-                    }
-                }
-            } else {
-                build_local_content(doc_id, &content_text, max_chars)
-            };
             let snippet: String = content
                 .text
                 .split_whitespace()
@@ -477,6 +486,7 @@ pub(super) async fn execute_kb_tool(
                 page,
                 score: 1.0,
                 evidence_id: None,
+                available: true,
             };
             // A read is a `section` receipt: the quoted text is a slice of the document, not a chunk.
             cite.evidence_id = persist_tool_evidence(state, principal, &cite, "section").await;
@@ -589,6 +599,7 @@ pub(super) async fn execute_kb_tool(
                         page: 1,
                         score: 1.0,
                         evidence_id: None,
+                        available: true,
                     };
                     // Durable, or the figures this receipt supports cannot be re-checked later.
                     receipt.evidence_id =
@@ -873,6 +884,7 @@ mod tests {
             page: 1,
             score: 1.0,
             evidence_id: None,
+            available: true,
         }
     }
 

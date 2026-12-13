@@ -714,6 +714,7 @@ async fn download_export(
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"rantai-export-{id}.json\""),
             )
+            .header(header::CACHE_CONTROL, "private, no-store")
             .body(Body::from(body))
             .map_err(|_| internal())
     }

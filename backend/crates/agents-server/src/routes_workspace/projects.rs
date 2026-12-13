@@ -20,6 +20,7 @@ use super::project_access::{
     require_project_access, user_org_unit_ids,
 };
 use super::project_dto::{PROJECT_CAPACITY_TOKENS, ProjectDetailDto, compute_capacity_percent};
+use super::project_knowledge::visible_kb_counts;
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
@@ -105,6 +106,8 @@ async fn list_projects(
 
         let cursor = next_cursor(&rows, |row| row.0, limit);
         let viewer = principal.user_id.as_uuid();
+        let project_ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+        let kb_counts = visible_kb_counts(&mut tx, principal.user_id, &project_ids).await?;
         let mut data = Vec::with_capacity(rows.len());
         for row in rows {
             let Some(access) = evaluate_project_access(&mut tx, principal.user_id, row.0).await?
@@ -112,12 +115,8 @@ async fn list_projects(
                 continue;
             };
             let visibility = project_visibility_summary(&mut tx, row.0, row.1).await?;
-            let (file_count, kb_count): (i64, i64) = sqlx::query_as(
-                "SELECT \
-                   (SELECT COUNT(*) FROM project_files WHERE tenant_id = $1 AND project_id = $2), \
-                   (SELECT COUNT(*) FROM project_knowledge_bases pkb \
-                      JOIN knowledge_base_refs kb ON kb.tenant_id = pkb.tenant_id AND kb.id = pkb.kb_id \
-                      WHERE pkb.tenant_id = $1 AND pkb.project_id = $2)",
+            let file_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM project_files WHERE tenant_id = $1 AND project_id = $2",
             )
             .bind(principal.tenant_id.as_uuid())
             .bind(row.0)
@@ -138,7 +137,7 @@ async fn list_projects(
                 visibility: Some(visibility),
                 org_unit_id: row.7,
                 file_count,
-                kb_count,
+                kb_count: kb_counts.get(&row.0).copied().unwrap_or(0),
             });
         }
         tx.commit().await.map_err(|_| internal())?;
@@ -209,16 +208,11 @@ async fn get_project(
         .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let kb_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM project_knowledge_bases pkb \
-             JOIN knowledge_base_refs kb ON kb.tenant_id = pkb.tenant_id AND kb.id = pkb.kb_id \
-             WHERE pkb.tenant_id = $1 AND pkb.project_id = $2",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+        let kb_count = visible_kb_counts(&mut tx, principal.user_id, &[id])
+            .await?
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
         tx.commit().await.map_err(|_| internal())?;
 
         Ok(Json(ProjectDetailDto {
@@ -487,18 +481,19 @@ async fn update_project(
         .map_err(|_| internal())?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
         let visibility = project_visibility_summary(&mut tx, row.0, row.1).await?;
-        let (file_count, kb_count): (i64, i64) = sqlx::query_as(
-            "SELECT \
-               (SELECT COUNT(*) FROM project_files WHERE tenant_id = $1 AND project_id = $2), \
-               (SELECT COUNT(*) FROM project_knowledge_bases pkb \
-                  JOIN knowledge_base_refs kb ON kb.tenant_id = pkb.tenant_id AND kb.id = pkb.kb_id \
-                  WHERE pkb.tenant_id = $1 AND pkb.project_id = $2)",
+        let file_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_files WHERE tenant_id = $1 AND project_id = $2",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(row.0)
         .fetch_one(tx.conn())
         .await
         .map_err(|_| internal())?;
+        let kb_count = visible_kb_counts(&mut tx, principal.user_id, &[row.0])
+            .await?
+            .get(&row.0)
+            .copied()
+            .unwrap_or(0);
         tx.commit().await.map_err(|_| internal())?;
         Ok(Json(ProjectDto {
             id: row.0,

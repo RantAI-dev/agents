@@ -1,5 +1,6 @@
 //! Shared hybrid ranking, explicit KB scope resolution, and citation construction.
 
+use agents_auth::sessions::ActorRef;
 use agents_db::TenantTx;
 use agents_db::rbac::OrgUnitStore;
 use agents_kb::{DEFAULT_RRF_K, KbScope, rrf_merge};
@@ -7,6 +8,8 @@ use agents_kernel::{ApiError, UserId};
 use uuid::Uuid;
 
 use super::kb_grants::evaluate_kb_access;
+use crate::AppState;
+use crate::routes_prisms_billing::shared::tenant_tx_for_actor;
 use crate::routes_workspace::common::{ChatCitationDto, internal};
 
 /// One authorized knowledge base visible to the current caller inside this tenant.
@@ -32,6 +35,12 @@ impl AuthorizedKbScope {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.kbs.is_empty()
+    }
+
+    /// Drops every principal `ceiling` did not have.
+    pub fn keep_principals_of(&mut self, ceiling: &Self) {
+        self.principals
+            .retain(|principal| ceiling.principals.contains(principal));
     }
 
     #[must_use]
@@ -170,6 +179,27 @@ pub(crate) async fn resolve_authorized_kb_scope(
         })
         .collect();
     Ok(AuthorizedKbScope { kbs, principals })
+}
+
+/// What is left of `ceiling` right now.
+///
+/// A turn works out its scope once, when it starts, but it can run for minutes. Whatever reads
+/// knowledge later in the turn asks here first, so a grant, a unit or a base that is gone counts at
+/// once. Nothing is ever added: access given during the turn starts with the next one.
+pub(crate) async fn current_scope(
+    state: &AppState,
+    actor: &ActorRef,
+    ceiling: &AuthorizedKbScope,
+) -> Result<AuthorizedKbScope, ApiError> {
+    if ceiling.is_empty() {
+        return Ok(AuthorizedKbScope::default());
+    }
+    let mut tx = tenant_tx_for_actor(state, actor).await?;
+    let requested = KbScope::Only(ceiling.all_local_ids());
+    let mut scope = resolve_authorized_kb_scope(&mut tx, actor.user_id, &requested).await?;
+    tx.commit().await.map_err(|_| internal())?;
+    scope.keep_principals_of(ceiling);
+    Ok(scope)
 }
 
 #[derive(sqlx::FromRow)]
@@ -358,6 +388,7 @@ pub(crate) async fn search_local_visible_kbs(
                 score: hit.score,
                 // `hybrid_kb_search` stamps this after the whole result is assembled.
                 evidence_id: None,
+                available: true,
             })
         })
         .collect())

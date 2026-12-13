@@ -23,6 +23,7 @@ use super::dto::{
 };
 use super::kb::require_kb;
 use super::kb_evidence::{content_sha256, find_duplicate_doc};
+use super::retrieval::caller_acl_principals;
 use super::{invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
@@ -41,13 +42,22 @@ const CONNECTOR_COLUMNS: &str = "id, kb_id, kind, name, config_json, schedule_cr
 const RUN_COLUMNS: &str = "id, connector_id, kb_id, idempotency_key, status, items_total, \
      items_indexed, items_deduped, items_failed, error_summary, started_at, finished_at";
 
+/// The host of the configured `url`, the only part of a connector's configuration that is ever sent
+/// back: the rest of the URL and every other key may hold a credential.
+fn source_host(config: &Value) -> Option<String> {
+    let url = url::Url::parse(config.get("url")?.as_str()?.trim()).ok()?;
+    url.host_str()
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+}
+
 fn connector_dto(row: KbConnectorRow) -> KbConnectorDto {
     KbConnectorDto {
         id: row.id,
         kb_id: row.kb_id,
         kind: row.kind,
         name: row.name,
-        config_json: row.config_json,
+        source_host: source_host(&row.config_json),
         schedule_cron: row.schedule_cron,
         status: row.status,
         last_sync_at: row.last_sync_at.map(format_iso_utc),
@@ -317,6 +327,9 @@ async fn trigger_sync(
                 .await
                 .map_err(|_| internal())?;
         let connector_kind = connector.ok_or_else(not_found)?.0;
+        let principals =
+            caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id)
+                .await?;
 
         let run_id = Uuid::now_v7();
         let insert = sqlx::query(&format!(
@@ -366,8 +379,9 @@ async fn trigger_sync(
                 continue;
             };
             // Exact-duplicate content in the same KB is counted, not re-indexed: the corpus keeps
-            // one copy and the run records what it skipped.
-            if find_duplicate_doc(&mut tx, id, &prepared.sha)
+            // one copy and the run records what it skipped. A copy the caller may not read is not
+            // counted: the run would tell them that the text is there.
+            if find_duplicate_doc(&mut tx, id, &prepared.sha, &principals)
                 .await?
                 .is_some()
             {
@@ -565,4 +579,32 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_connector))
         .routes(routes!(trigger_sync))
         .routes(routes!(list_sync_runs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_host_of_a_configured_url_is_shown() {
+        for (config, host) in [
+            (
+                json!({ "url": "https://docs.example.test/a?token=s" }),
+                Some("docs.example.test"),
+            ),
+            (
+                json!({ "url": " https://user:pw@git.example.test:8443/r.git#f " }),
+                Some("git.example.test"),
+            ),
+            (json!({ "url": "s3://bucket/key" }), Some("bucket")),
+            (json!({ "url": "git@git.example.test:org/repo" }), None),
+            (json!({ "url": "secret" }), None),
+            (json!({ "url": "mailto:a@example.test" }), None),
+            (json!({ "url": 7, "token": "https://t.example.test" }), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(source_host(&config).as_deref(), host, "{config}");
+        }
+    }
 }

@@ -203,6 +203,15 @@ pub struct ChatCitationDto {
     /// path that does not persist evidence, so an unverifiable quote never looks verified.
     #[serde(default)]
     pub evidence_id: Option<Uuid>,
+    /// Whether the reader may open this source now. Worked out for every response and never taken
+    /// from what is stored. When `false`, `title`, `filename` and `snippet` are empty, `evidenceId`
+    /// is `null` and `score` is 0; `index` still matches the marker in the answer.
+    #[serde(default = "source_available")]
+    pub available: bool,
+}
+
+fn source_available() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -782,7 +782,9 @@ pub(super) struct KbConnectorDto {
     pub kb_id: Uuid,
     pub kind: String,
     pub name: String,
-    pub config_json: Value,
+    /// Host of the configured `url`. The configuration itself is write-only: it can hold secrets.
+    #[serde(default)]
+    pub source_host: Option<String>,
     #[serde(default)]
     pub schedule_cron: Option<String>,
     pub status: String,
