@@ -7,9 +7,11 @@
 //! | receipts, documents, jobs, connectors, projects, diagnostics, downloads | `routes` |
 //! | deletes, reindexes and syncs that reach `rantai-kb`, or do not | `sync` |
 //! | the old and the new copy while a document is replaced, and runs that end twice | `replacement` |
+//! | which failed document the next push of a feed replaces, and two pushes at once | `feeds` |
 //! | what the service's own diagnostics and the deletion queue tell whom | `diagnostics` |
 //! | a turn that waits for its files, and the sweep that may take them | `files` |
 //! | what a pipeline made of passages, and the numbers it cites by | `pipelines` |
+//! | a pipeline step that is on its way while access or the run changes | `steps_on_their_way` |
 //! | which part of a stored document is read, and the numbers of its citations | `local_reading` |
 //!
 //! Every refusal stands next to the person who may read, so a route that is simply broken fails here
@@ -39,11 +41,13 @@ use uuid::Uuid;
 
 mod citations;
 mod diagnostics;
+mod feeds;
 mod files;
 mod local_reading;
 mod pipelines;
 mod replacement;
 mod routes;
+mod steps_on_their_way;
 mod sync;
 mod turns;
 
@@ -328,6 +332,8 @@ struct UpstreamState {
     jobs: BTreeMap<String, (String, Option<String>)>,
     /// What reading a document reports besides its text.
     degrades: Option<Value>,
+    /// What these calls answer instead, by `METHOD path`.
+    answers: BTreeMap<String, Value>,
 }
 
 impl Upstream {
@@ -415,6 +421,9 @@ fn upstream_answer(
         .and_then(|(_, code)| StatusCode::from_u16(*code).ok());
     if let Some(status) = failure {
         return status.into_response();
+    }
+    if let Some(answer) = state.answers.get(&call) {
+        return axum::Json(answer.clone()).into_response();
     }
     let segments: Vec<&str> = path.trim_matches('/').split('/').skip(1).collect();
     let reads = matches!(
