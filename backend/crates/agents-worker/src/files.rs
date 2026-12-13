@@ -5,6 +5,9 @@
 //! and the object store. [`delete_objects`] then works through that queue: claim, delete from the
 //! store with no transaction open, and forget the key only once the store has confirmed.
 //!
+//! A missing object counts as deleted, so a key is only ever finished against the store it was queued
+//! for. Keys of a store that was replaced wait until a worker runs on that store.
+//!
 //! A tenant under legal hold keeps both its rows and its objects until the hold ends.
 
 use agents_db::{DbPool, TenantTx};
@@ -32,11 +35,16 @@ const LEASE_SECS: i64 = 3_600;
 const PURGE_STATEMENTS: [&str; 4] = [
     "DELETE FROM chat_attachments WHERE (tenant_id, id) IN ( \
        SELECT tenant_id, id FROM chat_attachments WHERE expires_at < now() LIMIT $1)",
-    // A file can be sent in a second chat by id, and then it lives as long as the last of them.
-    "DELETE FROM chat_attachments WHERE (tenant_id, id) IN ( \
+    // A file can be sent in a second chat by id, and then it lives as long as the last of them. A
+    // turn that is still running has no message yet and reserves its files instead. The outer
+    // condition is the one that counts: PostgreSQL checks it again on a row that a turn reserved
+    // after this statement had looked, and it does not run the subquery again.
+    "DELETE FROM chat_attachments \
+     WHERE (reserved_until IS NULL OR reserved_until <= now()) AND (tenant_id, id) IN ( \
        SELECT f.tenant_id, f.id FROM chat_attachments f \
        JOIN chat_sessions s ON s.tenant_id = f.tenant_id AND s.id = f.chat_id \
-       WHERE s.deleted_at IS NOT NULL AND NOT EXISTS ( \
+       WHERE s.deleted_at IS NOT NULL \
+         AND (f.reserved_until IS NULL OR f.reserved_until <= now()) AND NOT EXISTS ( \
          SELECT 1 FROM chat_sessions o \
          JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.id \
          WHERE o.tenant_id = f.tenant_id AND o.user_id = f.user_id AND o.deleted_at IS NULL \
@@ -59,6 +67,8 @@ pub struct ObjectReport {
     /// Still named by a live row; that row's own deletion queues the key again.
     pub kept: u64,
     pub failed: u64,
+    /// Queued for another store than this one, which is the only one that can finish them.
+    pub elsewhere: u64,
 }
 
 /// Queues an object that no row ever named, for example after a failed upload. A key whose row is
@@ -141,26 +151,53 @@ pub(crate) async fn on_legal_hold(tx: &mut TenantTx<'_>) -> Result<bool, WorkerE
 // Objects
 // ---------------------------------------------------------------------------
 
-/// Deletes the objects of every queued key that is due, including those of tenants that no longer
-/// exist. Safe to run from several workers at once.
+/// Deletes the objects of every key that is due and was queued for `store`, including those of
+/// tenants that no longer exist. Safe to run from several workers at once.
 ///
 /// # Errors
 /// Returns [`WorkerError::WrongStore`] or another store error, with nothing claimed, unless `store`
-/// is the one the API server registered; or a database error when the queue cannot be read.
+/// is the one the API server registered or still has keys from the time it was; or a database error
+/// when the queue cannot be read.
 #[instrument(skip_all)]
 pub async fn delete_objects(
     pool: &DbPool,
     store: &ObjectStore,
 ) -> Result<ObjectReport, WorkerError> {
-    let tenants: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT tenant_id FROM object_deletions WHERE next_attempt_at <= now()",
+    let registered = registered_store_id(pool)
+        .await?
+        .ok_or(WorkerError::StoreNotRegistered)?;
+    let store_id = carried_store_id(store)
+        .await?
+        .ok_or(WorkerError::WrongStore)?;
+    let (own, elsewhere): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE store_id = $1), \
+                count(*) FILTER (WHERE store_id IS DISTINCT FROM $1) FROM object_deletions",
     )
+    .bind(store_id)
+    .fetch_one(pool.raw_pool())
+    .await?;
+    if store_id != registered && own == 0 {
+        return Err(WorkerError::WrongStore);
+    }
+    if elsewhere > 0 {
+        tracing::error!(
+            keys = elsewhere,
+            "stored files wait to be deleted from another object store than this worker uses"
+        );
+    }
+    let tenants: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT tenant_id FROM object_deletions \
+         WHERE next_attempt_at <= now() AND store_id = $1",
+    )
+    .bind(store_id)
     .fetch_all(pool.raw_pool())
     .await?;
-    verify_store(pool, store).await?;
-    let mut total = ObjectReport::default();
+    let mut total = ObjectReport {
+        elsewhere: u64::try_from(elsewhere).unwrap_or(0),
+        ..ObjectReport::default()
+    };
     for tenant in tenants {
-        match delete_tenant_objects(pool, store, TenantId::from_uuid(tenant)).await {
+        match delete_tenant_objects(pool, store, store_id, TenantId::from_uuid(tenant)).await {
             Ok(report) => {
                 total.deleted += report.deleted;
                 total.kept += report.kept;
@@ -174,18 +211,19 @@ pub async fn delete_objects(
     Ok(total)
 }
 
-/// [`delete_objects`] for one tenant and a store the caller has already checked.
+/// [`delete_objects`] for one tenant. `store_id` is the id that `store` carries.
 ///
 /// # Errors
 /// Returns a database error on failure. A store error is recorded on its row and retried later.
 pub async fn delete_tenant_objects(
     pool: &DbPool,
     store: &ObjectStore,
+    store_id: Uuid,
     tenant: TenantId,
 ) -> Result<ObjectReport, WorkerError> {
     let mut report = ObjectReport::default();
     loop {
-        let (due, kept) = claim(pool, tenant).await?;
+        let (due, kept) = claim(pool, store_id, tenant).await?;
         report.kept += kept;
         if due.is_empty() && kept == 0 {
             return Ok(report);
@@ -223,6 +261,7 @@ struct ClaimedDeletion {
 /// and how many were dropped.
 async fn claim(
     pool: &DbPool,
+    store_id: Uuid,
     tenant: TenantId,
 ) -> Result<(Vec<ClaimedDeletion>, u64), WorkerError> {
     let mut tx = pool.begin_tenant(tenant, None).await?;
@@ -235,13 +274,14 @@ async fn claim(
              next_attempt_at = now() + make_interval(secs => $3) \
          WHERE tenant_id = $1 AND id IN ( \
            SELECT id FROM object_deletions \
-           WHERE tenant_id = $1 AND next_attempt_at <= now() \
+           WHERE tenant_id = $1 AND next_attempt_at <= now() AND store_id = $4 \
            ORDER BY next_attempt_at, id LIMIT $2 FOR UPDATE SKIP LOCKED) \
          RETURNING id, object_key, attempts",
     )
     .bind(tenant.as_uuid())
     .bind(CLAIM_LIMIT)
     .bind(LEASE_SECS)
+    .bind(store_id)
     .fetch_all(tx.conn())
     .await?;
     let keys: Vec<&str> = claimed.iter().map(|c| c.object_key.as_str()).collect();
@@ -345,35 +385,33 @@ async fn carried_store_id(store: &ObjectStore) -> Result<Option<Uuid>, WorkerErr
     }
 }
 
-async fn verify_store(pool: &DbPool, store: &ObjectStore) -> Result<(), WorkerError> {
-    let registered = registered_store_id(pool)
-        .await?
-        .ok_or(WorkerError::StoreNotRegistered)?;
-    if carried_store_id(store).await? == Some(registered) {
-        Ok(())
-    } else {
-        Err(WorkerError::WrongStore)
-    }
-}
-
 /// Marks `store` as the one the API server writes to. Called by the server at startup; does nothing
 /// when the store already carries the registered id.
 ///
-/// A store that does not carry it gets a new id, so the store used before stops being accepted.
+/// An id that the store already carries is kept, also when another one is registered: the keys
+/// queued for it are known by that id. Only a store without one gets a new id. Either way, the store
+/// used before is no longer the registered one.
 ///
 /// # Errors
 /// Returns a store or database error; the caller retries.
 pub async fn register_store(pool: &DbPool, store: &ObjectStore) -> Result<(), WorkerError> {
     loop {
         let registered = registered_store_id(pool).await?;
-        if registered.is_some() && carried_store_id(store).await? == registered {
+        let carried = carried_store_id(store).await?;
+        if registered.is_some() && carried == registered {
             return Ok(());
         }
-        let store_id = Uuid::now_v7();
-        store
-            .put(STORE_ID_KEY, store_id.to_string().as_bytes(), "text/plain")
-            .await
-            .map_err(|err| WorkerError::StoreUnreadable(err.code.as_str()))?;
+        let store_id = match carried {
+            Some(id) => id,
+            None => {
+                let id = Uuid::now_v7();
+                store
+                    .put(STORE_ID_KEY, id.to_string().as_bytes(), "text/plain")
+                    .await
+                    .map_err(|err| WorkerError::StoreUnreadable(err.code.as_str()))?;
+                id
+            }
+        };
         // Compare and swap: of two servers starting together, the one that loses goes round again
         // and sees, or repairs, what the other wrote.
         let swapped = sqlx::query(

@@ -457,6 +457,37 @@ type AttachmentRow = (
     DateTime<Utc>,
 );
 
+/// How long a file is kept for the turn that accepted it, in seconds. Longer than any turn can run,
+/// and a turn that crashed lets go of its files after it.
+const RESERVE_SECS: i32 = 2 * 60 * 60;
+
+/// Keeps the files from being swept until the turn has stored its message, which names them from
+/// then on. The sweep deletes a file with the last chat that names it, and that chat can be deleted
+/// while this turn still runs.
+async fn reserve_attachments(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    ids: &[Uuid],
+) -> Result<(), ApiError> {
+    // Locked in one order, so two turns with the same files never wait for each other.
+    sqlx::query(
+        "UPDATE chat_attachments f \
+         SET reserved_until = GREATEST(f.reserved_until, now() + make_interval(secs => $4)) \
+         FROM (SELECT id FROM chat_attachments \
+               WHERE tenant_id = $1 AND user_id = $2 AND id = ANY($3) \
+               ORDER BY id FOR UPDATE) AS held \
+         WHERE f.tenant_id = $1 AND f.id = held.id",
+    )
+    .bind(tx.tenant_id().as_uuid())
+    .bind(user.as_uuid())
+    .bind(ids)
+    .bind(RESERVE_SECS)
+    .execute(tx.conn())
+    .await
+    .map(|_| ())
+    .map_err(|_| internal())
+}
+
 /// Loads caller-owned non-expired attachment metadata & extracted text inside a short DB
 /// transaction. Visual object keys are returned for fetching AFTER the transaction commits so
 /// external object storage I/O never holds a PostgreSQL connection.
@@ -468,13 +499,15 @@ pub(super) async fn load_attachment_metadata(
     if ids.is_empty() {
         return Ok(LoadedAttachmentMeta::default());
     }
+    let ids = ids.get(..MAX_ATTACHMENTS_PER_TURN).unwrap_or(ids);
+    reserve_attachments(tx, user, ids).await?;
     let mut seen = Vec::new();
     let mut dtos = Vec::new();
     let mut text_out = String::new();
     let mut remaining_chars = MAX_ATTACHED_TEXT_CHARS;
     let mut visual_refs = Vec::new();
 
-    for &file_id in ids.iter().take(MAX_ATTACHMENTS_PER_TURN) {
+    for &file_id in ids {
         if seen.contains(&file_id) {
             continue;
         }
