@@ -366,7 +366,7 @@ fn pdf(lines: &[&str]) -> Vec<u8> {
     for (at, line) in lines.iter().enumerate() {
         let content = first_page + 2 * at + 1;
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] /Contents {content} 0 R \
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4000 200] /Contents {content} 0 R \
                /Resources << /Font << /F1 3 0 R >> >> >>"
         ));
         let stream = format!("BT /F1 12 Tf 20 100 Td ({line}) Tj ET");
@@ -404,7 +404,11 @@ async fn every_page_of_a_pdf_is_found_where_it_is() -> TestResult {
     let kb = f.kb("Manuals").await?;
     let lines = [
         "The first page talks about Merbabu and goes on about it for a good while, twice.",
-        "Lawu.  This is the second page and it has enough words to count.",
+        // Much longer, so that its first words are in the first half of the whole text.
+        &format!(
+            "Lawu. {}",
+            "The second page has many more words to count. ".repeat(6)
+        ),
     ];
     let body = json!({ "filename": "hills.pdf", "dataBase64": BASE64.encode(pdf(&lines)) });
     let path = format!("/v1/kb/{kb}/upload");
