@@ -63,6 +63,10 @@ impl Lab {
     fn real() -> TestResult<Option<Self>> {
         for tool in ["pdfinfo", "pdftotext", "pdftoppm", "unzip"] {
             if std::process::Command::new(tool).arg("-v").output().is_err() {
+                assert!(
+                    std::env::var("CI").is_err(),
+                    "{tool} must be installed in CI"
+                );
                 eprintln!("skipped with the real tools: {tool} is not installed");
                 return Ok(None);
             }
