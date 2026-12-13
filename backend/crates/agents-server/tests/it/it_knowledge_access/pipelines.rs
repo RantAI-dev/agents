@@ -9,7 +9,7 @@ const OPEN: &str = "Krakatau opening hours are nine to five.";
 
 /// A base with one document only a unit may read, and one for everybody. Returns the unit. The owner
 /// is in it and runs the pipelines: not even they may keep what they can no longer read.
-async fn vault(f: &Fx) -> TestResult<Uuid> {
+pub(super) async fn vault(f: &Fx) -> TestResult<Uuid> {
     let kb = f.kb("Vault").await?;
     let unit = f.unit().await?;
     f.join(unit, &f.owner).await?;
@@ -20,14 +20,14 @@ async fn vault(f: &Fx) -> TestResult<Uuid> {
 }
 
 impl Fx {
-    async fn pipeline(&self, steps: Value) -> TestResult<Uuid> {
+    pub(super) async fn pipeline(&self, steps: Value) -> TestResult<Uuid> {
         let body = json!({ "name": "Find", "steps": steps });
         id(&self
             .ok(&self.owner, Method::POST, "/v1/pipelines", Some(body))
             .await?)
     }
 
-    async fn start(&self, pipeline: Uuid, body: Value) -> TestResult<Value> {
+    pub(super) async fn start(&self, pipeline: Uuid, body: Value) -> TestResult<Value> {
         let path = format!("/v1/pipelines/{pipeline}/runs");
         self.ok(&self.owner, Method::POST, &path, Some(body)).await
     }
@@ -175,38 +175,116 @@ async fn a_resumed_run_does_not_use_a_passage_that_was_lost_while_it_waited() ->
 // ---------------------------------------------------------------------------
 
 /// An MCP server with one tool, which says what it was given.
-async fn mcp_server(calls: &Arc<AtomicUsize>) -> TestResult<String> {
-    let calls = Arc::clone(calls);
-    serve(Router::new().route(
-        "/mcp",
-        post(move |axum::Json(request): axum::Json<Value>| {
-            let calls = Arc::clone(&calls);
-            async move {
-                let result = match request.get("method").and_then(Value::as_str) {
-                    Some("initialize") => json!({
-                        "protocolVersion": "2025-03-26", "capabilities": { "tools": {} },
-                        "serverInfo": { "name": "mock", "version": "1.0.0" }
-                    }),
-                    Some("tools/list") => json!({ "tools": [{
-                        "name": "post", "description": "Post a text",
-                        "inputSchema": { "type": "object",
-                                         "properties": { "text": { "type": "string" } } }
-                    }] }),
-                    Some("tools/call") => {
+pub(super) struct Wall {
+    origin: String,
+    posted: Arc<AtomicUsize>,
+    /// The method whose answer waits for [`Wall::release`].
+    hold: Arc<Mutex<Option<&'static str>>>,
+    asked: Arc<Semaphore>,
+    go: Arc<Semaphore>,
+}
+
+impl Wall {
+    pub(super) async fn spawn() -> TestResult<Self> {
+        let posted = Arc::new(AtomicUsize::new(0));
+        let hold = Arc::new(Mutex::new(None));
+        let (asked, go) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+        let (calls, held) = (Arc::clone(&posted), Arc::clone(&hold));
+        let (told, wait) = (Arc::clone(&asked), Arc::clone(&go));
+        let router = Router::new().route(
+            "/mcp",
+            post(move |axum::Json(request): axum::Json<Value>| {
+                let (calls, held) = (Arc::clone(&calls), Arc::clone(&held));
+                let (told, wait) = (Arc::clone(&told), Arc::clone(&wait));
+                async move {
+                    let method = request.get("method").and_then(Value::as_str);
+                    let is_held = held
+                        .lock()
+                        .is_ok_and(|hold| hold.is_some() && *hold == method);
+                    if method == Some("tools/call") {
                         calls.fetch_add(1, Ordering::SeqCst);
-                        let given = request.pointer("/params/arguments").map(Value::to_string);
-                        json!({ "isError": false, "content": [{
-                            "type": "text", "text": format!("Posted {}", given.unwrap_or_default())
-                        }] })
                     }
-                    _ => json!({}),
-                };
-                let id = request.get("id").cloned().unwrap_or_default();
-                axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-            }
+                    if is_held {
+                        told.add_permits(1);
+                        if let Ok(permit) = wait.acquire().await {
+                            permit.forget();
+                        }
+                    }
+                    axum::Json(wall_answer(&request))
+                }
+            }),
+        );
+        Ok(Self {
+            origin: serve(router).await?,
+            posted,
+            hold,
+            asked,
+            go,
+        })
+    }
+
+    /// Connects the workspace to it and returns the id of its tool.
+    pub(super) async fn connect(&self, f: &mut Fx) -> TestResult<Uuid> {
+        f.state.allow_loopback_mcp_for_tests = true;
+        f.app = build_router_and_openapi(f.state.clone()).0;
+        let url = format!("{}/mcp", self.origin);
+        let body = json!({
+            "name": "Wall", "endpointUrl": url, "credentialMode": "tenant_service"
+        });
+        let server = id(&f
+            .ok(&f.owner, Method::POST, "/v1/mcp/servers", Some(body))
+            .await?)?;
+        let path = format!("/v1/mcp/servers/{server}/sync");
+        let synced = f.ok(&f.owner, Method::POST, &path, None).await?;
+        tool_id(&synced, "post")
+    }
+
+    /// How often the tool was called.
+    pub(super) fn posted(&self) -> usize {
+        self.posted.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn hold(&self, method: &'static str) -> TestResult {
+        *self.hold.lock().map_err(|_| "poisoned")? = Some(method);
+        Ok(())
+    }
+
+    /// Resolves once a call waits.
+    pub(super) async fn held(&self) -> TestResult {
+        tokio::time::timeout(LONG, self.asked.acquire())
+            .await??
+            .forget();
+        Ok(())
+    }
+
+    /// Lets the waiting call go, and holds no more.
+    pub(super) fn release(&self) -> TestResult {
+        *self.hold.lock().map_err(|_| "poisoned")? = None;
+        self.go.add_permits(1);
+        Ok(())
+    }
+}
+
+fn wall_answer(request: &Value) -> Value {
+    let result = match request.get("method").and_then(Value::as_str) {
+        Some("initialize") => json!({
+            "protocolVersion": "2025-03-26", "capabilities": { "tools": {} },
+            "serverInfo": { "name": "mock", "version": "1.0.0" }
         }),
-    ))
-    .await
+        Some("tools/list") => json!({ "tools": [{
+            "name": "post", "description": "Post a text",
+            "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } }
+        }] }),
+        Some("tools/call") => {
+            let given = request.pointer("/params/arguments").map(Value::to_string);
+            json!({ "isError": false, "content": [{
+                "type": "text", "text": format!("Posted {}", given.unwrap_or_default())
+            }] })
+        }
+        _ => json!({}),
+    };
+    let id = request.get("id").cloned().unwrap_or_default();
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 #[tokio::test]
@@ -214,20 +292,9 @@ async fn an_approved_call_made_from_a_lost_passage_does_not_leave() -> TestResul
     let Some(mut f) = Fx::local().await? else {
         return Ok(());
     };
-    f.state.allow_loopback_mcp_for_tests = true;
-    f.app = build_router_and_openapi(f.state.clone()).0;
     let unit = vault(&f).await?;
-    let posted = Arc::new(AtomicUsize::new(0));
-    let url = format!("{}/mcp", mcp_server(&posted).await?);
-    let body = json!({
-        "name": "Wall", "endpointUrl": url, "credentialMode": "tenant_service"
-    });
-    let server = id(&f
-        .ok(&f.owner, Method::POST, "/v1/mcp/servers", Some(body))
-        .await?)?;
-    let path = format!("/v1/mcp/servers/{server}/sync");
-    let synced = f.ok(&f.owner, Method::POST, &path, None).await?;
-    let tool = tool_id(&synced, "post")?;
+    let wall = Wall::spawn().await?;
+    let tool = wall.connect(&mut f).await?;
     let steps = json!([
         { "name": "find", "toolName": "kb_search" },
         { "name": "post", "toolName": "mcp:post", "toolId": tool, "requiresApproval": true,
@@ -253,7 +320,7 @@ async fn an_approved_call_made_from_a_lost_passage_does_not_leave() -> TestResul
             assert_eq!(shown.to_string().contains("4711"), !lost, "{shown}");
         }
 
-        let before = posted.load(Ordering::SeqCst);
+        let before = wall.posted();
         let decide = format!("{request}/decision");
         let body = json!({ "decision": "approved", "execute": directly });
         let decided = call(&f.app, Method::POST, &decide, &f.owner.token, Some(body)).await?;
@@ -275,7 +342,7 @@ async fn an_approved_call_made_from_a_lost_passage_does_not_leave() -> TestResul
             assert_eq!(ended.to_string().contains("4711"), !lost, "{ended}");
         }
         assert_eq!(decided.contains("4711"), !lost, "{decided}");
-        let calls = posted.load(Ordering::SeqCst) - before;
+        let calls = wall.posted() - before;
         assert_eq!(
             calls,
             usize::from(!lost),

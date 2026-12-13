@@ -33,11 +33,13 @@ use super::dto::{
 use super::kb::{MAX_DOC_PAGES, require_kb};
 use super::kb_deletion_queue::hold_kb;
 use super::kb_indexing::{
-    Engine, FailedTwin, Indexed, KbBackend, NewDocument, send, store_document, to_the_end,
+    Engine, Indexed, KbBackend, NewDocument, send, store_document, to_the_end,
 };
 use super::kb_local_reader::{LocalDocument, build_local_structure, read_local};
 use super::retrieval::caller_acl_principals;
-use super::service_notices::{safe_backends, safe_content, safe_table_result};
+use super::service_notices::{
+    safe_content, safe_health, safe_intelligence, safe_structure, safe_table_result, safe_tables,
+};
 use super::{invalid, not_found};
 use crate::AppState;
 use crate::http::request_id;
@@ -126,8 +128,8 @@ async fn get_kb_capabilities(
         let _principal = authenticate(&state, &method, &uri, &headers).await?;
         if let Some(rkb) = state.rantai_kb.as_ref() {
             let (health_res, formats_res) = tokio::join!(rkb.health(), rkb.formats());
-            let (healthy, version, tier, backends) = match health_res {
-                Ok(h) => (h.ok, h.version, h.tier, h.backends.map(safe_backends)),
+            let (healthy, version, tier, backends) = match health_res.map(safe_health) {
+                Ok(h) => (h.ok, h.version, h.tier, h.backends),
                 Err(_) => (false, "unavailable".to_owned(), "unknown".to_owned(), None),
             };
             let (extensions, max_file_bytes) = match formats_res {
@@ -295,7 +297,7 @@ async fn upload_kb_file(
                     }
                 }
             };
-            store_document(&state, &principal, id, &document, indexed, FailedTwin::Keep).await
+            store_document(&state, &principal, id, &document, indexed).await
         })
         .await?;
         Ok((StatusCode::CREATED, Json(dto)).into_response())
@@ -555,7 +557,7 @@ async fn get_document_structure(
                 .get_document_structure(ext_id, &doc.principals)
                 .await
                 .map_err(kb_upstream_error)?;
-            return Ok(Json(structure).into_response());
+            return Ok(Json(safe_structure(structure)).into_response());
         }
         Ok(Json(build_local_structure(&doc.local(), &doc.title)).into_response())
     }
@@ -629,7 +631,7 @@ async fn get_document_intelligence(
                 .get_document_intelligence(ext_id, &doc.principals)
                 .await
                 .map_err(kb_upstream_error)?;
-            return Ok(Json(intel).into_response());
+            return Ok(Json(safe_intelligence(&intel)).into_response());
         }
         Ok(Json(json!({ "entities": [], "relations": [] })).into_response())
     }
@@ -660,6 +662,7 @@ async fn list_document_tables(
                 .list_tables(Some(ext_id), &doc.principals)
                 .await
                 .map_err(kb_upstream_error)?;
+            let tables = safe_tables(tables);
             return Ok(Json(KbTablesResponse { tables }).into_response());
         }
         Ok(Json(KbTablesResponse { tables: Vec::new() }).into_response())

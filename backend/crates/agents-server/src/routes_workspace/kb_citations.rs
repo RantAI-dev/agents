@@ -147,14 +147,33 @@ fn renumber(value: &mut Value, shown: &[ChatCitationDto], numbers: &mut BTreeMap
     }
 }
 
-/// Rewrites the numbers in the texts of a step's output. The result of a search holds what the
-/// documents say, and a number in there is theirs.
+/// Rewrites the numbers in the texts of a step's output. A passage holds what a document says, and a
+/// number in there is the document's own.
 fn rewrite(value: &mut Value, numbers: &Renumbering) {
+    if as_citation(value).is_some() {
+        return;
+    }
     match value {
         Value::String(text) => *text = rewrite_text(text, numbers),
         Value::Array(items) => items.iter_mut().for_each(|item| rewrite(item, numbers)),
-        Value::Object(fields) if !fields.contains_key("hits") => {
-            fields.values_mut().for_each(|item| rewrite(item, numbers));
+        Value::Object(fields) => {
+            // A search repeats its first passage as `summary`, next to its hits.
+            let passages: Vec<String> = fields
+                .get("hits")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(as_citation)
+                .map(|cite| cite.snippet)
+                .collect();
+            fields
+                .values_mut()
+                .filter(|item| {
+                    !item
+                        .as_str()
+                        .is_some_and(|text| passages.iter().any(|p| p == text))
+                })
+                .for_each(|item| rewrite(item, numbers));
         }
         _ => {}
     }
@@ -294,6 +313,33 @@ mod tests {
             Some(&json!(3))
         );
         assert_eq!(second.and_then(|o| o.get("summary")), Some(&json!("s [1]")));
+    }
+
+    #[test]
+    fn a_text_next_to_passages_is_renumbered_and_the_passages_are_not() {
+        let mut payload = json!({ "stepStates": [
+            { "output": { "query": "q", "hits": [hit("a [1]", 1)], "summary": "a [1]" } },
+            { "output": {
+                "hits": [hit("a [1]", 1)], "summary": "a [1]", "answer": "So [1].",
+                "more": { "note": "And [1].", "hits": ["Says [1]."] }
+            } }
+        ] });
+        let known = number_citations(&[], vec![hit("z", 1)]).new;
+        let new = number_pipeline(&known, &mut payload, &[vec![], vec![0]]);
+        assert_eq!(indices(&new), [2]);
+        let output = payload.pointer("/stepStates/1/output");
+        for (pointer, expected) in [
+            ("/hits/0/index", json!(2)),
+            ("/hits/0/snippet", json!("a [1]")),
+            // The search gives its best passage as a summary too.
+            ("/summary", json!("a [1]")),
+            ("/answer", json!("So [2].")),
+            ("/more/note", json!("And [2].")),
+            ("/more/hits/0", json!("Says [2].")),
+        ] {
+            let found = output.and_then(|output| output.pointer(pointer));
+            assert_eq!(found, Some(&expected), "{pointer}");
+        }
     }
 
     #[test]

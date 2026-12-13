@@ -21,9 +21,7 @@ use super::dto::{
 use super::hybrid_search::{HybridSearchOptions, hybrid_kb_search};
 use super::kb_deletion_queue::{RemoteIds, finish_now, queue_kb};
 use super::kb_grants::{KbAccess, evaluate_kb_access, kb_visibility_summary, require_kb_access};
-use super::kb_indexing::{
-    FailedTwin, KbBackend, NewDocument, index_text, store_document, to_the_end,
-};
+use super::kb_indexing::{KbBackend, NewDocument, index_text, store_document, to_the_end};
 use super::kb_local_reader::split_pages;
 use super::kb_remote::{filled, parse_optional_rfc3339};
 use super::retrieval::{caller_acl_principals, resolve_authorized_kb_scope, visible_kbs};
@@ -550,7 +548,7 @@ async fn create_document(
         };
         let dto = to_the_end(async move {
             let indexed = index_text(&state, &backend, &document).await;
-            store_document(&state, &principal, id, &document, indexed, FailedTwin::Keep).await
+            store_document(&state, &principal, id, &document, indexed).await
         })
         .await?;
         Ok((StatusCode::CREATED, Json(dto)).into_response())

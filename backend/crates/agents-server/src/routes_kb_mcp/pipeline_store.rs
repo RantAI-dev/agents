@@ -516,7 +516,9 @@ pub(super) async fn complete_step(
 
 /// Records a step transition that happens *outside* a claimed attempt (a pre-execution refusal).
 ///
-/// Guarded on the parent run so a refusal racing a cancel cannot reopen a cancelled step.
+/// Guarded on the parent run so a refusal racing a cancel cannot reopen a cancelled step, and on the
+/// step so it cannot end one that another caller has claimed: that attempt may already have had its
+/// effect, and its result would be lost. Returns whether the step was still unclaimed.
 pub(super) async fn mark_step(
     tx: &mut TenantTx<'_>,
     run_id: Uuid,
@@ -525,14 +527,15 @@ pub(super) async fn mark_step(
     invocation_id: Option<Uuid>,
     output: Option<&Value>,
     error: Option<&str>,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let output_json = output.map(|value| Jsonb(value.clone()));
-    sqlx::query(
+    let result = sqlx::query(
         "UPDATE pipeline_run_steps AS s \
          SET status = $3, invocation_id = COALESCE($4, s.invocation_id), output_json = $5, \
              error_summary = $6, finished_at = CASE WHEN $3 = 'running' THEN NULL ELSE now() END, \
              updated_at = now() \
          WHERE s.run_id = $1 AND s.step_index = $2 \
+           AND s.status IN ('pending', 'awaiting_approval') \
            AND EXISTS (SELECT 1 FROM pipeline_runs r WHERE r.id = s.run_id \
                        AND r.status NOT IN ('succeeded', 'failed', 'cancelled'))",
     )
@@ -545,7 +548,7 @@ pub(super) async fn mark_step(
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 /// Rewrites `pipeline_runs` from the step rows and returns the refreshed header.

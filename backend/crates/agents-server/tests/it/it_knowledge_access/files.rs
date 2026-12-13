@@ -191,3 +191,143 @@ async fn a_file_is_not_swept_from_under_the_turn_that_accepted_it() -> TestResul
     let _ = tokio::fs::remove_dir_all(&dir).await;
     Ok(())
 }
+
+/// What the first message of `chat` names.
+async fn attached(f: &Fx, chat: Uuid) -> TestResult<Vec<Value>> {
+    let detail = f.get(&f.member, &format!("/v1/chats/{chat}")).await?;
+    let files = arr(at(&detail, "/messages/0")?, "attachments")?;
+    files
+        .iter()
+        .map(|file| Ok(at(file, "/id")?.clone()))
+        .collect()
+}
+
+async fn with_model(model: &Model) -> TestResult<Option<Fx>> {
+    let Some(f) = Fx::with(Backends {
+        model: Some(model),
+        ..Backends::default()
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let dir = std::env::temp_dir().join(format!("rantai-it-files-{}", Uuid::now_v7()));
+    Ok(Some(f.stored_in(ObjectStore::local(&dir))))
+}
+
+#[tokio::test]
+async fn a_file_of_an_incognito_chat_is_not_taken_into_a_normal_one() -> TestResult {
+    let model = Model::spawn().await?;
+    let Some(f) = with_model(&model).await? else {
+        return Ok(());
+    };
+    let new_chat = async |incognito: bool| {
+        f.chat(
+            &f.member,
+            json!({ "title": "Turn", "isIncognito": incognito }),
+        )
+        .await
+    };
+    let expires = async |file: Uuid| -> TestResult<Option<String>> {
+        let mut tx = f.pool.begin_tenant(f.tenant, Some(f.member.id)).await?;
+        let sql = "SELECT expires_at::text FROM chat_attachments WHERE id = $1";
+        let at = sqlx::query_scalar(sql).bind(file).fetch_one(tx.conn());
+        let at = at.await?;
+        tx.commit().await?;
+        Ok(at)
+    };
+    for (sent_first, sent_again, is_taken) in [
+        (true, false, false),
+        (true, true, true),
+        (false, false, true),
+        (false, true, true),
+    ] {
+        let case = format!("{sent_first} {sent_again}");
+        let note = BASE64.encode("A note.");
+        let file = f.upload(&f.member, "note.txt", &note).await?;
+        let question = json!({ "content": "What is this?", "attachmentIds": [file] });
+        let first = new_chat(sent_first).await?;
+        model.play(vec![says("A note."), says("Again.")], &[])?;
+        f.ask(&f.member, first, question.clone()).await?;
+        let before = expires(file).await?;
+        assert_eq!(before.is_some(), sent_first, "{case}");
+
+        let second = new_chat(sent_again).await?;
+        let path = format!("/v1/chats/{second}/messages");
+        let res = call(&f.app, Method::POST, &path, &f.member.token, Some(question)).await?;
+        let status = res.status();
+        let answer = body_text(res).await?;
+        if is_taken {
+            assert_eq!(status, StatusCode::OK, "{case}: {answer}");
+            assert_eq!(attached(&f, second).await?, [json!(file)], "{case}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {answer}");
+            let answer: Value = serde_json::from_str(&answer)?;
+            assert_eq!(
+                text_at(&answer, "/error/errors/0/field")?,
+                "/attachmentIds/0"
+            );
+            assert_eq!(text_at(&answer, "/error/errors/0/code")?, "incognito_file");
+            assert_eq!(model.requests()?.len(), 1, "nothing was asked");
+        }
+        assert_eq!(expires(file).await?, before, "{case}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stored_message_names_only_files_that_are_still_there() -> TestResult {
+    let model = Model::spawn().await?;
+    let Some(f) = with_model(&model).await? else {
+        return Ok(());
+    };
+    let note = BASE64.encode("A note.");
+    for change in [
+        "deleted",
+        "expired",
+        "taken by an incognito chat",
+        "nothing",
+    ] {
+        let file = f.upload(&f.member, "note.txt", &note).await?;
+        let kept = f.upload(&f.member, "kept.txt", &note).await?;
+        let chat = f.chat(&f.member, json!({ "title": "Turn" })).await?;
+        let other = json!({ "title": "Other", "isIncognito": true });
+        let other = f.chat(&f.member, other).await?;
+        let question = json!({ "content": "What is this?", "attachmentIds": [file, kept] });
+        let script = vec![says("A note."), says("A note.")];
+        model.play(script, &[1])?;
+        let interrupt = async {
+            model.held().await?;
+            match change {
+                "deleted" => {
+                    let path = format!("/v1/files/{file}");
+                    f.ok(&f.member, Method::DELETE, &path, None).await?;
+                }
+                "expired" => {
+                    f.sql(
+                        "UPDATE chat_attachments SET is_incognito = true, expires_at = now() \
+                         WHERE id = $1",
+                        file,
+                    )
+                    .await?;
+                }
+                "nothing" => {}
+                _ => {
+                    let body = json!({ "content": "And here?", "attachmentIds": [file] });
+                    f.ask(&f.member, other, body).await?;
+                }
+            }
+            model.release()
+        };
+        let (stream, interrupted) = tokio::join!(f.ask(&f.member, chat, question), interrupt);
+        interrupted?;
+        assert!(stream?.contains("A note."), "{change}");
+        let expected = if change == "nothing" {
+            vec![json!(file), json!(kept)]
+        } else {
+            vec![json!(kept)]
+        };
+        assert_eq!(attached(&f, chat).await?, expected, "{change}");
+    }
+    Ok(())
+}

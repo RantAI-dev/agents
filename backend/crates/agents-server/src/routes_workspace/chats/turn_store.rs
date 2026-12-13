@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::super::answer_outcome::RunAnswer;
 use super::super::chat_context::ChatContext;
+use super::super::chat_grounding::attachments_still_there;
 use super::super::decision::RoutedTurn;
 use super::super::memory_engine::{enqueue_memory_extraction, update_session_summary_index};
 use super::super::memory_stage::StagedMemory;
@@ -92,6 +93,16 @@ pub(super) async fn store_turn(
     .await
     .map_err(|_| ())?;
 
+    // Some of them can have gone while the model answered.
+    let attachments = attachments_still_there(
+        &mut tx,
+        principal.user_id,
+        (key.session_id, chat.is_incognito),
+        &chat.attachments,
+    )
+    .await
+    .map_err(|_| ())?;
+
     let user_message_id = MessageId::new();
     let assistant_message_id = MessageId::new();
     // Refused before a model, or answered and then withdrawn: either way nothing of the turn may be
@@ -123,7 +134,7 @@ pub(super) async fn store_turn(
             content: turn.user_text.to_owned(),
             exclude_from_memory,
             citations: &[],
-            attachments: &chat.attachments,
+            attachments: &attachments,
             status: "active",
             retraction_reason: None,
             // The user row names no agent; the assistant row records which agent answered and why,
@@ -191,8 +202,8 @@ pub(super) async fn store_turn(
     {
         insert_decision_event(&mut tx, principal, key.session_id, route, decision_id).await?;
     }
-    if !chat.attachments.is_empty() {
-        let attached_ids: Vec<Uuid> = chat.attachments.iter().map(|a| a.id).collect();
+    if !attachments.is_empty() {
+        let attached_ids: Vec<Uuid> = attachments.iter().map(|a| a.id).collect();
         sqlx::query(
             // A file can be uploaded before Incognito is switched on or off; the chat it is sent in
             // decides how long it is kept.

@@ -28,7 +28,7 @@ use crate::routes_workspace::common::internal;
 /// Stands in for an error text of a withheld step.
 const WITHHELD: &str = "Withheld: this step used a source you can no longer read.";
 /// Why a run ends that would have to use such a source.
-pub(super) const SOURCE_LOST: &str =
+pub(crate) const SOURCE_LOST: &str =
     "A source this step uses can no longer be read. Start the pipeline again.";
 
 /// `(pipeline_id, version)`.
@@ -233,7 +233,7 @@ pub(super) async fn uses_a_lost_source(
 
 /// Which of these steps, named as `{run_id}:{step_index}`, were made from a source `user` cannot
 /// read now. One whose run is not there any more counts, because nothing can say so.
-pub(super) async fn lost_origins<'a>(
+pub(crate) async fn lost_origins<'a>(
     tx: &mut TenantTx<'_>,
     user: UserId,
     origins: impl Iterator<Item = &'a str>,

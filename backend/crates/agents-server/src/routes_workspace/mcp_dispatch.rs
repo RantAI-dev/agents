@@ -25,8 +25,8 @@ use crate::routes_kb_mcp::agent_binding::{
     AgentBinding, AgentBindings, ProfileVerdict, check_agent_binding, profile_verdict,
 };
 use crate::routes_kb_mcp::mcp_invocations::{
-    InvocationBinding, PendingInvocation, consume_approved_invocation, ensure_pending_invocation,
-    finish_invocation, redact_args_preview, seal_pending_args,
+    InvocationBinding, PIPELINE_ORIGIN, PendingInvocation, consume_approved_invocation,
+    ensure_pending_invocation, finish_invocation, redact_args_preview, seal_pending_args,
 };
 use crate::routes_kb_mcp::mcp_policy::{
     AgentToolPolicyOverride, McpPolicyRefusal, evaluate_dispatch_policy, load_live_tool_state,
@@ -494,7 +494,7 @@ pub(crate) async fn dispatch_mcp_tool_pipeline_step(
         principal,
         tool,
         raw_args,
-        "pipeline",
+        PIPELINE_ORIGIN,
         origin_call_id,
         force_approval,
     )
@@ -560,6 +560,8 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         }
     };
 
+    let pipeline_step = (origin_kind == PIPELINE_ORIGIN).then_some(origin_call_id);
+
     // 4. Consent gate.
     let jcs_hash = sha256_hex(&canonical_json(&prepared_args));
     if live.requires_approval_with(force_approval, policy_override) {
@@ -607,9 +609,16 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
             }
         };
         if let Some(invocation_id) = consumed {
-            let outcome =
-                execute_prepared_call(state, principal, &live, prepared_args, tool.agent, true)
-                    .await;
+            let outcome = execute_prepared_call(
+                state,
+                principal,
+                &live,
+                prepared_args,
+                tool.agent,
+                true,
+                pipeline_step,
+            )
+            .await;
             finish_invocation(
                 state,
                 principal,
@@ -658,7 +667,18 @@ pub(crate) async fn dispatch_mcp_tool_for_origin(
         };
     }
 
-    executed(execute_prepared_call(state, principal, &live, prepared_args, tool.agent, false).await)
+    executed(
+        execute_prepared_call(
+            state,
+            principal,
+            &live,
+            prepared_args,
+            tool.agent,
+            false,
+            pipeline_step,
+        )
+        .await,
+    )
 }
 
 /// What the model reads while a call waits for approval. The arguments preview is for the person who

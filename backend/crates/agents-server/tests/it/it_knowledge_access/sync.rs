@@ -316,19 +316,15 @@ async fn a_replaced_document_keeps_its_acl_and_version_and_is_found_again() -> T
         let (remote, job) = (format!("rkb_doc_{new}"), format!("rkb_job_{new}"));
         assert_eq!(text_at(&again, "/ingestJobId")?, job);
         assert_eq!(text_at(&again, "/status")?, "indexing");
-        // A mapped copy is served until the new one is ready. One that only a job names cannot be.
+        // The old copy is served until the new one is ready, also when only a job named it.
         let replaced = format!("DELETE /v1/documents/rkb_doc_{old}");
-        let served = if mapped {
-            format!("rkb_doc_{old}")
-        } else {
-            remote.clone()
-        };
+        let served = format!("rkb_doc_{old}");
         assert_eq!(text_at(&again, "/externalDocId")?, served);
-        assert_eq!(upstream.calls()?.contains(&replaced), !mapped);
+        assert!(!upstream.calls()?.contains(&replaced));
         let poll = format!("/v1/kb/{kb}/jobs/{job}");
         f.get(&f.owner, &poll).await?;
         f.drain().await?;
-        assert_eq!(upstream.calls()?.contains(&replaced), mapped);
+        assert!(upstream.calls()?.contains(&replaced));
         let now = f.document(kb, doc_id).await?;
         assert_eq!(text_at(&now, "/externalDocId")?, remote);
         assert_eq!(text_at(&now, "/status")?, "ready");

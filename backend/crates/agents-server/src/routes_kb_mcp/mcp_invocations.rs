@@ -134,7 +134,7 @@ struct InvocationRow {
 }
 
 /// `origin_kind` of a call that a pipeline step makes; its origin is `{run_id}:{step_index}`.
-const PIPELINE_ORIGIN: &str = "pipeline";
+pub(crate) const PIPELINE_ORIGIN: &str = "pipeline";
 
 const INVOCATION_SELECT: &str = "SELECT i.id, i.server_id, s.name AS server_name, i.tool_id, \
      i.tool_name, i.origin_kind, i.origin_call_id, i.security_revision, i.approved_schema_sha256, \
@@ -829,13 +829,13 @@ async fn execute_approved_invocation(
         agent_id,
         detached_at: row.agent_detached_at,
     });
+    let pipeline_step = (row.origin_kind == PIPELINE_ORIGIN).then_some(row.origin_call_id.as_str());
     let (live, refused) = {
         let mut tx = tenant_tx(state, principal).await?;
         let loaded =
             load_live_tool_state(&mut tx, principal.user_id, row.server_id, row.tool_id).await?;
         // The approval says yes to the call, not to passing on what the person can no longer read.
-        let origin = (row.origin_kind == PIPELINE_ORIGIN).then_some(row.origin_call_id.as_str());
-        if !lost_origins(&mut tx, principal.user_id, origin.into_iter())
+        if !lost_origins(&mut tx, principal.user_id, pipeline_step.into_iter())
             .await?
             .is_empty()
         {
@@ -894,7 +894,16 @@ async fn execute_approved_invocation(
         );
     }
 
-    let outcome = execute_prepared_call(state, principal, &live, prepared, agent, true).await;
+    let outcome = execute_prepared_call(
+        state,
+        principal,
+        &live,
+        prepared,
+        agent,
+        true,
+        pipeline_step,
+    )
+    .await;
     finish_invocation(
         state,
         principal,

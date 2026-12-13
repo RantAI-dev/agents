@@ -42,7 +42,9 @@ use crate::routes_kb_mcp::kb_local_reader::{
 };
 use crate::routes_kb_mcp::kb_remote::normalize_table_query;
 use crate::routes_kb_mcp::retrieval::{AuthorizedKbScope, current_scope};
-use crate::routes_kb_mcp::service_notices::{safe_content, safe_table_result};
+use crate::routes_kb_mcp::service_notices::{
+    safe_content, safe_structure, safe_table_result, safe_tables,
+};
 use crate::routes_prisms_billing::shared::{tenant_tx, tenant_tx_for_actor};
 
 pub(crate) use super::sse_emitter::SseEmitter;
@@ -429,7 +431,8 @@ pub(super) async fn execute_kb_tool(
                     Err(error) if error.is_unavailable() => {}
                     Err(error) => return kb_refusal(&error),
                     Ok(structure) => {
-                        let tables = tables_res.unwrap_or_default();
+                        let structure = safe_structure(structure);
+                        let tables = safe_tables(tables_res.unwrap_or_default());
                         let summary = format!(
                             "{} sections, {} tables",
                             structure.sections.len(),

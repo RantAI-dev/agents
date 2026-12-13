@@ -355,13 +355,7 @@ pub(super) async fn advance(
         // The claim (with its lease and fence) is committed before the outbound call.
         let Some(lease) = claim(state, principal, run_id, row.step_index, lease_owner).await?
         else {
-            let current = current_run(state, principal, run_id).await?;
-            if pipeline_store::is_terminal(&current.status) {
-                // Cancelled concurrently: report the real state instead of pretending to run.
-                return Ok(pipeline_store::run_dto(current));
-            }
-            // Another resume already claimed this step; it owns the upstream call.
-            return Err(ApiError::new(ErrorCode::Conflict));
+            return lost_claim(state, principal, run_id).await;
         };
 
         let origin_call_id = format!("{run_id}:{}", row.step_index);
@@ -578,6 +572,21 @@ async fn current_run(
     Ok(row)
 }
 
+/// The answer for a step that this caller did not get, with the run and the step left as they are.
+async fn lost_claim(
+    state: &AppState,
+    principal: &Principal,
+    run_id: Uuid,
+) -> Result<super::dto::PipelineRunDto, ApiError> {
+    let current = current_run(state, principal, run_id).await?;
+    if pipeline_store::is_terminal(&current.status) {
+        // Cancelled concurrently: report the real state instead of pretending to run.
+        return Ok(pipeline_store::run_dto(current));
+    }
+    // Another resume already claimed this step; it owns the upstream call.
+    Err(ApiError::new(ErrorCode::Conflict))
+}
+
 /// Epoch equality plus a fresh RBAC evaluation, in one short transaction.
 async fn step_allowed(
     state: &AppState,
@@ -721,7 +730,7 @@ async fn pause_step(
         };
     }
     let mut tx = tenant_tx(state, principal).await?;
-    pipeline_store::mark_step(
+    let is_marked = pipeline_store::mark_step(
         &mut tx,
         run_id,
         step_index,
@@ -731,6 +740,10 @@ async fn pause_step(
         None,
     )
     .await?;
+    if !is_marked {
+        drop(tx);
+        return lost_claim(state, principal, run_id).await;
+    }
     let row =
         pipeline_store::sync_run(&mut tx, run_id, pipeline_store::AWAITING_APPROVAL, None).await?;
     tx.commit().await.map_err(|_| internal())?;
@@ -741,6 +754,8 @@ async fn pause_step(
 ///
 /// With a `lease` the step write is fenced: if the run was cancelled while the step executed, the
 /// cancellation stands and the cancelled run is returned instead of a fabricated `failed` one.
+/// Without one the step was refused before it was claimed, so a step that somebody else has claimed
+/// meanwhile is left to them.
 async fn fail_run(
     state: &AppState,
     principal: &Principal,
@@ -764,7 +779,7 @@ async fn fail_run(
     }
     let mut tx = tenant_tx(state, principal).await?;
     if let Some(index) = step_index {
-        pipeline_store::mark_step(
+        let is_marked = pipeline_store::mark_step(
             &mut tx,
             run_id,
             index,
@@ -774,6 +789,10 @@ async fn fail_run(
             Some(reason),
         )
         .await?;
+        if !is_marked {
+            drop(tx);
+            return lost_claim(state, principal, run_id).await;
+        }
     }
     let row =
         pipeline_store::sync_run(&mut tx, run_id, pipeline_store::FAILED, Some(reason)).await?;

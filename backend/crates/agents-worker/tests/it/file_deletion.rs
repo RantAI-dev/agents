@@ -22,6 +22,7 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{BoxError, seed_tenant, test_urls};
@@ -35,11 +36,29 @@ const QUEUE_LOCK: i64 = 4_800_048;
 // Store stub
 // ---------------------------------------------------------------------------
 
+/// Counts the requests that wait, and those that may go on.
+struct Gate {
+    asked: Semaphore,
+    go: Semaphore,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            asked: Semaphore::new(0),
+            go: Semaphore::new(0),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Objects {
     stored: BTreeMap<String, Vec<u8>>,
     deletes: Vec<String>,
     failing: bool,
+    /// The next request with this method for this key waits for [`Store::release`].
+    hold: Option<(Method, &'static str)>,
+    gate: Arc<Gate>,
 }
 
 #[derive(Clone)]
@@ -76,6 +95,20 @@ impl Store {
         let Some(key) = uri.path().strip_prefix("/bucket/").map(str::to_owned) else {
             return StatusCode::OK.into_response();
         };
+        let gate = {
+            let mut objects = objects.lock().unwrap_or_else(PoisonError::into_inner);
+            let is_held = objects.hold.as_ref() == Some(&(method.clone(), &*key));
+            is_held.then(|| {
+                objects.hold = None;
+                Arc::clone(&objects.gate)
+            })
+        };
+        if let Some(gate) = gate {
+            gate.asked.add_permits(1);
+            if let Ok(permit) = gate.go.acquire().await {
+                permit.forget();
+            }
+        }
         let mut objects = objects.lock().unwrap_or_else(PoisonError::into_inner);
         if objects.failing {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -110,6 +143,22 @@ impl Store {
 
     fn fail(&self, failing: bool) {
         self.lock().failing = failing;
+    }
+
+    fn hold(&self, method: Method, key: &'static str) {
+        self.lock().hold = Some((method, key));
+    }
+
+    /// Resolves once the held request has arrived.
+    async fn held(&self) -> TestResult {
+        let gate = Arc::clone(&self.lock().gate);
+        let permit = tokio::time::timeout(Duration::from_secs(10), gate.asked.acquire());
+        permit.await??.forget();
+        Ok(())
+    }
+
+    fn release(&self) {
+        self.lock().gate.go.add_permits(1);
     }
 
     fn has(&self, key: &str) -> bool {
@@ -349,6 +398,14 @@ impl Fx {
     async fn delete(&self) -> TestResult<ObjectReport> {
         let store = &self.store.client;
         Ok(delete_tenant_objects(&self.maint, store, self.store.id()?, self.tenant).await?)
+    }
+
+    /// As on a new installation: no server has registered a store.
+    async fn forget_the_store(&self) -> TestResult {
+        sqlx::query("DELETE FROM object_store_identities")
+            .execute(self.migrator.raw_pool())
+            .await?;
+        Ok(())
     }
 
     async fn hold(&self, on: bool) -> TestResult {
@@ -898,9 +955,7 @@ async fn a_key_queued_before_any_store_was_registered_belongs_to_the_first_one()
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
-    sqlx::query("DELETE FROM object_store_identities")
-        .execute(fx.migrator.raw_pool())
-        .await?;
+    fx.forget_the_store().await?;
     let key = fx.key("early");
     let expired = Attachment {
         expires_in: Some(-1),
@@ -916,6 +971,101 @@ async fn a_key_queued_before_any_store_was_registered_belongs_to_the_first_one()
     delete_objects(&fx.maint, &fx.store.client).await?;
     assert!(fx.queued().await?.is_empty());
     assert!(!fx.store.has(&key));
+    Ok(())
+}
+
+#[tokio::test]
+async fn servers_that_start_together_agree_on_the_id_of_the_store() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    fx.forget_the_store().await?;
+    let empty = Store::start().await?;
+    let key = fx.key("between");
+    let expired = Attachment {
+        expires_in: Some(-1),
+        ..Attachment::default()
+    };
+    // The first has seen that the store carries no id, and is about to give it one.
+    empty.hold(Method::PUT, "system/store-id");
+    let second = async {
+        empty.held().await?;
+        let register = register_store(&fx.app, &empty.client);
+        tokio::pin!(register);
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut register).await;
+        // What is deleted now is for whatever store is registered now.
+        fx.attach(&key, &expired).await?;
+        fx.purge().await?;
+        empty.release();
+        match early {
+            Ok(done) => done?,
+            Err(_) => register.await?,
+        }
+        TestResult::Ok(())
+    };
+    let (first, second) = tokio::join!(register_store(&fx.app, &empty.client), second);
+    second?;
+    first?;
+    let registered: Uuid = sqlx::query_scalar("SELECT store_id FROM object_store_identities")
+        .fetch_one(fx.app.raw_pool())
+        .await?;
+    assert_eq!(registered, empty.id()?);
+    let report = delete_objects(&fx.maint, &empty.client).await?;
+    assert!(fx.queued().await?.is_empty(), "{report:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_store_that_does_not_answer_holds_no_other_server_up() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    for (method, key) in [
+        (Method::GET, "system/store-id"),
+        (Method::PUT, "system/store-id"),
+    ] {
+        let hanging = Store::start().await?;
+        hanging.hold(method.clone(), key);
+        let register = register_store(&fx.app, &hanging.client);
+        let given_up = tokio::time::timeout(Duration::from_secs(8), register).await?;
+        let is_unreadable = matches!(given_up, Err(WorkerError::StoreUnreadable(_)));
+        assert!(is_unreadable, "{method}: {given_up:?}");
+        register_store(&fx.app, &fx.store.client).await?;
+        // Once it answers, it is registered like any other.
+        register_store(&fx.app, &hanging.client).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_committed_after_the_first_registration_belongs_to_that_store() -> TestResult {
+    for moved in [false, true] {
+        let Some(fx) = Fx::new().await? else {
+            return Ok(());
+        };
+        fx.forget_the_store().await?;
+        let key = fx.key("late");
+        fx.store_object(&key).await?;
+        let mut deleting = fx.app.begin_tenant(fx.tenant, None).await?;
+        enqueue_object_deletion(&mut deleting, &key).await?;
+        register_store(&fx.app, &fx.store.client).await?;
+        let other = Store::start().await?;
+        if moved {
+            register_store(&fx.app, &other.client).await?;
+        }
+        deleting.commit().await?;
+
+        if moved {
+            // Not there, which would count as deleted.
+            let report = delete_objects(&fx.maint, &other.client).await?;
+            assert!(report.elsewhere >= 1, "{report:?}");
+            assert_eq!(fx.queued().await?, set([&key]));
+        }
+        assert!(fx.store.has(&key));
+        delete_objects(&fx.maint, &fx.store.client).await?;
+        assert!(fx.queued().await?.is_empty(), "moved {moved}");
+        assert!(!fx.store.has(&key));
+    }
     Ok(())
 }
 

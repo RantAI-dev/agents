@@ -259,11 +259,15 @@ async fn document_of_job(
         }
         Err(error) => return Err(DeleteError::Service(error)),
     };
-    let is_running = job.outcome().status == "indexing";
-    match job.document_id.filter(|id| !id.trim().is_empty()) {
-        Some(id) => Ok(Some(id)),
-        None if is_running => Err(DeleteError::Refused("job_has_no_document_yet")),
-        None => Ok(None),
+    let status = job.outcome().status;
+    if let Some(id) = job.document_id.filter(|id| !id.trim().is_empty()) {
+        return Ok(Some(id));
+    }
+    match status {
+        "failed" => Ok(None),
+        // It made a document that nothing names. Kept, so that somebody sees it.
+        "ready" => Err(DeleteError::Refused("job_succeeded_without_document")),
+        _ => Err(DeleteError::Refused("job_has_no_document_yet")),
     }
 }
 

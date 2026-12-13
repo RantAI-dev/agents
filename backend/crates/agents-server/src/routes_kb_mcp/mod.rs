@@ -35,7 +35,7 @@ pub(crate) mod pipeline_execution;
 pub(crate) mod pipeline_mapping;
 pub(crate) mod pipeline_runs;
 mod pipeline_runs_api;
-mod pipeline_sources;
+pub(crate) mod pipeline_sources;
 mod pipeline_store;
 mod pipelines_sandbox;
 pub(crate) mod retrieval;

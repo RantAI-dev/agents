@@ -7,7 +7,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 /// A ready document, and a service that can only index it as a new one.
-async fn ready(f: &Fx, upstream: &Upstream, kb: Uuid) -> TestResult<Uuid> {
+pub(super) async fn ready(f: &Fx, upstream: &Upstream, kb: Uuid) -> TestResult<Uuid> {
     let doc = f.doc(kb, "Terms", "Secret terms.", &[]).await?;
     f.poll(kb, text_at(&doc, "/ingestJobId")?).await?;
     upstream.set(|state| state.fail = vec![(RETRY.to_owned(), 404)])?;
@@ -16,17 +16,17 @@ async fn ready(f: &Fx, upstream: &Upstream, kb: Uuid) -> TestResult<Uuid> {
 }
 
 impl Fx {
-    async fn poll(&self, kb: Uuid, job: &str) -> TestResult<Value> {
+    pub(super) async fn poll(&self, kb: Uuid, job: &str) -> TestResult<Value> {
         self.get(&self.owner, &format!("/v1/kb/{kb}/jobs/{job}"))
             .await
     }
 
-    async fn reindex(&self, kb: Uuid, doc: Uuid) -> TestResult<Value> {
+    pub(super) async fn reindex(&self, kb: Uuid, doc: Uuid) -> TestResult<Value> {
         let path = format!("/v1/kb/{kb}/documents/{doc}/reindex");
         self.ok(&self.owner, Method::POST, &path, None).await
     }
 
-    async fn documents(&self, kb: Uuid) -> TestResult<Vec<Value>> {
+    pub(super) async fn documents(&self, kb: Uuid) -> TestResult<Vec<Value>> {
         let listed = self
             .get(&self.owner, &format!("/v1/kb/{kb}/documents"))
             .await?;
@@ -34,7 +34,7 @@ impl Fx {
     }
 }
 
-fn deletes(calls: &[String]) -> BTreeSet<String> {
+pub(super) fn deletes(calls: &[String]) -> BTreeSet<String> {
     calls
         .iter()
         .filter_map(|call| call.strip_prefix("DELETE /v1/documents/"))
@@ -298,6 +298,73 @@ async fn a_document_known_only_by_its_job_leaves_nothing_behind() -> TestResult 
         assert_eq!(deletes(&upstream.calls()?), set(&[&remote]), "{path}");
         assert_eq!(f.pending().await?, BTreeSet::new());
     }
+    Ok(())
+}
+
+/// Left with only a job by an older reindex.
+async fn known_by_its_job(f: &Fx, upstream: &Upstream, kb: Uuid) -> TestResult<Uuid> {
+    let doc = ready(f, upstream, kb).await?;
+    let sql = "UPDATE kb_documents SET external_doc_id = NULL WHERE id = $1";
+    f.sql(sql, doc).await?;
+    Ok(doc)
+}
+
+#[tokio::test]
+async fn a_copy_known_only_by_its_job_outlives_a_reindex_that_fails() -> TestResult {
+    let upstream = Upstream::spawn().await?;
+    let Some(f) = remote(&upstream).await? else {
+        return Ok(());
+    };
+    let kb = f.kb("Remote").await?;
+    let doc = known_by_its_job(&f, &upstream, kb).await?;
+    upstream.job("rkb_job_2", "failed", Some("No text found."))?;
+    let pending = f.reindex(kb, doc).await?;
+    assert_eq!(text_at(&pending, "/externalDocId")?, "rkb_doc_1");
+    f.poll(kb, "rkb_job_2").await?;
+    f.drain().await?;
+    assert_eq!(deletes(&upstream.calls()?), set(&["rkb_doc_2"]));
+    let now = f.document(kb, doc).await?;
+    assert_eq!(text_at(&now, "/status")?, "ready");
+    assert_eq!(text_at(&now, "/externalDocId")?, "rkb_doc_1");
+
+    // One that works puts the new copy in its place.
+    f.reindex(kb, doc).await?;
+    f.poll(kb, "rkb_job_3").await?;
+    f.drain().await?;
+    assert_eq!(deletes(&upstream.calls()?), set(&["rkb_doc_1"]));
+    let now = f.document(kb, doc).await?;
+    assert_eq!(text_at(&now, "/externalDocId")?, "rkb_doc_3");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_be_looked_up_is_not_reindexed() -> TestResult {
+    let upstream = Upstream::spawn().await?;
+    let Some(f) = remote(&upstream).await? else {
+        return Ok(());
+    };
+    let kb = f.kb("Remote").await?;
+    let doc = known_by_its_job(&f, &upstream, kb).await?;
+    let before = f.document(kb, doc).await?;
+    let path = format!("/v1/kb/{kb}/documents/{doc}/reindex");
+    let retry = (RETRY.to_owned(), 404);
+    for code in [500, 503] {
+        let lookup = ("GET /v1/jobs/rkb_job_1".to_owned(), code);
+        upstream.set(|state| state.fail = vec![lookup, retry.clone()])?;
+        f.refused(&f.app, &path, None, 502).await?;
+        assert_eq!(f.document(kb, doc).await?, before);
+        assert_eq!(f.pending().await?, BTreeSet::new());
+        assert_eq!(upstream.calls()?, ["GET /v1/jobs/rkb_job_1"]);
+    }
+    // A job that the service has forgotten has no copy to keep, and none to delete.
+    let lookup = ("GET /v1/jobs/rkb_job_1".to_owned(), 404);
+    upstream.set(|state| state.fail = vec![lookup, retry.clone()])?;
+    let again = f.reindex(kb, doc).await?;
+    assert_eq!(text_at(&again, "/externalDocId")?, "rkb_doc_2");
+    f.poll(kb, "rkb_job_2").await?;
+    f.drain().await?;
+    assert_eq!(deletes(&upstream.calls()?), BTreeSet::new());
+    assert_eq!(f.pending().await?, BTreeSet::new());
     Ok(())
 }
 
