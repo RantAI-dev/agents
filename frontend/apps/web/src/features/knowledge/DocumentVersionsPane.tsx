@@ -4,14 +4,21 @@ import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
 
+const REINDEX_NOTES: Record<string, string> = {
+  indexing: "Indexing again. The list shows when it is ready.",
+  ready: "Indexed again.",
+};
+
 export function DocumentVersionsPane({
   api,
   kbId,
   doc,
+  onChanged,
 }: {
   api: RantaiApi;
   kbId: string;
   doc: KbDocumentDto;
+  onChanged: (doc: KbDocumentDto) => void;
 }) {
   const [data, setData] = useState<KbDocumentVersionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,7 +52,11 @@ export function DocumentVersionsPane({
     setNote(null);
     api
       .reindexKbDocument(kbId, doc.id)
-      .then((updated) => setNote(`Reindex queued (${updated.status}).`))
+      .then((updated) => {
+        onChanged(updated);
+        setNote(REINDEX_NOTES[updated.status] ?? null);
+        if (updated.status === "failed") setError(updated.errorMessage ?? "Reindexing failed.");
+      })
       .catch((err) => setError(failureOf(err).message))
       .finally(() => setReindexing(false));
   };
