@@ -37,6 +37,10 @@ use crate::routes_prisms_billing::agent_mcp_profiles::AgentMcpToolOverrideDto;
 use crate::routes_prisms_billing::shared::tenant_tx;
 use crate::routes_workspace::common::internal;
 
+/// Bounds what one turn reads from the database. The model is sent far fewer, see
+/// [`super::tool_search`].
+const MAX_TURN_TOOLS: i64 = 512;
+
 /// One authorized external MCP tool resolved for a chat turn or agent test run.
 /// Runtime policy, pin, and endpoint fields are always re-read fresh inside `dispatch_mcp_tool`.
 #[derive(Debug, Clone)]
@@ -151,7 +155,10 @@ fn sanitize_alias_segment(raw: &str) -> String {
 /// a tool literally named that), so the suffix loop ends with a tool-id prefix that cannot.
 fn unique_alias(base: &str, server_id: Uuid, tool_id: Uuid, used: &mut Vec<String>) -> String {
     let taken = |used: &Vec<String>, candidate: &str| used.iter().any(|item| item == candidate);
-    if !taken(used, base) && !super::kb_tools::is_kb_tool(base) && !base.starts_with("pipeline_") {
+    let reserved = super::kb_tools::is_kb_tool(base)
+        || base == super::tool_search::FIND_TOOLS
+        || base.starts_with("pipeline_");
+    if !taken(used, base) && !reserved {
         used.push(base.to_owned());
         return base.to_owned();
     }
@@ -201,14 +208,21 @@ pub(crate) async fn load_authorized_mcp_tools(
            AND t.approval_policy <> 'disabled' \
            AND (p.is_enabled IS NULL OR p.is_enabled) \
            AND (p.disabled_tool_ids IS NULL OR NOT (t.id = ANY(p.disabled_tool_ids))) \
-         ORDER BY t.tool_name, t.id LIMIT 24",
+         ORDER BY t.tool_name, t.id LIMIT $4",
     )
     .bind(tool_ids)
     .bind(&visible_servers)
     .bind(user.as_uuid())
+    .bind(MAX_TURN_TOOLS)
     .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
+    if i64::try_from(rows.len()).unwrap_or(i64::MAX) >= MAX_TURN_TOOLS {
+        tracing::warn!(
+            tools = tool_ids.len(),
+            "a turn has more tools than it can take"
+        );
+    }
 
     let mut used_aliases: Vec<String> = Vec::new();
     let mut out = Vec::with_capacity(rows.len());
@@ -320,7 +334,6 @@ pub(crate) async fn load_mcp_runtime(
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
-        // A turn takes a limited number of tools, so the ones switched off must not count.
         candidate_ids.extend(
             ids.into_iter()
                 .filter(|(tool, server)| {

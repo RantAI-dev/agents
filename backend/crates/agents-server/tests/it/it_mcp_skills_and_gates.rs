@@ -229,6 +229,29 @@ async fn spawn_llm() -> TestResult<(String, LlmRequests, Arc<tokio::sync::Mutex<
                             (!marker.is_empty() && name.contains(&marker)).then(|| name.to_owned())
                         })
                     });
+                // `FIND_TOOL:{name}` looks the tool up first and then calls it.
+                let wanted = payload.to_string().split("FIND_TOOL:").nth(1).map(|rest| {
+                    rest.chars()
+                        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                        .collect::<String>()
+                });
+                let replies = messages
+                    .iter()
+                    .filter(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+                    .count();
+                if let Some(wanted) = wanted.filter(|_| replies < 2) {
+                    let (name, arguments) = if replies == 0 {
+                        ("find_tools".to_owned(), json!({ "query": wanted }))
+                    } else {
+                        (wanted, json!({}))
+                    };
+                    let call = json!({ "choices": [{ "delta": { "tool_calls": [{
+                        "index": 0, "id": format!("call_{replies}"), "type": "function",
+                        "function": { "name": name, "arguments": arguments.to_string() }
+                    }] } }] });
+                    let sse = format!("data: {call}\n\ndata: [DONE]\n\n");
+                    return ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response();
+                }
                 let sse = match (alias, has_tool_msg) {
                     (Some(alias), false) => format!(
                         "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{{\"name\":\"{alias}\",\"arguments\":\"{{}}\"}}}}]}}}}]}}\n\n\

@@ -28,6 +28,7 @@ use super::memory_tools::is_memory_tool;
 use super::output_guard::AnswerWatch;
 use super::tool_call_masking::{mask_search_args, transcript_arguments};
 use super::tool_calls::{MAX_TOTAL_TOOL_CALLS, ToolBudget, ToolRun, run_tool_call, tool_error};
+use super::tool_search::{FIND_TOOLS, ToolSearch};
 use crate::AppState;
 use crate::routes_kb_mcp::kb_evidence::persist_tool_evidence;
 use crate::routes_kb_mcp::kb_remote::{
@@ -635,6 +636,7 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut total_input_tokens = 0_u64;
     let mut total_output_tokens = 0_u64;
     let mut budget = ToolBudget::default();
+    let mut search = ToolSearch::defer(&mut request, ctx.mcp_tools);
     let mut memory = StagedMemory::default();
     let mut failed = false;
     // A provider refusal withdraws the answer; it is not a run failure.
@@ -717,11 +719,16 @@ pub(crate) async fn run_agentic_llm_loop(
         let calls: Vec<PendingToolCall> = pending.into_values().collect();
         // §4.3 "Limit": a write tool must not start once the answer has been flagged. KB tools
         // only read, so they still run and the turn can still finish with a grounded answer.
-        if calls.iter().any(|call| !is_kb_tool(&call.name)) && watch.stops_writes() {
+        if calls
+            .iter()
+            .any(|call| !is_kb_tool(&call.name) && call.name != FIND_TOOLS)
+            && watch.stops_writes()
+        {
             break;
         }
         let any_supported = calls.iter().any(|c| {
             is_kb_tool(&c.name)
+                || search.answers(&c.name)
                 || (is_memory_tool(&c.name) && ctx.memory_policy.is_some())
                 || ctx.mcp_tools.iter().any(|t| t.alias_name == c.name)
                 || ctx.bound_pipelines.iter().any(|p| p.alias_name == c.name)
@@ -770,21 +777,28 @@ pub(crate) async fn run_agentic_llm_loop(
                 exec,
                 canonical_name,
                 approval_request,
-            } = run_tool_call(
-                state,
-                actor,
-                ctx,
-                &call.name,
-                &parsed_args,
-                &mut budget,
-                &mut memory,
-                citations.len(),
-                &watch.stop,
-            )
-            .await;
+            } = if let Some(found) = search.answer(&mut request.tools, &call.name, &parsed_args) {
+                found
+            } else {
+                run_tool_call(
+                    state,
+                    actor,
+                    ctx,
+                    &call.name,
+                    &parsed_args,
+                    &mut budget,
+                    &mut memory,
+                    citations.len(),
+                    &watch.stop,
+                )
+                .await
+            };
 
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-            tools_called.push(canonical_name);
+            // Looking a tool up is not using one, so evals and the answer's record leave it out.
+            if canonical_name != FIND_TOOLS {
+                tools_called.push(canonical_name);
+            }
             if ctx.cite_sources && !exec.new_citations.is_empty() {
                 merge_citations(&mut citations, exec.new_citations);
             }
