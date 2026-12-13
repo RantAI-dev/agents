@@ -60,6 +60,8 @@ export function PendingInvocationList({
           req.argsPreview && typeof req.argsPreview === "object" && !Array.isArray(req.argsPreview)
             ? (req.argsPreview as Record<string, unknown>)
             : null;
+        // Sent as null when a pipeline built them from a source this person has lost since.
+        const isWithheld = req.argsPreview === null;
         const entries = previewObj ? Object.entries(previewObj) : [];
         return (
           <li key={req.id} className="tl-card">
@@ -94,7 +96,7 @@ export function PendingInvocationList({
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy}
+                  disabled={busy || isWithheld}
                   aria-label={`Approve ${req.toolName} on ${req.serverName}`}
                   onClick={() => onDecide(req, "approved")}
                 >
@@ -112,7 +114,11 @@ export function PendingInvocationList({
                 ))}
               </dl>
             ) : (
-              <p className="tl-note">No arguments supplied.</p>
+              <p className="tl-note">
+                {isWithheld
+                  ? "Arguments withheld: they use a source you can no longer read. Start the pipeline again."
+                  : "No arguments supplied."}
+              </p>
             )}
             <details className="tl-disclosure">
               <summary>Raw JSON arguments</summary>

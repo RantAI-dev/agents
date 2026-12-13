@@ -54,8 +54,12 @@ export function DocumentVersionsPane({
       .reindexKbDocument(kbId, doc.id)
       .then((updated) => {
         onChanged(updated);
-        setNote(REINDEX_NOTES[updated.status] ?? null);
-        if (updated.status === "failed") setError(updated.errorMessage ?? "Reindexing failed.");
+        // A ready document with a message is the earlier version: the new one failed at once.
+        if (updated.status === "failed" || updated.errorMessage) {
+          setError(updated.errorMessage ?? "Reindexing failed.");
+        } else {
+          setNote(REINDEX_NOTES[updated.status] ?? null);
+        }
       })
       .catch((err) => setError(failureOf(err).message))
       .finally(() => setReindexing(false));

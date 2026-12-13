@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { escapeHandlers } from "./Modal";
 import { SettingRow, SettingsList } from "./SettingsList";
 import { Tabs, nextTabIndex } from "./Tabs";
 
@@ -71,5 +72,27 @@ describe("Tabs", () => {
     expect(nextTabIndex(1, "End", 4)).toBe(3);
     expect(nextTabIndex(1, "Enter", 4)).toBeNull();
     expect(nextTabIndex(0, "ArrowRight", 0)).toBeNull();
+  });
+});
+
+describe("Modal", () => {
+  test("Escape closes it once, also when the focus is outside; a cancelled file picker does not", () => {
+    let closed = 0;
+    let prevented = 0;
+    const { onKeyDown, onCancel } = escapeHandlers(() => {
+      closed += 1;
+    });
+    const preventDefault = () => {
+      prevented += 1;
+    };
+    onKeyDown({ key: "Enter", preventDefault });
+    expect([closed, prevented]).toEqual([0, 0]);
+    onKeyDown({ key: "Escape", preventDefault });
+    expect([closed, prevented]).toEqual([1, 1]);
+    const dialog = new EventTarget() as EventTarget & Element;
+    onCancel({ target: dialog, currentTarget: dialog, preventDefault });
+    expect([closed, prevented]).toEqual([2, 2]);
+    onCancel({ target: new EventTarget(), currentTarget: dialog, preventDefault });
+    expect([closed, prevented]).toEqual([2, 3]);
   });
 });

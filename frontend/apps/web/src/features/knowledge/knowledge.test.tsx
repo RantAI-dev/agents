@@ -173,6 +173,17 @@ describe("documents", () => {
     );
   });
 
+  test("a ready document says that its last reindex failed and keeps its snippet", () => {
+    const errorMessage = "Reindexing failed, and the earlier version is still in use.";
+    const row = (doc: KbDocumentDto) =>
+      renderToStaticMarkup(<DocumentRows docs={[doc]} busy={false} onDelete={noop} />);
+    const html = row({ ...DOC, errorMessage });
+    expect(html).toContain("Ready");
+    expect(html).toContain(errorMessage);
+    expect(html).toContain("Payment terms longer than 30 days");
+    expect(row(DOC)).not.toContain("kb-doc__error");
+  });
+
   test("rows show title, filename, source, pages, status and snippet", () => {
     const failed = { ...DOC, id: "d2", status: "failed", errorMessage: "Couldn't parse page 3" };
     const html = renderToStaticMarkup(

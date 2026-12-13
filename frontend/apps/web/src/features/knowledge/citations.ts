@@ -36,6 +36,30 @@ export function isWithheld(citation: ChatCitationDto): boolean {
   return citation.available === false;
 }
 
+/**
+ * Empties the citations of documents the server refused while this page was open, the way the server
+ * does on the next load, so no marker or list keeps a quote of them.
+ */
+export function withhold(
+  citations: readonly ChatCitationDto[],
+  deniedDocs: ReadonlySet<string>,
+): readonly ChatCitationDto[] {
+  if (!citations.some((c) => deniedDocs.has(c.docId))) return citations;
+  return citations.map((c) =>
+    deniedDocs.has(c.docId)
+      ? {
+          ...c,
+          available: false,
+          title: "",
+          filename: "",
+          snippet: "",
+          score: 0,
+          evidenceId: null,
+        }
+      : c,
+  );
+}
+
 export const WITHHELD_TITLE = "Source unavailable";
 export const WITHHELD_NOTE = "It was removed, or you no longer have access.";
 

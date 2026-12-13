@@ -1,8 +1,9 @@
 import type { ChatAttachmentDto, McpApprovalRequest } from "@rantai/api-client";
 import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
+import { withhold } from "../knowledge/citations";
 import { ScoreReasons } from "./AnswerScore";
 import { AnsweredBy, type AnsweredByProps } from "./AnsweredBy";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
@@ -89,14 +90,16 @@ function AssistantBody({
   activeSource,
   onOpenSource,
   artifacts,
+  deniedDocs,
 }: {
   message: ThreadMessage;
   parts: readonly MessagePart[];
   activeSource: number | null;
   onOpenSource: (index: number) => void;
   artifacts?: ArtifactHandlers | undefined;
+  deniedDocs: ReadonlySet<string>;
 }) {
-  const citations = message.citations ?? [];
+  const citations = withhold(message.citations ?? [], deniedDocs);
   const markdown = (text: string, key?: string) =>
     citations.length === 0 ? (
       <MarkdownBody key={key} source={text} />
@@ -201,6 +204,12 @@ export function ChatThreadView({
   offSwitch,
 }: ChatThreadViewProps) {
   const [open, setOpen] = useState<OpenSource | null>(null);
+  /** Documents the server refused since this chat was loaded. */
+  const [deniedDocs, setDeniedDocs] = useState<ReadonlySet<string>>(new Set());
+  const onDenied = useCallback(
+    (docId: string) => setDeniedDocs((cur) => (cur.has(docId) ? cur : new Set(cur).add(docId))),
+    [],
+  );
   const canvasOpen = Boolean(canvas);
   useEffect(() => {
     if (canvasOpen) setOpen(null);
@@ -215,7 +224,7 @@ export function ChatThreadView({
   const hasHead =
     Boolean(chatTitle) || Boolean(projectName && !thread.incognito) || thread.incognito;
   const viewing = open ? thread.messages.find((m) => m.id === open.messageId) : undefined;
-  const viewerCitations = viewing?.citations ?? [];
+  const viewerCitations = withhold(viewing?.citations ?? [], deniedDocs);
   const lastAssistant = lastAssistantIndex(thread.messages);
   const viewerOpen = !canvasOpen && open !== null && viewerCitations.length > 0;
 
@@ -316,6 +325,7 @@ export function ChatThreadView({
                           message={m}
                           parts={parts}
                           artifacts={artifacts}
+                          deniedDocs={deniedDocs}
                           activeSource={open?.messageId === m.id ? open.index : null}
                           onOpenSource={(index) => {
                             artifacts?.onCloseCanvas?.();
@@ -408,6 +418,7 @@ export function ChatThreadView({
           activeIndex={open.index}
           onSelect={(index) => setOpen({ messageId: open.messageId, index })}
           onClose={() => setOpen(null)}
+          onDenied={onDenied}
           api={api}
         />
       ) : null}

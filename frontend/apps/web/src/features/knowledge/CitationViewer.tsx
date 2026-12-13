@@ -34,6 +34,8 @@ export interface CitationViewerProps {
   onClose: () => void;
   /** Loads the full document; without it (SSR, tests) the viewer shows the cited passage only. */
   api?: DocumentLoader | undefined;
+  /** The server refused this document: whatever else shows a quote of it must drop it. */
+  onDenied?: ((docId: string) => void) | undefined;
 }
 
 type DocState =
@@ -177,6 +179,7 @@ export function CitationViewer({
   onSelect,
   onClose,
   api,
+  onDenied,
 }: CitationViewerProps) {
   const sources = orderedSources(citations);
   const active = sources.find((s) => s.index === activeIndex) ?? sources[0];
@@ -204,6 +207,11 @@ export function CitationViewer({
       alive = false;
     };
   }, [api, active?.evidenceId]);
+
+  const deniedDoc = evidenceDenied || docState?.kind === "denied" ? active?.docId : undefined;
+  useEffect(() => {
+    if (deniedDoc) onDenied?.(deniedDoc);
+  }, [deniedDoc, onDenied]);
 
   // Each newly opened source starts on its own cited page.
   const activeKey = active ? `${active.docId}:${active.index}` : "";

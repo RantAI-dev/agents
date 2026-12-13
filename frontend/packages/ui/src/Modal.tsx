@@ -1,4 +1,11 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type SyntheticEvent,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 import { Icon } from "./Icon";
 import { cx } from "./cx";
 
@@ -13,6 +20,24 @@ export interface ModalProps {
 
 const INITIAL_FOCUS =
   ".rai-modal__body :is(input:not([type=hidden], [type=radio], [type=checkbox]), textarea):not(:disabled, [readonly])";
+
+/** Closes on Escape wherever the focus is; the parent decides when the dialog unmounts. */
+export function escapeHandlers(onClose: () => void) {
+  return {
+    onKeyDown: (event: Pick<KeyboardEvent, "key" | "preventDefault">) => {
+      if (event.key !== "Escape") return;
+      // Stops the browser's own cancel, which would call onClose a second time.
+      event.preventDefault();
+      onClose();
+    },
+    onCancel: (event: Pick<SyntheticEvent, "target" | "currentTarget" | "preventDefault">) => {
+      event.preventDefault();
+      // Escape only arrives here when focus left the dialog, as when a focused button is disabled.
+      // A cancelled file picker inside the dialog bubbles the same event and must not close it.
+      if (event.target === event.currentTarget) onClose();
+    },
+  };
+}
 
 /** Native modal `<dialog>`: top layer, focus containment, and Escape come from the browser. */
 export function Modal({ open, onClose, title, children, size = "md", className }: ModalProps) {
@@ -38,17 +63,11 @@ export function Modal({ open, onClose, title, children, size = "md", className }
       aria-labelledby={titleId}
       tabIndex={-1}
       className={cx("rai-modal", `rai-modal--${size}`, className)}
-      onCancel={(event) => {
-        // Escape is handled in onKeyDown so the parent decides when the dialog unmounts.
-        event.preventDefault();
-      }}
       onClick={(event) => {
         // Clicks on ::backdrop target the dialog itself; content sits in the inner frame.
         if (event.target === event.currentTarget) onClose();
       }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
+      {...escapeHandlers(onClose)}
     >
       <div className="rai-modal__frame">
         <div className="rai-modal__head">

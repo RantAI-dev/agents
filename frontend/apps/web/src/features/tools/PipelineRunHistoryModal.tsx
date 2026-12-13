@@ -215,6 +215,11 @@ export function PipelineRunHistoryModal({
                               {stTone.label}
                             </Badge>
                             {st.error ? <span className="tl-error">{st.error}</span> : null}
+                            {st.outputWithheld ? (
+                              <span className="tl-note">
+                                Output withheld: it used a source you can no longer read.
+                              </span>
+                            ) : null}
                             {st.output !== undefined && st.output !== null ? (
                               <details className="tl-disclosure">
                                 <summary>Output</summary>
