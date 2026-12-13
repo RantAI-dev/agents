@@ -126,6 +126,7 @@ impl Store {
 // ---------------------------------------------------------------------------
 
 struct Fx {
+    migrator: DbPool,
     app: DbPool,
     maint: DbPool,
     store: Store,
@@ -162,6 +163,7 @@ impl Fx {
         let (tenant, user) = (TenantId::new(), UserId::new());
         seed_tenant(&app, tenant, user, "files").await?;
         Ok(Some(Self {
+            migrator,
             app,
             maint: DbPool::connect(&maint_url, 6).await?,
             store: Store::start().await?,
@@ -187,7 +189,11 @@ impl Fx {
     }
 
     async fn run_as(&self, tenant: TenantId, user: UserId, sql: &str) -> TestResult<u64> {
-        let mut tx = self.app.begin_tenant(tenant, Some(user)).await?;
+        Self::run_on(&self.app, tenant, user, sql).await
+    }
+
+    async fn run_on(pool: &DbPool, tenant: TenantId, user: UserId, sql: &str) -> TestResult<u64> {
+        let mut tx = pool.begin_tenant(tenant, Some(user)).await?;
         let rows = sqlx::query(sql)
             .bind(tenant.as_uuid())
             .bind(user.as_uuid())
@@ -565,13 +571,14 @@ async fn cascades_and_replaced_keys_queue_their_objects() -> TestResult {
     assert_eq!(fx.run(&sql).await?, 1);
     assert!(fx.queued().await?.contains(&replaced));
 
+    // The API role may not update a photo row, so only an operator's SQL can replace its key.
     let (agent, old_photo) = fx.agent_with_photo().await?;
     let sql = format!(
         "UPDATE avatar_images SET object_key = '{}' \
          WHERE agent_id = '{agent}' AND tenant_id = $1 AND $2::uuid IS NOT NULL",
         fx.key("new-photo")
     );
-    assert_eq!(fx.run(&sql).await?, 1);
+    assert_eq!(Fx::run_on(&fx.migrator, fx.tenant, fx.user, &sql).await?, 1);
     assert!(fx.queued().await?.contains(&old_photo));
 
     assert_eq!(fx.delete().await?, deleted(7));
