@@ -23,6 +23,7 @@ use crate::routes_kb_mcp::agent_binding::{AgentBinding, check_agent_binding};
 use crate::routes_kb_mcp::mcp_connections::resolve_mcp_credentials;
 use crate::routes_kb_mcp::mcp_live_cache;
 use crate::routes_kb_mcp::mcp_policy::{McpPolicyRefusal, McpToolLiveState};
+use crate::routes_kb_mcp::pipeline_sources::{SOURCE_LOST, lost_origins};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 /// Result of one outbound call, already shaped for a tool result payload.
@@ -78,7 +79,8 @@ async fn record_drift(
 
 /// Executes one authorized, validated tool call with the caller's resolved credentials.
 ///
-/// `consented` says a person approved this very call.
+/// `consented` says a person approved this very call. `pipeline_step` is the origin of a call that a
+/// pipeline step makes, `{run_id}:{step_index}`.
 pub(crate) async fn execute_prepared_call(
     state: &AppState,
     principal: &Principal,
@@ -86,6 +88,7 @@ pub(crate) async fn execute_prepared_call(
     prepared_args: Value,
     agent: Option<AgentBinding>,
     consented: bool,
+    pipeline_step: Option<&str>,
 ) -> PreparedCallOutcome {
     let credential = match resolve_mcp_credentials(state, principal, live.server_id).await {
         Ok(value) => value,
@@ -203,8 +206,9 @@ pub(crate) async fn execute_prepared_call(
     }
 
     // The handshake and the listing wait on the other side, long enough for the server to be
-    // detached. A cached listing skipped the handshake, so it happens here and not after the check.
-    if let Some(agent) = agent {
+    // detached or for a source of the arguments to be lost. A cached listing skipped the handshake,
+    // so it happens here and not after the check.
+    if agent.is_some() || pipeline_step.is_some() {
         if let Err(err) = client.initialize().await {
             client.close_session().await;
             return PreparedCallOutcome::failure(
@@ -212,7 +216,16 @@ pub(crate) async fn execute_prepared_call(
                 format!("MCP call failed: {err}"),
             );
         }
-        if let Err(refusal) = still_allowed(state, principal, agent, live, consented).await {
+        let refusal = async {
+            if let Some(agent) = agent {
+                still_allowed(state, principal, agent, live, consented).await?;
+            }
+            match pipeline_step {
+                Some(step) => still_readable(state, principal, step).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(refusal) = refusal.await {
             client.close_session().await;
             return PreparedCallOutcome::failure(refusal.code, refusal.message);
         }
@@ -277,6 +290,29 @@ async fn still_allowed(
         Err(_) => Err(McpPolicyRefusal {
             code: "mcp_authz_internal",
             message: "Could not confirm that this agent still has the server".to_owned(),
+        }),
+    }
+}
+
+/// Whether the person who runs a pipeline can still read everything that this step was made from.
+async fn still_readable(
+    state: &AppState,
+    principal: &Principal,
+    step: &str,
+) -> Result<(), McpPolicyRefusal> {
+    let checked = async {
+        let mut tx = tenant_tx(state, principal).await?;
+        lost_origins(&mut tx, principal.user_id, std::iter::once(step)).await
+    };
+    match checked.await {
+        Ok(lost) if lost.is_empty() => Ok(()),
+        Ok(_) => Err(McpPolicyRefusal {
+            code: "pipeline_source_lost",
+            message: SOURCE_LOST.to_owned(),
+        }),
+        Err(_) => Err(McpPolicyRefusal {
+            code: "mcp_authz_internal",
+            message: "Could not confirm that the sources of this step can still be read".to_owned(),
         }),
     }
 }
