@@ -15,7 +15,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::agent_eval_grading::load_publish_check;
-use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
+use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto, hide_drafts};
 use super::agent_versions::insert_version_snapshot;
 use super::default_agents;
 use super::dto::{
@@ -161,6 +161,11 @@ async fn list_agents(
         rows.last().map(|row| row.id)
     } else {
         None
+    };
+    // After the cursor, which has to count the rows read and not the ones shown.
+    let rows = match hide_drafts(&mut tx, principal.user_id, rows).await {
+        Ok(rows) => rows,
+        Err(err) => return err.into_response(&req_id),
     };
     let tenant_id = principal.tenant_id.as_uuid();
     let viewer_id = principal.user_id.as_uuid();
@@ -396,6 +401,13 @@ async fn get_agent(
     {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
+    let row = match hide_drafts(&mut tx, principal.user_id, vec![row]).await {
+        Ok(rows) => match rows.into_iter().next() {
+            Some(row) => row,
+            None => return ApiError::new(ErrorCode::NotFound).into_response(&req_id),
+        },
+        Err(err) => return err.into_response(&req_id),
+    };
     let avatar_url =
         match super::avatars::agent_avatar_url(&mut tx, principal.tenant_id.as_uuid(), id).await {
             Ok(url) => url,

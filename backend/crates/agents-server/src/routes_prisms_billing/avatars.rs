@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 
 use agents_db::TenantTx;
-use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode, FieldError};
 use axum::Json;
 use axum::body::Body;
@@ -26,7 +25,7 @@ use uuid::Uuid;
 
 use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::AgentDto;
-use super::shared::{authenticate, authorize, authorize_agent_write, tenant_tx};
+use super::shared::{authenticate, authorize_agent_view, authorize_agent_write, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -710,31 +709,7 @@ async fn get_avatar(
         }
         if let Some(agent_id) = agent_id {
             // Same gate as `get_agent`: the agent must exist undeleted and pass `agent.view`.
-            let agent_alive: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM agents \
-                 WHERE id = $1 AND deleted_at IS NULL)",
-            )
-            .bind(agent_id)
-            .fetch_one(tx.conn())
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            if !agent_alive {
-                return Err(ApiError::new(ErrorCode::NotFound));
-            }
-            authorize(
-                &mut tx,
-                &AuthzRequest {
-                    user_id: principal.user_id,
-                    feature_key: "agents".to_owned(),
-                    permission: "agent.view".to_owned(),
-                    resource_kind: "agent".to_owned(),
-                    resource_id: agent_id,
-                    required_level: AccessLevel::View,
-                    target_org_unit_id: None,
-                },
-                ErrorCode::NotFound,
-            )
-            .await?;
+            authorize_agent_view(&mut tx, principal.user_id, agent_id).await?;
         }
         tx.commit()
             .await

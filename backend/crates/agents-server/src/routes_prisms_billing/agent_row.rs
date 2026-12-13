@@ -1,12 +1,16 @@
 //! The `agents` row every agent route reads, and the wire shape built from it.
 
-use agents_kernel::format_iso_utc;
+use std::collections::HashMap;
+
+use agents_db::TenantTx;
+use agents_kernel::{ApiError, ErrorCode, UserId, format_iso_utc};
 use chrono::{DateTime, Utc};
 use sqlx::types::Json as Jsonb;
 use uuid::Uuid;
 
 use super::default_agents;
 use super::dto::AgentDto;
+use super::shared::may_read_agent_draft;
 
 pub(super) const AGENT_COLUMNS: &str = "id, owner_user_id, name, description, intended_purpose, \
     risk_tier, system_prompt, model_id, opening_questions, route_examples, routable, cite_sources, \
@@ -53,6 +57,95 @@ impl AgentRow {
         self.published_version_id = Some(version_id);
         self.published_model_id = Some(self.model_id.clone());
     }
+}
+
+/// The live version's value of every field a draft can change.
+#[derive(sqlx::FromRow)]
+struct PublishedConfig {
+    agent_id: Uuid,
+    name: String,
+    description: String,
+    intended_purpose: String,
+    risk_tier: String,
+    system_prompt: String,
+    model_id: String,
+    opening_questions: Jsonb<Vec<String>>,
+    route_examples: Vec<String>,
+    cite_sources: bool,
+    only_from_sources: bool,
+    memory_enabled: bool,
+    answer_length: String,
+    refused_topics: String,
+    kb_ids: Vec<Uuid>,
+    tool_ids: Vec<Uuid>,
+    pipeline_ids: Vec<Uuid>,
+}
+
+impl AgentRow {
+    fn show_published(&mut self, live: PublishedConfig) {
+        self.name = live.name;
+        self.description = live.description;
+        self.intended_purpose = live.intended_purpose;
+        self.risk_tier = live.risk_tier;
+        self.system_prompt = live.system_prompt;
+        self.model_id = live.model_id;
+        self.opening_questions = live.opening_questions;
+        self.route_examples = live.route_examples;
+        self.cite_sources = live.cite_sources;
+        self.only_from_sources = live.only_from_sources;
+        self.memory_enabled = live.memory_enabled;
+        self.answer_length = live.answer_length;
+        self.refused_topics = live.refused_topics;
+        self.kb_ids = live.kb_ids;
+        self.tool_ids = live.tool_ids;
+        self.pipeline_ids = live.pipeline_ids;
+        self.has_unpublished_changes = false;
+    }
+}
+
+/// Leaves only what the caller may read of rows they can already view: without edit access, an
+/// agent shows its live version, and one that was never published is dropped.
+pub(super) async fn hide_drafts(
+    tx: &mut TenantTx<'_>,
+    viewer: UserId,
+    rows: Vec<AgentRow>,
+) -> Result<Vec<AgentRow>, ApiError> {
+    let mut hidden: Vec<Uuid> = Vec::new();
+    for row in &rows {
+        let has_draft = row.has_unpublished_changes || row.published_version_id.is_none();
+        if has_draft && !may_read_agent_draft(tx, viewer, row.id).await? {
+            hidden.push(row.id);
+        }
+    }
+    if hidden.is_empty() {
+        return Ok(rows);
+    }
+    let live: Vec<PublishedConfig> = sqlx::query_as(
+        "SELECT a.id AS agent_id, v.name, v.description, v.intended_purpose, v.risk_tier, \
+                v.system_prompt, v.model_id, v.opening_questions, v.route_examples, \
+                v.cite_sources, v.only_from_sources, v.memory_enabled, v.answer_length, \
+                v.refused_topics, v.kb_ids, v.tool_ids, v.pipeline_ids \
+         FROM agents a \
+         JOIN agent_versions v ON v.tenant_id = a.tenant_id AND v.id = a.published_version_id \
+         WHERE a.id = ANY($1)",
+    )
+    .bind(&hidden)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let mut live: HashMap<Uuid, PublishedConfig> = live
+        .into_iter()
+        .map(|config| (config.agent_id, config))
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter_map(|mut row| {
+            if hidden.contains(&row.id) {
+                row.show_published(live.remove(&row.id)?);
+            }
+            Some(row)
+        })
+        .collect())
 }
 
 pub(super) fn agent_dto(

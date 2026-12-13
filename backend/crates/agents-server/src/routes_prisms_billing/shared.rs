@@ -70,6 +70,58 @@ pub(crate) async fn authorize_agent_write(
     Ok(())
 }
 
+/// Whether the caller may read what an agent's editors have not published yet.
+pub(crate) async fn may_read_agent_draft(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    agent_id: Uuid,
+) -> Result<bool, ApiError> {
+    let req = resource_request(
+        user_id,
+        "agents",
+        "agent",
+        agent_id,
+        "edit",
+        AccessLevel::Edit,
+    );
+    match authorize(tx, &req, ErrorCode::NotFound).await {
+        Ok(()) => Ok(true),
+        Err(err) if err.code == ErrorCode::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// For agent reads. An agent that was never published is all draft, so to anyone who cannot edit
+/// it, it does not exist.
+pub(crate) async fn authorize_agent_view(
+    tx: &mut TenantTx<'_>,
+    user_id: UserId,
+    agent_id: Uuid,
+) -> Result<(), ApiError> {
+    let req = resource_request(
+        user_id,
+        "agents",
+        "agent",
+        agent_id,
+        "view",
+        AccessLevel::View,
+    );
+    authorize(tx, &req, ErrorCode::NotFound).await?;
+    let published: Option<bool> = sqlx::query_scalar(
+        "SELECT published_version_id IS NOT NULL FROM agents \
+         WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(agent_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    match published {
+        Some(true) => Ok(()),
+        Some(false) if may_read_agent_draft(tx, user_id, agent_id).await? => Ok(()),
+        _ => Err(ApiError::new(ErrorCode::NotFound)),
+    }
+}
+
 /// Decodes lowercase or uppercase hex into raw bytes for `BYTEA` bind parameters.
 pub(crate) fn hex_to_bytes(value: &str) -> Vec<u8> {
     let src = value.as_bytes();

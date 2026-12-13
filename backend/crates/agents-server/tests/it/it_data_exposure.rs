@@ -6,6 +6,7 @@
 //! control, so a test cannot pass because the call never happened.
 use crate::common::*;
 
+mod drafts;
 mod follow_up;
 
 use std::collections::VecDeque;

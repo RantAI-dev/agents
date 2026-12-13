@@ -27,7 +27,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::shared::{authenticate, authorize, authorize_agent_write, resource_request, tenant_tx};
+use super::shared::{authenticate, authorize_agent_view, authorize_agent_write, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::dto::McpToolDto;
@@ -164,15 +164,7 @@ async fn list_agent_mcp_profiles(
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
-        let req = resource_request(
-            principal.user_id,
-            "agents",
-            "agent",
-            id,
-            "view",
-            AccessLevel::View,
-        );
-        authorize(&mut tx, &req, ErrorCode::NotFound).await?;
+        authorize_agent_view(&mut tx, principal.user_id, id).await?;
         let rows = profiles_for(&mut tx, id).await?;
         let server_ids: Vec<Uuid> = rows.iter().map(|row| row.server_id).collect();
         let visible = visible_among(&mut tx, principal.user_id, &server_ids).await?;
