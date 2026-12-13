@@ -571,12 +571,14 @@ async fn cascades_and_replaced_keys_queue_their_objects() -> TestResult {
     assert_eq!(fx.run(&sql).await?, 1);
     assert!(fx.queued().await?.contains(&replaced));
 
-    // The API role may not update a photo row, so only an operator's SQL can replace its key.
+    // The API role may not update a photo row, so only an operator's SQL can replace its key,
+    // and a table check ties the key to the row's id.
     let (agent, old_photo) = fx.agent_with_photo().await?;
+    let photo = Uuid::now_v7();
     let sql = format!(
-        "UPDATE avatar_images SET object_key = '{}' \
+        "UPDATE avatar_images SET id = '{photo}', object_key = 'tenants/{}/avatars/{photo}' \
          WHERE agent_id = '{agent}' AND tenant_id = $1 AND $2::uuid IS NOT NULL",
-        fx.key("new-photo")
+        fx.tenant
     );
     assert_eq!(Fx::run_on(&fx.migrator, fx.tenant, fx.user, &sql).await?, 1);
     assert!(fx.queued().await?.contains(&old_photo));
