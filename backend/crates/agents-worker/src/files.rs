@@ -10,6 +10,8 @@
 //!
 //! A tenant under legal hold keeps both its rows and its objects until the hold ends.
 
+use std::time::Duration;
+
 use agents_db::{DbPool, TenantTx};
 use agents_kernel::{ErrorCode, TenantId};
 use agents_storage::ObjectStore;
@@ -20,6 +22,13 @@ use crate::WorkerError;
 
 /// Where a store keeps the id that `object_store_identities` names.
 const STORE_ID_KEY: &str = "system/store-id";
+
+/// Held by the server that is registering its store.
+const REGISTER_LOCK: i64 = 5_100_051;
+/// How long a store may take to say its id and to keep a new one. Shorter than the 10 seconds after
+/// which PostgreSQL ends an idle transaction of the API role, which would let go of the lock while
+/// the store is still being marked.
+const MARK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Rows deleted per table, tenant and sweep, so one huge project cannot outlast the statement
 /// timeout. The rest goes in the next sweep.
@@ -163,12 +172,17 @@ pub async fn delete_objects(
     pool: &DbPool,
     store: &ObjectStore,
 ) -> Result<ObjectReport, WorkerError> {
-    let registered = registered_store_id(pool)
+    let registered = registered_store_id(pool.raw_pool())
         .await?
         .ok_or(WorkerError::StoreNotRegistered)?;
     let store_id = carried_store_id(store)
         .await?
         .ok_or(WorkerError::WrongStore)?;
+    // A key queued by a transaction that was open while the first store was registered has no store
+    // yet. It can only be the first one's, whichever store this is.
+    sqlx::query("SELECT adopt_late_object_deletions()")
+        .execute(pool.raw_pool())
+        .await?;
     let (own, elsewhere): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE store_id = $1), \
                 count(*) FILTER (WHERE store_id IS DISTINCT FROM $1) FROM object_deletions",
@@ -368,10 +382,12 @@ async fn settle_failed(
 // Store identity
 // ---------------------------------------------------------------------------
 
-async fn registered_store_id(pool: &DbPool) -> Result<Option<Uuid>, WorkerError> {
+async fn registered_store_id<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+) -> Result<Option<Uuid>, WorkerError> {
     Ok(
         sqlx::query_scalar("SELECT store_id FROM object_store_identities")
-            .fetch_optional(pool.raw_pool())
+            .fetch_optional(db)
             .await?,
     )
 }
@@ -392,28 +408,29 @@ async fn carried_store_id(store: &ObjectStore) -> Result<Option<Uuid>, WorkerErr
 /// queued for it are known by that id. Only a store without one gets a new id. Either way, the store
 /// used before is no longer the registered one.
 ///
+/// Servers that start together take turns: each would otherwise see a store without an id and give it
+/// one, and the keys queued for the id that was overwritten could never be finished.
+///
 /// # Errors
-/// Returns a store or database error; the caller retries.
+/// Returns a store or database error, also when another server takes its time; the caller retries.
 pub async fn register_store(pool: &DbPool, store: &ObjectStore) -> Result<(), WorkerError> {
     loop {
-        let registered = registered_store_id(pool).await?;
-        let carried = carried_store_id(store).await?;
-        if registered.is_some() && carried == registered {
+        let mut tx = pool.raw_pool().begin().await?;
+        // Ends with the transaction, so a server that dies lets go of it.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(REGISTER_LOCK)
+            .execute(&mut *tx)
+            .await?;
+        let registered = registered_store_id(&mut *tx).await?;
+        let marked = tokio::time::timeout(MARK_TIMEOUT, mark_store(store, registered));
+        let Some(store_id) = marked
+            .await
+            .map_err(|_| WorkerError::StoreUnreadable("timeout"))??
+        else {
             return Ok(());
-        }
-        let store_id = match carried {
-            Some(id) => id,
-            None => {
-                let id = Uuid::now_v7();
-                store
-                    .put(STORE_ID_KEY, id.to_string().as_bytes(), "text/plain")
-                    .await
-                    .map_err(|err| WorkerError::StoreUnreadable(err.code.as_str()))?;
-                id
-            }
         };
-        // Compare and swap: of two servers starting together, the one that loses goes round again
-        // and sees, or repairs, what the other wrote.
+        // A server of an older version does not take the lock. Compare and swap: the one that loses
+        // goes round again and sees, or repairs, what the other wrote.
         let swapped = sqlx::query(
             "INSERT INTO object_store_identities AS i (store_id) VALUES ($1) \
              ON CONFLICT (is_current) DO UPDATE SET store_id = $1, updated_at = now() \
@@ -421,11 +438,28 @@ pub async fn register_store(pool: &DbPool, store: &ObjectStore) -> Result<(), Wo
         )
         .bind(store_id)
         .bind(registered)
-        .execute(pool.raw_pool())
+        .execute(&mut *tx)
         .await?
         .rows_affected();
+        tx.commit().await?;
         if swapped == 1 {
             return Ok(());
         }
     }
+}
+
+/// Makes sure that `store` carries an id. Returns it, or `None` when it is the `registered` one.
+async fn mark_store(
+    store: &ObjectStore,
+    registered: Option<Uuid>,
+) -> Result<Option<Uuid>, WorkerError> {
+    if let Some(id) = carried_store_id(store).await? {
+        return Ok((registered != Some(id)).then_some(id));
+    }
+    let id = Uuid::now_v7();
+    store
+        .put(STORE_ID_KEY, id.to_string().as_bytes(), "text/plain")
+        .await
+        .map_err(|err| WorkerError::StoreUnreadable(err.code.as_str()))?;
+    Ok(Some(id))
 }

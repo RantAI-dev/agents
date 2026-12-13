@@ -601,6 +601,23 @@ async fn a_copy_known_only_by_its_job_is_looked_up_and_deleted() -> TestResult {
             false,
             Some("still_in_use"),
         ),
+        // It made a document, and does not say which: somebody has to look.
+        (
+            "job_7",
+            None,
+            "succeeded",
+            200,
+            false,
+            Some("job_succeeded_without_document"),
+        ),
+        (
+            "job_8",
+            Some(" ".to_owned()),
+            "succeeded",
+            200,
+            false,
+            Some("job_succeeded_without_document"),
+        ),
     ] {
         service.job(job, status, None);
         if let Some(document) = &document {
@@ -618,6 +635,7 @@ async fn a_copy_known_only_by_its_job_is_looked_up_and_deleted() -> TestResult {
             (deleted, why),
             "{job}"
         );
+        assert!(deleted || entry.wait > 0.5, "{job} is tried again later");
         let deletes: Vec<String> = service
             .calls()
             .into_iter()
