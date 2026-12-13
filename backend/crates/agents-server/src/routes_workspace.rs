@@ -19,7 +19,7 @@ pub(crate) mod common;
 mod decision;
 pub mod decision_engine;
 mod decision_pool;
-pub(crate) mod file_extract;
+pub mod file_extract;
 pub mod files;
 pub(crate) mod grant_principals;
 mod kb_tool_output;

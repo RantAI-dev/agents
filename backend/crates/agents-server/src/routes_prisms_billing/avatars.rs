@@ -8,10 +8,8 @@
 
 use std::collections::HashMap;
 
-use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode, FieldError};
-use agents_worker::files::enqueue_object_deletion;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -27,7 +25,10 @@ use uuid::Uuid;
 
 use super::agent_row::{AGENT_COLUMNS, AgentRow, agent_dto};
 use super::dto::AgentDto;
-use super::shared::{authenticate, authorize_agent_view, authorize_agent_write, tenant_tx};
+use super::shared::{
+    authenticate, authorize_agent_view, authorize_agent_write, discard_object, put_object,
+    tenant_tx,
+};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
@@ -395,44 +396,6 @@ async fn delete_avatar_row(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(replaced)
-}
-
-/// Removes an uploaded object no row names. Only a row's own deletion queues its key by itself, so
-/// when the store refuses, the key is queued here for the sweeper.
-async fn discard_object(state: &AppState, principal: &Principal, key: &str) {
-    if state.storage.delete(key).await.is_ok() {
-        return;
-    }
-    let queued = async {
-        let mut tx = tenant_tx(state, principal).await.map_err(|_| "tx")?;
-        enqueue_object_deletion(&mut tx, key)
-            .await
-            .map_err(|_| "insert")?;
-        tx.commit().await.map_err(|_| "commit")
-    }
-    .await;
-    if let Err(step) = queued {
-        tracing::error!(
-            error = step,
-            "an unused avatar object was not queued for deletion"
-        );
-    }
-}
-
-/// Stores the object with no transaction open: a slow store must not hold a row lock or a pooled
-/// connection. A failed put may still have landed, so its key is cleared too.
-async fn put_object(
-    state: &AppState,
-    principal: &Principal,
-    key: &str,
-    bytes: &[u8],
-    mime_type: &str,
-) -> Result<(), ApiError> {
-    if let Err(err) = state.storage.put(key, bytes, mime_type).await {
-        discard_object(state, principal, key).await;
-        return Err(err);
-    }
-    Ok(())
 }
 
 /// Removes the object of a row that is gone, so it does not wait for the sweeper. The row's trigger

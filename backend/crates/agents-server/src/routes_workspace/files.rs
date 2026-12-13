@@ -2,6 +2,7 @@
 
 use agents_kernel::{ApiError, ErrorCode, format_iso_utc};
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -16,10 +17,10 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::common::{ApiResult, INCOGNITO_TTL, internal};
-use super::file_extract::{MAX_FILE_BYTES, extract_file};
+use super::file_extract::{AttachmentKind, ExtractedFile, MAX_FILE_BYTES, Pages, Unreadable};
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
+use crate::routes_prisms_billing::shared::{authenticate, discard_object, put_object, tenant_tx};
 use crate::storage::sha256_hex;
 
 /// 24 MiB JSON body limit accommodates a 15 MiB binary encoded in base64 (~20 MiB).
@@ -83,10 +84,33 @@ fn key_slug(raw: &str) -> String {
         })
         .take(80)
         .collect();
-    if slug.is_empty() || slug == "." || slug == ".." {
+    // The local store keeps keys as paths, where a file called `pages` and the directory of the page
+    // images cannot both exist.
+    if matches!(slug.as_str(), "" | "." | ".." | "pages") {
         "file.bin".to_owned()
     } else {
         slug
+    }
+}
+
+fn original_key(tenant: Uuid, id: Uuid, filename: &str) -> String {
+    format!("tenants/{tenant}/files/{id}/{}", key_slug(filename))
+}
+
+/// Page images have a directory of their own: a slug never contains a slash, so no file name can
+/// produce one of these keys.
+fn page_key(tenant: Uuid, id: Uuid, page: u32) -> String {
+    format!("tenants/{tenant}/files/{id}/pages/{page}.jpg")
+}
+
+/// Why a model could see nothing of this file, or `None`. A picture is enough without text, and an
+/// empty document is only empty.
+fn unusable(file: &ExtractedFile) -> Option<Unreadable> {
+    match (file.kind, &file.text) {
+        _ if !file.visual_pages.is_empty() => None,
+        // A page without text is drawn, so no picture means that drawing failed.
+        (AttachmentKind::Pdf, Err(_)) | (_, Err(Unreadable::Failed)) => Some(Unreadable::Failed),
+        _ => None,
     }
 }
 
@@ -98,7 +122,7 @@ fn key_slug(raw: &str) -> String {
     request_body = UploadFileRequest,
     responses(
         (status = 201, description = "Uploaded and extracted chat attachment stored in S3", body = ChatAttachmentDto),
-        (status = 400, description = "Unsupported file type, invalid base64, or file too large"),
+        (status = 400, description = "Unsupported file type, invalid base64, file too large, or a file that could not be read"),
         (status = 401, description = "Authentication required")
     )
 )]
@@ -119,56 +143,76 @@ async fn upload_file(
         if raw.is_empty() || raw.len() > MAX_FILE_BYTES {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        let extracted = extract_file(&filename, &raw)
+        let raw = Bytes::from(raw);
+        let extracted = state
+            .file_extractor
+            .extract(&filename, &raw, Pages::Visual)
             .await
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest))?;
+        if let Some(reason) = unusable(&extracted) {
+            return Err(reason.refusal());
+        }
 
         let id = Uuid::now_v7();
         let tenant = principal.tenant_id.as_uuid();
         let sha = sha256_hex(&raw);
-        let object_key = format!("tenants/{tenant}/files/{id}/{}", key_slug(&filename));
-        state
-            .storage
-            .put(&object_key, &raw, &extracted.mime_type)
-            .await?;
-
-        let mut visual_keys = Vec::with_capacity(extracted.visual_pages.len());
-        for (page_num, jpeg) in &extracted.visual_pages {
-            let page_key = format!("tenants/{tenant}/files/{id}/page-{page_num}.jpg");
-            state.storage.put(&page_key, jpeg, "image/jpeg").await?;
-            visual_keys.push(page_key);
-        }
-
+        let object_key = original_key(tenant, id, &filename);
+        let visual_keys: Vec<String> = extracted
+            .visual_pages
+            .iter()
+            .map(|(page, _)| page_key(tenant, id, *page))
+            .collect();
         let is_incognito = body.is_incognito.unwrap_or(false);
         let expires_at = is_incognito.then(|| Utc::now() + chrono::TimeDelta::hours(INCOGNITO_TTL));
         let byte_size = i64::try_from(raw.len()).unwrap_or(0);
         let visual_page_count = i32::try_from(visual_keys.len()).unwrap_or(0);
 
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let created_at: DateTime<Utc> = sqlx::query_scalar(
-            "INSERT INTO chat_attachments \
-               (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
-                object_key, extracted_text, page_count, visual_page_keys, is_incognito, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
-             RETURNING created_at",
-        )
-        .bind(id)
-        .bind(tenant)
-        .bind(principal.user_id.as_uuid())
-        .bind(&filename)
-        .bind(&extracted.mime_type)
-        .bind(extracted.kind.as_str())
-        .bind(byte_size)
-        .bind(&sha)
-        .bind(&object_key)
-        .bind(&extracted.extracted_text)
-        .bind(extracted.page_count)
-        .bind(Jsonb(visual_keys))
-        .bind(is_incognito)
-        .bind(expires_at)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+        let mut put_keys = Vec::with_capacity(visual_keys.len() + 1);
+        let stored = async {
+            put_object(&state, &principal, &object_key, &raw, &extracted.mime_type).await?;
+            put_keys.push(&object_key);
+            for (key, (_, jpeg)) in visual_keys.iter().zip(&extracted.visual_pages) {
+                put_object(&state, &principal, key, jpeg, "image/jpeg").await?;
+                put_keys.push(key);
+            }
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let created_at: DateTime<Utc> = sqlx::query_scalar(
+                "INSERT INTO chat_attachments \
+                   (id, tenant_id, user_id, filename, mime_type, kind, byte_size, sha256, \
+                    object_key, extracted_text, page_count, visual_page_keys, is_incognito, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+                 RETURNING created_at",
+            )
+            .bind(id)
+            .bind(tenant)
+            .bind(principal.user_id.as_uuid())
+            .bind(&filename)
+            .bind(&extracted.mime_type)
+            .bind(extracted.kind.as_str())
+            .bind(byte_size)
+            .bind(&sha)
+            .bind(&object_key)
+            .bind(extracted.text.as_deref().unwrap_or_default())
+            .bind(extracted.page_count)
+            .bind(Jsonb(&visual_keys))
+            .bind(is_incognito)
+            .bind(expires_at)
+            .fetch_one(tx.conn())
+            .await
+            .map_err(|_| internal())?;
+            Ok::<_, ApiError>((tx, created_at))
+        }
+        .await;
+        let (tx, created_at) = match stored {
+            Ok(stored) => stored,
+            Err(err) => {
+                for key in put_keys {
+                    discard_object(&state, &principal, key).await;
+                }
+                return Err(err);
+            }
+        };
+        // A failed commit may still have gone through, so the objects stay.
         tx.commit().await.map_err(|_| internal())?;
 
         Ok((
@@ -298,4 +342,39 @@ async fn delete_file(
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_file_name_reaches_the_page_images() {
+        let (tenant, id) = (Uuid::now_v7(), Uuid::now_v7());
+        let pages = format!("tenants/{tenant}/files/{id}/pages");
+        for name in [
+            "page-1.jpg",
+            "1.jpg",
+            "pages",
+            "pages/1.jpg",
+            "pages\\1.jpg",
+            "/pages/1.jpg",
+            "../pages/1.jpg",
+            "pages\u{2215}1.jpg",
+            "pages%2F1.jpg",
+            "",
+            "..",
+        ] {
+            // With and without `safe_filename` in front: the key alone must hold.
+            for name in [name.to_owned(), safe_filename(name)] {
+                assert!(!key_slug(&name).contains('/'), "{name}");
+                let key = original_key(tenant, id, &name);
+                assert!(
+                    key != pages && !key.starts_with(&format!("{pages}/")),
+                    "{key}"
+                );
+            }
+        }
+        assert_eq!(page_key(tenant, id, 1), format!("{pages}/1.jpg"));
+    }
 }

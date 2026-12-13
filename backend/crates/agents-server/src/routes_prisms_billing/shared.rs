@@ -5,6 +5,7 @@ use agents_core::authz::AuthzDecision;
 use agents_db::TenantTx;
 use agents_db::rbac::{AccessLevel, AuthzRequest, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, UserId};
+use agents_worker::files::enqueue_object_deletion;
 use axum::http::{HeaderMap, Method, Uri};
 use uuid::Uuid;
 
@@ -167,4 +168,39 @@ pub(crate) fn resource_request(
         required_level,
         target_org_unit_id: None,
     }
+}
+
+/// Removes an uploaded object no row names. Only a row's own deletion queues its key by itself, so
+/// when the store refuses, the key is queued here for the sweeper.
+pub(crate) async fn discard_object(state: &AppState, principal: &Principal, key: &str) {
+    if state.storage.delete(key).await.is_ok() {
+        return;
+    }
+    let queued = async {
+        let mut tx = tenant_tx(state, principal).await.map_err(|_| "tx")?;
+        enqueue_object_deletion(&mut tx, key)
+            .await
+            .map_err(|_| "insert")?;
+        tx.commit().await.map_err(|_| "commit")
+    }
+    .await;
+    if let Err(step) = queued {
+        tracing::error!(error = step, "an unused object was not queued for deletion");
+    }
+}
+
+/// Stores the object with no transaction open: a slow store must not hold a row lock or a pooled
+/// connection. A failed put may still have landed, so its key is cleared too.
+pub(crate) async fn put_object(
+    state: &AppState,
+    principal: &Principal,
+    key: &str,
+    bytes: &[u8],
+    mime_type: &str,
+) -> Result<(), ApiError> {
+    if let Err(err) = state.storage.put(key, bytes, mime_type).await {
+        discard_object(state, principal, key).await;
+        return Err(err);
+    }
+    Ok(())
 }

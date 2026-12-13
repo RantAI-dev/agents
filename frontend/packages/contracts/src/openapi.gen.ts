@@ -10624,7 +10624,7 @@ export interface operations {
                     "application/json": components["schemas"]["ChatAttachmentDto"];
                 };
             };
-            /** @description Unsupported file type, invalid base64, or file too large */
+            /** @description Unsupported file type, invalid base64, file too large, or a file that could not be read */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15488,6 +15488,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectFileDto"];
                 };
             };
+            /** @description Invalid base64, unsupported type, over 10 MiB, or a file without readable text */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15501,6 +15502,13 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request body over the upload limit */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
