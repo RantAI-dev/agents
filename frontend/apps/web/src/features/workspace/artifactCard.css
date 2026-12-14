@@ -131,6 +131,31 @@
 .art-card:hover .art-card__go {
   color: var(--rai-text-primary);
 }
+.art-card__conflict {
+  margin: 6px 2px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--rai-text-secondary);
+}
+.art-card__choice {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--rai-accent-subtle-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.art-card__choice:hover {
+  color: var(--rai-text-primary);
+}
+.art-card__choice:focus-visible {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 .art-card__source {
   margin-top: 8px;
 }

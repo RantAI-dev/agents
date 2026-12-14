@@ -237,6 +237,12 @@
 }
 
 /* Studio */
+.pz-behind {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 16px;
+}
 .pz-studio {
   display: flex;
   flex-direction: column;

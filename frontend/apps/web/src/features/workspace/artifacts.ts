@@ -3,6 +3,8 @@
 // split into Markdown runs and artifact parts so each artifact renders as one inline card.
 
 import type { CodeLanguage, PrismKind } from "@rantai/api-client";
+import { parseDeck } from "../prisms/prismModel";
+import { nextTag, unfinishedTag } from "./artifactTags";
 
 export interface ParsedArtifact {
   /** Chat-scoped identity: the same slug in a later answer is a new version of the same Prism. */
@@ -12,6 +14,10 @@ export interface ParsedArtifact {
   body: string;
   /** The closing tag (or fence) has not arrived yet. */
   streaming: boolean;
+  /** The answer ended before the closing tag, so the source is cut off. */
+  incomplete?: true;
+  /** The tag had no id, so a later answer cannot mean this one by it. */
+  unnamed?: true;
   origin: "tag" | "fence";
   /** Runtime for `code` artifacts; null for every other kind. */
   language: CodeLanguage | null;
@@ -28,8 +34,6 @@ export interface SplitOptions {
   fences?: boolean;
 }
 
-const OPEN_TAG = "<rantai-artifact";
-const CLOSE_TAG = "</rantai-artifact>";
 const ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 
 const KIND_ALIASES: Record<string, PrismKind> = {
@@ -105,16 +109,37 @@ export function languageName(language: CodeLanguage): string {
 }
 
 export function normalizeLanguage(value: string | undefined): CodeLanguage | null {
-  return LANGUAGE_ALIASES[(value ?? "").trim().toLowerCase()] ?? null;
+  const name = (value ?? "").trim().toLowerCase();
+  return Object.hasOwn(LANGUAGE_ALIASES, name) ? (LANGUAGE_ALIASES[name] ?? null) : null;
 }
 
-/** Mirrors the server's guess when neither the tag nor the entry file names a runtime. */
+const JS_MODULE = /^\s*(?:import\s+(?:["'{*]|type\s|[\w$]+\s*(?:,|from\s))|export\s)|\brequire\(/m;
+const PYTHON =
+  /^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\b|(?:async\s+)?def\s+\w+\()|\bprint\(/m;
+const TYPES = /:\s*(?:string|number|boolean)\b|^\s*(?:export\s+)?(?:interface|type)\s+\w+/m;
+
+/** The runtime of a script that names none. Only for old sources: new ones carry their language. */
 export function inferLanguage(body: string): CodeLanguage {
-  const src = body.trimStart();
-  if (/^\s*(import|from)\s+[\w.]+|^\s*def\s+\w+\(|\bprint\(/m.test(src)) return "python";
-  if (/:\s*(string|number|boolean)\b|\binterface\s+\w+/.test(src)) return "typescript";
-  if (/console\.log\(|^\s*(const|let|function)\s/m.test(src)) return "javascript";
+  const module = JS_MODULE.test(body);
+  if (!module && PYTHON.test(body)) return "python";
+  if (TYPES.test(body)) return "typescript";
+  if (module || /console\.\w+\(|^\s*(const|let|var|function)\s/m.test(body)) return "javascript";
   return "python";
+}
+
+const MERMAID =
+  /^\s*(?:%%.*\n\s*)*(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|mindmap|timeline|journey)\b/;
+
+/** The kind the tag names or, when it names none we have, the one its source plainly is. */
+function kindOf(named: string, body: string, language: string | undefined): PrismKind {
+  if (Object.hasOwn(KIND_ALIASES, named)) return KIND_ALIASES[named] as PrismKind;
+  if (/^\s*<svg[\s>]/i.test(body)) return "svg";
+  if (/^\s*(<!doctype html|<html[\s>])/i.test(body)) return "html";
+  if (parseDeck(body)) return "deck";
+  if (MERMAID.test(body)) return "mermaid";
+  if (/^\s*export\s+default\b/m.test(body)) return "react";
+  // Never guessed to be a script: a document can be read, and nothing offers to run it.
+  return normalizeLanguage(language) ? "code" : "markdown";
 }
 
 function decodeEntities(text: string): string {
@@ -143,49 +168,54 @@ export function slugify(value: string): string {
     .slice(0, 64);
 }
 
-/** Models often wrap the tag body in a fence; the Prism stores the source without it. */
-export function unwrapFence(body: string): string {
-  const lines = body.replace(/\r\n?/g, "\n").split("\n");
-  while (lines.length > 0 && (lines[0] ?? "").trim() === "") lines.shift();
-  const open = /^\s*(`{3,}|~{3,})[^\n]*$/.exec(lines[0] ?? "");
-  if (open) {
-    lines.shift();
-    const marker = open[1] ?? "```";
-    let end = lines.length - 1;
-    while (end >= 0 && (lines[end] ?? "").trim() === "") end--;
-    if (end >= 0 && (lines[end] ?? "").trim().startsWith(marker)) lines.splice(end);
-  }
-  return lines.join("\n").replace(/\s+$/, "");
-}
+const FENCE_LINE = /^\s*(`{3,}|~{3,})\s*(.*)$/;
 
-/** Length of the longest suffix of `text` that is a proper prefix of `token`. */
-function partialSuffix(text: string, token: string): number {
-  for (let n = Math.min(token.length - 1, text.length); n > 0; n--) {
-    if (token.startsWith(text.slice(text.length - n))) return n;
+/** Models often wrap the whole body in a fence; a document that merely starts with one keeps it. */
+export function unwrapFence(body: string): string {
+  const text = body.replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+|\s+$/g, "");
+  const lines = text.split("\n");
+  if (!FENCE_LINE.test(lines[0] ?? "")) return text;
+  let depth = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const fence = FENCE_LINE.exec(lines[i] ?? "");
+    if (!fence) continue;
+    // A fence with an info string opens a block, also inside another; a bare one ends the last.
+    depth += i === 0 || fence[2] ? 1 : -1;
+    if (depth === 0) return i === lines.length - 1 ? lines.slice(1, -1).join("\n") : text;
   }
-  return 0;
+  return lines.slice(1).join("\n");
 }
 
 function artifactFromTag(
-  attrs: Record<string, string>,
+  rawAttrs: string,
   rawBody: string,
-  streaming: boolean,
+  open: Pick<ParsedArtifact, "streaming" | "incomplete">,
   ordinal: number,
 ): ParsedArtifact {
-  const kindAttr = (attrs.kind ?? attrs.type ?? "").trim().toLowerCase();
-  const kind = KIND_ALIASES[kindAttr] ?? "code";
+  const attrs = parseAttributes(rawAttrs);
   const body = unwrapFence(rawBody);
   const fenceLang = /^\s*(?:`{3,}|~{3,})\s*([\w+-]+)/.exec(rawBody)?.[1];
+  const named = (attrs.kind ?? attrs.type ?? "").trim().toLowerCase();
+  const kind = kindOf(named, body, attrs.language ?? fenceLang);
   const language =
     kind === "code"
       ? (normalizeLanguage(attrs.language) ??
-        normalizeLanguage(kindAttr) ??
+        normalizeLanguage(named) ??
         normalizeLanguage(fenceLang) ??
         inferLanguage(body))
       : null;
-  const slug = slugify(attrs.id ?? "") || `${kind}-${ordinal + 1}`;
+  const id = slugify(attrs.id ?? "");
   const title = (attrs.title ?? "").trim() || DEFAULT_TITLES[kind];
-  return { slug, kind, title, body, streaming, origin: "tag", language };
+  return {
+    slug: id || `${kind}-${ordinal + 1}`,
+    kind,
+    title,
+    body,
+    ...open,
+    ...(id ? {} : { unnamed: true }),
+    origin: "tag",
+    language,
+  };
 }
 
 function pushMarkdown(parts: MessagePart[], text: string) {
@@ -198,55 +228,32 @@ function pushMarkdown(parts: MessagePart[], text: string) {
 /** Splits an answer into Markdown and artifact parts, in order. */
 export function splitArtifacts(content: string, options: SplitOptions = {}): MessagePart[] {
   const { live = false, fences = true } = options;
+  const text = live ? content.slice(0, content.length - unfinishedTag(content)) : content;
   const parts: MessagePart[] = [];
   let ordinal = 0;
   let pos = 0;
-  const lower = content.toLowerCase();
-  while (pos < content.length) {
-    const open = lower.indexOf(OPEN_TAG, pos);
-    if (open < 0) {
-      let rest = content.slice(pos);
-      if (live) rest = rest.slice(0, rest.length - partialSuffix(rest, OPEN_TAG));
-      pushMarkdown(parts, rest);
-      break;
-    }
-    pushMarkdown(parts, content.slice(pos, open));
-    const tagEnd = content.indexOf(">", open + OPEN_TAG.length);
-    if (tagEnd < 0) {
-      // The opening tag itself is still arriving: show a placeholder card, never the raw text.
-      const attrs = parseAttributes(content.slice(open + OPEN_TAG.length));
-      parts.push({
-        type: "artifact",
-        artifact: artifactFromTag(attrs, "", true, ordinal),
-        ordinal,
-      });
-      ordinal++;
-      break;
-    }
-    const attrs = parseAttributes(content.slice(open + OPEN_TAG.length, tagEnd));
-    const close = lower.indexOf(CLOSE_TAG, tagEnd + 1);
-    let raw = content.slice(tagEnd + 1, close < 0 ? content.length : close);
-    if (close < 0) raw = raw.slice(0, raw.length - partialSuffix(raw, CLOSE_TAG));
-    parts.push({
-      type: "artifact",
-      artifact: artifactFromTag(attrs, raw, close < 0, ordinal),
-      ordinal,
-    });
+  for (let tag = nextTag(text, 0); tag; tag = nextTag(text, pos)) {
+    pushMarkdown(parts, text.slice(pos, tag.start));
+    const open = tag.closed
+      ? { streaming: false }
+      : live
+        ? { streaming: true }
+        : { streaming: false, incomplete: true as const };
+    const artifact = artifactFromTag(tag.attrs, tag.body, open, ordinal);
+    parts.push({ type: "artifact", artifact, ordinal });
     ordinal++;
-    if (close < 0) break;
-    pos = close + CLOSE_TAG.length;
+    pos = tag.end;
   }
-  if (ordinal === 0 && fences) {
-    return splitFences(
-      live ? content.slice(0, content.length - partialSuffix(content, OPEN_TAG)) : content,
-      live,
-    );
-  }
+  if (ordinal === 0 && fences) return splitFences(text, live);
+  pushMarkdown(parts, text.slice(pos));
   return parts;
 }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([\w+-]*)[^\n]*$/;
-const PY_PLOTTING = /\b(matplotlib|pyplot|plt\.|PIL|savefig|numpy)\b/;
+const SCRIPT_LINES = 15;
+const MAKES_PLOT = /\b(savefig|plt\.show)\(/;
+/** Page code shown for someone's own site; the sandbox has no DOM to run it against. */
+const BROWSER_CODE = /\b(document|window)\./;
 
 /** Which fenced blocks are substantial enough to be an artifact rather than a snippet. */
 export function fenceArtifactKind(
@@ -263,18 +270,24 @@ export function fenceArtifactKind(
   if (l === "html" && /<!doctype html|<html[\s>]|<body[\s>]/i.test(text)) {
     return { kind: "html", language: null };
   }
-  if (["tsx", "jsx", "react"].includes(l) && /export\s+default|function\s+App\b/.test(text)) {
+  if (["tsx", "jsx", "react"].includes(l) && /export\s+default\b/.test(text)) {
     return { kind: "react", language: null };
   }
-  if ((l === "python" || l === "py") && (text.split("\n").length >= 15 || PY_PLOTTING.test(text))) {
-    return { kind: "code", language: "python" };
+  if (l === "json" && parseDeck(text)?.slides.length) return { kind: "deck", language: null };
+  const language = normalizeLanguage(l);
+  const substantial = text.split("\n").length >= SCRIPT_LINES;
+  if (language === "python" && (substantial || MAKES_PLOT.test(text))) {
+    return { kind: "code", language };
+  }
+  if (language && language !== "python" && substantial && /console\.\w+\(/.test(text)) {
+    return BROWSER_CODE.test(text) ? null : { kind: "code", language };
   }
   return null;
 }
 
-function fenceTitle(kind: PrismKind, body: string): string {
+function fenceTitle(kind: PrismKind, language: CodeLanguage | null, body: string): string {
   const htmlTitle = /<title>([^<]{1,80})<\/title>/i.exec(body)?.[1]?.trim();
-  return htmlTitle || (kind === "code" ? "Python Script" : DEFAULT_TITLES[kind]);
+  return htmlTitle || (language ? `${LANGUAGE_NAMES[language]} Script` : DEFAULT_TITLES[kind]);
 }
 
 function splitFences(content: string, live: boolean): MessagePart[] {
@@ -310,7 +323,7 @@ function splitFences(content: string, live: boolean): MessagePart[] {
       artifact: {
         slug: `fence-${match.kind}-${ordinal + 1}`,
         kind: match.kind,
-        title: fenceTitle(match.kind, source),
+        title: fenceTitle(match.kind, match.language, source),
         body: source,
         streaming: !closed,
         origin: "fence",

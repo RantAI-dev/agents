@@ -8,6 +8,7 @@ import {
   slugForPrism,
 } from "./artifactSync";
 import type { ParsedArtifact } from "./artifacts";
+import { openBlock } from "./openInPrism";
 
 const PRISM = "0193b5c2-0000-7000-8000-0000000000b1";
 
@@ -111,18 +112,29 @@ describe("artifact → Prism persistence", () => {
     expect(seen).toHaveLength(2);
   });
 
-  test("a 409 refreshes the latest version and lands the chat's answer on top", async () => {
+  test("a version saved elsewhere meanwhile is never replaced unasked", async () => {
     const { api, seen } = prismServer({ conflictOnce: true });
     const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("one"));
-    const r2 = await persistArtifact(api, r1.registry, "a2", 0, artifact("two"));
-    expect(seen.map((r) => `${r.method} ${r.path.replace(PRISM, ":id")}`)).toEqual([
-      "POST /v1/prisms",
-      "POST /v1/prisms/:id/versions",
-      "GET /v1/prisms/:id",
-      "POST /v1/prisms/:id/versions",
-    ]);
+    const second = [r1.registry, "a2", 0, artifact("two"), null] as const;
+    await expect(persistArtifact(api, ...second)).rejects.toBeInstanceOf(PrismConflictError);
+    expect(seen).toHaveLength(2);
+
+    const chosen = await persistArtifact(api, ...second, true);
     expect((seen[3]?.body as { expectedBaseVersion: number }).expectedBaseVersion).toBe(2);
-    expect(r2.occurrence.version).toBe(3);
+    expect(chosen.occurrence.version).toBe(3);
+  });
+
+  test("a tag without an id never versions another answer's Prism", async () => {
+    const { api, seen } = prismServer();
+    const r1 = await persistArtifact(
+      api,
+      EMPTY_REGISTRY,
+      "a1",
+      0,
+      artifact("x", { unnamed: true }),
+    );
+    await persistArtifact(api, r1.registry, "a2", 0, artifact("y", { unnamed: true }));
+    expect(seen.map((r) => r.path)).toEqual(["/v1/prisms", "/v1/prisms"]);
   });
 
   test("a changed kind or a raw fence never versions another Prism", async () => {
@@ -288,5 +300,21 @@ describe("optimistic lock on saveVersion", () => {
       "chat-taichan",
     );
     expect(saved.occurrence).toEqual({ prismId: SATE, version: 2 });
+  });
+});
+
+describe("Open in Prism", () => {
+  test("a second press opens the same Prism; a failed one can be tried again", async () => {
+    let down = true;
+    const { api, seen } = mockApi(() =>
+      down
+        ? errorEnvelope(503, "unavailable", "down")
+        : json({ id: PRISM, title: "T", kind: "svg", latestVersion: 1, createdAt: "" }, 201),
+    );
+    const open = () => openBlock(api, "c1", { kind: "svg", body: "<svg/>" });
+    await expect(open()).rejects.toThrow();
+    down = false;
+    expect(await Promise.all([open(), open()])).toHaveLength(2);
+    expect(seen).toHaveLength(2);
   });
 });
