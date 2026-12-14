@@ -26,6 +26,9 @@ AS $$
   WHERE tenant_id = p_tenant_id AND prism_id = p_prism_id
 $$;
 
+REVOKE EXECUTE ON FUNCTION prism_current_version(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION prism_current_version(UUID, UUID) TO rantai_app;
+
 -- One automatic repair per saved answer occurrence, claimed atomically so two racing
 -- requests cannot both repair it. Interim `repairing` is replaced by the outcome.
 ALTER TABLE chat_prism_occurrences
