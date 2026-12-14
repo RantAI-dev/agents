@@ -1074,7 +1074,10 @@ mod tests {
             PayloadOutcome::Failed
         ));
         let pending: Vec<Result<LlmDelta, LlmError>> = stream.pending.drain(..).collect();
-        assert_eq!(pending.first(), Some(&Ok(LlmDelta::Text("half an ans".to_owned()))));
+        assert_eq!(
+            pending.first(),
+            Some(&Ok(LlmDelta::Text("half an ans".to_owned())))
+        );
         assert!(matches!(pending.last(), Some(Err(LlmError::MaxTokens))));
     }
 
@@ -1089,10 +1092,12 @@ mod tests {
             stream.handle_openai_payload(&payload),
             PayloadOutcome::Failed
         ));
-        assert!(stream
-            .pending
-            .iter()
-            .any(|delta| matches!(delta, Err(LlmError::Refused))));
+        assert!(
+            stream
+                .pending
+                .iter()
+                .any(|delta| matches!(delta, Err(LlmError::Refused)))
+        );
     }
 
     #[test]
@@ -1112,10 +1117,7 @@ mod tests {
                 "payload {payload} must stay a normal stream"
             );
             assert!(
-                stream
-                    .pending
-                    .iter()
-                    .all(|delta| delta.is_ok()),
+                stream.pending.iter().all(|delta| delta.is_ok()),
                 "payload {payload} must not carry a typed failure"
             );
         }

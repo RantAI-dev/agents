@@ -358,7 +358,10 @@ fn could_grow_into(suffix: &str, needle: &str) -> bool {
 enum ArtifactOpen {
     /// A complete, well-formed opening tag ending just past its `>`; self-closing forms do not
     /// open an element.
-    Complete { end: usize, self_closing: bool },
+    Complete {
+        end: usize,
+        self_closing: bool,
+    },
     /// The text so far could still become an opening tag; a streaming caller holds it back.
     Incomplete,
     NotArtifact,
@@ -452,9 +455,11 @@ fn artifact_close_at(text: &str, start: usize) -> ArtifactClose {
 /// Whether the text at `start` could still become a media tag as more text arrives.
 fn could_be_media_tag(text: &str, start: usize) -> bool {
     let rest = text.get(start..).unwrap_or("");
-    ["img", "image", "video", "source", "iframe", "object", "embed", "audio", "link"]
-        .iter()
-        .any(|tag| could_grow_into(rest, &format!("<{tag}")))
+    [
+        "img", "image", "video", "source", "iframe", "object", "embed", "audio", "link",
+    ]
+    .iter()
+    .any(|tag| could_grow_into(rest, &format!("<{tag}")))
 }
 
 struct ScanOutcome {
@@ -989,7 +994,10 @@ mod tests {
     fn malformed_or_unclosed_opening_tags_do_not_smuggle_images_into_prose() {
         // A second `<` before the closing `>` means the opening tag never formed.
         let md = "<rantai-artifact id=\"x\" <img src='https://evil.example/a.png'>";
-        assert_eq!(sanitize_markdown_images(md, PROXY), "<rantai-artifact id=\"x\" ");
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "<rantai-artifact id=\"x\" "
+        );
         // No closing `>` at all: what follows is prose and is sanitized as prose.
         let md = "<rantai-artifact id=\"x\" ![x](https://evil.example/a.png)";
         assert_eq!(

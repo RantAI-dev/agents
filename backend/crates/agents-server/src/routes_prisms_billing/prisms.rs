@@ -723,6 +723,20 @@ async fn delete_prism(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_prisms))
+        .routes(routes!(create_prism))
+        .routes(routes!(get_prism))
+        .routes(routes!(update_prism))
+        .routes(routes!(create_prism_version))
+        .routes(routes!(delete_prism))
+        .merge(super::prism_grants::router())
+        .merge(super::prism_links::router())
+        .merge(super::prism_runtime::router())
+        .merge(super::prism_sync::router())
+}
+
 #[cfg(test)]
 mod tests {
     use super::version_content;
@@ -741,12 +755,7 @@ mod tests {
     #[test]
     fn patch_and_body_content_together_are_rejected() {
         assert_eq!(
-            version_content(
-                Some(&patch()),
-                Some(STORED),
-                None,
-                STORED,
-            ),
+            version_content(Some(&patch()), Some(STORED), None, STORED,),
             Err(ErrorCode::InvalidRequest)
         );
         // Either one alone is valid input.
@@ -781,18 +790,4 @@ mod tests {
             Ok("<main><h1 data-rid=\"title\"><em>new</em></h1></main>".to_owned())
         );
     }
-}
-
-pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new()
-        .routes(routes!(list_prisms))
-        .routes(routes!(create_prism))
-        .routes(routes!(get_prism))
-        .routes(routes!(update_prism))
-        .routes(routes!(create_prism_version))
-        .routes(routes!(delete_prism))
-        .merge(super::prism_grants::router())
-        .merge(super::prism_links::router())
-        .merge(super::prism_runtime::router())
-        .merge(super::prism_sync::router())
 }

@@ -575,7 +575,10 @@ mod tests {
         )) else {
             return;
         };
-        assert_eq!(patched, "<div data-rid=\"a\">1</div><div data-rid=\"b\">2</div>");
+        assert_eq!(
+            patched,
+            "<div data-rid=\"a\">1</div><div data-rid=\"b\">2</div>"
+        );
 
         let separate = "<p data-rid=\"a\">🙂é</p>keep<p data-rid=\"b\">中文</p>";
         let Some(patched) = patched_ok(apply_data_rid_patches(
@@ -601,7 +604,10 @@ mod tests {
         let Some(patched) = patched_ok(apply_data_rid_patches(html, &[op("i", "y")])) else {
             return;
         };
-        assert_eq!(patched, "<div data-rid=\"o\">🙂<b data-rid=\"i\">y</b></div>");
+        assert_eq!(
+            patched,
+            "<div data-rid=\"o\">🙂<b data-rid=\"i\">y</b></div>"
+        );
     }
 
     #[test]
@@ -621,7 +627,10 @@ mod tests {
             else {
                 continue;
             };
-            assert!(patched.ends_with("<p data-rid=\"real\">new</p>"), "{tag}: {patched}");
+            assert!(
+                patched.ends_with("<p data-rid=\"real\">new</p>"),
+                "{tag}: {patched}"
+            );
         }
         // `plaintext` never closes: everything after it is text.
         let html = "<plaintext><b data-rid='i'>fake</b>";

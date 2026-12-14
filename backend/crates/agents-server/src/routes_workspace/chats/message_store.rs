@@ -143,7 +143,8 @@ mod tests {
         async fn stored(
             &self,
             id: Uuid,
-        ) -> Result<Option<(String, String, Option<String>, Option<String>)>, Box<dyn Error>> {
+        ) -> Result<Option<(String, String, Option<String>, Option<String>)>, Box<dyn Error>>
+        {
             let mut tx = self.pool.begin_tenant(self.tenant, Some(self.user)).await?;
             let row = sqlx::query_as(
                 "SELECT content #>> '{}'::text[], status, retraction_reason, finish_outcome \

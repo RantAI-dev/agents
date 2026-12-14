@@ -216,6 +216,7 @@ async fn p2c_prisms_agents_billing_mcp_and_erasure_routes() -> Result<(), Box<dy
         "kind": "html",
         "title": "P2C Prism",
         "entryFile": "index.html",
+        "bodyContent": "<main><h1 data-rid=\"title\">old</h1></main>",
         "files": [{
             "path": "index.html",
             "contentType": "text/html",

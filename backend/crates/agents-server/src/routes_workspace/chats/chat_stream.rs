@@ -317,27 +317,28 @@ pub(super) async fn run(request: RunRequest) {
     let user_message_id = Some(stored.user_message_id);
     let assistant_message_id = stored.assistant_message_id;
     // A cut-off partial is its own ending; a withdrawn one already ended with its retract frame.
-    let cut_off = truncated
-        && stored.status == RunStatus::Completed
-        && answer.retraction_reason().is_none();
+    let cut_off =
+        truncated && stored.status == RunStatus::Completed && answer.retraction_reason().is_none();
     emitter
         .emit(if cut_off {
             StreamEventKind::RunTruncated {
                 user_message_id,
                 assistant_message_id,
             }
-        } else { match stored.status {
-            RunStatus::Completed => StreamEventKind::RunCompleted {
-                user_message_id,
-                assistant_message_id,
-            },
-            RunStatus::Cancelled => StreamEventKind::RunCancelled {
-                user_message_id,
-                assistant_message_id,
-            },
-            RunStatus::Failed | RunStatus::Running => StreamEventKind::RunFailed {
-                reason: "model or persistence failure".to_owned(),
-            },
-        } })
+        } else {
+            match stored.status {
+                RunStatus::Completed => StreamEventKind::RunCompleted {
+                    user_message_id,
+                    assistant_message_id,
+                },
+                RunStatus::Cancelled => StreamEventKind::RunCancelled {
+                    user_message_id,
+                    assistant_message_id,
+                },
+                RunStatus::Failed | RunStatus::Running => StreamEventKind::RunFailed {
+                    reason: "model or persistence failure".to_owned(),
+                },
+            }
+        })
         .await;
 }
