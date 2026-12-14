@@ -206,14 +206,25 @@ async fn cited(
     }
 }
 
-/// What the model is told when `rantai-kb` refused a document or could not be understood.
+/// What the model and the person are told when the service cannot be used, be it away or because it
+/// refuses our API key. Neither says anything about what the person may read.
+fn kb_unavailable() -> ToolExecOutput {
+    tool_error("Knowledge backend unavailable", "kb_unavailable")
+}
+
+/// What the model is told when `rantai-kb` has no such document or did not give it.
 fn kb_refusal(error: &KnowledgeError) -> ToolExecOutput {
     match error {
-        KnowledgeError::Forbidden => {
-            tool_error("Document access denied upstream", "document_forbidden")
-        }
         KnowledgeError::NotFound => tool_error("Document not found upstream", "document_not_found"),
-        _ => tool_error("Knowledge backend unavailable", "kb_unavailable"),
+        _ => kb_unavailable(),
+    }
+}
+
+/// [`kb_refusal`] for a table. `other` is the answer when the request itself was at fault.
+fn table_refusal(error: &KnowledgeError, other: ToolExecOutput) -> ToolExecOutput {
+    match error {
+        KnowledgeError::NotFound | KnowledgeError::Rejected | KnowledgeError::Decode => other,
+        _ => kb_unavailable(),
     }
 }
 
@@ -325,6 +336,8 @@ pub(super) async fn execute_kb_tool(
             )
             .await
             {
+                // "0 hits" would be taken for an answer.
+                Ok(res) if res.is_refused && res.hits.is_empty() => kb_unavailable(),
                 Ok(res) => {
                     let Numbered { shown: hits, new } = number_citations(citations, res.hits);
                     let count = hits.len();
@@ -484,8 +497,8 @@ pub(super) async fn execute_kb_tool(
             let content = match remote {
                 Some(Ok(content)) => safe_content(content),
                 // The local row is a stale mirror, not an authorization source: it may only stand in
-                // when upstream is unreachable, never when upstream said "you may not read this"
-                // (403) or "this does not exist" (404).
+                // when upstream is unreachable, never when upstream refused our key (401, 403) or
+                // said "this does not exist" (404).
                 Some(Err(error)) if !error.is_unavailable() => return kb_refusal(&error),
                 Some(Err(error)) => {
                     match read_for_model(&document.local(), &selector, max_chars) {
@@ -550,13 +563,11 @@ pub(super) async fn execute_kb_tool(
                 };
             };
             // Verify table belongs to a document inside the authorized KB scope!
-            let Ok(table) = rkb.get_table(table_id, &scope.principals).await else {
-                return ToolExecOutput {
-                    ok: false,
-                    summary: "Table not found".to_owned(),
-                    payload: json!({ "error": "table_not_found" }),
-                    new_citations: Vec::new(),
-                };
+            let table = match rkb.get_table(table_id, &scope.principals).await {
+                Ok(table) => table,
+                Err(error) => {
+                    return table_refusal(&error, tool_error("Table not found", "table_not_found"));
+                }
             };
             let named = [table.document_id.as_str()];
             let found = scoped_documents(state, actor, scope, &named).await;
@@ -609,7 +620,10 @@ pub(super) async fn execute_kb_tool(
                     )
                     .await
                 }
-                Err(_) => tool_error("Table query failed", "table_query_failed"),
+                Err(error) => {
+                    let other = tool_error("Table query failed", "table_query_failed");
+                    table_refusal(&error, other)
+                }
             }
         }
         _ => ToolExecOutput {

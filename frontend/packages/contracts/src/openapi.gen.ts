@@ -1593,6 +1593,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/kb/{id}/documents/{docId}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_document_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/kb/{id}/documents/{docId}/intelligence": {
         parameters: {
             query?: never;
@@ -4410,7 +4426,9 @@ export interface components {
         KbCapabilitiesDto: {
             backend: string;
             backends?: null | components["schemas"]["RemoteBackendHealth"];
+            configProblem?: null | components["schemas"]["KbConfigProblem"];
             extensions: string[];
+            /** @description `false` while there is a `configProblem`, however well the service itself is. */
             healthy: boolean;
             /** Format: int64 */
             maxFileBytes: number;
@@ -4421,6 +4439,11 @@ export interface components {
             tier: string;
             version: string;
         };
+        /**
+         * @description What an operator has to repair before the service can be used.
+         * @enum {string}
+         */
+        KbConfigProblem: "key_rejected" | "key_scope_missing";
         KbConnectorDto: {
             createdAt: string;
             /** Format: uuid */
@@ -11261,6 +11284,46 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_document_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                docId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The original file. PDF, PNG, JPEG, GIF and WebP have their own type and are `inline`; everything else is an `application/octet-stream` attachment. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such document, or one of which only the text is kept */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

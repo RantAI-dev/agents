@@ -5,23 +5,52 @@
 use std::time::Duration;
 
 use agents_egress::{EgressPolicy, build_pinned_client};
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::StatusCode;
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING,
+};
 use reqwest::redirect::Policy;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::rantai_kb::KnowledgeError;
 use crate::types::{
-    ContentSelector, RemoteContentResponse, RemoteFormatsResponse, RemoteHealthResponse,
-    RemoteIngestResponse, RemoteJobView, RemoteKbView, RemoteSearchRequest, RemoteSearchResponse,
-    RemoteStructureResponse, RemoteTableDto, RemoteTableQueryResult, RemoteUploadOptions,
+    ContentSelector, KbConfigProblem, KeyCheck, RemoteContentResponse, RemoteFormatsResponse,
+    RemoteHealthResponse, RemoteIngestResponse, RemoteJobView, RemoteKbView, RemoteSearchRequest,
+    RemoteSearchResponse, RemoteStructureResponse, RemoteTableDto, RemoteTableQueryResult,
+    RemoteUploadOptions,
 };
 
 const PRINCIPALS_HEADER: HeaderName = HeaderName::from_static("x-kb-principals");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// For a whole file, which goes no faster than the person who downloads it.
+const RAW_TIMEOUT: Duration = Duration::from_secs(600);
+/// Somebody waits for the answer, and there is another one a minute later.
+const KEY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+/// Nobody. It only makes the service look at whether our key may name principals at all.
+const KEY_CHECK_PRINCIPAL: &str = "user:00000000-0000-0000-0000-000000000000";
+
+/// What the API key needs: reading, uploading, and saying for whom it reads.
+pub const KEY_SCOPES: &str = "kb:read,kb:write,kb:assert-principals";
+
+/// The error for a response that is not a success, logged without its body: that can repeat a file
+/// name or the text of a document.
+fn failure(status: StatusCode) -> KnowledgeError {
+    let failure = KnowledgeError::from_status(status.as_u16());
+    if matches!(failure, KnowledgeError::Forbidden) {
+        error!(
+            status = status.as_u16(),
+            needed_scopes = KEY_SCOPES,
+            "rantai-kb refused RANTAI_KB_API_KEY; it needs a valid key with every needed scope"
+        );
+    } else {
+        warn!(status = status.as_u16(), "rantai-kb upstream error");
+    }
+    failure
+}
 
 /// Authenticated `rantai-kb` v1.0.2 REST client bound to one operator-configured service origin.
 #[derive(Debug, Clone)]
@@ -125,9 +154,7 @@ impl RantaiKbService {
     ) -> Result<T, KnowledgeError> {
         let status = res.status();
         if !status.is_success() {
-            // Not the body: it can repeat a file name or the text of a document.
-            warn!(status = %status, "rantai-kb upstream error");
-            return Err(KnowledgeError::from_status(status.as_u16()));
+            return Err(failure(status));
         }
         res.json::<T>().await.map_err(|err| {
             // The connection can also break or time out while the body is read.
@@ -191,7 +218,7 @@ impl RantaiKbService {
         if res.status().is_success() || res.status().as_u16() == 404 {
             Ok(())
         } else {
-            Err(KnowledgeError::from_status(res.status().as_u16()))
+            Err(failure(res.status()))
         }
     }
 
@@ -216,6 +243,13 @@ impl RantaiKbService {
             .send()
             .await
             .map_err(|_| KnowledgeError::Transport)?;
+        if res.status() == StatusCode::CONFLICT {
+            error!(
+                "rantai-kb refused a file it already holds; it must run with KB_UPLOAD_DEDUPE=off, \
+                 because duplicates are checked here, where access to them is known"
+            );
+            return Err(KnowledgeError::Duplicate);
+        }
         self.decode_json(res).await
     }
 
@@ -256,7 +290,7 @@ impl RantaiKbService {
         if res.status().is_success() || res.status().as_u16() == 404 {
             Ok(())
         } else {
-            Err(KnowledgeError::from_status(res.status().as_u16()))
+            Err(failure(res.status()))
         }
     }
 
@@ -292,6 +326,55 @@ impl RantaiKbService {
         }
         let res = req.send().await.map_err(|_| KnowledgeError::Transport)?;
         self.decode_json(res).await
+    }
+
+    /// Asks whether the service takes our key and lets it name the people it reads for. Without that
+    /// scope uploads work while nothing can be found or read.
+    pub async fn check_key(&self) -> KeyCheck {
+        let Ok(headers) = self.auth_headers(&[KEY_CHECK_PRINCIPAL.to_owned()]) else {
+            return KeyCheck::Refused(KbConfigProblem::KeyRejected);
+        };
+        let answer = self
+            .http
+            .get(self.url("/v1/documents"))
+            .timeout(KEY_CHECK_TIMEOUT)
+            .headers(headers)
+            .query(&[("limit", "1")])
+            .send()
+            .await;
+        match answer.map(|res| res.status()) {
+            Ok(StatusCode::UNAUTHORIZED) => KeyCheck::Refused(KbConfigProblem::KeyRejected),
+            Ok(StatusCode::FORBIDDEN) => KeyCheck::Refused(KbConfigProblem::KeyScopeMissing),
+            Ok(status) if status.is_success() => KeyCheck::Accepted,
+            _ => KeyCheck::Unknown,
+        }
+    }
+
+    /// The file a document was made from, as an answer whose body is still to be read. Its end can be
+    /// told from a broken connection.
+    pub async fn get_document_raw(
+        &self,
+        remote_doc_id: &str,
+        principals: &[String],
+    ) -> Result<reqwest::Response, KnowledgeError> {
+        let res = self
+            .http
+            .get(self.url(&format!("/v1/documents/{}/raw", encode_seg(remote_doc_id))))
+            .timeout(RAW_TIMEOUT)
+            .headers(self.auth_headers(principals)?)
+            .send()
+            .await
+            .map_err(|_| KnowledgeError::Transport)?;
+        // Any other success, such as a part of the file, is not the file.
+        if res.status() != StatusCode::OK {
+            return Err(failure(res.status()));
+        }
+        // Without either header the body ends when the connection does, for whatever reason.
+        if res.content_length().is_none() && !res.headers().contains_key(TRANSFER_ENCODING) {
+            warn!("rantai-kb sent a file without its length");
+            return Err(KnowledgeError::Decode);
+        }
+        Ok(res)
     }
 
     pub async fn get_document_structure(

@@ -8,7 +8,7 @@ use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_db::rbac::AccessLevel;
 use agents_kb::{
-    KnowledgeError, RemoteContentResponse, RemoteJobView, RemoteStructureResponse,
+    KeyCheck, KnowledgeError, RemoteContentResponse, RemoteJobView, RemoteStructureResponse,
     RemoteTableQueryResult,
 };
 use agents_kernel::{ApiError, ErrorCode};
@@ -73,12 +73,14 @@ pub(super) fn filled(raw: Option<String>) -> Option<String> {
 
 /// Maps a `rantai-kb` failure onto a caller-visible code without leaking upstream text.
 ///
-/// `403`/`404` must stay distinguishable: the caller is told "not found / not allowed here",
-/// while a transport or decode failure is an upstream fault, never an empty result.
+/// Only a `404` is about what was asked for. A refused API key is our own fault, and telling the
+/// caller "not found" would hide it; what is wrong with the key is in the log.
 pub(super) fn kb_upstream_error(err: KnowledgeError) -> ApiError {
     match err {
-        KnowledgeError::Forbidden | KnowledgeError::NotFound => not_found(),
-        KnowledgeError::InvalidEndpoint
+        KnowledgeError::NotFound => not_found(),
+        KnowledgeError::Forbidden
+        | KnowledgeError::Duplicate
+        | KnowledgeError::InvalidEndpoint
         | KnowledgeError::Egress(_)
         | KnowledgeError::Transport
         | KnowledgeError::Upstream
@@ -127,7 +129,14 @@ async fn get_kb_capabilities(
     let result: ApiResult = async {
         let _principal = authenticate(&state, &method, &uri, &headers).await?;
         if let Some(rkb) = state.rantai_kb.as_ref() {
-            let (health_res, formats_res) = tokio::join!(rkb.health(), rkb.formats());
+            let (health_res, formats_res, key) =
+                tokio::join!(rkb.health(), rkb.formats(), state.kb_key_check.ask(rkb));
+            let config_problem = match key {
+                KeyCheck::Refused(problem) => Some(problem),
+                KeyCheck::Accepted | KeyCheck::Unknown => None,
+            };
+            // A file has to pass this server first, whatever the service would take.
+            let own_limit = u64::try_from(MAX_KB_RAW_FILE_BYTES).unwrap_or(16_777_216);
             let (healthy, version, tier, backends) = match health_res.map(safe_health) {
                 Ok(h) => (h.ok, h.version, h.tier, h.backends),
                 Err(_) => (false, "unavailable".to_owned(), "unknown".to_owned(), None),
@@ -136,14 +145,14 @@ async fn get_kb_capabilities(
                 Ok(f) if !f.extensions.is_empty() => (
                     f.extensions,
                     if f.max_file_bytes > 0 {
-                        f.max_file_bytes
+                        f.max_file_bytes.min(own_limit)
                     } else {
-                        u64::try_from(MAX_KB_RAW_FILE_BYTES).unwrap_or(16_777_216)
+                        own_limit
                     },
                 ),
                 _ => (
                     LOCAL_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
-                    u64::try_from(MAX_KB_RAW_FILE_BYTES).unwrap_or(16_777_216),
+                    own_limit,
                 ),
             };
             let supports_ocr = backends
@@ -152,7 +161,8 @@ async fn get_kb_capabilities(
                 .is_some_and(|o| o.state == "ready");
             return Ok(Json(KbCapabilitiesDto {
                 backend: "rantai_kb".to_owned(),
-                healthy,
+                healthy: healthy && config_problem.is_none(),
+                config_problem,
                 version,
                 tier,
                 extensions,
@@ -168,6 +178,7 @@ async fn get_kb_capabilities(
         Ok(Json(KbCapabilitiesDto {
             backend: "local".to_owned(),
             healthy: true,
+            config_problem: None,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             tier: "local".to_owned(),
             extensions: LOCAL_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
@@ -482,13 +493,15 @@ async fn retry_kb_job(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-struct DocReadRef {
+pub(super) struct DocReadRef {
     id: Uuid,
     title: String,
+    pub filename: String,
     content_text: String,
     page_count: i32,
-    external_doc_id: Option<String>,
-    principals: Vec<String>,
+    /// The copy that is served now, never one that still waits to replace it.
+    pub external_doc_id: Option<String>,
+    pub principals: Vec<String>,
 }
 
 impl DocReadRef {
@@ -501,7 +514,7 @@ impl DocReadRef {
     }
 }
 
-async fn load_doc_for_read(
+pub(super) async fn load_doc_for_read(
     state: &AppState,
     principal: &Principal,
     kb_id: Uuid,
@@ -511,11 +524,11 @@ async fn load_doc_for_read(
     require_kb(&mut tx, principal.user_id, kb_id, AccessLevel::View).await?;
     let principals =
         caller_acl_principals(&mut tx, principal.tenant_id.as_uuid(), principal.user_id).await?;
-    let row: (Uuid, String, String, i32, Option<String>) = sqlx::query_as(
-        "SELECT id, title, content_text, page_count, external_doc_id \
-         FROM kb_documents WHERE kb_id = $1 AND id = $2 \
-           AND (cardinality(acl_principals) = 0 OR acl_principals && $3)",
-    )
+    let row: (Uuid, String, String, i32, Option<String>, String) = sqlx::query_as(&format!(
+        "SELECT id, title, content_text, page_count, external_doc_id, filename \
+         FROM kb_documents WHERE kb_id = $1 AND id = $2 AND {}",
+        document_acl("$3")
+    ))
     .bind(kb_id)
     .bind(doc_id)
     .bind(&principals)
@@ -530,6 +543,7 @@ async fn load_doc_for_read(
         content_text: row.2,
         page_count: row.3,
         external_doc_id: row.4,
+        filename: row.5,
         principals,
     })
 }

@@ -12,7 +12,9 @@ mod kb_deletion_queue;
 pub(crate) mod kb_evidence;
 pub(crate) mod kb_grants;
 mod kb_indexing;
+pub(crate) mod kb_key_check;
 pub(crate) mod kb_local_reader;
+mod kb_original_file;
 mod kb_reindex;
 pub(crate) mod kb_remote;
 pub(crate) mod mcp_catalog;
@@ -61,6 +63,7 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .merge(kb_evidence::router())
         .merge(kb_reindex::router())
         .merge(kb_grants::router())
+        .merge(kb_original_file::router())
         .merge(kb_remote::router())
         .merge(mcp_servers::router())
         .merge(mcp_server_tools::router())
