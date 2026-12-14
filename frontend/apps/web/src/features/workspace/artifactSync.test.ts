@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { PrismConflictError, saveVersion } from "../prisms/prismModel";
-import { EMPTY_REGISTRY, NewerVersionError, loadRegistry, saveArtifact } from "./artifactSync";
+import {
+  EMPTY_REGISTRY,
+  NewerVersionError,
+  changedChecks,
+  loadRegistry,
+  saveArtifact,
+} from "./artifactSync";
 import type { ParsedArtifact } from "./artifacts";
 import { openBlock } from "./openInPrism";
 
@@ -109,6 +115,46 @@ describe("the server's saved artifacts", () => {
     expect(await loadRegistry(api, CHAT)).toEqual({
       seen: { "m1#0": { prismId: PRISM, version: 3 } },
     });
+  });
+});
+
+describe("the server's check of a saved version", () => {
+  const seenAs = async (over: object) => {
+    const { api } = mockApi(() =>
+      json({
+        bindings: [],
+        occurrences: [
+          { messageId: "m1", ordinal: 0, prismId: PRISM, version: 1, status: "saved", ...over },
+        ],
+      }),
+    );
+    return loadRegistry(api, CHAT);
+  };
+  const card = (r: Awaited<ReturnType<typeof seenAs>>) => r.seen["m1#0"];
+
+  test("says what is still going on and what stayed broken", async () => {
+    expect(card(await seenAs({ validationStatus: "ok", repairStatus: "repaired" }))).toEqual({
+      prismId: PRISM,
+      version: 1,
+    });
+    expect(card(await seenAs({ validationStatus: "checking" }))?.check).toBe("checking");
+    const fixing = await seenAs({ validationStatus: "invalid", repairStatus: "repairing" });
+    expect(card(fixing)?.check).toBe("fixing");
+    expect(card(await seenAs({ validationStatus: "invalid" }))).toMatchObject({
+      check: "broken",
+      unrepaired: true,
+    });
+    const gaveUp = card(await seenAs({ validationStatus: "invalid", repairStatus: "failed" }));
+    expect(gaveUp).toEqual({ prismId: PRISM, version: 1, check: "broken" });
+  });
+
+  test("a repaired card moves to the new version; an unchanged one is left alone", async () => {
+    const before = await seenAs({ validationStatus: "invalid", repairStatus: "repairing" });
+    const after = await seenAs({ version: 2, validationStatus: "ok", repairStatus: "repaired" });
+    expect(changedChecks(before, after)).toEqual([
+      { from: { prismId: PRISM, version: 1, check: "fixing" }, to: { prismId: PRISM, version: 2 } },
+    ]);
+    expect(changedChecks(after, after)).toEqual([]);
   });
 });
 

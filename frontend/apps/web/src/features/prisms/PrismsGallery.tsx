@@ -10,7 +10,7 @@ import { type Resource, failureCopy } from "../../lib/resource";
 import "./prismGallery.css";
 import { PrismThumb } from "./PrismThumb";
 import { SharePopover } from "./SharePopover";
-import { PRISM_KINDS, asPrismKind } from "./prismModel";
+import { PRISM_KINDS, asPrismKind, shownVersion } from "./prismModel";
 import {
   HUMAN_KIND_LABELS,
   PRISM_TEMPLATES,
@@ -234,7 +234,7 @@ export function PrismsGallery({
                         <span className="pz-card__meta">
                           <span>{HUMAN_KIND_LABELS[kind]}</span>
                           <span aria-hidden="true">·</span>
-                          <span>v{p.latestVersion}</span>
+                          <span>v{shownVersion(p)}</span>
                           {dateLabel ? (
                             <>
                               <span aria-hidden="true">·</span>
@@ -325,7 +325,7 @@ export function PrismsGallery({
           <SharePopover
             api={api}
             prismId={sharingPrism.id}
-            version={sharingPrism.latestVersion}
+            version={shownVersion(sharingPrism)}
             title={sharingPrism.title}
             kind={asPrismKind(sharingPrism.kind)}
             onClose={() => setSharingPrism(null)}
