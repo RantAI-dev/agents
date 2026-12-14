@@ -16,9 +16,9 @@ use chrono::Utc;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::artifact_tags::{ParsedArtifact, kind_slug};
 use super::prism_sync::resolve_design_snapshot;
 use super::shared::authorize;
+use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug};
 
 /// What the run already knows when it asks for a save: the design system its prompt was built
 /// with, and whether the person chose this answer over versions saved elsewhere since.
@@ -255,7 +255,7 @@ async fn create_prism_for_artifact(
         .trim()
         .to_owned();
     let title = if title.is_empty() {
-        super::artifact_tags::default_title(artifact.kind).to_owned()
+        agents_sandbox::artifact_tags::default_title(artifact.kind).to_owned()
     } else {
         title
     };

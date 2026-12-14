@@ -1,0 +1,7 @@
+Here is the document.
+
+<rantai-artifact id="notes" kind="markdown" title="Notes">
+# Replay notes
+
+A **bold** replay document.
+</rantai-artifact>

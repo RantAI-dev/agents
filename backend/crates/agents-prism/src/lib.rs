@@ -4,6 +4,7 @@ pub mod content_origin;
 pub mod design_system;
 pub mod manifest;
 pub mod patching;
+pub mod svg;
 
 pub use content_origin::{
     ContentOriginError, MAX_PREVIEW_TTL_SECONDS, SignedPreviewParams, content_origin_csp_header,
@@ -16,6 +17,7 @@ pub use patching::{
     CommentBridgeHandshake, PatchOptions, RidPatchOp, apply_data_rid_patches,
     apply_data_rid_patches_with_options, verify_bridge_message,
 };
+pub use svg::svg_diagnostics;
 
 use agents_kernel::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};

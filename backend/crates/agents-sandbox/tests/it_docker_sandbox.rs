@@ -7,7 +7,22 @@ async fn docker_sandbox_builds_react_mermaid_and_runs_python_with_png_output() {
     let exec = DockerSandboxExecutor::default();
     let status = exec.probe_status().await;
     if !status.docker_available || !status.web_image_ready || !status.python_image_ready {
-        // Skip cleanly on hosts without local sandbox images built.
+        let mut missing: Vec<String> = Vec::new();
+        if !status.docker_available {
+            missing.push("docker".to_owned());
+        }
+        if !status.web_image_ready {
+            missing.push(format!("web image {}", status.web_image));
+        }
+        if !status.python_image_ready {
+            missing.push(format!("python image {}", status.python_image));
+        }
+        let missing = missing.join(", ");
+        assert!(
+            std::env::var("RANTAI_REQUIRE_SANDBOX").as_deref() != Ok("1"),
+            "RANTAI_REQUIRE_SANDBOX=1 but sandbox prerequisites are missing: {missing}"
+        );
+        eprintln!("skipped docker sandbox test: missing {missing}");
         return;
     }
     let react = exec

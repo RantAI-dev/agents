@@ -469,7 +469,7 @@ pub(crate) fn create_intent_block(intent: &PrismCreateIntent) -> String {
 }
 
 fn kind_slug(kind: PrismKind) -> &'static str {
-    crate::routes_prisms_billing::artifact_tags::kind_slug(kind)
+    agents_sandbox::artifact_tags::kind_slug(kind)
 }
 
 const EDIT_INTRO: &str = "The person asked to edit this Prism version. The source below \

@@ -1,6 +1,6 @@
 //! Wilson score interval for binomial pass rates.
 //!
-//! The nightly eval reports a 95% score interval so a 60/60 run is not confused
+//! The nightly eval reports a 95% score interval so a perfect run is not confused
 //! with a certainty beyond what the sample supports. Pure arithmetic: no I/O,
 //! no dependencies beyond serde, and no panicking paths.
 

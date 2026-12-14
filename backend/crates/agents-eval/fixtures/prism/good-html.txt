@@ -1,0 +1,7 @@
+Here is the page.
+
+<rantai-artifact id="page" kind="html" title="Page">
+<main><h1>Replay page marker</h1></main>
+</rantai-artifact>
+
+Done.

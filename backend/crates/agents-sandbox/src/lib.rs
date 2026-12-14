@@ -1,5 +1,6 @@
 //! Sandbox backend capability detection (CubeSandbox KVM+XFS vs gVisor `runsc` fallback).
 
+pub mod artifact_tags;
 pub(crate) mod connect_frames;
 pub mod cubesandbox;
 pub mod deck;

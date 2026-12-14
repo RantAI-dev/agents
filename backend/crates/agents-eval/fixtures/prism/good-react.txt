@@ -1,0 +1,9 @@
+Here is the counter.
+
+<rantai-artifact id="counter" kind="react" title="Counter">
+export default function App() {
+  return <main><h1>Replay counter</h1></main>;
+}
+</rantai-artifact>
+
+Done.

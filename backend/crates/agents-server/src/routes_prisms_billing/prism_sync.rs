@@ -16,7 +16,6 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::artifact_tags::{ParsedArtifact, default_title, infer_language, parse_answer_artifacts};
 use super::dto::{
     ChatPrismBindingDto, ChatPrismOccurrenceDto, ChatPrismRegistryDto, DuplicatePrismRequest,
     PrismDto, SaveChatPrismRequest, SaveChatPrismResponse, UpsertChatPrismOccurrenceRequest,
@@ -26,6 +25,9 @@ use super::prisms::{parse_prism_kind, prism_kind_str};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
+use agents_sandbox::artifact_tags::{
+    ParsedArtifact, default_title, infer_language, parse_answer_artifacts,
+};
 
 type BindingRow = (
     String,
@@ -677,7 +679,7 @@ async fn save_chat_prism(
                 ParsedArtifact {
                     slug: format!(
                         "fence-{}-{}",
-                        super::artifact_tags::kind_slug(fence.kind),
+                        agents_sandbox::artifact_tags::kind_slug(fence.kind),
                         body.ordinal + 1
                     ),
                     named_slug: None,

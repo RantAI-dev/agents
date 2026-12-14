@@ -1,0 +1,4 @@
+Building your page.
+
+<rantai-artifact id="page" kind="html" title="Page">
+<h1>Hel</rantai-arti

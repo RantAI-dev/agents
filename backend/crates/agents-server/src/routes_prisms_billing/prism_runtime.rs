@@ -8,6 +8,7 @@
 use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode};
 use agents_mcp::jcs::sha256_hex;
+use agents_prism::svg_diagnostics;
 use agents_sandbox::{
     CodeLanguage, DeckDocument, ResolvedDesignPalette, SandboxSessionScope,
     render_deck_html_with_palette, render_markdown_article, resolve_svg_theme,
@@ -155,7 +156,7 @@ pub(crate) async fn compile_prism_html(
             )
         }
         "svg" => {
-            let build_ok = super::prism_validate::svg_diagnostics(body).is_empty();
+            let build_ok = svg_diagnostics(body).is_empty();
             // The theme travels inside the SVG itself, so it still resolves when the file
             // is taken out of this page (exported, shared, or shown as an image).
             let themed = resolve_svg_theme(body, &palette);

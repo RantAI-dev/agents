@@ -1,0 +1,5 @@
+Here is the script.
+
+<rantai-artifact id="script" kind="code" language="python" title="Script">
+print("replay code marker")
+</rantai-artifact>

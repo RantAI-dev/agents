@@ -232,6 +232,29 @@ async fn prism_versioned_share_optimistic_lock_deck_honesty_and_real_sandbox() -
         .get("pythonImageReady")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if !web_ready || !py_ready {
+        let web_name = status
+            .get("webImage")
+            .and_then(Value::as_str)
+            .unwrap_or("rantai-sandbox-web:v1");
+        let py_name = status
+            .get("pythonImage")
+            .and_then(Value::as_str)
+            .unwrap_or("rantai-sandbox-py:v1");
+        let mut missing: Vec<String> = Vec::new();
+        if !web_ready {
+            missing.push(format!("web image {web_name}"));
+        }
+        if !py_ready {
+            missing.push(format!("python image {py_name}"));
+        }
+        let missing = missing.join(", ");
+        assert!(
+            std::env::var("RANTAI_REQUIRE_SANDBOX").as_deref() != Ok("1"),
+            "RANTAI_REQUIRE_SANDBOX=1 but sandbox images are missing: {missing}"
+        );
+        eprintln!("skipped sandbox sections: missing {missing}");
+    }
 
     if web_ready {
         let tsx = r#"import { useState } from "react";
