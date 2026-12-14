@@ -28,7 +28,7 @@ type Dialog = { kind: "create" } | { kind: "rename" | "delete" | "share"; kb: Kb
 
 /** Settings only an admin can fix, said where uploads and searches would fail without a reason. */
 export function ConfigNotice({ caps }: { caps: KbCapabilitiesDto | null }) {
-  const problem = (caps as { configProblem?: string | null } | null)?.configProblem;
+  const problem = caps?.configProblem;
   if (!problem) return null;
   return (
     <div className="kb-callout" role="alert">
