@@ -831,7 +831,7 @@ mod tests {
     #[test]
     fn default_capabilities_keep_the_artifact_guidance() {
         let prompt = prompt(UserCapabilityPrefs::default());
-        assert!(prompt.contains("Visual craft standards"));
+        assert!(prompt.contains("Visual craft for `react` and `html`"));
         assert!(!prompt.contains("turned Prism canvases off"));
         assert!(!prompt.contains("Do not include Mermaid diagrams"));
         assert!(!prompt.contains("Do not generate downloadable files"));
@@ -847,7 +847,7 @@ mod tests {
             suggest_tools: false,
         });
         // Prism guidance is replaced by plain-Markdown instructions, never merely appended to.
-        assert!(!prompt.contains("Visual craft standards"));
+        assert!(!prompt.contains("Visual craft for `react` and `html`"));
         assert!(prompt.contains("turned Prism canvases off"));
         assert!(prompt.contains("Do not include Mermaid diagrams"));
         assert!(prompt.contains("Do not generate downloadable files"));
@@ -866,7 +866,9 @@ mod tests {
             .find("<organization_instructions>")
             .unwrap_or(usize::MAX);
         let skills_pos = prompt.find("SKILLMARK").unwrap_or(usize::MAX);
-        let capability_pos = prompt.find("Visual craft standards").unwrap_or(usize::MAX);
+        let capability_pos = prompt
+            .find("Visual craft for `react` and `html`")
+            .unwrap_or(usize::MAX);
         let agent_pos = prompt.find("AGENTMARK").unwrap_or(usize::MAX);
         let platform_pos = prompt.find("<platform_rules>").unwrap_or(usize::MAX);
         let style_pos = prompt.find("<default_style>").unwrap_or(usize::MAX);
@@ -971,9 +973,9 @@ mod tests {
         for rev in [
             "platform_rules@1",
             "default_style@1",
-            "artifact_contract@1",
-            "canvas_craft@1",
-            "art_direction@2",
+            "artifact_contract@2",
+            "canvas_craft@2",
+            "art_direction@3",
             "answer_length@1",
             "refused_topics@1",
             "only_from_sources@1",
@@ -1001,7 +1003,7 @@ mod tests {
             built.text
         );
         assert!(
-            !built.text.contains("Visual craft standards"),
+            !built.text.contains("Visual craft for `react` and `html`"),
             "art direction leaked: {}",
             built.text
         );
@@ -1067,18 +1069,18 @@ mod tests {
              This replaces the house canvas style above. Platform rules still apply."
         )));
         assert!(
-            !built.text.contains("Visual craft standards"),
+            !built.text.contains("Visual craft for `react` and `html`"),
             "registry art direction leaked with an override: {}",
             built.text
         );
         // Canvas craft (kind choice and integrity) stays inside <default_style>.
         let craft_pos = built
             .text
-            .find("Choose `kind` automatically")
+            .find("When the user names no format")
             .unwrap_or(usize::MAX);
         assert!(craft_pos < style_close, "{}", built.text);
         assert!(
-            built.text.contains("NEVER invent fake ratings"),
+            built.text.contains("NEVER invent ratings"),
             "{}",
             built.text
         );
@@ -1090,12 +1092,12 @@ mod tests {
             built.prompt_revs
         );
         assert!(
-            !built.prompt_revs.contains("art_direction@2"),
+            !built.prompt_revs.contains("art_direction@3"),
             "{}",
             built.prompt_revs
         );
         assert!(
-            built.prompt_revs.contains("canvas_craft@1"),
+            built.prompt_revs.contains("canvas_craft@2"),
             "{}",
             built.prompt_revs
         );
@@ -1266,10 +1268,11 @@ mod tests {
         );
     }
 
-    /// Post-change size of the composed default chat prompt (no agent, no data, canvases on)
-    /// is 4,980 bytes; this cap is that size plus 10% (§3 budget). Raising it is a reviewed
-    /// edit with a reason.
-    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 5_478;
+    /// Size of the composed default chat prompt (no agent, no data, canvases on) is 6,582 bytes;
+    /// this cap is that size plus 10% (§3 budget). Raising it is a reviewed edit with a reason.
+    /// Raised from 5,478 for artifact_contract@2: the rules for when to make a Prism, what each
+    /// kind can run, and the deck schema, which models otherwise had to guess.
+    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 7_240;
 
     #[test]
     fn default_chat_prompt_stays_within_budget() {

@@ -420,7 +420,7 @@ async fn patch_tri_state_and_based_on_semantics() -> TestResult {
     assert_eq!(status, StatusCode::OK, "initial set: {body}");
     assert_eq!(
         stored_override(&body),
-        Some((MARKER_A.to_owned(), "art_direction@2".to_owned()))
+        Some((MARKER_A.to_owned(), "art_direction@3".to_owned()))
     );
     let mut version = policy_version(&body)?;
 
@@ -457,7 +457,7 @@ async fn patch_tri_state_and_based_on_semantics() -> TestResult {
     assert_eq!(status, StatusCode::OK, "whole-policy round-trip: {body}");
     assert_eq!(
         stored_override(&body),
-        Some((MARKER_A.to_owned(), "art_direction@2".to_owned()))
+        Some((MARKER_A.to_owned(), "art_direction@3".to_owned()))
     );
     version = policy_version(&body)?;
 
@@ -486,7 +486,7 @@ async fn patch_tri_state_and_based_on_semantics() -> TestResult {
     assert_eq!(status, StatusCode::OK, "acknowledgeUpdate: {body}");
     assert_eq!(
         stored_override(&body),
-        Some((MARKER_A.to_owned(), "art_direction@2".to_owned()))
+        Some((MARKER_A.to_owned(), "art_direction@3".to_owned()))
     );
     version = policy_version(&body)?;
 
@@ -568,18 +568,21 @@ async fn prompts_route_permissions_content_and_outdated() -> TestResult {
     assert_eq!(art.get("title"), Some(&json!("Canvas style")), "{art}");
     assert_eq!(
         art.get("revision"),
-        Some(&json!("art_direction@2")),
+        Some(&json!("art_direction@3")),
         "{art}"
     );
     assert_eq!(art.get("overridable"), Some(&json!(true)), "{art}");
     assert_eq!(art.get("override"), Some(&Value::Null), "{art}");
     let art_text = art.get("text").and_then(Value::as_str).unwrap_or_default();
-    assert!(art_text.contains("Visual craft standards"), "{art_text}");
+    assert!(
+        art_text.contains("Visual craft for `react` and `html`"),
+        "{art_text}"
+    );
     let craft = defaults.get(1).ok_or("missing canvas_craft row")?;
     assert_eq!(craft.get("id"), Some(&json!("canvas_craft")), "{craft}");
     assert_eq!(
         craft.get("revision"),
-        Some(&json!("canvas_craft@1")),
+        Some(&json!("canvas_craft@2")),
         "{craft}"
     );
     assert_eq!(craft.get("overridable"), Some(&json!(false)), "{craft}");
@@ -588,13 +591,10 @@ async fn prompts_route_permissions_content_and_outdated() -> TestResult {
         .and_then(Value::as_str)
         .unwrap_or_default();
     assert!(
-        craft_text.contains("Choose `kind` automatically"),
+        craft_text.contains("When the user names no format"),
         "{craft_text}"
     );
-    assert!(
-        craft_text.contains("NEVER invent fake ratings"),
-        "{craft_text}"
-    );
+    assert!(craft_text.contains("NEVER invent ratings"), "{craft_text}");
 
     let personas = prompts
         .get("personas")
@@ -667,7 +667,7 @@ async fn prompts_route_permissions_content_and_outdated() -> TestResult {
     );
     assert_eq!(
         override_dto.get("basedOn"),
-        Some(&json!("art_direction@2")),
+        Some(&json!("art_direction@3")),
         "{override_dto}"
     );
     assert_eq!(
@@ -741,11 +741,11 @@ async fn preview_grants_publication_csrf_and_shape() -> TestResult {
         "{text}"
     );
     assert!(
-        !text.contains("Visual craft standards"),
+        !text.contains("Visual craft for `react` and `html`"),
         "registry art leaked: {text}"
     );
     let craft_pos = text
-        .find("Choose `kind` automatically")
+        .find("When the user names no format")
         .unwrap_or(usize::MAX);
     assert!(
         craft_pos < style_close,
@@ -757,10 +757,10 @@ async fn preview_grants_publication_csrf_and_shape() -> TestResult {
         .ok_or("missing promptRevs array")?;
     for expected in [
         "platform_rules@1",
-        "artifact_contract@1",
+        "artifact_contract@2",
         "default_style@1",
         "just_chat@1",
-        "canvas_craft@1",
+        "canvas_craft@2",
     ] {
         assert!(
             revs.iter().any(|rev| rev.as_str() == Some(expected)),
@@ -780,7 +780,7 @@ async fn preview_grants_publication_csrf_and_shape() -> TestResult {
     assert!(
         !revs
             .iter()
-            .any(|rev| rev.as_str() == Some("art_direction@2")),
+            .any(|rev| rev.as_str() == Some("art_direction@3")),
         "{revs:?}"
     );
 
