@@ -382,6 +382,27 @@ async fn get_prism(
     }
 }
 
+/// The body a new version stores, decided without trusting the caller: `patch` and
+/// `bodyContent` are alternatives, never both, and a patch always applies to the stored base.
+/// `stored` is the latest version's body read under the prism row lock (empty when no patch).
+fn version_content(
+    patch: Option<&[agents_prism::patching::RidPatchOp]>,
+    body_content: Option<&str>,
+    caller_base: Option<&str>,
+    stored: &str,
+) -> Result<String, ErrorCode> {
+    if patch.is_some() && body_content.is_some() {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    let Some(patch) = patch else {
+        return Ok(body_content.unwrap_or_default().to_owned());
+    };
+    if caller_base.is_some_and(|base| base != stored) {
+        return Err(ErrorCode::Conflict);
+    }
+    apply_data_rid_patches(stored, patch).map_err(|err| ApiError::from(err).code)
+}
+
 #[utoipa::path(
     post,
     path = "/v1/prisms/{id}/versions",
@@ -463,42 +484,42 @@ async fn create_prism_version(
         PrismKind::Code => "main.py".to_owned(),
     });
     let mut files = body.files.unwrap_or_default();
-    let mut body_content = body.body_content;
-    if let Some(patch) = body.patch.as_ref() {
-        let stored_base: Option<String> = if body.base_html.is_none() {
-            sqlx::query_scalar(
-                "SELECT body_content FROM prism_versions \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
-            )
-            .bind(principal.tenant_id.as_uuid())
-            .bind(id)
-            .bind(latest_version)
-            .fetch_optional(tx.conn())
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-        let Some(base_html) = body.base_html.as_deref().or(stored_base.as_deref()) else {
-            return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
-        };
-        let patched = match apply_data_rid_patches(base_html, patch) {
+    // The patch base is always the stored latest version (read under the prism row lock above);
+    // a caller-supplied `baseHtml` may only repeat it, never replace it.
+    let stored_body: Option<String> = if body.patch.is_some() {
+        match sqlx::query_scalar(
+            "SELECT body_content FROM prism_versions \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .bind(latest_version)
+        .fetch_optional(tx.conn())
+        .await
+        {
             Ok(value) => value,
-            Err(err) => return ApiError::from(err).into_response(&req_id),
-        };
-        files.retain(|entry| entry.path != entry_file);
-        files.push(ManifestFileEntry {
-            path: entry_file.clone(),
-            content_type: "text/html".to_owned(),
-            size_bytes: u64::try_from(patched.len()).unwrap_or_default(),
-            sha256_hex: sha256_hex(&patched),
-        });
-        body_content.get_or_insert(patched);
-    }
-    if files.is_empty()
-        && let Some(content) = body_content.as_deref()
-    {
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+        }
+    } else {
+        None
+    };
+    let resolved_body = match version_content(
+        body.patch.as_deref(),
+        body.body_content.as_deref(),
+        body.base_html.as_deref(),
+        stored_body.as_deref().unwrap_or(""),
+    ) {
+        Ok(value) => value,
+        Err(code) => return ApiError::new(code).into_response(&req_id),
+    };
+    let body_content = if body.patch.is_some() || body.body_content.is_some() {
+        Some(resolved_body)
+    } else {
+        None
+    };
+    // The entry file's size and hash are computed here from the text that will be stored, never
+    // trusted from a caller-supplied file entry describing the same path.
+    if let Some(content) = body_content.as_deref() {
         let content_type = match kind {
             PrismKind::Html => "text/html",
             PrismKind::React => "text/tsx",
@@ -508,6 +529,7 @@ async fn create_prism_version(
             PrismKind::Markdown => "text/markdown",
             PrismKind::Code => "text/plain",
         };
+        files.retain(|entry| entry.path != entry_file);
         files.push(ManifestFileEntry {
             path: entry_file.clone(),
             content_type: content_type.to_owned(),
@@ -699,6 +721,66 @@ async fn delete_prism(
         Ok(StatusCode::NO_CONTENT.into_response())
     }.await;
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_content;
+    use agents_kernel::ErrorCode;
+    use agents_prism::patching::RidPatchOp;
+
+    fn patch() -> Vec<RidPatchOp> {
+        vec![RidPatchOp {
+            rid: "title".to_owned(),
+            replace_inner_html: "<em>new</em>".to_owned(),
+        }]
+    }
+
+    const STORED: &str = "<main><h1 data-rid=\"title\">old</h1></main>";
+
+    #[test]
+    fn patch_and_body_content_together_are_rejected() {
+        assert_eq!(
+            version_content(
+                Some(&patch()),
+                Some(STORED),
+                None,
+                STORED,
+            ),
+            Err(ErrorCode::InvalidRequest)
+        );
+        // Either one alone is valid input.
+        assert_eq!(
+            version_content(Some(&patch()), None, None, STORED),
+            Ok("<main><h1 data-rid=\"title\"><em>new</em></h1></main>".to_owned())
+        );
+        assert_eq!(
+            version_content(None, Some("<p>hi</p>"), None, STORED),
+            Ok("<p>hi</p>".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_patch_base_that_differs_from_the_stored_text_is_rejected() {
+        assert_eq!(
+            version_content(
+                Some(&patch()),
+                None,
+                Some("<main>someone else's base</main>"),
+                STORED,
+            ),
+            Err(ErrorCode::Conflict)
+        );
+        // Repeating the stored text, or naming no base at all, patches the stored text.
+        assert_eq!(
+            version_content(Some(&patch()), None, Some(STORED), STORED),
+            Ok("<main><h1 data-rid=\"title\"><em>new</em></h1></main>".to_owned())
+        );
+        assert_eq!(
+            version_content(Some(&patch()), None, None, STORED),
+            Ok("<main><h1 data-rid=\"title\"><em>new</em></h1></main>".to_owned())
+        );
+    }
 }
 
 pub fn router() -> OpenApiRouter<AppState> {
