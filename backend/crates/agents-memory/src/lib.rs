@@ -13,7 +13,7 @@ pub use guard::{
     TurnRole, can_auto_modify, extractable_user_turns, format_memory_prompt_block,
     guard_auto_update, guard_memory_read, guard_memory_write, validate_candidate_fact,
 };
-pub use markdown_sanitizer::sanitize_markdown_images;
+pub use markdown_sanitizer::{StreamingImageSanitizer, sanitize_markdown_images};
 pub use policy::{
     MAX_CARD_CONTENT_CHARS, MAX_CARD_SUMMARY_CHARS, MAX_CARD_TITLE_CHARS, MemoryPolicyDecision,
     MemoryPolicyInputs, MemoryPromptCard, MemorySection, ValidatedMemoryCard,

@@ -11,7 +11,7 @@ use agents_auth::sessions::{ActorRef, Principal};
 use agents_guard::CompiledPolicy;
 use agents_kb::{ContentSelector, KnowledgeError, RemoteContentResponse, RemotePageRangeDto};
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
-use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
+use agents_memory::{MemoryPolicyDecision, StreamingImageSanitizer};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -648,6 +648,9 @@ pub(crate) async fn run_agentic_llm_loop(
     mut watch: AnswerWatch<'_>,
 ) -> AgenticTurnResult {
     let mut reply = String::new();
+    // One stateful sanitizer for the whole turn (all steps): a delta split anywhere sanitizes
+    // exactly as the whole answer would, and artifact source passes through unchanged.
+    let mut sanitizer = StreamingImageSanitizer::new(&state.image_proxy_prefix);
     // Every assistant delta is masked before it is emitted or accumulated (design §4.3).
     let mut guard = OutputGuard::new(ctx.policy);
     let mut citations = if ctx.cite_sources {
@@ -678,7 +681,7 @@ pub(crate) async fn run_agentic_llm_loop(
         while let Some(delta) = stream.next_delta().await {
             match delta {
                 Ok(LlmDelta::Text(part)) => {
-                    let safe = sanitize_markdown_images(&part, &state.image_proxy_prefix);
+                    let safe = sanitizer.push(&part);
                     let text = guard.push(&safe);
                     if text.is_empty() {
                         continue;
@@ -868,6 +871,17 @@ pub(crate) async fn run_agentic_llm_loop(
         }
     }
 
+    // The sanitizer's held tail is still model text: mask and watch it like every other delta
+    // before the masker's own held tail is flushed into the reply.
+    let tail = sanitizer.flush();
+    if !tail.is_empty() {
+        let text = guard.push(&tail);
+        if !text.is_empty() {
+            reply.push_str(&text);
+            watch.push(&text);
+            emitter.emit(StreamEventKind::MessageDelta { text }).await;
+        }
+    }
     guard.flush(&mut reply, emitter).await;
     let (mut answer, pii_output) = guard.verdict(&reply);
     if model_refused {
