@@ -436,3 +436,24 @@ async fn every_page_of_a_pdf_is_found_where_it_is() -> TestResult {
     }
     Ok(())
 }
+
+/// The service has the text, so nobody here reads the file. Its pages are counted all the same.
+#[tokio::test]
+async fn a_file_sent_to_the_service_has_its_page_count() -> TestResult {
+    let upstream = Upstream::spawn().await?;
+    let Some(f) = sync::remote(&upstream).await? else {
+        return Ok(());
+    };
+    let kb = f.kb("Manuals").await?;
+    let path = format!("/v1/kb/{kb}/upload");
+    for (name, bytes, pages) in [
+        ("hills.pdf", pdf(&["Merbabu", "Lawu", "Merapi"]), 3),
+        ("hills.txt", b"Merbabu".to_vec(), 1),
+        ("broken.pdf", b"%PDF-1.4 not really".to_vec(), 1),
+    ] {
+        let body = json!({ "filename": name, "dataBase64": BASE64.encode(bytes) });
+        let doc = f.ok(&f.owner, Method::POST, &path, Some(body)).await?;
+        assert_eq!(at(&doc, "/pageCount")?, &json!(pages), "{doc}");
+    }
+    Ok(())
+}

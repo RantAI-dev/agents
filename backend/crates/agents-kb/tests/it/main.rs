@@ -2,6 +2,8 @@
 //! forwards the tenant header, and RRF fusion is deterministic. The stub is an in-process axum
 //! server on loopback; only `allow_loopback_for_tests` bypasses DNS pinning for it.
 
+mod page_numbers;
+
 use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;

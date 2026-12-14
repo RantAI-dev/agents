@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::page_numbers;
 use crate::rantai_kb::KnowledgeError;
 use crate::types::{
     ContentSelector, RemoteContentResponse, RemoteFormatsResponse, RemoteHealthResponse,
@@ -269,11 +270,11 @@ impl RantaiKbService {
             .http
             .post(self.url("/v1/search"))
             .headers(self.auth_headers(principals)?)
-            .json(req)
+            .json(&page_numbers::search_to_service(req))
             .send()
             .await
             .map_err(|_| KnowledgeError::Transport)?;
-        self.decode_json(res).await
+        Ok(page_numbers::search(self.decode_json(res).await?))
     }
 
     pub async fn list_documents(
@@ -309,7 +310,7 @@ impl RantaiKbService {
             .send()
             .await
             .map_err(|_| KnowledgeError::Transport)?;
-        self.decode_json(res).await
+        Ok(page_numbers::structure(self.decode_json(res).await?))
     }
 
     pub async fn get_document_content(
@@ -324,8 +325,8 @@ impl RantaiKbService {
             ContentSelector::Whole => {}
             ContentSelector::Section(sec) => params.push(("section", sec.clone())),
             ContentSelector::PageRange { start, end } => {
-                params.push(("pageStart", start.to_string()));
-                params.push(("pageEnd", end.to_string()));
+                params.push(("pageStart", page_numbers::to_service(*start).to_string()));
+                params.push(("pageEnd", page_numbers::to_service(*end).to_string()));
             }
             ContentSelector::ChunkRange { start, end } => {
                 params.push(("chunkStart", start.to_string()));
@@ -347,7 +348,7 @@ impl RantaiKbService {
             .send()
             .await
             .map_err(|_| KnowledgeError::Transport)?;
-        self.decode_json(res).await
+        Ok(page_numbers::content(self.decode_json(res).await?))
     }
 
     pub async fn get_document_intelligence(
