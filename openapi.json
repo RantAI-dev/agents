@@ -14251,6 +14251,13 @@
           "excludeFromMemory": {
             "type": "boolean"
           },
+          "finishOutcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How an assistant answer ended: `completed`, `failed` or `truncated` (cut off at the model\noutput limit), so a partial never reads as finished after a reload. `null` on user rows, on\nstopped and retracted answers, and on rows written before this was stored; `null` reads as\n`completed`. A stopped answer is told apart by `is_stopped`."
+          },
           "id": {
             "type": "string",
             "format": "uuid"

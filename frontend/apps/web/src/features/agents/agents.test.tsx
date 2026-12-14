@@ -350,6 +350,7 @@ describe("agent editor", () => {
       retracted: null,
       failed: false,
       reason: null,
+      cutOff: false,
     });
     expect(partials).toEqual(["Hi ", "Hi there"]);
     expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
@@ -385,6 +386,7 @@ describe("agent editor", () => {
       retracted: { reasonCode: "pii_output" },
       failed: false,
       reason: null,
+      cutOff: false,
     });
   });
 

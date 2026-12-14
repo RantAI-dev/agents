@@ -11,7 +11,7 @@ use agents_auth::sessions::{ActorRef, Principal};
 use agents_guard::CompiledPolicy;
 use agents_kb::{ContentSelector, KnowledgeError, RemoteContentResponse, RemotePageRangeDto};
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
-use agents_memory::{MemoryPolicyDecision, sanitize_markdown_images};
+use agents_memory::{MemoryPolicyDecision, StreamingImageSanitizer};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -648,6 +648,9 @@ pub(crate) async fn run_agentic_llm_loop(
     mut watch: AnswerWatch<'_>,
 ) -> AgenticTurnResult {
     let mut reply = String::new();
+    // One stateful sanitizer for the whole turn (all steps): a delta split anywhere sanitizes
+    // exactly as the whole answer would, and artifact source passes through unchanged.
+    let mut sanitizer = StreamingImageSanitizer::new(&state.image_proxy_prefix);
     // Every assistant delta is masked before it is emitted or accumulated (design §4.3).
     let mut guard = OutputGuard::new(ctx.policy);
     let mut citations = if ctx.cite_sources {
@@ -662,10 +665,25 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut search = ToolSearch::defer(&mut request, ctx.mcp_tools);
     let mut memory = StagedMemory::default();
     let mut failed = false;
+    let mut truncated = false;
     // A provider refusal withdraws the answer; it is not a run failure.
     let mut model_refused = false;
 
     'steps: for step in 0..MAX_AGENT_STEPS {
+        if step > 0 {
+            // A step that ended mid-artifact must not swallow this step's text: close the
+            // element through the same guard/watch path as any delta, so the live stream and
+            // the stored reply keep the same bytes.
+            let closing = sanitizer.finish_step();
+            if !closing.is_empty() {
+                let text = guard.push(&closing);
+                if !text.is_empty() {
+                    reply.push_str(&text);
+                    watch.push(&text);
+                    emitter.emit(StreamEventKind::MessageDelta { text }).await;
+                }
+            }
+        }
         let mut step_text = String::new();
         let mut pending: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
         let mut started_indices: Vec<usize> = Vec::new();
@@ -677,7 +695,7 @@ pub(crate) async fn run_agentic_llm_loop(
         while let Some(delta) = stream.next_delta().await {
             match delta {
                 Ok(LlmDelta::Text(part)) => {
-                    let safe = sanitize_markdown_images(&part, &state.image_proxy_prefix);
+                    let safe = sanitizer.push(&part);
                     let text = guard.push(&safe);
                     if text.is_empty() {
                         continue;
@@ -724,6 +742,11 @@ pub(crate) async fn run_agentic_llm_loop(
                     if error == LlmError::Refused {
                         model_refused = true;
                         failed = false;
+                    } else if error == LlmError::MaxTokens {
+                        // Cut off at the output limit: keep the partial text, but no later step
+                        // may build on it.
+                        truncated = true;
+                        failed = false;
                     } else {
                         // A cancellation the answer guard or the person asked for is not a failure.
                         failed = !watch.stops_writes() && !watch.stopped();
@@ -735,7 +758,7 @@ pub(crate) async fn run_agentic_llm_loop(
         total_input_tokens = total_input_tokens.saturating_add(step_in);
         total_output_tokens = total_output_tokens.saturating_add(step_out);
 
-        if failed || pending.is_empty() || watch.stopped() {
+        if failed || truncated || pending.is_empty() || watch.stopped() {
             break;
         }
 
@@ -862,6 +885,17 @@ pub(crate) async fn run_agentic_llm_loop(
         }
     }
 
+    // The sanitizer's held tail is still model text: mask and watch it like every other delta
+    // before the masker's own held tail is flushed into the reply.
+    let tail = sanitizer.flush();
+    if !tail.is_empty() {
+        let text = guard.push(&tail);
+        if !text.is_empty() {
+            reply.push_str(&text);
+            watch.push(&text);
+            emitter.emit(StreamEventKind::MessageDelta { text }).await;
+        }
+    }
     guard.flush(&mut reply, emitter).await;
     let (mut answer, pii_output) = guard.verdict(&reply);
     if model_refused {
@@ -875,6 +909,7 @@ pub(crate) async fn run_agentic_llm_loop(
         input_tokens: total_input_tokens,
         output_tokens: total_output_tokens,
         failed,
+        truncated,
         answer,
         pii_output,
         memory,

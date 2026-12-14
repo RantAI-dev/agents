@@ -13,6 +13,9 @@ pub(crate) struct AgenticTurnResult {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub failed: bool,
+    /// The model stopped at its output limit: `reply` is a kept partial, not a finished answer
+    /// and not a failure.
+    pub truncated: bool,
     /// Guard verdict on this run's answer. `Delivered` until a finding says otherwise.
     pub answer: RunAnswer,
     /// L0 output findings by entity and action, for the turn's tracing event.

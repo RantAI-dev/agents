@@ -34,6 +34,9 @@ pub(super) struct TurnRecord<'a> {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub failed: bool,
+    /// The model stopped at its output limit; the stored partial is kept but counts for nothing
+    /// that needs a finished answer (scoring, memory).
+    pub truncated: bool,
     pub record_usage: bool,
     pub input_blocked: bool,
     pub prompt_revs: Option<&'a str>,
@@ -71,6 +74,7 @@ pub(super) async fn store_turn(
         RunStatus::Completed | RunStatus::Failed => return Err(()),
     };
     let stopped = status == RunStatus::Cancelled;
+    let truncated = turn.truncated && status == RunStatus::Completed;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
     let locked = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM chat_sessions \
@@ -113,9 +117,9 @@ pub(super) async fn store_turn(
         || answer.retraction_reason().is_some()
         || stopped;
     // The version belongs to the agent that ran, so it is only stored next to that agent.
-    let scorable_version = chat
-        .agent_version_id
-        .filter(|_| status == RunStatus::Completed && !withheld && route.agent_id == chat.agent_id);
+    let scorable_version = chat.agent_version_id.filter(|_| {
+        status == RunStatus::Completed && !withheld && !truncated && route.agent_id == chat.agent_id
+    });
     let exclude_from_memory =
         chat.is_incognito || !chat.memory_policy.enqueue_extraction || withheld;
     let assistant_content = answer.persisted_content(turn.reply);
@@ -145,6 +149,7 @@ pub(super) async fn store_turn(
             decision_id: None,
             agent_version_id: None,
             stopped: stop_mark.filter(|_| !has_answer),
+            finish_outcome: None,
         },
     )
     .await
@@ -172,6 +177,12 @@ pub(super) async fn store_turn(
                 decision_id: route.decision_id,
                 agent_version_id: scorable_version,
                 stopped: stop_mark,
+                finish_outcome: stored_finish_outcome(
+                    status,
+                    stopped,
+                    answer.retraction_reason().is_some(),
+                    truncated,
+                ),
             },
         )
         .await
@@ -270,14 +281,14 @@ pub(super) async fn store_turn(
     .map_err(|_| ())?;
     // The model was told that these changes wait for the end. A failed turn has no answer to show for
     // them, so it keeps none either.
-    if status == RunStatus::Completed && !withheld {
+    if status == RunStatus::Completed && !withheld && !truncated {
         turn.memory
             .apply(&mut tx, principal)
             .await
             .map_err(|_| ())?;
     }
     // Nor may a background extraction call read it.
-    let extraction_job = if withheld {
+    let extraction_job = if withheld || truncated {
         None
     } else {
         enqueue_memory_extraction(
@@ -342,4 +353,55 @@ async fn insert_decision_event(
     .await
     .map_err(|_| ())?;
     Ok(())
+}
+
+/// How a stored assistant answer ended. A stopped turn already says so in `stopped`, and a
+/// withdrawn answer has no ending worth reading, so both store nothing.
+fn stored_finish_outcome(
+    status: RunStatus,
+    stopped: bool,
+    retracted: bool,
+    truncated: bool,
+) -> Option<&'static str> {
+    if stopped || retracted {
+        return None;
+    }
+    match status {
+        RunStatus::Failed => Some("failed"),
+        RunStatus::Completed if truncated => Some("truncated"),
+        RunStatus::Completed => Some("completed"),
+        RunStatus::Running | RunStatus::Cancelled => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_finish_outcome;
+    use crate::routes_workspace::run_store::RunStatus;
+
+    #[test]
+    fn how_the_answer_ended_survives_the_store() {
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Completed, false, false, false),
+            Some("completed")
+        );
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Failed, false, false, false),
+            Some("failed")
+        );
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Completed, false, false, true),
+            Some("truncated")
+        );
+        // Stopped dominates (its own column), retracted answers name no ending, and a stop that
+        // won over a truncation is a stop, not a cut-off.
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Cancelled, true, false, true),
+            None
+        );
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Completed, false, true, true),
+            None
+        );
+    }
 }

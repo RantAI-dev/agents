@@ -95,6 +95,7 @@ pub(super) async fn run(request: RunRequest) {
     let mut prompt_revs: Option<String> = None;
     let mut provider_family = "local";
     let mut failed = false;
+    let mut truncated = false;
     let mut record_usage = true;
     let mut output_tally = PiiTally::default();
     let mut memory = StagedMemory::default();
@@ -177,6 +178,7 @@ pub(super) async fn run(request: RunRequest) {
                 input_tokens = turn.input_tokens;
                 output_tokens = turn.output_tokens;
                 failed = turn.failed;
+                truncated = turn.truncated;
                 output_tally = turn.pii_output;
                 answer = turn.answer;
                 memory = turn.memory;
@@ -286,6 +288,7 @@ pub(super) async fn run(request: RunRequest) {
             input_tokens,
             output_tokens,
             failed,
+            truncated,
             record_usage,
             input_blocked,
             prompt_revs: prompt_revs.as_deref(),
@@ -313,19 +316,29 @@ pub(super) async fn run(request: RunRequest) {
     }
     let user_message_id = Some(stored.user_message_id);
     let assistant_message_id = stored.assistant_message_id;
+    // A cut-off partial is its own ending; a withdrawn one already ended with its retract frame.
+    let cut_off =
+        truncated && stored.status == RunStatus::Completed && answer.retraction_reason().is_none();
     emitter
-        .emit(match stored.status {
-            RunStatus::Completed => StreamEventKind::RunCompleted {
+        .emit(if cut_off {
+            StreamEventKind::RunTruncated {
                 user_message_id,
                 assistant_message_id,
-            },
-            RunStatus::Cancelled => StreamEventKind::RunCancelled {
-                user_message_id,
-                assistant_message_id,
-            },
-            RunStatus::Failed | RunStatus::Running => StreamEventKind::RunFailed {
-                reason: "model or persistence failure".to_owned(),
-            },
+            }
+        } else {
+            match stored.status {
+                RunStatus::Completed => StreamEventKind::RunCompleted {
+                    user_message_id,
+                    assistant_message_id,
+                },
+                RunStatus::Cancelled => StreamEventKind::RunCancelled {
+                    user_message_id,
+                    assistant_message_id,
+                },
+                RunStatus::Failed | RunStatus::Running => StreamEventKind::RunFailed {
+                    reason: "model or persistence failure".to_owned(),
+                },
+            }
         })
         .await;
 }

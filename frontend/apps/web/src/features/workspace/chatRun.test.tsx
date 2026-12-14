@@ -28,7 +28,7 @@ const NO_IDS = { id: null, userMessageId: null, assistantMessageId: null };
 const CANCELLED = "event: cancelled\ndata: {}\n\n";
 
 function detail(
-  messages: { role: string; content: string; isStopped?: boolean }[],
+  messages: { role: string; content: string; isStopped?: boolean; finishOutcome?: string }[],
   activeRunId: string | null = null,
 ): ChatDetailDto {
   return {
@@ -522,6 +522,29 @@ describe("opening a chat that is still being answered", () => {
       />,
     );
     expect(html).toContain("Stopped");
+  });
+
+  test("a cut-off or failed answer says so, live and after a reload", async () => {
+    const { api, seen } = mockApi(() =>
+      sse([`${delta(1, "hi")}${delta(2, "Half")}event: truncated\ndata: {}\n\n`]),
+    );
+    const t = thread();
+    await runChatTurn(api, TURN, t.dispatch);
+    // The frame ends the run, so nothing goes looking for the rest of it.
+    expect(seen.filter(isStream)).toEqual([]);
+    expect(t.current()).toMatchObject({ streaming: false, error: null });
+    const show = (it: ChatThread) => renderToStaticMarkup(<ChatThreadView thread={it} />);
+    expect(show(t.current())).toContain("Cut off");
+    const stored = (finishOutcome: string) =>
+      threadFromDetail(
+        detail([
+          { role: "user", content: "hi" },
+          { role: "assistant", content: "Half", finishOutcome },
+        ]),
+      );
+    expect(show(stored("truncated"))).toContain("Cut off");
+    expect(show(stored("failed"))).toContain("Unfinished");
+    expect(show(stored("completed"))).not.toContain("msg__ending");
   });
 
   test("a dropped connection shows that it is being restored", () => {

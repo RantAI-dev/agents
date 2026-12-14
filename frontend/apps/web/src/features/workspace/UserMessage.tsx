@@ -128,7 +128,7 @@ export function UserMessage({
       ) : prompt ? (
         <div className="msg__body">{prompt}</div>
       ) : null}
-      {stopped && !editing ? <span className="msg__stopped">Stopped</span> : null}
+      {stopped && !editing ? <span className="msg__ending">Stopped</span> : null}
       {editing ? null : (
         <div className="msg__actions msg__actions--user">
           {copyable ? (

@@ -338,62 +338,313 @@ fn img_tag_is_allowed(inner: &str, allowed_proxy_prefix: &str) -> bool {
     src_value.is_some_and(|src| is_allowed(src, allowed_proxy_prefix))
 }
 
-/// Removes every markdown or HTML image whose destination is not served by
-/// `allowed_proxy_prefix`. Escaped `![` sequences are preserved as ordinary text.
-#[must_use]
-pub fn sanitize_markdown_images(md: &str, allowed_proxy_prefix: &str) -> String {
-    let mut output = String::with_capacity(md.len());
-    let mut index = 0usize;
+/// The artifact element whose source renders only in a network-less sandbox, so prose rules
+/// must never rewrite it: a document's own `<img>` is content, not a tracking pixel.
+const ARTIFACT_OPEN_NAME: &str = "rantai-artifact";
 
-    while index < md.len() {
-        if byte_at(md, index) == Some(b'\\') {
-            let next_len = md
+fn starts_with_ci(text: &str, needle: &str) -> bool {
+    text.get(..needle.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(needle))
+}
+
+/// Whether `suffix` could still grow into `needle` (case-insensitively) as more text arrives.
+fn could_grow_into(suffix: &str, needle: &str) -> bool {
+    suffix.len() <= needle.len()
+        && needle
+            .get(..suffix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(suffix))
+}
+
+enum ArtifactOpen {
+    /// A complete, well-formed opening tag ending just past its `>`; self-closing forms do not
+    /// open an element.
+    Complete {
+        end: usize,
+        self_closing: bool,
+    },
+    /// The text so far could still become an opening tag; a streaming caller holds it back.
+    Incomplete,
+    NotArtifact,
+}
+
+/// Parses a `<rantai-artifact ...>` opening tag at `start` (which must point at `<`).
+///
+/// An opening tag is well-formed only when a `>` closes it outside quotes and no `<` appears
+/// outside quotes first. As in the web parser (`artifactTags.ts`), a quote opens only after `=`
+/// and ends at a line break, so both see the same source. Anything else is ordinary prose text, so a malformed opening can never
+/// smuggle an unsanitized image into prose.
+fn artifact_open_at(text: &str, start: usize) -> ArtifactOpen {
+    let rest = text.get(start..).unwrap_or("");
+    let open_needle = format!("<{ARTIFACT_OPEN_NAME}");
+    if !starts_with_ci(rest, &open_needle) {
+        return if could_grow_into(rest, &open_needle) {
+            ArtifactOpen::Incomplete
+        } else {
+            ArtifactOpen::NotArtifact
+        };
+    }
+    let after_name = start + open_needle.len();
+    match byte_at(text, after_name) {
+        None => return ArtifactOpen::Incomplete,
+        Some(b'>') => {
+            return ArtifactOpen::Complete {
+                end: after_name + 1,
+                self_closing: false,
+            };
+        }
+        Some(byte) if byte.is_ascii_whitespace() || byte == b'/' => {}
+        Some(_) => return ArtifactOpen::NotArtifact,
+    }
+    let mut index = after_name;
+    let mut quote: Option<u8> = None;
+    while index < text.len() {
+        let byte = byte_at(text, index).unwrap_or(0);
+        if let Some(active) = quote {
+            if byte == active || byte == b'\n' {
+                quote = None;
+            }
+        } else {
+            match byte {
+                b'"' | b'\'' if span(text, after_name, index).trim_end().ends_with('=') => {
+                    quote = Some(byte);
+                }
+                b'<' => return ArtifactOpen::NotArtifact,
+                b'>' => {
+                    let self_closing = span(text, after_name, index).trim_end().ends_with('/');
+                    return ArtifactOpen::Complete {
+                        end: index + 1,
+                        self_closing,
+                    };
+                }
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    ArtifactOpen::Incomplete
+}
+
+enum ArtifactClose {
+    Complete(usize),
+    Incomplete,
+    No,
+}
+
+/// Parses a `</rantai-artifact ...>` closing tag at `start` (which must point at `<`).
+fn artifact_close_at(text: &str, start: usize) -> ArtifactClose {
+    let rest = text.get(start..).unwrap_or("");
+    let needle = format!("</{ARTIFACT_OPEN_NAME}");
+    if !starts_with_ci(rest, &needle) {
+        return if could_grow_into(rest, &needle) {
+            ArtifactClose::Incomplete
+        } else {
+            ArtifactClose::No
+        };
+    }
+    let after_name = start + needle.len();
+    match byte_at(text, after_name) {
+        None => ArtifactClose::Incomplete,
+        Some(b'>') => ArtifactClose::Complete(after_name + 1),
+        Some(byte) if byte.is_ascii_whitespace() || byte == b'/' => {
+            match text.get(after_name..).and_then(|tail| tail.find('>')) {
+                Some(relative) => ArtifactClose::Complete(after_name + relative + 1),
+                None => ArtifactClose::Incomplete,
+            }
+        }
+        Some(_) => ArtifactClose::No,
+    }
+}
+
+/// Whether the text at `start` could still become a media tag as more text arrives.
+fn could_be_media_tag(text: &str, start: usize) -> bool {
+    let rest = text.get(start..).unwrap_or("");
+    [
+        "img", "image", "video", "source", "iframe", "object", "embed", "audio", "link",
+    ]
+    .iter()
+    .any(|tag| could_grow_into(rest, &format!("<{tag}")))
+}
+
+/// What the text at a scan position belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Prose,
+    Artifact,
+    /// Inside a fenced block opened by this many backticks.
+    Fence(usize),
+}
+
+struct ScanOutcome {
+    consumed: usize,
+    mode: Mode,
+    next_line_start: bool,
+}
+
+/// The end of the line starting at `start`, and whether its line break is there.
+fn line_end(text: &str, start: usize) -> (usize, bool) {
+    match text.get(start..).and_then(|rest| rest.find('\n')) {
+        Some(relative) => (start + relative + 1, true),
+        None => (text.len(), false),
+    }
+}
+
+/// The end of the backtick run that closes a fence of `run_len` on the line at `start`. Any
+/// indent closes it: a renderer that does not agree still shows the rest as code.
+fn fence_close_at(text: &str, start: usize, run_len: usize) -> Option<usize> {
+    let (end, _) = line_end(text, start);
+    let line = span(text, start, end);
+    let indent = line.len() - line.trim_start().len();
+    let run = line.trim_start().bytes().take_while(|b| *b == b'`').count();
+    (run >= run_len).then_some(start + indent + run)
+}
+
+/// Scans `text`, appending its sanitized form to `output`.
+///
+/// With `final_ = false` the scan stops before the first construct a later chunk could still
+/// change (an unfinished image, tag, escape, code span, or artifact tag) and reports it as
+/// unconsumed; everything before it is already decided exactly as a whole-text scan decides it.
+/// With `final_ = true` the whole text is consumed, unmatched constructs included.
+/// `line_start` says whether the start of `text` sits at a line start in the wider stream.
+fn scan_into(
+    text: &str,
+    allowed_proxy_prefix: &str,
+    output: &mut String,
+    final_: bool,
+    mode: Mode,
+    line_start: bool,
+) -> ScanOutcome {
+    let mut index = 0usize;
+    let mut mode = mode;
+
+    while index < text.len() {
+        if let Mode::Fence(run_len) = mode {
+            // Code shows as it is written. Only the start of a line can end the block, so that is
+            // all a stream has to wait for.
+            let at_line_start = if index == 0 {
+                line_start
+            } else {
+                byte_at(text, index - 1) == Some(b'\n')
+            };
+            let (end, whole_line) = line_end(text, index);
+            if at_line_start {
+                let undecided = span(text, index, end)
+                    .trim_start()
+                    .bytes()
+                    .all(|byte| byte == b'`');
+                if undecided && !whole_line && !final_ {
+                    break;
+                }
+                if let Some(close) = fence_close_at(text, index, run_len) {
+                    output.push_str(span(text, index, close));
+                    index = close;
+                    mode = Mode::Prose;
+                    continue;
+                }
+            }
+            output.push_str(span(text, index, end));
+            index = end;
+            continue;
+        }
+
+        if mode == Mode::Artifact {
+            // Artifact source passes through byte for byte until its closing tag.
+            let Some(relative) = text.get(index..).and_then(|rest| rest.find('<')) else {
+                output.push_str(span(text, index, text.len()));
+                index = text.len();
+                break;
+            };
+            let lt = index + relative;
+            match artifact_close_at(text, lt) {
+                ArtifactClose::Complete(end) => {
+                    output.push_str(span(text, index, end));
+                    index = end;
+                    mode = Mode::Prose;
+                }
+                ArtifactClose::Incomplete if !final_ => {
+                    output.push_str(span(text, index, lt));
+                    index = lt;
+                    break;
+                }
+                ArtifactClose::Incomplete => {
+                    output.push_str(span(text, index, text.len()));
+                    index = text.len();
+                }
+                ArtifactClose::No => {
+                    output.push_str(span(text, index, lt + 1));
+                    index = lt + 1;
+                }
+            }
+            continue;
+        }
+
+        if byte_at(text, index) == Some(b'\\') {
+            if index + 1 >= text.len() && !final_ {
+                break;
+            }
+            let next_len = text
                 .get(index + 1..)
                 .and_then(|rest| rest.chars().next())
                 .map_or(0, char::len_utf8);
             let advance = 1 + next_len;
-            output.push_str(span(md, index, index + advance));
+            output.push_str(span(text, index, index + advance));
             index += advance;
             continue;
         }
 
         // Code spans follow CommonMark: inline spans require an exact matching backtick count and
-        // cannot cross a blank line; fenced blocks (3+ backticks at line start) close on a matching
-        // line-start fence.
-        if byte_at(md, index) == Some(b'`') {
+        // cannot cross a blank line; a fenced block (3+ backticks at line start) runs to its closing
+        // fence, or to the end when there is none.
+        if byte_at(text, index) == Some(b'`') {
             let mut run_end = index;
-            while byte_at(md, run_end) == Some(b'`') {
+            while byte_at(text, run_end) == Some(b'`') {
                 run_end += 1;
             }
             let run_len = run_end - index;
-            let at_line_start = index == 0 || byte_at(md, index - 1) == Some(b'\n');
-            let is_fence = run_len >= 3 && at_line_start;
+            let at_line_start = if index == 0 {
+                line_start
+            } else {
+                byte_at(text, index - 1) == Some(b'\n')
+            };
+            if run_end >= text.len() && !final_ {
+                break;
+            }
+            if run_len >= 3 && at_line_start {
+                // The rest of the opening line can still close a one-line code span.
+                let (end, whole_line) = line_end(text, run_end);
+                if !span(text, run_end, end).contains('`') {
+                    if !whole_line && !final_ {
+                        break;
+                    }
+                    output.push_str(span(text, index, end));
+                    index = end;
+                    mode = Mode::Fence(run_len);
+                    continue;
+                }
+            }
             let mut search = run_end;
             let mut close_end = None;
-            while search < md.len() {
-                if !is_fence
-                    && ((byte_at(md, search) == Some(b'\n')
-                        && byte_at(md, search + 1) == Some(b'\n'))
-                        || (byte_at(md, search) == Some(b'\r')
-                            && byte_at(md, search + 1) == Some(b'\n')
-                            && byte_at(md, search + 2) == Some(b'\r')
-                            && byte_at(md, search + 3) == Some(b'\n')))
+            let mut blank_line = false;
+            while search < text.len() {
+                if (byte_at(text, search) == Some(b'\n')
+                    && byte_at(text, search + 1) == Some(b'\n'))
+                    || (byte_at(text, search) == Some(b'\r')
+                        && byte_at(text, search + 1) == Some(b'\n')
+                        && byte_at(text, search + 2) == Some(b'\r')
+                        && byte_at(text, search + 3) == Some(b'\n'))
                 {
+                    blank_line = true;
                     break;
                 }
-                if byte_at(md, search) == Some(b'`') {
+                if byte_at(text, search) == Some(b'`') {
                     let mut candidate = search;
-                    while byte_at(md, candidate) == Some(b'`') {
+                    while byte_at(text, candidate) == Some(b'`') {
                         candidate += 1;
                     }
-                    let cand_len = candidate - search;
-                    let valid_close = if is_fence {
-                        (search == 0 || byte_at(md, search - 1) == Some(b'\n'))
-                            && cand_len >= run_len
-                    } else {
-                        cand_len == run_len
-                    };
-                    if valid_close {
+                    // The run may still grow with the next chunk, and then it closes nothing.
+                    if candidate >= text.len() && !final_ {
+                        break;
+                    }
+                    if candidate - search == run_len {
                         close_end = Some(candidate);
                         break;
                     }
@@ -403,51 +654,214 @@ pub fn sanitize_markdown_images(md: &str, allowed_proxy_prefix: &str) -> String 
                 }
             }
             if let Some(end) = close_end {
-                output.push_str(span(md, index, end));
+                output.push_str(span(text, index, end));
                 index = end;
                 continue;
             }
+            // A later chunk can still close this span unless an inline span already met the
+            // blank line that ends it for good.
+            if !final_ && !blank_line {
+                break;
+            }
             // Unmatched backtick run: emit literally so a stray backtick can never swallow images.
-            output.push_str(span(md, index, run_end));
+            output.push_str(span(text, index, run_end));
             index = run_end;
             continue;
         }
 
-        if byte_at(md, index) == Some(b'!')
-            && byte_at(md, index + 1) == Some(b'[')
-            && let Some(construct) = find_image_construct(md, index)
-        {
-            if construct
-                .destination
-                .as_deref()
-                .is_some_and(|url| is_allowed(url, allowed_proxy_prefix))
-            {
-                output.push_str(span(md, index, construct.end));
+        if byte_at(text, index) == Some(b'!') {
+            if index + 1 >= text.len() {
+                if !final_ {
+                    break;
+                }
+                output.push('!');
+                index += 1;
+                continue;
             }
-            index = construct.end;
+            if byte_at(text, index + 1) == Some(b'[')
+                && find_image_construct(text, index).is_none()
+                && !final_
+            {
+                // No closing bracket/paren yet: a later chunk decides this construct.
+                break;
+            }
+            if byte_at(text, index + 1) == Some(b'[')
+                && let Some(construct) = find_image_construct(text, index)
+            {
+                // A construct ending exactly at the buffer end may still change shape: a
+                // shortcut reference can yet gain its `(url)`.
+                if !final_ && construct.end >= text.len() {
+                    break;
+                }
+                if construct
+                    .destination
+                    .as_deref()
+                    .is_some_and(|url| is_allowed(url, allowed_proxy_prefix))
+                {
+                    output.push_str(span(text, index, construct.end));
+                }
+                index = construct.end;
+                continue;
+            }
+            output.push('!');
+            index += 1;
             continue;
         }
 
-        if byte_at(md, index) == Some(b'<')
-            && let Some(tag_name) = match_media_tag_name(md, index)
-            && let Some(end) = find_tag_end(md, index)
-        {
-            if tag_name == "img"
-                && img_tag_is_allowed(span(md, index + 1, end - 1), allowed_proxy_prefix)
-            {
-                output.push_str(span(md, index, end));
+        if byte_at(text, index) == Some(b'<') {
+            match artifact_open_at(text, index) {
+                ArtifactOpen::Complete { end, self_closing } => {
+                    output.push_str(span(text, index, end));
+                    index = end;
+                    if !self_closing {
+                        mode = Mode::Artifact;
+                    }
+                    continue;
+                }
+                ArtifactOpen::Incomplete if !final_ => break,
+                ArtifactOpen::Incomplete | ArtifactOpen::NotArtifact => {}
             }
-            index = end;
+            if let Some(tag_name) = match_media_tag_name(text, index)
+                && let Some(end) = find_tag_end(text, index)
+            {
+                if tag_name == "img"
+                    && img_tag_is_allowed(span(text, index + 1, end - 1), allowed_proxy_prefix)
+                {
+                    output.push_str(span(text, index, end));
+                }
+                index = end;
+                continue;
+            }
+            if !final_
+                && match_media_tag_name(text, index)
+                    .is_some_and(|_| find_tag_end(text, index).is_none())
+            {
+                break;
+            }
+            if !final_ && could_be_media_tag(text, index) {
+                break;
+            }
+            output.push('<');
+            index += 1;
             continue;
         }
 
-        if let Some(ch) = md.get(index..).and_then(|rest| rest.chars().next()) {
+        if let Some(ch) = text.get(index..).and_then(|rest| rest.chars().next()) {
             output.push(ch);
             index += ch.len_utf8();
         }
     }
 
+    let next_line_start = if index == 0 {
+        line_start
+    } else {
+        byte_at(text, index - 1) == Some(b'\n')
+    };
+    ScanOutcome {
+        consumed: index,
+        mode,
+        next_line_start,
+    }
+}
+
+/// Removes every markdown or HTML image whose destination is not served by
+/// `allowed_proxy_prefix`. Escaped `![` sequences are preserved as ordinary text. The source
+/// inside a well-formed `<rantai-artifact>` element passes unchanged: it renders only in a
+/// network-less sandbox, so an image there is document content, not prose tracking.
+#[must_use]
+pub fn sanitize_markdown_images(md: &str, allowed_proxy_prefix: &str) -> String {
+    let mut output = String::with_capacity(md.len());
+    scan_into(
+        md,
+        allowed_proxy_prefix,
+        &mut output,
+        true,
+        Mode::Prose,
+        true,
+    );
     output
+}
+
+/// Streaming form of [`sanitize_markdown_images`] for token deltas.
+///
+/// [`Self::push`] returns everything already decided and holds back only the tail a later chunk
+/// could still change (an unfinished image, tag, escape, code span, or artifact tag); the
+/// concatenation of every `push` plus [`Self::flush`] equals sanitizing the whole text at once,
+/// however the text was split. [`Self::finish_step`] closes an artifact the step left open so
+/// it cannot swallow the next step's text.
+pub struct StreamingImageSanitizer<'a> {
+    allowed_proxy_prefix: &'a str,
+    pending: String,
+    mode: Mode,
+    line_start: bool,
+}
+
+impl<'a> StreamingImageSanitizer<'a> {
+    #[must_use]
+    pub fn new(allowed_proxy_prefix: &'a str) -> Self {
+        Self {
+            allowed_proxy_prefix,
+            pending: String::new(),
+            mode: Mode::Prose,
+            line_start: true,
+        }
+    }
+
+    /// Whether the text emitted so far opened an artifact that no closing tag has ended.
+    #[must_use]
+    pub const fn in_artifact(&self) -> bool {
+        matches!(self.mode, Mode::Artifact)
+    }
+
+    pub fn push(&mut self, chunk: &str) -> String {
+        self.pending.push_str(chunk);
+        let mut output = String::new();
+        let outcome = scan_into(
+            &self.pending,
+            self.allowed_proxy_prefix,
+            &mut output,
+            false,
+            self.mode,
+            self.line_start,
+        );
+        self.pending.drain(..outcome.consumed);
+        self.mode = outcome.mode;
+        self.line_start = outcome.next_line_start;
+        output
+    }
+
+    /// Ends one model step. An artifact still open is closed synthetically (the closing tag is
+    /// returned for the caller to emit through the same guards as any other delta), so the next
+    /// step's prose is prose again. Held artifact text is released unchanged first.
+    pub fn finish_step(&mut self) -> String {
+        if !self.in_artifact() {
+            return String::new();
+        }
+        // Held artifact text (at most a partial closing tag) passes unchanged, then the
+        // synthetic close ends the element. Prose held back is untouched: it is not final yet.
+        let mut output = std::mem::take(&mut self.pending);
+        output.push_str("</rantai-artifact>");
+        self.mode = Mode::Prose;
+        self.line_start = false;
+        output
+    }
+
+    /// Flushes the held tail with whole-text semantics; call once at the end of the stream.
+    pub fn flush(&mut self) -> String {
+        let mut output = String::new();
+        let outcome = scan_into(
+            &self.pending,
+            self.allowed_proxy_prefix,
+            &mut output,
+            true,
+            self.mode,
+            self.line_start,
+        );
+        self.pending.drain(..outcome.consumed);
+        self.mode = outcome.mode;
+        self.line_start = outcome.next_line_start;
+        output
+    }
 }
 
 #[cfg(test)]
@@ -632,5 +1046,154 @@ mod tests {
 
         let legit = "![x](https://img-proxy.rantaiusercontent.com/a.png)";
         assert_eq!(sanitize_markdown_images(legit, prefix_no_slash), legit);
+    }
+
+    #[test]
+    fn artifact_source_passes_unchanged_but_prose_around_it_is_sanitized() {
+        let md = "before <img src='https://evil.example/a.png'> \
+                  <rantai-artifact id=\"page\" kind=\"html\" title=\"P\">\
+                  <img src='data:image/png;base64,AA=='><h1>![x](data:image/png;base64,AA)</h1>\
+                  </rantai-artifact> after ![x](https://evil.example/b.png) done";
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "before  <rantai-artifact id=\"page\" kind=\"html\" title=\"P\">\
+             <img src='data:image/png;base64,AA=='><h1>![x](data:image/png;base64,AA)</h1>\
+             </rantai-artifact> after  done"
+        );
+    }
+
+    #[test]
+    fn a_gt_inside_a_quoted_artifact_title_does_not_end_the_opening_tag() {
+        let md = "<rantai-artifact title=\"a > b\" id=\"x\" kind=\"html\">\
+                  <img src=\"data:image/png;base64,AA==\"></rantai-artifact>";
+        assert_eq!(sanitize_markdown_images(md, PROXY), md);
+    }
+
+    #[test]
+    fn malformed_or_unclosed_opening_tags_do_not_smuggle_images_into_prose() {
+        // A second `<` before the closing `>` means the opening tag never formed.
+        let md = "<rantai-artifact id=\"x\" <img src='https://evil.example/a.png'>";
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "<rantai-artifact id=\"x\" "
+        );
+        // No closing `>` at all: what follows is prose and is sanitized as prose.
+        let md = "<rantai-artifact id=\"x\" ![x](https://evil.example/a.png)";
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "<rantai-artifact id=\"x\" "
+        );
+        // A longer tag name is a different element entirely.
+        let md = "<rantai-artifactx><img src='https://evil.example/a.png'></rantai-artifactx>";
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "<rantai-artifactx></rantai-artifactx>"
+        );
+    }
+
+    fn streamed(chunks: &[&str]) -> String {
+        let mut sanitizer = StreamingImageSanitizer::new(PROXY);
+        let mut output = String::new();
+        for chunk in chunks {
+            output.push_str(&sanitizer.push(chunk));
+        }
+        output.push_str(&sanitizer.flush());
+        output
+    }
+
+    fn assert_split_invariant(input: &str) {
+        let whole = sanitize_markdown_images(input, PROXY);
+        let boundaries: Vec<usize> = input
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(input.len()))
+            .collect();
+        for &split in &boundaries {
+            assert_eq!(
+                streamed(&[span(input, 0, split), span(input, split, input.len())]),
+                whole,
+                "split at {split} of {input:?}"
+            );
+        }
+        let singles: Vec<&str> = input
+            .char_indices()
+            .map(|(index, ch)| input.get(index..index + ch.len_utf8()).unwrap_or(""))
+            .collect();
+        assert_eq!(streamed(&singles), whole, "single chars of {input:?}");
+    }
+
+    #[test]
+    fn streaming_matches_whole_text_for_every_split() {
+        for input in [
+            "Before <img src='data:image/png;base64,AA=='/> after.",
+            "![leak](https://evil.example/?d=1) and ![ok](https://img-proxy.rantaiusercontent.com/ok.png) tail",
+            "<rantai-artifact id=\"x\" kind=\"html\" title=\"T\"><img src=\"data:image/png;base64,AA==\"></rantai-artifact> ![x](https://evil.example/a.png)",
+            "<rantai-artifact id=\"x\" <img src='https://evil.example/a.png'>",
+            "code `![x](https://evil.example/a.png)` span ![y](https://evil.example/b.png)",
+            "```\n![x](https://evil.example/a.png)\n```\nafter ![y](https://evil.example/b.png)",
+            "```js\nlet a = `x`;\n\n![x](https://evil.example/a.png)",
+            "```\n  ```\n![x](https://evil.example/a.png)",
+            "````\n```\n![x](https://evil.example/a.png)\n````\n![y](https://evil.example/b.png)",
+            "```one line``` ![x](https://evil.example/a.png)",
+            "`a`` b` ![x](https://evil.example/a.png)",
+            "<rantai-artifact id=\"a\n>x</rantai-artifact> ![x](https://evil.example/a.png) \" >",
+            "a stray ` tick\n\n![x](https://evil.example/a.png)\n\nnext",
+            "\\![not](https://evil.example/a.png) ![shortcut] and ![ref][r]",
+            "text <im and <img and ![alt](https://evil.example/a.png) end <i",
+            "<rantai-artifact id=\"x\" kind=\"html\">unclosed <img src=\"data:image/png;base64,AA==\">",
+            "emoji 🙂 and <img src='https://evil.example/🙂.png'> fin",
+            "<div title=\"![x](https://evil.example/a.png)\">body</div>",
+        ] {
+            assert_split_invariant(input);
+        }
+    }
+
+    #[test]
+    fn streaming_holds_back_only_the_unfinished_tail() {
+        let mut sanitizer = StreamingImageSanitizer::new(PROXY);
+        assert_eq!(sanitizer.push("hello <im"), "hello ");
+        assert_eq!(sanitizer.push("g src='data:image/png;base64,AA=='/>"), "");
+        assert_eq!(sanitizer.push(" world"), " world");
+        assert_eq!(sanitizer.flush(), "");
+    }
+
+    #[test]
+    fn a_code_block_streams_line_by_line_before_it_closes() {
+        let mut sanitizer = StreamingImageSanitizer::new(PROXY);
+        assert_eq!(sanitizer.push("```js\nlet a"), "```js\nlet a");
+        assert_eq!(sanitizer.push(" = 1;\n``"), " = 1;\n");
+        assert_eq!(sanitizer.push("`\nafter "), "```\nafter ");
+        assert_eq!(
+            sanitizer.push("![x](https://evil.example/a.png) end"),
+            " end"
+        );
+    }
+
+    #[test]
+    fn a_quote_left_open_in_the_tag_does_not_carry_prose_into_the_artifact() {
+        let md =
+            "<rantai-artifact id=\"a\n>x</rantai-artifact> ![x](https://evil.example/a.png)\" >";
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "<rantai-artifact id=\"a\n>x</rantai-artifact> \" >"
+        );
+    }
+
+    #[test]
+    fn finish_step_closes_an_open_artifact_so_later_prose_is_prose() {
+        let mut sanitizer = StreamingImageSanitizer::new(PROXY);
+        let mut output = sanitizer.push(
+            "<rantai-artifact id=\"x\" kind=\"html\">draft <img src=\"data:image/png;base64,AA==\">",
+        );
+        assert!(sanitizer.in_artifact());
+        output.push_str(&sanitizer.finish_step());
+        assert!(!sanitizer.in_artifact());
+        output.push_str(&sanitizer.push(" ![x](https://evil.example/a.png)"));
+        output.push_str(&sanitizer.flush());
+        assert_eq!(
+            output,
+            "<rantai-artifact id=\"x\" kind=\"html\">draft \
+             <img src=\"data:image/png;base64,AA==\"></rantai-artifact> "
+        );
     }
 }

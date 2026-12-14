@@ -3783,6 +3783,11 @@ export interface components {
             content: string;
             createdAt: string;
             excludeFromMemory: boolean;
+            /** @description How an assistant answer ended: `completed`, `failed` or `truncated` (cut off at the model
+             *     output limit), so a partial never reads as finished after a reload. `null` on user rows, on
+             *     stopped and retracted answers, and on rows written before this was stored; `null` reads as
+             *     `completed`. A stopped answer is told apart by `is_stopped`. */
+            finishOutcome?: string | null;
             /** Format: uuid */
             id: string;
             /** @description The person stopped the turn this message ends: a partial answer, or a question that got none. */

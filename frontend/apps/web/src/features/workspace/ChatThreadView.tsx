@@ -155,6 +155,13 @@ function AssistantBody({
   );
 }
 
+/** What to say under an answer that is not whole; nothing under one that is. */
+function endingOf(m: ThreadMessage): string | null {
+  if (m.stopped) return "Stopped";
+  if (m.cutOff) return "Cut off: the answer reached the model's length limit.";
+  return m.status === "failed" && m.content ? "Unfinished: something went wrong." : null;
+}
+
 /** The prompt that produced the answer at `index`: the nearest user turn before it. */
 export function promptBefore(messages: readonly ThreadMessage[], index: number): string | null {
   return userTurnBefore(messages, index)?.content ?? null;
@@ -279,6 +286,7 @@ export function ChatThreadView({
                 onRetry && i === lastAssistant ? userTurnBefore(thread.messages, i) : null;
               const prompt = asked?.content ?? null;
               const canRetry = asked !== null && (asked.content !== "" || !!asked.attachments);
+              const ending = endingOf(m);
               const parts =
                 m.role === "assistant"
                   ? splitArtifacts(m.content, { live: m.status === "streaming", fences: prismsOn })
@@ -352,8 +360,8 @@ export function ChatThreadView({
                       ) : m.status === "streaming" && m.content && !m.retracted ? (
                         <span className="msg__caret" aria-label={`${BRAND_NAME} is responding`} />
                       ) : null}
-                      {m.stopped && !m.retracted ? (
-                        <span className="msg__stopped">Stopped</span>
+                      {ending && !m.retracted ? (
+                        <span className="msg__ending">{ending}</span>
                       ) : null}
                       {settled && m.retracted && canRetry && !thread.streaming ? (
                         <button

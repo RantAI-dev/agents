@@ -33,6 +33,27 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 
+#[derive(sqlx::FromRow)]
+struct MessageRow {
+    id: Uuid,
+    seq: i64,
+    role: String,
+    content: Jsonb<String>,
+    exclude_from_memory: bool,
+    created_at: DateTime<Utc>,
+    citations: Jsonb<Vec<ChatCitationDto>>,
+    attachments: Jsonb<Vec<ChatAttachmentDto>>,
+    status: String,
+    routed_agent_id: Option<Uuid>,
+    route_step: Option<String>,
+    routed_agent_name: Option<String>,
+    is_stopped: bool,
+    can_score: bool,
+    helpful: Option<bool>,
+    score_reason: Option<String>,
+    finish_outcome: Option<String>,
+}
+
 pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_chats))
@@ -217,34 +238,19 @@ async fn get_chat(
         // Before the messages: a turn that ends in between then shows up twice for a moment instead
         // of not at all, and a client following the run reads the chat again at its end.
         let active_run_id = run_store::active(&mut tx, id).await?;
-        type MessageRow = (
-            Uuid,
-            i64,
-            String,
-            Jsonb<String>,
-            bool,
-            DateTime<Utc>,
-            Jsonb<Vec<ChatCitationDto>>,
-            Jsonb<Vec<ChatAttachmentDto>>,
-            String,
-            Option<Uuid>,
-            Option<String>,
-            Option<String>,
-            bool,
-            bool,
-            Option<bool>,
-            Option<String>,
-        );
         let rows = sqlx::query_as::<_, MessageRow>(&format!(
-            "SELECT m.id, m.seq, m.role, \
-                    CASE WHEN m.status = 'retracted' THEN '\"\"'::jsonb ELSE m.content END, \
-                    m.exclude_from_memory, m.created_at, \
-                    CASE WHEN s.is_incognito THEN '[]'::jsonb ELSE m.citations END, \
-                    m.attachments, m.status, m.routed_agent_id, m.route_step, \
+            "SELECT m.id AS id, m.seq AS seq, m.role AS role, \
+                    CASE WHEN m.status = 'retracted' THEN '\"\"'::jsonb ELSE m.content END AS content, \
+                    m.exclude_from_memory AS exclude_from_memory, m.created_at AS created_at, \
+                    CASE WHEN s.is_incognito THEN '[]'::jsonb ELSE m.citations END AS citations, \
+                    m.attachments AS attachments, m.status AS status, \
+                    m.routed_agent_id AS routed_agent_id, m.route_step AS route_step, \
                     (SELECT COALESCE(v.name, a.name) FROM agents a \
                      LEFT JOIN agent_versions v ON v.id = a.published_version_id \
-                     WHERE a.id = m.routed_agent_id), \
-                    m.stopped IS NOT NULL, ({SCORABLE}), score.helpful, score.reason \
+                     WHERE a.id = m.routed_agent_id) AS routed_agent_name, \
+                    m.stopped IS NOT NULL AS is_stopped, ({SCORABLE}) AS can_score, \
+                    score.helpful AS helpful, score.reason AS score_reason, \
+                    m.finish_outcome AS finish_outcome \
              FROM chat_messages m \
              JOIN chat_sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
              LEFT JOIN answer_scores score \
@@ -258,23 +264,24 @@ async fn get_chat(
         let mut messages: Vec<ChatMessageDto> = rows
             .into_iter()
             .map(|row| ChatMessageDto {
-                id: row.0,
-                seq: row.1,
-                role: row.2,
-                content: row.3.0,
-                exclude_from_memory: row.4,
-                created_at: format_iso_utc(row.5),
-                citations: row.6.0,
-                attachments: row.7.0,
-                status: row.8,
-                routed_agent_id: row.9,
-                routed_agent_name: row.11,
-                route_step: row.10,
-                is_stopped: row.12,
-                can_score: row.13,
-                score: row.14.map(|helpful| AnswerScoreDto {
+                id: row.id,
+                seq: row.seq,
+                role: row.role,
+                content: row.content.0,
+                exclude_from_memory: row.exclude_from_memory,
+                created_at: format_iso_utc(row.created_at),
+                citations: row.citations.0,
+                attachments: row.attachments.0,
+                status: row.status,
+                routed_agent_id: row.routed_agent_id,
+                routed_agent_name: row.routed_agent_name,
+                route_step: row.route_step,
+                is_stopped: row.is_stopped,
+                finish_outcome: row.finish_outcome,
+                can_score: row.can_score,
+                score: row.helpful.map(|helpful| AnswerScoreDto {
                     helpful,
-                    reason: row.15.as_deref().and_then(ScoreReason::parse),
+                    reason: row.score_reason.as_deref().and_then(ScoreReason::parse),
                 }),
             })
             .collect();
