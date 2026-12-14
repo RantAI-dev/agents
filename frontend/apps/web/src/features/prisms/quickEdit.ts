@@ -130,7 +130,7 @@ export async function askAgentToEdit(
     if (source === body) return { kind: "unchanged" };
     return {
       kind: "saved",
-      version: await saveVersion(api, prism.id, kind, source, {
+      version: await saveVersion(api, prism.id, source, {
         ...(expectedBaseVersion !== undefined ? { expectedBaseVersion } : {}),
       }),
     };

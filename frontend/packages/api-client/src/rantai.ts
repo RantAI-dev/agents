@@ -474,13 +474,8 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrap(client.POST("/v1/prisms/{id}/duplicate", { params: { path: { id } }, body })),
     getChatPrismRegistry: (chatId: string) =>
       unwrap(client.GET("/v1/chats/{id}/prisms", { params: { path: { id: chatId } } })),
-    upsertChatPrismOccurrence: (
-      chatId: string,
-      body: PrismTypes.UpsertChatPrismOccurrenceRequest,
-    ) =>
-      unwrapEmpty(
-        client.PUT("/v1/chats/{id}/prisms/occurrences", { params: { path: { id: chatId } }, body }),
-      ),
+    saveChatPrism: (chatId: string, body: PrismTypes.SaveChatPrismRequest) =>
+      unwrap(client.POST("/v1/chats/{id}/prisms/save", { params: { path: { id: chatId } }, body })),
     createPrismVersion: (id: string, body: PrismTypes.CreatePrismVersionRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/versions", { params: { path: { id } }, body })),
     renderPrismHtml: (id: string, version: number, signal?: AbortSignal) =>

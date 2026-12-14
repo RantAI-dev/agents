@@ -135,6 +135,10 @@ pub(super) struct ChatContext {
     /// `None` on paths that never built one. The run stamps it on `chat_runs.prompt_revs` only
     /// when a model actually answered.
     pub prompt_revs: Option<String>,
+    /// The design system this turn asked for, kept beside its resolved snapshot so the Prisms
+    /// its answer makes pin exactly what the prompt was built with.
+    pub design_system_id: Option<Uuid>,
+    pub design_snapshot: Option<Value>,
 }
 
 impl ChatContext {
@@ -262,9 +266,9 @@ impl ChatContext {
         )
         .await?;
         user_ctx.mask_memory(rules);
-        let design_system_block = match body.design_system_id {
+        let (design_system_block, design_snapshot) = match body.design_system_id {
             Some(ds_id) => load_design_system_block(tx, ds_id).await?,
-            None => None,
+            None => (None, None),
         };
         let prisms_block = match body.prism_ids.as_deref() {
             Some(prism_ids) if !prism_ids.is_empty() => {
@@ -385,6 +389,8 @@ impl ChatContext {
             tools,
             history,
             prompt_revs,
+            design_system_id: body.design_system_id.filter(|_| design_snapshot.is_some()),
+            design_snapshot,
         })
     }
 }

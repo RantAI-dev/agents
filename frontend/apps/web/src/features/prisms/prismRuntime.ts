@@ -201,7 +201,7 @@ const LANG_FROM_FILE: Record<string, CodeLanguage> = {
   ts: "typescript",
 };
 
-/** The runtime a code Prism starts on: its manifest entry file first, then the source. */
+/** The runtime a code Prism starts on: its stored entry file first, then the source. */
 export function codeLanguageOf(body: string, entryFile?: string | null): CodeLanguage {
   const ext = (entryFile ?? "").split(".").pop()?.toLowerCase() ?? "";
   return LANG_FROM_FILE[ext] ?? inferLanguage(body);

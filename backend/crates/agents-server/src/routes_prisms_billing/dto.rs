@@ -55,6 +55,13 @@ pub struct PrismVersionDto {
     pub content_sha256: String,
     pub body_content: String,
     pub created_at: String,
+    /// Entry file stored for this version; `null` on rows written before it was recorded.
+    #[serde(default)]
+    pub entry_file: Option<String>,
+    /// Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`
+    /// for non-code kinds and on rows written before it was recorded.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -98,6 +105,9 @@ pub struct CreatePrismVersionRequest {
     pub expected_base_version: Option<i32>,
     #[serde(default)]
     pub design_system_id: Option<Uuid>,
+    /// Script runtime for a `code` version; omitted inherits the base version's language.
+    #[serde(default)]
+    pub language: Option<agents_sandbox::CodeLanguage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -119,10 +129,16 @@ pub struct DuplicatePrismRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatPrismBindingDto {
     pub slug: String,
+    /// The binding key this chat versions by (same value as `slug` today): a tag id, or a
+    /// message-scoped key for an unnamed tag, a repeated id in one answer, or a fence.
+    pub binding_key: String,
     pub prism_id: Uuid,
     pub kind: String,
     pub latest_version: i32,
     pub latest_sha256: String,
+    /// `saved` when this binding still names the Prism's head, `conflict` when the head has
+    /// moved past what this chat last knew, `failed` when the Prism is gone.
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -131,9 +147,13 @@ pub struct ChatPrismOccurrenceDto {
     pub message_id: String,
     pub ordinal: i32,
     pub slug: String,
+    /// The binding key that produced this occurrence (same value as `slug` today).
+    pub binding_key: String,
     pub prism_id: Uuid,
     pub version: i32,
     pub content_sha256: String,
+    /// `saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone.
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -141,6 +161,40 @@ pub struct ChatPrismOccurrenceDto {
 pub struct ChatPrismRegistryDto {
     pub bindings: Vec<ChatPrismBindingDto>,
     pub occurrences: Vec<ChatPrismOccurrenceDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FenceArtifactRequest {
+    pub kind: PrismKind,
+    #[serde(default)]
+    pub language: Option<agents_sandbox::CodeLanguage>,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChatPrismRequest {
+    pub message_id: Uuid,
+    pub ordinal: i32,
+    /// Save on top of versions made elsewhere since this chat last knew the Prism.
+    #[serde(default)]
+    pub replace_newer: bool,
+    /// A code block the person opened as a Prism. Without it the server parses the stored
+    /// message itself and never trusts a body from the client.
+    #[serde(default)]
+    pub fence: Option<FenceArtifactRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChatPrismResponse {
+    pub occurrence: ChatPrismOccurrenceDto,
+    pub prism_id: Uuid,
+    pub latest_version: i32,
+    pub binding_key: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

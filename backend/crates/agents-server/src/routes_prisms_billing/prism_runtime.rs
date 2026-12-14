@@ -347,7 +347,7 @@ async fn run_prism_code(
             .source_override
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
-        let (source, entry_file): (String, String) = {
+        let (source, entry_file, stored_language): (String, Option<String>, Option<String>) = {
             let mut tx = tenant_tx(&state, &principal).await?;
             let (perm, level) = if has_override {
                 ("prism.edit", AccessLevel::Edit)
@@ -368,9 +368,9 @@ async fn run_prism_code(
                 ErrorCode::NotFound,
             )
             .await?;
-            let row: (String, String) = match body.version {
+            let row: (String, Option<String>, Option<String>) = match body.version {
                 Some(ver) => sqlx::query_as(
-                    "SELECT v.body_content, v.manifest_object_key \
+                    "SELECT v.body_content, v.entry_file, v.language \
                      FROM prisms p \
                      JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
                      WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND v.version = $3",
@@ -383,7 +383,7 @@ async fn run_prism_code(
                 .map_err(|_| internal())?
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?,
                 None => sqlx::query_as(
-                    "SELECT v.body_content, v.manifest_object_key \
+                    "SELECT v.body_content, v.entry_file, v.language \
                      FROM prisms p \
                      JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
                        AND v.version = p.latest_version \
@@ -397,15 +397,18 @@ async fn run_prism_code(
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?,
             };
             tx.commit().await.map_err(|_| internal())?;
-            (body.source_override.unwrap_or(row.0), row.1)
+            (body.source_override.unwrap_or(row.0), row.1, row.2)
         };
 
         if source.trim().is_empty() || source.chars().count() > 250_000 {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
-        let lang = body
-            .language
-            .unwrap_or_else(|| infer_language(&source, &entry_file));
+        // The stored language wins for old inference; a caller may still name one for this run.
+        // Rows from before the columns existed keep the source-based inference.
+        let lang = body.language.unwrap_or_else(|| {
+            super::prism_save::parse_stored_language(stored_language.as_deref())
+                .unwrap_or_else(|| infer_language(&source, entry_file.as_deref().unwrap_or_default()))
+        });
 
         let session_scope = match body.session_id.as_deref() {
             Some(raw) => Some(

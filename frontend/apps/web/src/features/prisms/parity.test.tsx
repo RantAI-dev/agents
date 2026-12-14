@@ -123,7 +123,7 @@ describe("ask agent to edit", () => {
     expect(out.kind).toBe("saved");
     expect(seen[0]?.body).toEqual({ title: "Edit: Q3", isIncognito: true });
     expect(seen[2]?.path).toBe(`/v1/prisms/${ID}/versions`);
-    expect(seen[2]?.body).toMatchObject({ bodyContent: "<h1>New</h1>", entryFile: "index.html" });
+    expect(seen[2]?.body).toMatchObject({ bodyContent: "<h1>New</h1>" });
   });
 
   test("a document with its own code blocks comes back whole", () => {

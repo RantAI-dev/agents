@@ -1241,6 +1241,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chats/{id}/prisms/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["save_chat_prism"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/project": {
         parameters: {
             query?: never;
@@ -3598,6 +3614,9 @@ export interface components {
         };
         ApiErrorBody: {
             code: string;
+            /** @description Facts a client needs for this code (for `conflict` on a Prism save: `prismId` and
+             *     `latestVersion`). Absent unless the handler that raised the error set them. */
+            details?: unknown;
             errors?: components["schemas"]["FieldError"][];
             message: string;
             requestId: string;
@@ -3815,6 +3834,9 @@ export interface components {
             nextCursor?: string | null;
         };
         ChatPrismBindingDto: {
+            /** @description The binding key this chat versions by (same value as `slug` today): a tag id, or a
+             *     message-scoped key for an unnamed tag, a repeated id in one answer, or a fence. */
+            bindingKey: string;
             kind: string;
             latestSha256: string;
             /** Format: int32 */
@@ -3822,8 +3844,13 @@ export interface components {
             /** Format: uuid */
             prismId: string;
             slug: string;
+            /** @description `saved` when this binding still names the Prism's head, `conflict` when the head has
+             *     moved past what this chat last knew, `failed` when the Prism is gone. */
+            status: string;
         };
         ChatPrismOccurrenceDto: {
+            /** @description The binding key that produced this occurrence (same value as `slug` today). */
+            bindingKey: string;
             contentSha256: string;
             messageId: string;
             /** Format: int32 */
@@ -3831,6 +3858,8 @@ export interface components {
             /** Format: uuid */
             prismId: string;
             slug: string;
+            /** @description `saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone. */
+            status: string;
             /** Format: int32 */
             version: number;
         };
@@ -4062,6 +4091,7 @@ export interface components {
              */
             expectedBaseVersion?: number | null;
             files?: components["schemas"]["ManifestFileEntry"][] | null;
+            language?: null | components["schemas"]["CodeLanguage"];
             patch?: components["schemas"]["RidPatchOp"][] | null;
         };
         CreateProjectRequest: {
@@ -4346,6 +4376,12 @@ export interface components {
             notHelpful: number;
             /** Format: int32 */
             version: number;
+        };
+        FenceArtifactRequest: {
+            body: string;
+            kind: components["schemas"]["PrismKind"];
+            language?: null | components["schemas"]["CodeLanguage"];
+            title: string;
         };
         FieldError: {
             /** @description Stable lower_snake_case validation code. */
@@ -5458,8 +5494,13 @@ export interface components {
             bodyContent: string;
             contentSha256: string;
             createdAt: string;
+            /** @description Entry file stored for this version; `null` on rows written before it was recorded. */
+            entryFile?: string | null;
             /** Format: uuid */
             id: string;
+            /** @description Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`
+             *     for non-code kinds and on rows written before it was recorded. */
+            language?: string | null;
             manifestObjectKey: string;
             /** Format: int32 */
             version: number;
@@ -6083,6 +6124,24 @@ export interface components {
             pythonImageReady: boolean;
             webImage: string;
             webImageReady: boolean;
+        };
+        SaveChatPrismRequest: {
+            fence?: null | components["schemas"]["FenceArtifactRequest"];
+            /** Format: uuid */
+            messageId: string;
+            /** Format: int32 */
+            ordinal: number;
+            /** @description Save on top of versions made elsewhere since this chat last knew the Prism. */
+            replaceNewer?: boolean;
+        };
+        SaveChatPrismResponse: {
+            bindingKey: string;
+            kind: string;
+            /** Format: int32 */
+            latestVersion: number;
+            occurrence: components["schemas"]["ChatPrismOccurrenceDto"];
+            /** Format: uuid */
+            prismId: string;
         };
         /** @enum {string} */
         ScoreReason: "inaccurate" | "wrong_language" | "too_long" | "other";
@@ -10368,6 +10427,61 @@ export interface operations {
             };
             /** @description Missing or unauthorized chat/prism */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save_chat_prism: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveChatPrismRequest"];
+            };
+        };
+        responses: {
+            /** @description The stored occurrence and the Prism's latest version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveChatPrismResponse"];
+                };
+            };
+            /** @description A fence body that does not occur in the stored message, or no closed artifact at this ordinal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No prism.edit on the bound Prism */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or unauthorized chat or message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Prism moved past this chat's version; error.details names prismId and latestVersion */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

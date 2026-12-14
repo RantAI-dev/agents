@@ -4475,6 +4475,68 @@
         ]
       }
     },
+    "/v1/chats/{id}/prisms/save": {
+      "post": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "save_chat_prism",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Chat session UUID v7",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveChatPrismRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored occurrence and the Prism's latest version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveChatPrismResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A fence body that does not occur in the stored message, or no closed artifact at this ordinal"
+          },
+          "403": {
+            "description": "No prism.edit on the bound Prism"
+          },
+          "404": {
+            "description": "Missing or unauthorized chat or message"
+          },
+          "409": {
+            "description": "The Prism moved past this chat's version; error.details names prismId and latestVersion"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/chats/{id}/project": {
       "put": {
         "tags": [
@@ -13615,6 +13677,9 @@
           "code": {
             "type": "string"
           },
+          "details": {
+            "description": "Facts a client needs for this code (for `conflict` on a Prism save: `prismId` and\n`latestVersion`). Absent unless the handler that raised the error set them."
+          },
           "errors": {
             "type": "array",
             "items": {
@@ -14339,12 +14404,18 @@
         "type": "object",
         "required": [
           "slug",
+          "bindingKey",
           "prismId",
           "kind",
           "latestVersion",
-          "latestSha256"
+          "latestSha256",
+          "status"
         ],
         "properties": {
+          "bindingKey": {
+            "type": "string",
+            "description": "The binding key this chat versions by (same value as `slug` today): a tag id, or a\nmessage-scoped key for an unnamed tag, a repeated id in one answer, or a fence."
+          },
           "kind": {
             "type": "string"
           },
@@ -14361,6 +14432,10 @@
           },
           "slug": {
             "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`saved` when this binding still names the Prism's head, `conflict` when the head has\nmoved past what this chat last knew, `failed` when the Prism is gone."
           }
         },
         "additionalProperties": false
@@ -14371,11 +14446,17 @@
           "messageId",
           "ordinal",
           "slug",
+          "bindingKey",
           "prismId",
           "version",
-          "contentSha256"
+          "contentSha256",
+          "status"
         ],
         "properties": {
+          "bindingKey": {
+            "type": "string",
+            "description": "The binding key that produced this occurrence (same value as `slug` today)."
+          },
           "contentSha256": {
             "type": "string"
           },
@@ -14392,6 +14473,10 @@
           },
           "slug": {
             "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone."
           },
           "version": {
             "type": "integer",
@@ -15373,6 +15458,17 @@
             "items": {
               "$ref": "#/components/schemas/ManifestFileEntry"
             }
+          },
+          "language": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodeLanguage",
+                "description": "Script runtime for a `code` version; omitted inherits the base version's language."
+              }
+            ]
           },
           "patch": {
             "type": [
@@ -16404,6 +16500,36 @@
             "format": "int32"
           }
         }
+      },
+      "FenceArtifactRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PrismKind"
+          },
+          "language": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodeLanguage"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "FieldError": {
         "type": "object",
@@ -20526,9 +20652,23 @@
           "createdAt": {
             "type": "string"
           },
+          "entryFile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Entry file stored for this version; `null` on rows written before it was recorded."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Script runtime stored for this version (`python`, `javascript`, `typescript`); `null`\nfor non-code kinds and on rows written before it was recorded."
           },
           "manifestObjectKey": {
             "type": "string"
@@ -22696,6 +22836,69 @@
             "type": "boolean"
           }
         }
+      },
+      "SaveChatPrismRequest": {
+        "type": "object",
+        "required": [
+          "messageId",
+          "ordinal"
+        ],
+        "properties": {
+          "fence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FenceArtifactRequest",
+                "description": "A code block the person opened as a Prism. Without it the server parses the stored\nmessage itself and never trusts a body from the client."
+              }
+            ]
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "replaceNewer": {
+            "type": "boolean",
+            "description": "Save on top of versions made elsewhere since this chat last knew the Prism."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SaveChatPrismResponse": {
+        "type": "object",
+        "required": [
+          "occurrence",
+          "prismId",
+          "latestVersion",
+          "bindingKey",
+          "kind"
+        ],
+        "properties": {
+          "bindingKey": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latestVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "occurrence": {
+            "$ref": "#/components/schemas/ChatPrismOccurrenceDto"
+          },
+          "prismId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "ScoreReason": {
         "type": "string",

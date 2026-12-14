@@ -111,7 +111,7 @@ export function PrismCanvas({
   const version = current?.version ?? 0;
   const body = current?.bodyContent ?? "";
   const prev = current ? previousVersion(versions, current.version) : null;
-  const language = kind === "code" ? codeLanguageOf(body) : null;
+  const language = kind === "code" ? codeLanguageOf(body, current?.entryFile) : null;
   const ext = sourceExtension(kind, language);
   // A captured Mermaid SVG belongs to the one version that drew it.
   const svgKey = `${prism.id}:${version}`;

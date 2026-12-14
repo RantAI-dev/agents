@@ -3,6 +3,7 @@
 //! kept cannot differ between the two.
 
 use agents_auth::sessions::Principal;
+use agents_db::TenantTx;
 use agents_kernel::MessageId;
 use uuid::Uuid;
 
@@ -15,6 +16,8 @@ use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
+use crate::routes_prisms_billing::artifact_tags::{ParsedArtifact, parse_answer_artifacts};
+use crate::routes_prisms_billing::prism_save::{ArtifactSaveBase, save_answer_artifact};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 /// Everything the turn knows once its answer is final.
@@ -48,6 +51,51 @@ pub(super) struct StoredTurn {
     /// `None` for a turn stopped before any answer text existed.
     pub assistant_message_id: Option<MessageId>,
     pub extraction_job: Option<Uuid>,
+}
+
+/// Saves one artifact of the answer behind a savepoint: an answer is kept even when its Prism is
+/// not, and the save endpoint repairs that when the card is opened.
+async fn save_artifact(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: MessageId,
+    chat: &ChatContext,
+    artifact: &ParsedArtifact,
+) {
+    let ordinal = artifact.ordinal;
+    if sqlx::query("SAVEPOINT prism_save")
+        .execute(tx.conn())
+        .await
+        .is_err()
+    {
+        tracing::warn!(ordinal, %chat_id, "answer artifact savepoint failed");
+        return;
+    }
+    let base = ArtifactSaveBase {
+        design_system_id: chat.design_system_id,
+        design_snapshot: chat.design_snapshot.clone(),
+        replace_newer: false,
+    };
+    let saved = save_answer_artifact(
+        tx,
+        principal,
+        chat_id,
+        message_id.as_uuid(),
+        ordinal,
+        artifact,
+        &base,
+    )
+    .await;
+    if let Err(err) = saved {
+        tracing::warn!(ordinal, %chat_id, code = err.code.as_str(), "answer artifact not saved");
+        let _ = sqlx::query("ROLLBACK TO SAVEPOINT prism_save")
+            .execute(tx.conn())
+            .await;
+    }
+    let _ = sqlx::query("RELEASE SAVEPOINT prism_save")
+        .execute(tx.conn())
+        .await;
 }
 
 /// # Errors
@@ -127,6 +175,20 @@ pub(super) async fn store_turn(
     // began leaves no row.
     let has_answer =
         !stopped || answer.retraction_reason().is_some() || !assistant_content.trim().is_empty();
+    // Only a kept answer's closed artifacts save, parsed from the masked text being stored.
+    let prism_eligible = has_answer
+        && status == RunStatus::Completed
+        && !stopped
+        && answer.retraction_reason().is_none()
+        && !chat.is_incognito;
+    let prism_artifacts = if prism_eligible {
+        parse_answer_artifacts(&assistant_content)
+            .into_iter()
+            .filter(|a| !a.incomplete)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let stop_mark = stopped.then_some(if turn.checked { "checked" } else { "unchecked" });
     insert_chat_message(
         &mut tx,
@@ -187,6 +249,17 @@ pub(super) async fn store_turn(
         )
         .await
         .map_err(|_| ())?;
+    }
+    for artifact in &prism_artifacts {
+        save_artifact(
+            &mut tx,
+            principal,
+            key.session_id,
+            assistant_message_id,
+            chat,
+            artifact,
+        )
+        .await;
     }
     // The retained copy of a withdrawn answer (§4.3 step 4). Same transaction as the tombstone: the
     // row either lands with the retraction or not at all, so a message can never be withdrawn while

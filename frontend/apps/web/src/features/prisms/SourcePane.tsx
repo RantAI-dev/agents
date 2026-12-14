@@ -76,9 +76,7 @@ export function SourcePane({
           size="sm"
           disabled={busy || !changed}
           onClick={() =>
-            run(() =>
-              saveVersion(api, prismId, kind, source, { expectedBaseVersion: nextVersion - 1 }),
-            )
+            run(() => saveVersion(api, prismId, source, { expectedBaseVersion: nextVersion - 1 }))
           }
         >
           Save v{nextVersion}

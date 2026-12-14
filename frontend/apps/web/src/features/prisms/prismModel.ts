@@ -219,22 +219,19 @@ export class PrismConflictError extends Error {
 export interface SaveOptions {
   /** Optimistic lock: the server answers 409 when the Prism is no longer at this version. */
   expectedBaseVersion?: number | null;
-  language?: CodeLanguage | null;
 }
 
 export async function saveVersion(
   api: RantaiApi,
   id: string,
-  kind: PrismKind,
   bodyContent: string,
   options: SaveOptions = {},
 ): Promise<PrismVersionDto> {
-  const { expectedBaseVersion = null, language = null } = options;
+  const { expectedBaseVersion = null } = options;
   try {
     return await api.createPrismVersion(id, {
+      // No entry file: the version keeps the one before it, and with it a script's language.
       bodyContent,
-      entryFile: entryFileFor(kind, language),
-      files: await manifestFor(kind, bodyContent, language),
       ...(expectedBaseVersion !== null ? { expectedBaseVersion } : {}),
     });
   } catch (err) {

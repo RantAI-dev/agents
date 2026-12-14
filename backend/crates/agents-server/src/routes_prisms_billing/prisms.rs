@@ -49,6 +49,23 @@ pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
     }
 }
 
+type VersionListRow = (
+    Uuid,
+    i32,
+    String,
+    String,
+    DateTime<Utc>,
+    String,
+    Option<String>,
+    Option<String>,
+);
+type HeadVersionRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<serde_json::Value>,
+);
+
 #[derive(sqlx::FromRow)]
 struct PrismRow {
     id: Uuid,
@@ -238,10 +255,16 @@ async fn create_prism(
     if inserted.is_none() {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    let stored_language = if body.kind == PrismKind::Code {
+        super::prism_save::language_from_entry(&manifest.entry_file)
+    } else {
+        None
+    };
     if sqlx::query(
         "INSERT INTO prism_versions \
-           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, design_snapshot_json) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7)",
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
+            design_snapshot_json, entry_file, language) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9)",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -250,6 +273,8 @@ async fn create_prism(
     .bind(&manifest.content_sha256)
     .bind(body.body_content.unwrap_or_default())
     .bind(design_snapshot)
+    .bind(&manifest.entry_file)
+    .bind(stored_language.map(|l| l.as_str()))
     .execute(tx.conn())
     .await
     .is_err()
@@ -346,29 +371,31 @@ async fn get_prism(
     {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     }
-    let version_rows: Vec<(Uuid, i32, String, String, DateTime<Utc>, String)> =
-        match sqlx::query_as(
-            "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content \
+    let version_rows: Vec<VersionListRow> = match sqlx::query_as(
+        "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content, \
+                entry_file, language \
          FROM prism_versions WHERE tenant_id = $1 AND prism_id = $2 ORDER BY version DESC",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        {
-            Ok(value) => value,
-            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-        };
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(id)
+    .fetch_all(tx.conn())
+    .await
+    {
+        Ok(value) => value,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    };
     let versions = version_rows
         .into_iter()
         .map(
-            |(vid, version, key, sha, at, body_content)| PrismVersionDto {
+            |(vid, version, key, sha, at, body_content, entry_file, language)| PrismVersionDto {
                 id: vid,
                 version,
                 manifest_object_key: key,
                 content_sha256: sha,
                 body_content,
                 created_at: format_iso_utc(at),
+                entry_file,
+                language,
             },
         )
         .collect();
@@ -445,7 +472,7 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((kind, latest_version, current_ds_id)) = row else {
+    let Some((kind, latest_version, _current_ds_id)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if authorize(
@@ -474,35 +501,57 @@ async fn create_prism_version(
     {
         return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
     }
-    let entry_file = body.entry_file.unwrap_or_else(|| match kind {
-        PrismKind::Html => "index.html".to_owned(),
-        PrismKind::React => "App.tsx".to_owned(),
-        PrismKind::Svg => "graphic.svg".to_owned(),
-        PrismKind::Mermaid => "diagram.mmd".to_owned(),
-        PrismKind::Deck => "deck.json".to_owned(),
-        PrismKind::Markdown => "document.md".to_owned(),
-        PrismKind::Code => "main.py".to_owned(),
-    });
-    let mut files = body.files.unwrap_or_default();
-    // The patch base is always the stored latest version (read under the prism row lock above);
-    // a caller-supplied `baseHtml` may only repeat it, never replace it.
-    let stored_body: Option<String> = if body.patch.is_some() {
-        match sqlx::query_scalar(
-            "SELECT body_content FROM prism_versions \
+    // The base version under the prism row lock: its body is the only patch base, and its entry
+    // file, language and design snapshot are what a version without them inherits.
+    let head_row: Option<HeadVersionRow> = match sqlx::query_as(
+        "SELECT body_content, entry_file, language, design_snapshot_json FROM prism_versions \
              WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .bind(latest_version)
-        .fetch_optional(tx.conn())
-        .await
-        {
-            Ok(value) => value,
-            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-        }
-    } else {
-        None
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(id)
+    .bind(latest_version)
+    .fetch_optional(tx.conn())
+    .await
+    {
+        Ok(value) => value,
+        Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
+    let (head_body, head_entry, head_language, head_snapshot) = head_row.unwrap_or_default();
+    let entry_file = body
+        .entry_file
+        .clone()
+        .or(head_entry)
+        .unwrap_or_else(|| match kind {
+            PrismKind::Html => "index.html".to_owned(),
+            PrismKind::React => "App.tsx".to_owned(),
+            PrismKind::Svg => "graphic.svg".to_owned(),
+            PrismKind::Mermaid => "diagram.mmd".to_owned(),
+            PrismKind::Deck => "deck.json".to_owned(),
+            PrismKind::Markdown => "document.md".to_owned(),
+            // A version from before the language was stored: its source is all there is to go by.
+            PrismKind::Code => super::prism_save::entry_file_for(
+                kind,
+                Some(super::artifact_tags::infer_language(
+                    body.body_content.as_deref().unwrap_or(&head_body),
+                )),
+            ),
+        });
+    let head_lang = super::prism_save::parse_stored_language(head_language.as_deref());
+    let stored_language = if kind != PrismKind::Code {
+        None
+    } else {
+        body.language
+            .or_else(|| {
+                if body.entry_file.is_some() {
+                    super::prism_save::language_from_entry(&entry_file).or(head_lang)
+                } else {
+                    head_lang
+                }
+            })
+            .or_else(|| super::prism_save::language_from_entry(&entry_file))
+    };
+    let mut files = body.files.unwrap_or_default();
+    let stored_body: Option<String> = body.patch.is_some().then_some(head_body);
     let resolved_body = match version_content(
         body.patch.as_deref(),
         body.body_content.as_deref(),
@@ -557,18 +606,25 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(err) => return ApiError::from(err).into_response(&req_id),
     };
-    let (_, design_snapshot) =
-        match resolve_design_snapshot(&mut tx, body.design_system_id.or(current_ds_id)).await {
-            Ok(v) => v,
+    // An explicit design system resolves fresh; without one the new version pins the base
+    // version's snapshot, never today's tokens for the Prism's design system.
+    let design_snapshot = if body.design_system_id.is_some() {
+        match resolve_design_snapshot(&mut tx, body.design_system_id).await {
+            Ok((_, snapshot)) => snapshot,
             Err(err) => return err.into_response(&req_id),
-        };
+        }
+    } else {
+        head_snapshot
+    };
     let body_content = body_content.unwrap_or_default();
     let version_id = Uuid::now_v7();
     let created = Utc::now();
+    let response_entry = manifest.entry_file.clone();
     if sqlx::query(
         "INSERT INTO prism_versions \
-           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, body_content, design_snapshot_json) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, \
+            body_content, design_snapshot_json, entry_file, language) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -579,6 +635,8 @@ async fn create_prism_version(
     .bind(created)
     .bind(&body_content)
     .bind(design_snapshot)
+    .bind(&response_entry)
+    .bind(stored_language.map(|l| l.as_str()))
     .execute(tx.conn())
     .await
     .is_err()
@@ -606,6 +664,8 @@ async fn create_prism_version(
             content_sha256: manifest.content_sha256,
             body_content,
             created_at: format_iso_utc(created),
+            entry_file: Some(response_entry),
+            language: stored_language.map(|l| l.as_str().to_owned()),
         })
         .into_response(),
         Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),

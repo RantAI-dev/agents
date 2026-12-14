@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import type { CanvasTarget } from "../prisms/PrismCanvasPane";
-import { PrismConflictError } from "../prisms/prismModel";
 import { type ArtifactCardState, IDLE_CARD } from "./ArtifactCard";
 import {
   type ArtifactRegistry,
   EMPTY_REGISTRY,
-  hydrateRegistryFromServer,
+  NewerVersionError,
   loadRegistry,
   occurrenceKey,
-  persistArtifact,
-  saveRegistry,
+  saveArtifact,
   slugForPrism,
-  validSeenOccurrence,
 } from "./artifactSync";
 import { type ParsedArtifact, splitArtifacts } from "./artifacts";
 import type { ChatThread } from "./chatThread";
@@ -32,6 +29,7 @@ export interface ChatArtifacts {
 }
 
 interface Pending {
+  /** The stored answer's id. */
   messageId: string;
   ordinal: number;
   artifact: ParsedArtifact;
@@ -65,8 +63,8 @@ export function streamingArtifact(content: string): ParsedArtifact | null {
 
 /**
  * Chat-side artifact lifecycle: a streaming artifact opens as a draft in the split pane; when
- * the answer finishes (outside Incognito) each artifact is saved — a new slug creates a Prism,
- * a repeated slug versions it — and the pane switches to the saved version.
+ * the answer finishes (outside Incognito) the server has saved each one, and the pane switches to
+ * that version.
  */
 export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifacts {
   const [registry, setRegistry] = useState<ArtifactRegistry>(EMPTY_REGISTRY);
@@ -79,17 +77,27 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const registries = useRef(new Map<string, ArtifactRegistry>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const live = useRef(new Set<string>());
-  const handled = useRef(new Set<string>());
   const dismissed = useRef(new Set<string>());
   const chatRef = useRef<string | null>(thread.chatId);
   const loadedFor = useRef<string | null | undefined>(undefined);
-  const { chatId, incognito, messages } = thread;
+  const { chatId, incognito, messages, streaming } = thread;
 
   const keep = useCallback((id: string, next: ArtifactRegistry) => {
     registries.current.set(id, next);
-    saveRegistry(id, next);
     if (chatRef.current === id) setRegistry(next);
   }, []);
+
+  /** In the queue, so that no save starts from a list the server is about to correct. */
+  const refresh = useCallback(
+    (id: string) => {
+      queue.current = queue.current.then(async () => {
+        // Without the list the cards still work: opening one asks the server for its version.
+        const next = await loadRegistry(api, id).catch(() => null);
+        if (next) keep(id, next);
+      });
+    },
+    [api, keep],
+  );
 
   useEffect(() => {
     const prev = chatRef.current;
@@ -99,24 +107,14 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     if (loadedFor.current === chatId) return;
     loadedFor.current = chatId;
     const next =
-      chatId && !incognito
-        ? (registries.current.get(chatId) ?? loadRegistry(chatId))
-        : EMPTY_REGISTRY;
-    if (chatId) registries.current.set(chatId, next);
+      chatId && !incognito ? (registries.current.get(chatId) ?? EMPTY_REGISTRY) : EMPTY_REGISTRY;
     setRegistry(next);
     if (!chatId) {
       live.current.clear();
-      handled.current.clear();
       return;
     }
-    if (!incognito) {
-      // In the queue, so that no save starts from a list the server is about to correct.
-      queue.current = queue.current.then(async () => {
-        const known = registries.current.get(chatId) ?? EMPTY_REGISTRY;
-        keep(chatId, await hydrateRegistryFromServer(api, chatId, known));
-      });
-    }
-  }, [api, chatId, incognito, keep]);
+    if (!incognito) refresh(chatId);
+  }, [chatId, incognito, refresh]);
 
   const persist = useCallback(
     (items: readonly Pending[], openLast: boolean, replaceNewer = false) => {
@@ -129,13 +127,13 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
         for (const item of items) {
           const key = occurrenceKey(item.messageId, item.ordinal);
           try {
-            const r = await persistArtifact(
+            const r = await saveArtifact(
               api,
               registries.current.get(id) ?? EMPTY_REGISTRY,
+              id,
               item.messageId,
               item.ordinal,
               item.artifact,
-              id,
               replaceNewer,
             );
             keep(id, r.registry);
@@ -143,7 +141,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
             setFailed((s) => without(s, key));
             setConflicts((s) => without(s, key));
           } catch (err) {
-            const mark = err instanceof PrismConflictError ? setConflicts : setFailed;
+            const mark = err instanceof NewerVersionError ? setConflicts : setFailed;
             mark((s) => new Set(s).add(key));
           }
         }
@@ -169,22 +167,31 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
         }
         continue;
       }
-      if (!live.current.has(m.id) || handled.current.has(m.id)) continue;
-      handled.current.add(m.id);
+      if (!live.current.delete(m.id)) continue;
       // An answer that broke off was never cleared by the server; it can be read, not stored.
       if (incognito || !chatId || m.status !== "done" || m.stopped || m.retracted) {
         setTarget((t) => (t?.type === "draft" ? null : t));
         continue;
       }
-      const done = completedArtifacts(m.id, m.content);
+      const done = completedArtifacts(m.storedId ?? m.id, m.content);
       if (done.length === 0) setTarget((t) => (t?.type === "draft" ? null : t));
       else persist(done, !dismissed.current.has(m.id));
     }
-  }, [messages, incognito, chatId, persist]);
+    // The stored chat replaced an answer whose connection was lost: its cards have new ids.
+    const replaced = [...live.current].filter((id) => !messages.some((m) => m.id === id));
+    if (streaming || replaced.length === 0) return;
+    for (const id of replaced) live.current.delete(id);
+    setTarget((t) => (t?.type === "draft" ? null : t));
+    if (chatId && !incognito) refresh(chatId);
+  }, [messages, streaming, incognito, chatId, persist, refresh]);
+
+  const ownerOf = (messageId: string) => messages.find((m) => m.id === messageId);
+  const keyOf = (messageId: string, ordinal: number) =>
+    occurrenceKey(ownerOf(messageId)?.storedId ?? messageId, ordinal);
 
   const stateFor = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
-    const key = occurrenceKey(messageId, ordinal);
-    const seen = validSeenOccurrence(registry, messageId, ordinal, artifact);
+    const key = keyOf(messageId, ordinal);
+    const seen = registry.seen[key];
     const active =
       target?.type === "prism"
         ? seen !== undefined && target.prismId === seen.prismId && target.version === seen.version
@@ -201,14 +208,14 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   };
 
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
-    const seen = validSeenOccurrence(registry, messageId, ordinal, artifact);
+    const key = keyOf(messageId, ordinal);
+    const seen = registry.seen[key];
     if (seen) {
       setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
       return;
     }
     // Until the server has cleared the answer, its text is shown but never stored.
-    const owner = messages.find((m) => m.id === messageId);
-    const key = occurrenceKey(messageId, ordinal);
+    const owner = ownerOf(messageId);
     if (
       artifact.streaming ||
       artifact.incomplete ||
@@ -221,11 +228,15 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       return;
     }
     if (incognito || !chatRef.current) return;
-    persist([{ messageId, ordinal, artifact }], true);
+    persist([{ messageId: owner.storedId ?? messageId, ordinal, artifact }], true);
   };
 
   const replaceNewer = (messageId: string, ordinal: number, artifact: ParsedArtifact) =>
-    persist([{ messageId, ordinal, artifact }], true, true);
+    persist(
+      [{ messageId: ownerOf(messageId)?.storedId ?? messageId, ordinal, artifact }],
+      true,
+      true,
+    );
 
   const close = () => {
     const last = messages[messages.length - 1];
