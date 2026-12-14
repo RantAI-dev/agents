@@ -522,7 +522,6 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
         StreamEventKind::Retract { .. } => "retract",
         StreamEventKind::Redact { .. } => "redact",
         StreamEventKind::Route { .. } => "route",
-        StreamEventKind::PrismsSaved { .. } => "prisms_saved",
     }
 }
 

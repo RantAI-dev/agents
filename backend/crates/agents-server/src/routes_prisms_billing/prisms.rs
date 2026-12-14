@@ -528,7 +528,13 @@ async fn create_prism_version(
             PrismKind::Mermaid => "diagram.mmd".to_owned(),
             PrismKind::Deck => "deck.json".to_owned(),
             PrismKind::Markdown => "document.md".to_owned(),
-            PrismKind::Code => "main.py".to_owned(),
+            // A version from before the language was stored: its source is all there is to go by.
+            PrismKind::Code => super::prism_save::entry_file_for(
+                kind,
+                Some(super::artifact_tags::infer_language(
+                    body.body_content.as_deref().unwrap_or(&head_body),
+                )),
+            ),
         });
     let head_lang = super::prism_save::parse_stored_language(head_language.as_deref());
     let stored_language = if kind != PrismKind::Code {

@@ -190,19 +190,16 @@ describe("prism studio", () => {
     expect(studio("source")).toContain("Save v3");
   });
 
-  test("Save posts a new version with body and manifest; patch posts a rid op", async () => {
+  test("Save posts a new version with only its body; patch posts a rid op", async () => {
     const { api, seen } = mockApi(() => json(DETAIL.versions[1], 201));
-    await saveVersion(api, ID, "html", "<h1>v3</h1>");
+    await saveVersion(api, ID, "<h1>v3</h1>");
     await patchVersion(api, ID, HTML_V1, "intro", "Hello");
     expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
       `POST /v1/prisms/${ID}/versions`,
       `POST /v1/prisms/${ID}/versions`,
     ]);
-    expect(seen[0]?.body).toMatchObject({
-      bodyContent: "<h1>v3</h1>",
-      entryFile: "index.html",
-      files: [{ path: "index.html", sha256Hex: sha("<h1>v3</h1>"), sizeBytes: 11 }],
-    });
+    // The server describes the stored file itself.
+    expect(seen[0]?.body).toEqual({ bodyContent: "<h1>v3</h1>" });
     expect(seen[1]?.body).toEqual({
       baseHtml: HTML_V1,
       patch: [{ rid: "intro", replaceInnerHtml: "Hello" }],

@@ -953,14 +953,7 @@ async fn an_answer_nobody_watches_is_saved_when_it_finishes() -> TestResult {
         .await?;
     assert_eq!(res.status(), StatusCode::OK);
     let sse = text_of(res).await?;
-    assert!(
-        sse.contains("prisms_saved"),
-        "stream must announce the save: {sse}"
-    );
-    assert!(
-        sse.find("prisms_saved") < sse.rfind("event: done"),
-        "prisms_saved must come before done: {sse}"
-    );
+    assert!(sse.contains("event: done"), "the turn must finish: {sse}");
 
     let reg = fx.registry(chat).await?;
     assert_eq!(
@@ -1076,5 +1069,94 @@ async fn without_prism_edit_the_artifact_is_not_saved() -> TestResult {
         .await?,
         1
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_whose_prism_was_deleted_saves_a_new_one() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let content = tag("doc", "html", "Doc", "<h1>A</h1>");
+    let message = fx
+        .message(chat, &content, "active", None, Some("completed"))
+        .await?;
+    let (_, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    let first: SaveChatPrismResponse = serde_json::from_value(value)?;
+    let (status, _) = fx
+        .call(
+            Method::DELETE,
+            &format!("/v1/prisms/{}", first.prism_id),
+            &fx.tok_owner,
+            None,
+        )
+        .await?;
+    assert!(status.is_success(), "{status}");
+
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let again: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_ne!(again.prism_id, first.prism_id);
+    assert_eq!(fx.prism(again.prism_id).await?.versions.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_old_card_the_browser_saved_opens_its_own_version() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let mut messages = Vec::new();
+    for body in ["<h1>One</h1>", "<h1>Two</h1>"] {
+        let content = tag("doc", "html", "Doc", body);
+        messages.push(
+            fx.message(chat, &content, "active", None, Some("completed"))
+                .await?,
+        );
+    }
+    let prism = fx.make_prism("One").await?;
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{}/versions", prism.id),
+            &fx.tok_owner,
+            Some(json!({ "bodyContent": "<h1>Two</h1>", "expectedBaseVersion": 1 })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    for (version, body) in [(1, "<h1>One</h1>"), (2, "<h1>Two</h1>")] {
+        let (status, value) = fx
+            .call(
+                Method::PUT,
+                &format!("/v1/chats/{chat}/prisms/occurrences"),
+                &fx.tok_owner,
+                Some(json!({
+                    "messageId": format!("a-{}-{version}", Uuid::now_v7()), "ordinal": 0,
+                    "slug": "doc", "prismId": prism.id, "kind": "html", "version": version,
+                    "contentSha256": sha256_hex(body)
+                })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+    }
+
+    let first = *messages.first().ok_or("first message")?;
+    let (status, value) = fx.save(&fx.tok_owner, chat, first, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_eq!((saved.prism_id, saved.occurrence.version), (prism.id, 1));
+    assert_eq!(fx.prism(prism.id).await?.versions.len(), 2);
+
+    // A later answer that goes back to that text is a new version, not the old card again.
+    let content = tag("doc", "html", "Doc", "<h1>One</h1>");
+    let later = fx
+        .message(chat, &content, "active", None, Some("completed"))
+        .await?;
+    let (status, value) = fx.save(&fx.tok_owner, chat, later, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_eq!(saved.occurrence.version, 3);
     Ok(())
 }

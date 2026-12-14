@@ -14,8 +14,7 @@ import { STOP_FAILED, type ThreadAction, type Turn, threadFromDetail } from "./c
 let localSeq = 0;
 function localId(prefix: string): string {
   localSeq += 1;
-  // Globally unique per streaming turn so reloaded chats never collide with an earlier `a-2`
-  // occurrence key in localStorage or `chat_prism_occurrences`.
+  // Globally unique, so a turn never collides with one of another tab or an earlier visit.
   const unique =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()

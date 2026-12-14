@@ -33,6 +33,8 @@ export interface ThreadMessage {
   stopped?: boolean;
   /** The model reached its output limit, so this answer is only its first part. */
   cutOff?: boolean;
+  /** The id this answer was stored under, when it differs from `id`, which stays put. */
+  storedId?: string;
   /** The stored answer's id, once it can be scored. It may differ from `id`, which stays put. */
   scoreId?: string;
   score?: Score;
@@ -193,9 +195,13 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
         ),
       };
     case "done":
-      return scorable(finish(state, turn), turn, event.assistantMessageId);
+      return scorable(
+        stored(finish(state, turn), turn, event.assistantMessageId),
+        turn,
+        event.assistantMessageId,
+      );
     case "truncated": {
-      const over = finish(state, turn);
+      const over = stored(finish(state, turn), turn, event.assistantMessageId);
       return {
         ...over,
         messages: patch(over.messages, turn.assistantId, (m) => ({ ...m, cutOff: true })),
@@ -226,6 +232,14 @@ function stop(state: ChatThread, turn: Turn): ChatThread {
     messages: patch(over.messages, marked, (m) => ({ ...m, stopped: true })).filter(
       (m) => !(empty && m.id === turn.assistantId),
     ),
+  };
+}
+
+function stored(state: ChatThread, turn: Turn, storedId: string | null): ChatThread {
+  if (!storedId || state.incognito) return state;
+  return {
+    ...state,
+    messages: patch(state.messages, turn.assistantId, (m) => ({ ...m, storedId })),
   };
 }
 

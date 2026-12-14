@@ -3,8 +3,9 @@ import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { PrismConflictError, saveVersion } from "../prisms/prismModel";
 import {
   EMPTY_REGISTRY,
-  hydrateRegistryFromServer,
-  persistArtifact,
+  NewerVersionError,
+  loadRegistry,
+  saveArtifact,
   slugForPrism,
 } from "./artifactSync";
 import type { ParsedArtifact } from "./artifacts";
@@ -25,146 +26,97 @@ function artifact(body: string, over: Partial<ParsedArtifact> = {}): ParsedArtif
   };
 }
 
-function prismServer(opts: { conflictOnce?: boolean } = {}) {
-  let latest = 0;
-  let conflicted = false;
-  return mockApi((req) => {
-    if (req.method === "POST" && req.path === "/v1/prisms") {
-      latest = 1;
-      return json(
-        { id: PRISM, title: "Counter", kind: "react", latestVersion: 1, createdAt: "" },
-        201,
-      );
-    }
-    if (req.method === "POST" && req.path.endsWith("/versions")) {
-      const expected = (req.body as { expectedBaseVersion?: number }).expectedBaseVersion;
-      if (opts.conflictOnce && !conflicted) {
-        conflicted = true;
-        latest += 1; // someone saved in the studio meanwhile
-        return errorEnvelope(409, "conflict", "Version conflict");
-      }
-      if (expected !== undefined && expected !== latest) {
-        return errorEnvelope(409, "conflict", "Version conflict");
-      }
-      latest += 1;
-      return json(
-        {
-          id: `v${latest}`,
-          version: latest,
-          bodyContent: "",
-          contentSha256: "",
-          createdAt: "",
-          manifestObjectKey: "",
-        },
-        201,
-      );
-    }
-    if (req.method === "GET") {
-      return json({
-        prism: { id: PRISM, title: "Counter", kind: "react", latestVersion: latest, createdAt: "" },
-        versions: [],
-      });
-    }
-    return errorEnvelope(404, "not_found", "x");
+const CHAT = "chat-1";
+const ANSWER = "0193b5c2-0000-7000-8000-0000000000c1";
+const SAVE = `/v1/chats/${CHAT}/prisms/save`;
+
+function savedAs(version: number, bindingKey = "counter") {
+  return json({
+    prismId: PRISM,
+    kind: "react",
+    latestVersion: version,
+    bindingKey,
+    occurrence: {
+      messageId: ANSWER,
+      ordinal: 0,
+      slug: bindingKey,
+      bindingKey,
+      prismId: PRISM,
+      version,
+      contentSha256: "",
+      status: "saved",
+    },
   });
 }
 
-describe("artifact → Prism persistence", () => {
-  test("first slug creates the Prism, a repeat versions it v1 → v2 → v3 with a lock", async () => {
-    const { api, seen } = prismServer();
-    let reg = EMPTY_REGISTRY;
-    const r1 = await persistArtifact(api, reg, "a1", 0, artifact("v1 body"));
-    reg = r1.registry;
-    expect(r1.occurrence).toEqual({ prismId: PRISM, version: 1 });
-    expect(seen[0]).toMatchObject({ method: "POST", path: "/v1/prisms" });
-    expect(seen[0]?.body).toMatchObject({ kind: "react", title: "Counter", entryFile: "App.tsx" });
-
-    const r2 = await persistArtifact(api, reg, "a2", 0, artifact("v2 body"));
-    reg = r2.registry;
-    expect(r2.occurrence).toEqual({ prismId: PRISM, version: 2 });
-    const r3 = await persistArtifact(api, reg, "a3", 0, artifact("v3 body"));
-    expect(r3.occurrence.version).toBe(3);
-
-    const versionPosts = seen.filter((r) => r.path.endsWith("/versions"));
-    expect(
-      versionPosts.map((r) => (r.body as { expectedBaseVersion: number }).expectedBaseVersion),
-    ).toEqual([1, 2]);
-    expect(versionPosts[0]?.body).toMatchObject({ bodyContent: "v2 body", entryFile: "App.tsx" });
-    expect(slugForPrism(r3.registry, PRISM)).toBe("counter");
-  });
-
-  test("the same card is saved once, and an unchanged repeat mints no version", async () => {
-    const { api, seen } = prismServer();
-    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("same"));
-    const again = await persistArtifact(api, r1.registry, "a1", 0, artifact("same"));
-    expect(again.occurrence).toEqual(r1.occurrence);
-    const repeat = await persistArtifact(api, r1.registry, "a2", 0, artifact("same"));
-    expect(repeat.occurrence).toEqual({ prismId: PRISM, version: 1 });
+describe("the server's saved artifacts", () => {
+  test("a tag card names the stored answer and never sends its text", async () => {
+    const { api, seen } = mockApi(() => savedAs(2));
+    const r = await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 0, artifact("v2 body"));
     expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: "POST", path: SAVE });
+    expect(seen[0]?.body).toEqual({ messageId: ANSWER, ordinal: 0, replaceNewer: false });
+    expect(r.occurrence).toEqual({ prismId: PRISM, version: 2 });
+    expect(r.registry.seen[`${ANSWER}#0`]).toEqual(r.occurrence);
+    expect(slugForPrism(r.registry, PRISM)).toBe("counter");
   });
 
-  test("an older body re-links to the exact version that holds it", async () => {
-    const { api, seen } = prismServer();
-    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("one"));
-    const r2 = await persistArtifact(api, r1.registry, "a2", 0, artifact("two"));
-    const reopened = await persistArtifact(api, r2.registry, "server-a1", 0, artifact("one"));
-    expect(reopened.occurrence.version).toBe(1);
-    expect(seen).toHaveLength(2);
-  });
-
-  test("a version saved elsewhere meanwhile is never replaced unasked", async () => {
-    const { api, seen } = prismServer({ conflictOnce: true });
-    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("one"));
-    const second = [r1.registry, "a2", 0, artifact("two"), null] as const;
-    await expect(persistArtifact(api, ...second)).rejects.toBeInstanceOf(PrismConflictError);
-    expect(seen).toHaveLength(2);
-
-    const chosen = await persistArtifact(api, ...second, true);
-    expect((seen[3]?.body as { expectedBaseVersion: number }).expectedBaseVersion).toBe(2);
-    expect(chosen.occurrence.version).toBe(3);
-  });
-
-  test("a tag without an id never versions another answer's Prism", async () => {
-    const { api, seen } = prismServer();
-    const r1 = await persistArtifact(
-      api,
-      EMPTY_REGISTRY,
-      "a1",
-      0,
-      artifact("x", { unnamed: true }),
-    );
-    await persistArtifact(api, r1.registry, "a2", 0, artifact("y", { unnamed: true }));
-    expect(seen.map((r) => r.path)).toEqual(["/v1/prisms", "/v1/prisms"]);
-  });
-
-  test("a changed kind or a raw fence never versions another Prism", async () => {
-    const { api, seen } = prismServer();
-    const r1 = await persistArtifact(api, EMPTY_REGISTRY, "a1", 0, artifact("x"));
-    await persistArtifact(api, r1.registry, "a2", 0, artifact("<svg/>", { kind: "svg" }));
-    await persistArtifact(
-      api,
-      r1.registry,
-      "a3",
-      0,
-      artifact("flowchart LR", { kind: "react", origin: "fence", slug: "counter" }),
-    );
-    expect(seen.filter((r) => r.path === "/v1/prisms")).toHaveLength(3);
-    expect(seen.some((r) => r.path.endsWith("/versions"))).toBe(false);
-  });
-
-  test("python code artifacts are saved as main.py so the sandbox runs Python", async () => {
-    const { api, seen } = prismServer();
-    await persistArtifact(
-      api,
-      EMPTY_REGISTRY,
-      "a1",
-      0,
-      artifact("print(1)", { kind: "code", language: "python", slug: "plot" }),
-    );
-    expect(seen[0]?.body).toMatchObject({
+  test("a code block goes out with its source, and has no tag id to reuse", async () => {
+    const { api, seen } = mockApi(() => savedAs(1, `${ANSWER}:0:fence-code-1`));
+    const script = artifact("console.log(1)", {
       kind: "code",
-      entryFile: "main.py",
-      files: [{ path: "main.py", contentType: "text/x-python" }],
+      title: "Script",
+      origin: "fence",
+      language: "javascript",
+    });
+    const r = await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 0, script);
+    expect(seen[0]?.body).toMatchObject({
+      fence: { kind: "code", language: "javascript", title: "Script", body: "console.log(1)" },
+    });
+    expect(slugForPrism(r.registry, PRISM)).toBeNull();
+  });
+
+  test("newer versions are replaced only when the person asks", async () => {
+    const { api, seen } = mockApi((req) =>
+      (req.body as { replaceNewer: boolean }).replaceNewer
+        ? savedAs(4)
+        : errorEnvelope(409, "conflict", "newer"),
+    );
+    const card = [EMPTY_REGISTRY, CHAT, ANSWER, 0, artifact("x")] as const;
+    await expect(saveArtifact(api, ...card)).rejects.toBeInstanceOf(NewerVersionError);
+    expect((await saveArtifact(api, ...card, true)).occurrence.version).toBe(4);
+    expect(seen).toHaveLength(2);
+  });
+
+  test("a chat's list leaves out deleted Prisms, so their cards save anew", async () => {
+    const entry = (bindingKey: string, status: string) => ({
+      slug: bindingKey,
+      bindingKey,
+      prismId: PRISM,
+      kind: "react",
+      latestVersion: 3,
+      latestSha256: "",
+      status,
+    });
+    const card = (messageId: string, status: string) => ({
+      messageId,
+      ordinal: 0,
+      slug: "kpi",
+      bindingKey: "kpi",
+      prismId: PRISM,
+      version: 3,
+      contentSha256: "",
+      status,
+    });
+    const { api } = mockApi(() =>
+      json({
+        bindings: [entry("kpi", "conflict"), entry("gone", "failed")],
+        occurrences: [card("m1", "saved"), card("m2", "failed")],
+      }),
+    );
+    expect(await loadRegistry(api, CHAT)).toEqual({
+      slugs: { kpi: PRISM },
+      seen: { "m1#0": { prismId: PRISM, version: 3 } },
     });
   });
 });
@@ -172,134 +124,21 @@ describe("artifact → Prism persistence", () => {
 describe("optimistic lock on saveVersion", () => {
   test("sends expectedBaseVersion and turns a 409 into PrismConflictError", async () => {
     const { api, seen } = mockApi(() => errorEnvelope(409, "conflict", "Version conflict"));
-    const err = await saveVersion(api, PRISM, "html", "<p>x</p>", {
+    const err = await saveVersion(api, PRISM, "<p>x</p>", {
       expectedBaseVersion: 4,
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PrismConflictError);
     expect((err as PrismConflictError).expectedBaseVersion).toBe(4);
-    expect(seen[0]?.body).toMatchObject({ bodyContent: "<p>x</p>", expectedBaseVersion: 4 });
+    // No entry file: naming one here once turned every edited script into TypeScript.
+    expect(seen[0]?.body).toEqual({ bodyContent: "<p>x</p>", expectedBaseVersion: 4 });
   });
 
   test("without a lock the field is omitted, as before", async () => {
     const { api, seen } = mockApi(() =>
       json({ id: "v", version: 2, bodyContent: "", contentSha256: "", createdAt: "" }, 201),
     );
-    await saveVersion(api, PRISM, "html", "<p>x</p>");
+    await saveVersion(api, PRISM, "<p>x</p>");
     expect(seen[0]?.body).not.toHaveProperty("expectedBaseVersion");
-  });
-
-  test("hydrateRegistryFromServer merges server bindings and occurrences across devices", async () => {
-    const { api } = mockApi((req) => {
-      if (req.method === "GET" && req.path === "/v1/chats/chat-1/prisms") {
-        return json({
-          bindings: [
-            {
-              slug: "kpi-board",
-              prismId: PRISM,
-              kind: "react",
-              latestVersion: 3,
-              latestSha256: "sha-v3",
-            },
-          ],
-          occurrences: [
-            {
-              messageId: "msg-9",
-              ordinal: 0,
-              slug: "kpi-board",
-              prismId: PRISM,
-              version: 3,
-              contentSha256: "sha-v3",
-            },
-          ],
-        });
-      }
-      return errorEnvelope(404, "not_found", "x");
-    });
-    const hydrated = await hydrateRegistryFromServer(api, "chat-1", EMPTY_REGISTRY);
-    expect(hydrated.slugs["kpi-board"]).toMatchObject({
-      prismId: PRISM,
-      latestVersion: 3,
-      sha: "sha-v3",
-    });
-    expect(hydrated.seen["msg-9#0"]).toEqual({
-      prismId: PRISM,
-      version: 3,
-      slug: "kpi-board",
-    });
-  });
-
-  test("stale legacy a-2 occurrence for another slug never hijacks a new edit of an existing Prism", async () => {
-    const LANDING = "0193b5c2-0000-7000-8000-0000000000a1";
-    const SATE = PRISM;
-    const { api } = mockApi((req) => {
-      if (req.method === "GET" && req.path === "/v1/chats/chat-taichan/prisms") {
-        return json({
-          bindings: [
-            {
-              slug: "taichan-solo-landing",
-              prismId: LANDING,
-              kind: "react",
-              latestVersion: 1,
-              latestSha256: "sha-landing",
-            },
-            {
-              slug: "taichan-sate-3d",
-              prismId: SATE,
-              kind: "react",
-              latestVersion: 1,
-              latestSha256: "sha-sate-v1",
-            },
-          ],
-          occurrences: [
-            {
-              messageId: "a-2",
-              ordinal: 0,
-              slug: "taichan-solo-landing",
-              prismId: LANDING,
-              version: 1,
-              contentSha256: "sha-landing",
-            },
-          ],
-        });
-      }
-      if (req.method === "POST" && req.path === `/v1/prisms/${SATE}/versions`) {
-        return json(
-          {
-            id: "v2",
-            version: 2,
-            bodyContent: "",
-            contentSha256: "",
-            createdAt: "",
-            manifestObjectKey: "",
-          },
-          201,
-        );
-      }
-      if (req.method === "PUT" && req.path === "/v1/chats/chat-taichan/prisms/occurrences") {
-        return new Response(null, { status: 204 });
-      }
-      return errorEnvelope(404, "not_found", "x");
-    });
-
-    const hydrated = await hydrateRegistryFromServer(api, "chat-taichan", {
-      slugs: {},
-      seen: { "a-2#0": { prismId: LANDING, version: 1 } },
-    });
-    expect(hydrated.seen["a-2#0"]).toBeUndefined();
-
-    // Even if a colliding message id were passed, slug/binding validation still versions SATE to v2.
-    const saved = await persistArtifact(
-      api,
-      hydrated,
-      "a-2",
-      0,
-      artifact("sate 10 tusuk", {
-        slug: "taichan-sate-3d",
-        title: "Sate Taichan 3D Interaktif — 10 Tusuk",
-      }),
-      "chat-taichan",
-    );
-    expect(saved.occurrence).toEqual({ prismId: SATE, version: 2 });
   });
 });
 

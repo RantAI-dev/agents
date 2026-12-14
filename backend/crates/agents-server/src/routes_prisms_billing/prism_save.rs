@@ -66,60 +66,6 @@ pub enum SaveOutcome {
     },
 }
 
-/// One attempted save as the live stream announces it before its terminal frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrismAnnouncement {
-    pub ordinal: i32,
-    pub binding_key: String,
-    pub kind: String,
-    pub status: &'static str,
-    pub prism_id: Option<Uuid>,
-    pub version: Option<i32>,
-    pub latest_version: Option<i32>,
-}
-
-impl PrismAnnouncement {
-    #[must_use]
-    pub fn from_outcome(ordinal: i32, outcome: &SaveOutcome) -> Self {
-        match outcome {
-            SaveOutcome::Saved(saved) => Self {
-                ordinal,
-                binding_key: saved.binding_key.clone(),
-                kind: saved.kind.clone(),
-                status: "saved",
-                prism_id: Some(saved.prism_id),
-                version: Some(saved.version),
-                latest_version: Some(saved.latest_version),
-            },
-            SaveOutcome::Conflict {
-                binding_key,
-                prism_id,
-                latest_version,
-                kind,
-            } => Self {
-                ordinal,
-                binding_key: binding_key.clone(),
-                kind: kind.clone(),
-                status: "conflict",
-                prism_id: Some(*prism_id),
-                version: None,
-                latest_version: Some(*latest_version),
-            },
-            SaveOutcome::NotSaved {
-                binding_key, kind, ..
-            } => Self {
-                ordinal,
-                binding_key: binding_key.clone(),
-                kind: kind.clone(),
-                status: "failed",
-                prism_id: None,
-                version: None,
-                latest_version: None,
-            },
-        }
-    }
-}
-
 pub fn entry_file_for(kind: PrismKind, language: Option<CodeLanguage>) -> String {
     match kind {
         PrismKind::Html => "index.html",
@@ -404,16 +350,29 @@ pub async fn save_answer_artifact(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let (latest, prism_kind) = prism_now.unwrap_or((version, kind.clone()));
-        return Ok(SaveOutcome::Saved(SavedArtifact {
-            binding_key: slug,
-            prism_id,
-            version,
-            latest_version: latest,
-            kind: prism_kind,
-            sha256: sha,
-            ordinal,
-        }));
+        if let Some((latest_version, kind)) = prism_now {
+            return Ok(SaveOutcome::Saved(SavedArtifact {
+                binding_key: slug,
+                prism_id,
+                version,
+                latest_version,
+                kind,
+                sha256: sha,
+                ordinal,
+            }));
+        }
+        // Its Prism was deleted, so this card has nothing to open: the save below makes a new one.
+        sqlx::query(
+            "DELETE FROM chat_prism_occurrences \
+             WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
+        )
+        .bind(tenant)
+        .bind(chat)
+        .bind(message_id.to_string())
+        .bind(ordinal)
+        .execute(tx.conn())
+        .await
+        .map_err(|_| internal())?;
     }
 
     // The stored message decides eligibility, never the caller's copy of it.
@@ -464,6 +423,13 @@ pub async fn save_answer_artifact(
         });
     }
 
+    let sha = sha256_hex(&artifact.body);
+    if let Some(saved) = saved_by_old_client(tx, tenant, chat, message_id, ordinal, &sha).await? {
+        let key = saved.binding_key.clone();
+        return insert_occurrence(tx, principal, chat, message_id, ordinal, &key, &sha, saved)
+            .await;
+    }
+
     // A second artifact with the same id in one answer belongs to its own message only.
     let duplicate_same_id: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM chat_prism_occurrences \
@@ -485,7 +451,6 @@ pub async fn save_answer_artifact(
     let binding_lock_key = format!("{tenant}:{chat}:binding:{binding_key}");
     advisory_lock(tx, &binding_lock_key).await?;
 
-    let sha = sha256_hex(&artifact.body);
     let binding: Option<(Uuid, String, i32, String)> = sqlx::query_as(
         "SELECT prism_id, kind, latest_version, latest_sha256 FROM chat_prism_bindings \
          WHERE tenant_id = $1 AND chat_id = $2 AND slug = $3 FOR UPDATE",
@@ -571,6 +536,46 @@ pub async fn save_answer_artifact(
         saved,
     )
     .await
+}
+
+/// The version a browser saved for this answer before the server did. Those occurrences carry the
+/// browser's own message id, so only the text and the time tie them to the stored message; without
+/// this, opening an old card would save its old text as the newest version.
+async fn saved_by_old_client(
+    tx: &mut TenantTx<'_>,
+    tenant: Uuid,
+    chat: Uuid,
+    message_id: Uuid,
+    ordinal: i32,
+    sha: &str,
+) -> Result<Option<SavedArtifact>, ApiError> {
+    let row: Option<(String, Uuid, i32, i32, String)> = sqlx::query_as(
+        "SELECT o.slug, o.prism_id, o.version, p.latest_version, p.kind \
+         FROM chat_prism_occurrences o \
+         JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id AND p.deleted_at IS NULL \
+         JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.chat_id AND m.id = $3 \
+         WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.content_sha256 = $4 \
+           AND o.message_id LIKE 'a-%' AND o.created_at >= m.created_at \
+         ORDER BY o.created_at LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(chat)
+    .bind(message_id)
+    .bind(sha)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(row.map(
+        |(binding_key, prism_id, version, latest_version, kind)| SavedArtifact {
+            binding_key,
+            prism_id,
+            version,
+            latest_version,
+            kind,
+            sha256: sha.to_owned(),
+            ordinal,
+        },
+    ))
 }
 
 enum ExistingOutcome {
