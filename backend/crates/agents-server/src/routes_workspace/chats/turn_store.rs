@@ -15,6 +15,10 @@ use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
+use crate::routes_prisms_billing::artifact_tags::{kind_slug, parse_answer_artifacts};
+use crate::routes_prisms_billing::prism_save::{
+    ArtifactSaveBase, PrismAnnouncement, save_answer_artifact,
+};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
 /// Everything the turn knows once its answer is final.
@@ -48,6 +52,9 @@ pub(super) struct StoredTurn {
     /// `None` for a turn stopped before any answer text existed.
     pub assistant_message_id: Option<MessageId>,
     pub extraction_job: Option<Uuid>,
+    /// What the server saved (or refused) for this answer's artifacts, for the frame before
+    /// the terminal one.
+    pub prisms: Vec<PrismAnnouncement>,
 }
 
 /// # Errors
@@ -127,6 +134,20 @@ pub(super) async fn store_turn(
     // began leaves no row.
     let has_answer =
         !stopped || answer.retraction_reason().is_some() || !assistant_content.trim().is_empty();
+    // Only a kept answer's closed artifacts save, parsed from the masked text being stored.
+    let prism_eligible = has_answer
+        && status == RunStatus::Completed
+        && !stopped
+        && answer.retraction_reason().is_none()
+        && !chat.is_incognito;
+    let prism_artifacts = if prism_eligible {
+        parse_answer_artifacts(&assistant_content)
+            .into_iter()
+            .filter(|a| !a.incomplete)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let stop_mark = stopped.then_some(if turn.checked { "checked" } else { "unchecked" });
     insert_chat_message(
         &mut tx,
@@ -187,6 +208,85 @@ pub(super) async fn store_turn(
         )
         .await
         .map_err(|_| ())?;
+    }
+    // The answer's artifacts save with it, so an unwatched answer is kept too. Each save runs
+    // behind its own savepoint: a failed save is logged and rolled back to it, never failing
+    // or delaying the answer — the save endpoint repairs it later.
+    let mut prism_announcements: Vec<PrismAnnouncement> = Vec::new();
+    let prism_base = ArtifactSaveBase {
+        design_system_id: chat.design_system_id,
+        design_snapshot: chat.design_snapshot.clone(),
+        replace_newer: false,
+    };
+    for artifact in &prism_artifacts {
+        let ordinal = artifact.ordinal;
+        let raw_slug = artifact
+            .named_slug
+            .as_deref()
+            .unwrap_or(artifact.slug.as_str());
+        let fallback_key = if artifact.unnamed || artifact.from_fence {
+            format!("{}:{ordinal}:{raw_slug}", assistant_message_id.as_uuid())
+        } else {
+            raw_slug.to_owned()
+        };
+        if sqlx::query("SAVEPOINT prism_save")
+            .execute(tx.conn())
+            .await
+            .is_err()
+        {
+            tracing::warn!(ordinal, chat_id = %key.session_id, "answer artifact savepoint failed");
+            prism_announcements.push(PrismAnnouncement {
+                ordinal,
+                binding_key: fallback_key,
+                kind: kind_slug(artifact.kind).to_owned(),
+                status: "failed",
+                prism_id: None,
+                version: None,
+                latest_version: None,
+            });
+            continue;
+        }
+        match save_answer_artifact(
+            &mut tx,
+            principal,
+            key.session_id,
+            assistant_message_id.as_uuid(),
+            ordinal,
+            artifact,
+            &prism_base,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                prism_announcements.push(PrismAnnouncement::from_outcome(ordinal, &outcome));
+                let _ = sqlx::query("RELEASE SAVEPOINT prism_save")
+                    .execute(tx.conn())
+                    .await;
+            }
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT prism_save")
+                    .execute(tx.conn())
+                    .await;
+                let _ = sqlx::query("RELEASE SAVEPOINT prism_save")
+                    .execute(tx.conn())
+                    .await;
+                tracing::warn!(
+                    ordinal,
+                    chat_id = %key.session_id,
+                    code = err.code.as_str(),
+                    "answer artifact save failed; the save endpoint can repair it"
+                );
+                prism_announcements.push(PrismAnnouncement {
+                    ordinal,
+                    binding_key: fallback_key,
+                    kind: kind_slug(artifact.kind).to_owned(),
+                    status: "failed",
+                    prism_id: None,
+                    version: None,
+                    latest_version: None,
+                });
+            }
+        }
     }
     // The retained copy of a withdrawn answer (§4.3 step 4). Same transaction as the tombstone: the
     // row either lands with the retraction or not at all, so a message can never be withdrawn while
@@ -308,6 +408,7 @@ pub(super) async fn store_turn(
         user_message_id,
         assistant_message_id: has_answer.then_some(assistant_message_id),
         extraction_job,
+        prisms: prism_announcements,
     })
 }
 

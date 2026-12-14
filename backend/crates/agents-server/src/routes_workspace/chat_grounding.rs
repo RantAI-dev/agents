@@ -345,7 +345,7 @@ pub(super) fn interpolate_prompt(template: &str, user_name: &str, project_name: 
 pub(super) async fn load_design_system_block(
     tx: &mut TenantTx<'_>,
     id: Uuid,
-) -> Result<Option<String>, ApiError> {
+) -> Result<(Option<String>, Option<Value>), ApiError> {
     let row: Option<(String, Value, String)> = sqlx::query_as(
         "SELECT name, tokens_json, design_rules_md FROM design_systems WHERE id = $1",
     )
@@ -354,8 +354,16 @@ pub(super) async fn load_design_system_block(
     .await
     .map_err(|_| internal())?;
     let Some((name, tokens, rules)) = row else {
-        return Ok(None);
+        return Ok((None, None));
     };
+    // The snapshot this turn pins on any Prism its answer makes, resolved once here so a design
+    // system edited mid-turn cannot change what the finished answer stores.
+    let snapshot = serde_json::json!({
+        "id": id,
+        "name": name,
+        "tokensJson": tokens,
+        "rulesMarkdown": rules,
+    });
     let bounded_rules: String = rules
         .trim()
         .chars()
@@ -387,7 +395,7 @@ pub(super) async fn load_design_system_block(
     block.push_str(
         "\nSemantic Tailwind v4 utilities (`bg-canvas`, `bg-surface`, `bg-accent`, `bg-accent-soft`, `text-ink`, `text-muted`, `text-accent`, `border-hairline`, `font-display`, `font-sans`, `rounded-card`) and CSS variables (`--ds-bg`, `--ds-surface`, `--ds-text`, `--ds-muted`, `--ds-accent`, `--ds-border`) are automatically bound to this design system in the rendered preview; prefer them over hardcoded colors.\n",
     );
-    Ok(Some(block))
+    Ok((Some(block), Some(snapshot)))
 }
 
 /// Loads up to 5 authorized Prisms attached to a chat turn as reference context.

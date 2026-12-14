@@ -11,6 +11,7 @@ pub mod agent_eval_runner;
 pub(crate) mod agent_eval_trial;
 pub(crate) mod agent_evals;
 pub(crate) mod agent_evals_dto;
+pub(crate) mod artifact_tags;
 pub(crate) mod eval_finish;
 
 pub use agent_eval_runner::{run_consumer, run_next_eval_job, run_next_eval_job_in_tenant};
@@ -27,6 +28,7 @@ pub(crate) mod prism_comments;
 pub(crate) mod prism_grants;
 mod prism_links;
 pub(crate) mod prism_runtime;
+pub(crate) mod prism_save;
 mod prism_sync;
 mod prisms;
 pub(crate) mod shared;

@@ -35,6 +35,7 @@ pub struct ApiError {
     message: Option<String>,
     errors: Vec<FieldError>,
     retry_after_seconds: Option<u64>,
+    details: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -50,6 +51,10 @@ pub struct ApiErrorBody {
     pub request_id: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<FieldError>,
+    /// Facts a client needs for this code (for `conflict` on a Prism save: `prismId` and
+    /// `latestVersion`). Absent unless the handler that raised the error set them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 impl ApiError {
@@ -60,7 +65,15 @@ impl ApiError {
             message: None,
             errors: Vec::new(),
             retry_after_seconds: None,
+            details: None,
         }
+    }
+
+    /// Caller-safe facts for this code, carried as the envelope's `details` object.
+    #[must_use]
+    pub fn details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     /// A more specific caller-safe sentence than the registry default. Never pass `err.to_string()`.
@@ -109,6 +122,11 @@ impl ApiError {
                 message: message.to_owned(),
                 request_id: request_id.to_owned(),
                 errors: self.errors,
+                details: if status.is_server_error() {
+                    None
+                } else {
+                    self.details
+                },
             },
         };
         (status, headers, Json(body)).into_response()

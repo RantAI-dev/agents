@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use agents_kernel::{AgentId, MessageId, RunId};
+use agents_kernel::{AgentId, MessageId, PrismId, RunId};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -113,6 +113,28 @@ pub enum StreamEventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assistant_message_id: Option<MessageId>,
     },
+    /// The artifacts of the finished answer the server saved as Prisms, announced one frame
+    /// before the terminal `done`/`truncated` frame so the client links its cards without a
+    /// second round trip. Field names stay snake_case like the other frames' fields.
+    PrismsSaved {
+        artifacts: Vec<SavedPrismArtifact>,
+    },
+}
+
+/// One artifact named by a [`StreamEventKind::PrismsSaved`] frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPrismArtifact {
+    pub binding_key: String,
+    pub kind: String,
+    /// `saved`, `conflict` or `failed` (not saved).
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_id: Option<PrismId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<i32>,
+    pub ordinal: i32,
 }
 
 impl StreamEventKind {

@@ -314,6 +314,27 @@ pub(super) async fn run(request: RunRequest) {
     {
         emitter.emit(StreamEventKind::Citations { citations }).await;
     }
+    // One frame before the terminal one: the artifacts this answer just saved, so the client
+    // links its cards without asking again.
+    if !stored.prisms.is_empty() {
+        emitter
+            .emit(StreamEventKind::PrismsSaved {
+                artifacts: stored
+                    .prisms
+                    .iter()
+                    .map(|a| agents_runtime::stream::SavedPrismArtifact {
+                        binding_key: a.binding_key.clone(),
+                        kind: a.kind.clone(),
+                        status: a.status.to_owned(),
+                        prism_id: a.prism_id.map(agents_kernel::PrismId::from_uuid),
+                        version: a.version,
+                        latest_version: a.latest_version,
+                        ordinal: a.ordinal,
+                    })
+                    .collect(),
+            })
+            .await;
+    }
     let user_message_id = Some(stored.user_message_id);
     let assistant_message_id = stored.assistant_message_id;
     // A cut-off partial is its own ending; a withdrawn one already ended with its retract frame.
