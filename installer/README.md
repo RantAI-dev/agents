@@ -75,6 +75,21 @@ Uploaded files are stored on the `files` volume, mounted at `/var/lib/rantai/fil
 `agents-server` and `agents-worker`. Back it up together with `pg_data`. Both images must run as a
 user who can write there.
 
+### Knowledge service (optional)
+
+Documents are indexed in PostgreSQL unless a `rantai-kb` service is named in the environment file.
+Generated Compose passes these to both `agents-server` and `agents-worker`; unset or empty means
+that there is no such service.
+
+| Variable | Meaning |
+|---|---|
+| `RANTAI_KB_URL` | Address of the service, for example `https://kb.example.co.id`. |
+| `RANTAI_KB_API_KEY` | Its API key. Needs the scopes `kb:read`, `kb:write` and `kb:assert-principals`. |
+| `RANTAI_KB_ALLOW_PRIVATE` | `true` accepts a private or loopback address, which is refused otherwise. |
+
+The service itself must run with `KB_UPLOAD_DEDUPE=off`. See
+[docs/ops/dr-and-compliance.md](../docs/ops/dr-and-compliance.md#6-knowledge-service-rantai-kb).
+
 ### Air-gapped bundle
 
 ```json

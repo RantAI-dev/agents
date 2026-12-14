@@ -41,6 +41,25 @@ impl KbScope {
     }
 }
 
+/// What an operator has to repair before the service can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KbConfigProblem {
+    /// The service does not know the API key.
+    KeyRejected,
+    /// The key is valid and may not do everything that is needed.
+    KeyScopeMissing,
+}
+
+/// What the service says about our API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheck {
+    Accepted,
+    Refused(KbConfigProblem),
+    /// It did not answer, or with something else.
+    Unknown,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteBackendStatus {

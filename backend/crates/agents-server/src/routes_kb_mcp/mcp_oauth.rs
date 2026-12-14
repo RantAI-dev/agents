@@ -402,7 +402,7 @@ async fn start_oauth(
     result.unwrap_or_else(|err| err.into_response(&request_id::current()))
 }
 
-fn url_encode(value: &str) -> String {
+pub(super) fn url_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {

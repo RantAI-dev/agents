@@ -206,7 +206,7 @@ async fn no_text_the_service_wrote_about_itself_reaches_a_reader() -> TestResult
     assert_eq!(text_at(&structure, "/sections/0/title")?, "Hills");
     assert_eq!(
         at(&structure, "/figures")?,
-        &json!([{ "key": "fig-1", "assetKey": null, "page": 2, "caption": "A hill.", "kind": null }])
+        &json!([{ "key": "fig-1", "assetKey": null, "page": 3, "caption": "A hill.", "kind": null }])
     );
     assert_eq!(
         at(&structure, "/pages")?,

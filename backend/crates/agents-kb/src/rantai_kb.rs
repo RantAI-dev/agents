@@ -51,8 +51,12 @@ pub enum KnowledgeError {
     Upstream,
     #[error("rantai-kb did not accept the request")]
     Rejected,
-    #[error("rantai-kb denied this principal access to the resource")]
+    /// A `401` or `403`. It is about our API key: what a person may not read is a `404`.
+    #[error("rantai-kb refused our API key")]
     Forbidden,
+    /// A `409` to an upload: the service compares files and has this one already.
+    #[error("rantai-kb refused a file it already holds")]
+    Duplicate,
     #[error("rantai-kb resource not found")]
     NotFound,
     #[error("rantai-kb search response could not be decoded")]
@@ -73,7 +77,7 @@ impl KnowledgeError {
     /// Whether the service could not be reached or could not answer right now.
     ///
     /// Only then may the text stored on our side stand in for its answer. Every other failure is an
-    /// answer, and showing our copy after "you may not read this" would go around it.
+    /// answer, and showing our copy after a refusal would go around it.
     #[must_use]
     pub fn is_unavailable(&self) -> bool {
         matches!(self, Self::Transport | Self::Upstream)
@@ -89,6 +93,7 @@ impl KnowledgeError {
             Self::Upstream => "upstream_failed",
             Self::Rejected => "rejected",
             Self::Forbidden => "forbidden",
+            Self::Duplicate => "duplicate",
             Self::NotFound => "not_found",
             Self::Decode => "undecodable",
         }
