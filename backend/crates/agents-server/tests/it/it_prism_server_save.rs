@@ -1160,3 +1160,184 @@ async fn an_old_card_the_browser_saved_opens_its_own_version() -> TestResult {
     assert_eq!(saved.occurrence.version, 3);
     Ok(())
 }
+
+fn deck_body(heading: &str, aspect_ratio: &str) -> String {
+    format!(
+        "{{\"title\":\"Review\",\"themeId\":\"corporate\",\"aspectRatio\":\"{aspect_ratio}\",\
+         \"slides\":[{{\"slideNumber\":1,\"layoutKind\":\"bullets\",\"heading\":\"{heading}\",\
+         \"bullets\":[\"One\"],\"speakerNotes\":null}}]}}"
+    )
+}
+
+#[tokio::test]
+async fn an_invalid_answer_deck_stays_invalid_and_the_shown_version_stays_valid() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let valid = deck_body("First", "16:9");
+    let message = fx
+        .message(
+            chat,
+            &tag("deck", "deck", "Deck", &valid),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_eq!(saved.validation_status, "ok");
+    assert_eq!(saved.current_version, Some(1));
+    assert_eq!(saved.repair_status.as_deref(), Some("first_pass"));
+
+    // The owner-succeeds pair breaks the deck; the save still lands, marked invalid.
+    let broken = deck_body("", "21:9");
+    let message = fx
+        .message(
+            chat,
+            &tag("deck", "deck", "Deck", &broken),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_eq!(
+        saved.latest_version, 2,
+        "the invalid head is still the highest number"
+    );
+    assert_eq!(saved.validation_status, "invalid");
+    assert!(!saved.validation_diagnostics.is_empty());
+    assert_eq!(
+        saved.current_version,
+        Some(1),
+        "the shown version stays the valid one"
+    );
+
+    let detail = fx.prism(saved.prism_id).await?;
+    assert_eq!(detail.prism.current_version, Some(1));
+    assert_eq!(detail.prism.latest_version, 2);
+    let invalid = detail
+        .versions
+        .iter()
+        .find(|v| v.version == 2)
+        .ok_or("v2 missing")?;
+    assert_eq!(invalid.validation_status, "invalid");
+    assert!(
+        invalid
+            .validation_diagnostics
+            .iter()
+            .any(|d| d.contains("heading"))
+    );
+
+    let reg = fx.registry(chat).await?;
+    let occ = reg
+        .occurrences
+        .iter()
+        .find(|o| o.version == 2)
+        .ok_or("occurrence for v2 missing")?;
+    assert_eq!(occ.validation_status, "invalid");
+    assert_eq!(
+        reg.bindings.first().and_then(|b| b.current_version),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_studio_save_becomes_current_even_when_invalid_with_diagnostics() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let valid = deck_body("First", "16:9");
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            &fx.tok_owner,
+            Some(json!({
+                "kind": "deck", "title": "Studio Deck", "entryFile": "deck.json",
+                "bodyContent": valid,
+                "files": [{ "path": "deck.json", "contentType": "application/json",
+                             "sizeBytes": valid.len(), "sha256Hex": sha256_hex(&valid) }]
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let prism: PrismDto = serde_json::from_value(value)?;
+    assert_eq!(prism.validation_status, "ok");
+
+    let broken = deck_body("", "16:9");
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{}/versions", prism.id),
+            &fx.tok_owner,
+            Some(json!({ "bodyContent": broken })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let version: serde_json::Value = value;
+    assert_eq!(
+        version.get("validationStatus").and_then(Value::as_str),
+        Some("invalid")
+    );
+    let detail = fx.prism(prism.id).await?;
+    assert_eq!(detail.prism.latest_version, 2);
+    assert_eq!(
+        detail.prism.current_version,
+        Some(2),
+        "a person's own Studio save always becomes current"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_render_reports_failed_and_is_not_cached() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let broken = deck_body("", "16:9");
+    let message = fx
+        .message(
+            chat,
+            &tag("deck", "deck", "Deck", &broken),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+
+    let res = fx
+        .app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            format!("/v1/prisms/{}/versions/1/render", saved.prism_id),
+            Some(&fx.tok_owner),
+            None,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get("x-prism-build-status")
+            .and_then(|v| v.to_str().ok()),
+        Some("failed")
+    );
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    Ok(())
+}

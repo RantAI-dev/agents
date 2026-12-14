@@ -299,6 +299,18 @@ pub(super) async fn run(request: RunRequest) {
         // The supervisor ends the run: it also knows what to do when the row cannot be written.
         return;
     };
+    // Validation and the one automatic repair run after the turn committed, in a detached
+    // pass: spawning it neither holds a transaction nor delays the terminal frame below.
+    // Incognito turns saved no artifacts, so their checks list is empty by construction.
+    let pending_prism_checks = stored.pending_prism_checks.clone();
+    if !pending_prism_checks.is_empty() {
+        tokio::spawn(crate::routes_prisms_billing::prism_repair::run_checks(
+            state.clone(),
+            principal,
+            pending_prism_checks,
+            Arc::clone(&policy),
+        ));
+    }
     if let Some(job_id) = stored.extraction_job
         && should_spawn_memory_synthesis(&state, &safe_user_text)
     {

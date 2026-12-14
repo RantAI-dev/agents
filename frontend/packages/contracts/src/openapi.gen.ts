@@ -3837,16 +3837,26 @@ export interface components {
             /** @description The binding key this chat versions by (same value as `slug` today): a tag id, or a
              *     message-scoped key for an unnamed tag, a repeated id in one answer, or a fence. */
             bindingKey: string;
+            /**
+             * Format: int32
+             * @description The version shown for this Prism (newest not invalid); `null` before validation existed.
+             */
+            currentVersion?: number | null;
             kind: string;
             latestSha256: string;
             /** Format: int32 */
             latestVersion: number;
             /** Format: uuid */
             prismId: string;
+            /** @description Repair outcome for the occurrence that last saved onto this binding. */
+            repairStatus?: string | null;
             slug: string;
             /** @description `saved` when this binding still names the Prism's head, `conflict` when the head has
              *     moved past what this chat last knew, `failed` when the Prism is gone. */
             status: string;
+            validationDiagnostics?: string[];
+            /** @description Build-check state of the binding's version. */
+            validationStatus?: string;
         };
         ChatPrismOccurrenceDto: {
             /** @description The binding key that produced this occurrence (same value as `slug` today). */
@@ -3857,9 +3867,14 @@ export interface components {
             ordinal: number;
             /** Format: uuid */
             prismId: string;
+            /** @description Repair outcome for this occurrence (`first_pass`, `repaired`, `failed`). */
+            repairStatus?: string | null;
             slug: string;
             /** @description `saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone. */
             status: string;
+            validationDiagnostics?: string[];
+            /** @description Build-check state of the version this occurrence points at. */
+            validationStatus?: string;
             /** Format: int32 */
             version: number;
         };
@@ -5454,6 +5469,13 @@ export interface components {
         };
         PrismDto: {
             createdAt: string;
+            /**
+             * Format: int32
+             * @description The version share links, the gallery and exports show: the newest not-invalid version,
+             *     or the newest overall when every version is invalid. `null` on rows from before this
+             *     field existed; then `latestVersion` is the shown version.
+             */
+            currentVersion?: number | null;
             /** Format: uuid */
             designSystemId?: string | null;
             /** Format: uuid */
@@ -5462,8 +5484,15 @@ export interface components {
             /** Format: int32 */
             latestVersion: number;
             ownedByMe?: boolean;
+            /** @description Repair outcome for the current version of an answer artifact (`first_pass`, `repaired`,
+             *     `failed`); `null` when no repair was attempted or needed. */
+            repairStatus?: string | null;
             title: string;
             updatedAt?: string | null;
+            /** @description Short build-check diagnostics for the current version; empty when it passed. */
+            validationDiagnostics?: string[];
+            /** @description Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`). */
+            validationStatus?: string;
         };
         PrismEditIntent: {
             /** Format: uuid */
@@ -5520,6 +5549,13 @@ export interface components {
              *     for non-code kinds and on rows written before it was recorded. */
             language?: string | null;
             manifestObjectKey: string;
+            /** @description Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`). */
+            repairStatus?: string | null;
+            /** @description Short build-check diagnostics; empty when the version passed or was not checked. */
+            validationDiagnostics?: string[];
+            /** @description Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from
+             *     before validation existed read as `unchecked`. */
+            validationStatus?: string;
             /** Format: int32 */
             version: number;
         };
@@ -6154,12 +6190,21 @@ export interface components {
         };
         SaveChatPrismResponse: {
             bindingKey: string;
+            /**
+             * Format: int32
+             * @description The version this Prism shows (newest not invalid, or newest when all are invalid).
+             */
+            currentVersion?: number | null;
             kind: string;
             /** Format: int32 */
             latestVersion: number;
             occurrence: components["schemas"]["ChatPrismOccurrenceDto"];
             /** Format: uuid */
             prismId: string;
+            repairStatus?: string | null;
+            validationDiagnostics?: string[];
+            /** @description Build-check state of the saved version; a person's save is stored either way. */
+            validationStatus?: string;
         };
         /** @enum {string} */
         ScoreReason: "inaccurate" | "wrong_language" | "too_long" | "other";

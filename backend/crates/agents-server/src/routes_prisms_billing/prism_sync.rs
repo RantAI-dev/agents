@@ -27,9 +27,41 @@ use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 
-type BindingRow = (String, Uuid, String, i32, String, Option<i32>);
-type OccurrenceRow = (String, i32, String, Uuid, i32, String, Option<i32>);
-type DuplicateVersionRow = (String, Option<Value>, Option<String>, Option<String>);
+type BindingRow = (
+    String,
+    Uuid,
+    String,
+    i32,
+    String,
+    Option<i32>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<String>,
+);
+type OccurrenceRow = (
+    String,
+    i32,
+    String,
+    Uuid,
+    i32,
+    String,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<String>,
+);
+type DuplicateVersionRow = (
+    String,
+    Option<Value>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// Loads a tenant-scoped Design System into a self-contained immutable snapshot JSON for a version.
 pub(super) async fn resolve_design_snapshot(
@@ -121,8 +153,10 @@ async fn duplicate_prism(
 
         let ver_row: Option<DuplicateVersionRow> =
             sqlx::query_as(
-                "SELECT body_content, design_snapshot_json, entry_file, language FROM prism_versions \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+                "SELECT body_content, design_snapshot_json, entry_file, language, \
+                        validation_status, validation_diagnostics, repair_status \
+                 FROM prism_versions \
+                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
             )
         .bind(principal.tenant_id.as_uuid())
         .bind(source_id)
@@ -130,7 +164,16 @@ async fn duplicate_prism(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let Some((body_content, design_snapshot, source_entry, source_language)) = ver_row else {
+        let Some((
+            body_content,
+            design_snapshot,
+            source_entry,
+            source_language,
+            source_validation_status,
+            source_validation_diagnostics,
+            source_repair_status,
+        )) = ver_row
+        else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
 
@@ -174,8 +217,8 @@ async fn duplicate_prism(
         let created = Utc::now();
         sqlx::query(
             "INSERT INTO prisms \
-               (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7)",
+               (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, current_version, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, 1, 1, $7, $7)",
         )
         .bind(new_id)
         .bind(principal.tenant_id.as_uuid())
@@ -191,8 +234,9 @@ async fn duplicate_prism(
         sqlx::query(
             "INSERT INTO prism_versions \
                (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-                design_snapshot_json, created_at, entry_file, language) \
-             VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10)",
+                design_snapshot_json, created_at, entry_file, language, validation_status, \
+                validation_diagnostics, repair_status) \
+             VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(Uuid::now_v7())
         .bind(principal.tenant_id.as_uuid())
@@ -204,6 +248,9 @@ async fn duplicate_prism(
         .bind(created)
         .bind(&entry_file)
         .bind(source_language)
+        .bind(&source_validation_status)
+        .bind(&source_validation_diagnostics)
+        .bind(&source_repair_status)
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -232,6 +279,17 @@ async fn duplicate_prism(
             updated_at: Some(created_iso),
             design_system_id,
             owned_by_me: true,
+            current_version: Some(1),
+            validation_status: super::prism_validate::effective_status(
+                source_validation_status.as_deref(),
+                None,
+                Utc::now(),
+            )
+            .to_owned(),
+            validation_diagnostics: super::prism_validate::parse_diagnostics(
+                source_validation_diagnostics.as_deref(),
+            ),
+            repair_status: source_repair_status,
         })
         .into_response())
     }
@@ -277,9 +335,16 @@ async fn get_chat_prism_registry(
 
         let binding_rows: Vec<BindingRow> = sqlx::query_as(
             "SELECT b.slug, b.prism_id, b.kind, b.latest_version, b.latest_sha256, \
-                        CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version \
+                        CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version, \
+                        p.current_version, v.validation_status, v.validation_diagnostics, \
+                        v.validation_checked_at, \
+                        (SELECT o.repair_status FROM chat_prism_occurrences o \
+                         WHERE o.tenant_id = b.tenant_id AND o.chat_id = b.chat_id AND o.slug = b.slug \
+                         ORDER BY o.created_at DESC LIMIT 1) AS repair_status \
              FROM chat_prism_bindings b \
              LEFT JOIN prisms p ON p.tenant_id = b.tenant_id AND p.id = b.prism_id \
+             LEFT JOIN prism_versions v ON v.tenant_id = b.tenant_id AND v.prism_id = b.prism_id \
+               AND v.version = COALESCE(p.current_version, b.latest_version) \
              WHERE b.tenant_id = $1 AND b.chat_id = $2 \
              ORDER BY b.updated_at DESC",
         )
@@ -291,9 +356,13 @@ async fn get_chat_prism_registry(
 
         let occ_rows: Vec<OccurrenceRow> = sqlx::query_as(
             "SELECT o.message_id, o.ordinal, o.slug, o.prism_id, o.version, o.content_sha256, \
-                        CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version \
+                        CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version, \
+                        v.validation_status, v.validation_diagnostics, v.validation_checked_at, \
+                        o.repair_status \
              FROM chat_prism_occurrences o \
              LEFT JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id \
+             LEFT JOIN prism_versions v ON v.tenant_id = o.tenant_id AND v.prism_id = o.prism_id \
+               AND v.version = o.version \
              WHERE o.tenant_id = $1 AND o.chat_id = $2 \
              ORDER BY o.created_at ASC",
         )
@@ -311,7 +380,19 @@ async fn get_chat_prism_registry(
             bindings: binding_rows
                 .into_iter()
                 .map(
-                    |(slug, prism_id, kind, latest_version, latest_sha256, head_version)| {
+                    |(
+                        slug,
+                        prism_id,
+                        kind,
+                        latest_version,
+                        latest_sha256,
+                        head_version,
+                        current_version,
+                        v_status,
+                        v_diag,
+                        v_at,
+                        repair_status,
+                    )| {
                         let status = match head_version {
                             None => "failed",
                             Some(head) if head != latest_version => "conflict",
@@ -326,6 +407,17 @@ async fn get_chat_prism_registry(
                             latest_version,
                             latest_sha256,
                             status,
+                            current_version,
+                            validation_status: super::prism_validate::effective_status(
+                                v_status.as_deref(),
+                                v_at,
+                                Utc::now(),
+                            )
+                            .to_owned(),
+                            validation_diagnostics: super::prism_validate::parse_diagnostics(
+                                v_diag.as_deref(),
+                            ),
+                            repair_status,
                         }
                     },
                 )
@@ -341,6 +433,10 @@ async fn get_chat_prism_registry(
                         version,
                         content_sha256,
                         head_version,
+                        v_status,
+                        v_diag,
+                        v_at,
+                        repair_status,
                     )| {
                         ChatPrismOccurrenceDto {
                             binding_key: slug.clone(),
@@ -355,6 +451,16 @@ async fn get_chat_prism_registry(
                             prism_id,
                             version,
                             content_sha256,
+                            validation_status: super::prism_validate::effective_status(
+                                v_status.as_deref(),
+                                v_at,
+                                Utc::now(),
+                            )
+                            .to_owned(),
+                            validation_diagnostics: super::prism_validate::parse_diagnostics(
+                                v_diag.as_deref(),
+                            ),
+                            repair_status,
                         }
                     },
                 )
@@ -616,11 +722,39 @@ async fn save_chat_prism(
                 tx.commit()
                     .await
                     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                // Committed: check what was stored, with no transaction open. The save stands
+                // either way; an invalid answer artifact does not become the shown version.
+                let view = super::prism_validate::validate_and_store(
+                    &state,
+                    &principal,
+                    saved.prism_id,
+                    saved.version,
+                    false,
+                    Some(&super::prism_validate::OccurrenceKey {
+                        chat_id,
+                        message_id: body.message_id.to_string(),
+                        ordinal: body.ordinal,
+                    }),
+                )
+                .await
+                .ok();
+                let validation_status = view
+                    .as_ref()
+                    .map_or_else(|| "unchecked".to_owned(), |v| v.validation_status.clone());
+                let validation_diagnostics = view
+                    .as_ref()
+                    .map_or_else(Vec::new, |v| v.validation_diagnostics.clone());
+                let repair_status = view.as_ref().and_then(|v| v.repair_status.clone());
+                let current_version = view.as_ref().and_then(|v| v.current_version);
                 Ok(Json(SaveChatPrismResponse {
                     binding_key: saved.binding_key.clone(),
                     latest_version: saved.latest_version,
                     prism_id: saved.prism_id,
                     kind: saved.kind.clone(),
+                    validation_status: validation_status.clone(),
+                    validation_diagnostics: validation_diagnostics.clone(),
+                    repair_status: repair_status.clone(),
+                    current_version,
                     occurrence: ChatPrismOccurrenceDto {
                         message_id: body.message_id.to_string(),
                         ordinal: body.ordinal,
@@ -630,6 +764,9 @@ async fn save_chat_prism(
                         version: saved.version,
                         content_sha256: saved.sha256,
                         status: "saved".to_owned(),
+                        validation_status,
+                        validation_diagnostics,
+                        repair_status,
                     },
                 })
                 .into_response())

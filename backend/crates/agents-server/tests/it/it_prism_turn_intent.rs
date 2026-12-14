@@ -1039,3 +1039,69 @@ async fn create_intent_reuses_the_version_model_unless_the_request_names_one() -
     assert_eq!(fx.stub.model_of(2), "explicit-model", "named model wins");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_invalid_answer_artifact_is_repaired_once_by_its_own_model() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    let deck = |heading: &str| {
+        format!(
+            "{{\"title\":\"Review\",\"themeId\":\"corporate\",\"aspectRatio\":\"16:9\",\
+             \"slides\":[{{\"slideNumber\":1,\"layoutKind\":\"bullets\",\"heading\":\"{heading}\",\
+             \"bullets\":[\"One\"],\"speakerNotes\":null}}]}}"
+        )
+    };
+    // First the model writes a deck with an empty heading; its one repair writes a fixed one.
+    fx.stub.enqueue(&format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{}</rantai-artifact>",
+        deck("")
+    ))?;
+    fx.stub.enqueue(&deck("Fixed"))?;
+    fx.turn(
+        chat,
+        json!({
+            "content": "make a deck",
+            "prismIntent": { "create": { "kind": "deck" } }
+        }),
+    )
+    .await?;
+
+    // The repair runs after the turn's last frame; poll the registry until it lands.
+    let mut repaired = Value::Null;
+    for _ in 0..100 {
+        let reg = fx.registry(chat).await?;
+        let occ = reg
+            .get("occurrences")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.first())
+            .cloned()
+            .unwrap_or(Value::Null);
+        if occ.get("repairStatus").and_then(Value::as_str) == Some("repaired") {
+            repaired = occ;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        repaired.get("repairStatus").and_then(Value::as_str),
+        Some("repaired"),
+        "occurrence after repair: {repaired}"
+    );
+    assert_eq!(repaired.get("version").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        repaired.get("validationStatus").and_then(Value::as_str),
+        Some("ok")
+    );
+
+    // Exactly one repair call was made, carrying the stored source and the diagnostics.
+    let repair_calls = fx
+        .stub
+        .bodies()
+        .iter()
+        .filter(|body| body.contains("failed its build check"))
+        .count();
+    assert_eq!(repair_calls, 1, "one repair per occurrence");
+    Ok(())
+}

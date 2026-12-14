@@ -144,7 +144,7 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
         design_snapshot,
     )
     .await
-    .unwrap_or_else(|_| body.to_owned());
+    .map_or_else(|_| body.to_owned(), |preview| preview.html);
 
     let safe_title = crate::escape_html(title);
     let safe_kind = human_kind_label(kind);

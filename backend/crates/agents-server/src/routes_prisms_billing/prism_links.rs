@@ -71,8 +71,8 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        let latest_row: Option<i32> = match sqlx::query_scalar(
-            "SELECT latest_version FROM prisms \
+        let latest_row: Option<(i32, Option<i32>)> = match sqlx::query_as(
+            "SELECT latest_version, current_version FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(principal.tenant_id.as_uuid())
@@ -83,9 +83,11 @@ async fn create_public_link(
             Ok(value) => value,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
-        let Some(latest_version) = latest_row else {
+        let Some((latest_version, current_version)) = latest_row else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         };
+        // A share link with no version named shows the current (newest not-invalid) version.
+        let latest_version = current_version.unwrap_or(latest_version);
         let version = match body.version {
             Some(requested) if requested >= 1 => {
                 let exists: bool = match sqlx::query_scalar(
