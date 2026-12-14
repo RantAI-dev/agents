@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 fn sse_text(text: &str) -> String {
     let chunk = json!({"choices": [{"delta": {"content": text}}]});
-    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}});
+    format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
 }
 
 /// Answers every model call with the next queued reply and keeps each request body, so a
@@ -1037,5 +1038,113 @@ async fn create_intent_reuses_the_version_model_unless_the_request_names_one() -
     )
     .await?;
     assert_eq!(fx.stub.model_of(2), "explicit-model", "named model wins");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_invalid_answer_artifact_is_repaired_once_by_its_own_model() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    let deck = |heading: &str| {
+        format!(
+            "{{\"title\":\"Review\",\"themeId\":\"corporate\",\"aspectRatio\":\"16:9\",\
+             \"slides\":[{{\"slideNumber\":1,\"layoutKind\":\"bullets\",\"heading\":\"{heading}\",\
+             \"bullets\":[\"One\"],\"speakerNotes\":null}}]}}"
+        )
+    };
+    // First the model writes a deck with an empty heading; its one repair writes a fixed one.
+    fx.stub.enqueue(&format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{}</rantai-artifact>",
+        deck("")
+    ))?;
+    fx.stub.enqueue(&deck("Fixed"))?;
+    fx.turn(
+        chat,
+        json!({
+            "content": "make a deck",
+            "prismIntent": { "create": { "kind": "deck" } }
+        }),
+    )
+    .await?;
+
+    // The repair runs after the turn's last frame; poll the registry until it lands.
+    let mut repaired = Value::Null;
+    for _ in 0..100 {
+        let reg = fx.registry(chat).await?;
+        let occ = reg
+            .get("occurrences")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.first())
+            .cloned()
+            .unwrap_or(Value::Null);
+        if occ.get("repairStatus").and_then(Value::as_str) == Some("repaired") {
+            repaired = occ;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        repaired.get("repairStatus").and_then(Value::as_str),
+        Some("repaired"),
+        "occurrence after repair: {repaired}"
+    );
+    assert_eq!(repaired.get("version").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        repaired.get("validationStatus").and_then(Value::as_str),
+        Some("ok")
+    );
+
+    // Exactly one repair call was made, carrying the stored source and the diagnostics.
+    let repair_calls = fx
+        .stub
+        .bodies()
+        .iter()
+        .filter(|body| body.contains("failed its build check"))
+        .count();
+    assert_eq!(repair_calls, 1, "one repair per occurrence");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repair_that_is_still_invalid_stores_nothing_but_is_paid_for() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    let broken = "{\"title\":\"\",\"slides\":[]}";
+    fx.stub.enqueue(&format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{broken}</rantai-artifact>"
+    ))?;
+    fx.stub.enqueue(broken)?;
+    fx.turn(chat, json!({ "content": "make a deck" })).await?;
+
+    let mut occ = Value::Null;
+    for _ in 0..100 {
+        occ = fx
+            .registry(chat)
+            .await?
+            .pointer("/occurrences/0")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if occ.get("repairStatus").and_then(Value::as_str) == Some("failed") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        occ.get("repairStatus").and_then(Value::as_str),
+        Some("failed"),
+        "{occ}"
+    );
+    assert_eq!(occ.get("version").and_then(Value::as_i64), Some(1));
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let paid: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM usage_events WHERE purpose = 'prism_repair'",
+    )
+    .fetch_one(tx.conn())
+    .await?;
+    assert_eq!(paid, 1, "the repair call used tokens");
     Ok(())
 }

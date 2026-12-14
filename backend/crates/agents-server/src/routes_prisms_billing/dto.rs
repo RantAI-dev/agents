@@ -44,6 +44,21 @@ pub struct PrismDto {
     pub design_system_id: Option<Uuid>,
     #[serde(default)]
     pub owned_by_me: bool,
+    /// The version share links, the gallery and exports show: the newest not-invalid version,
+    /// or the newest overall when every version is invalid. A version a person saved is never
+    /// passed over.
+    #[serde(default)]
+    pub current_version: Option<i32>,
+    /// Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`).
+    #[serde(default)]
+    pub validation_status: String,
+    /// Short build-check diagnostics for the current version; empty when it passed.
+    #[serde(default)]
+    pub validation_diagnostics: Vec<String>,
+    /// Repair outcome for the current version of an answer artifact (`first_pass`, `repaired`,
+    /// `failed`); `null` when no repair was attempted or needed.
+    #[serde(default)]
+    pub repair_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -62,6 +77,16 @@ pub struct PrismVersionDto {
     /// for non-code kinds and on rows written before it was recorded.
     #[serde(default)]
     pub language: Option<String>,
+    /// Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from
+    /// before validation existed read as `unchecked`.
+    #[serde(default)]
+    pub validation_status: String,
+    /// Short build-check diagnostics; empty when the version passed or was not checked.
+    #[serde(default)]
+    pub validation_diagnostics: Vec<String>,
+    /// Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`).
+    #[serde(default)]
+    pub repair_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -139,6 +164,17 @@ pub struct ChatPrismBindingDto {
     /// `saved` when this binding still names the Prism's head, `conflict` when the head has
     /// moved past what this chat last knew, `failed` when the Prism is gone.
     pub status: String,
+    /// The version shown for this Prism (newest not invalid); `null` when it is gone.
+    #[serde(default)]
+    pub current_version: Option<i32>,
+    /// Build-check state of the binding's version.
+    #[serde(default)]
+    pub validation_status: String,
+    #[serde(default)]
+    pub validation_diagnostics: Vec<String>,
+    /// Repair outcome for the occurrence that last saved onto this binding.
+    #[serde(default)]
+    pub repair_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -154,6 +190,14 @@ pub struct ChatPrismOccurrenceDto {
     pub content_sha256: String,
     /// `saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone.
     pub status: String,
+    /// Build-check state of the version this occurrence points at.
+    #[serde(default)]
+    pub validation_status: String,
+    #[serde(default)]
+    pub validation_diagnostics: Vec<String>,
+    /// Repair outcome for this occurrence (`repairing`, `first_pass`, `repaired`, `failed`).
+    #[serde(default)]
+    pub repair_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -195,6 +239,16 @@ pub struct SaveChatPrismResponse {
     pub latest_version: i32,
     pub binding_key: String,
     pub kind: String,
+    /// Build-check state of the saved version; a person's save is stored either way.
+    #[serde(default)]
+    pub validation_status: String,
+    #[serde(default)]
+    pub validation_diagnostics: Vec<String>,
+    #[serde(default)]
+    pub repair_status: Option<String>,
+    /// The version this Prism shows (newest not invalid, or newest when all are invalid).
+    #[serde(default)]
+    pub current_version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

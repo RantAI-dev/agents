@@ -56,6 +56,13 @@ fn cache_put(state: &AppState, key: String, html: String) {
     }
 }
 
+/// A compiled preview plus whether its build succeeded, so the render endpoint can say so
+/// machine-readably instead of leaving the caller to sniff the HTML.
+pub(crate) struct CompiledPreview {
+    pub html: String,
+    pub build_ok: bool,
+}
+
 /// Compiles any Prism kind (`react`, `mermaid`, `html`, `svg`, `deck`, `markdown`, `code`) into a
 /// self-contained zero-network HTML document suitable for `<iframe sandbox="allow-scripts">`.
 /// Build errors are returned as diagnostic HTML with `postMessage` error telemetry and are NEVER
@@ -67,7 +74,7 @@ pub(crate) async fn compile_prism_html(
     body: &str,
     content_sha256: &str,
     design_snapshot: Option<&Value>,
-) -> Result<String, ApiError> {
+) -> Result<CompiledPreview, ApiError> {
     let palette = ResolvedDesignPalette::from_snapshot(design_snapshot);
     let design_hash = design_snapshot
         .and_then(|v| serde_json::to_string(v).ok())
@@ -78,16 +85,19 @@ pub(crate) async fn compile_prism_html(
         sha256_hex(body),
     );
     if let Some(cached) = cache_get(state, &cache_key) {
-        return Ok(cached);
+        return Ok(CompiledPreview {
+            html: cached,
+            build_ok: true,
+        });
     }
 
-    let (html, cacheable) = match kind {
+    let (html, cacheable, build_ok) = match kind {
         "react" => match state
             .sandbox
             .build_react_preview_with_palette(body, title, &palette)
             .await
         {
-            Ok(built) => (built.html, true),
+            Ok(built) => (built.html, true, true),
             Err(err) => {
                 let escaped = crate::escape_html(&err.to_string());
                 let doc = wrap_html_preview_with_palette(
@@ -104,7 +114,7 @@ pub(crate) async fn compile_prism_html(
                     title,
                     &palette,
                 );
-                (doc, false)
+                (doc, false, false)
             }
         },
         "mermaid" => match state
@@ -112,7 +122,7 @@ pub(crate) async fn compile_prism_html(
             .build_mermaid_preview_with_palette(body, title, &palette)
             .await
         {
-            Ok(built) => (built.html, true),
+            Ok(built) => (built.html, true, true),
             Err(err) => {
                 let escaped = crate::escape_html(&err.to_string());
                 let doc = wrap_html_preview_with_palette(
@@ -129,23 +139,43 @@ pub(crate) async fn compile_prism_html(
                     title,
                     &palette,
                 );
-                (doc, false)
+                (doc, false, false)
             }
         },
-        "html" => (wrap_html_preview_with_palette(body, title, &palette), true),
-        "svg" => (
-            wrap_html_preview_with_palette(
-                &format!(
-                    "<div style=\"min-height:100vh;display:flex;align-items:center;\
-                     justify-content:center;padding:24px;background:var(--ds-bg)\">{body}</div>"
+        "html" => {
+            let build_ok = !body.trim().is_empty();
+            (
+                wrap_html_preview_with_palette(body, title, &palette),
+                build_ok,
+                build_ok,
+            )
+        }
+        "svg" => {
+            let build_ok = super::prism_validate::svg_diagnostics(body).is_empty();
+            (
+                wrap_html_preview_with_palette(
+                    &format!(
+                        "<div style=\"min-height:100vh;display:flex;align-items:center;\
+                         justify-content:center;padding:24px;background:var(--ds-bg)\">{body}</div>"
+                    ),
+                    title,
+                    &palette,
                 ),
-                title,
-                &palette,
-            ),
-            true,
-        ),
+                build_ok,
+                build_ok,
+            )
+        }
         "deck" => match serde_json::from_str::<DeckDocument>(body) {
-            Ok(deck) => (render_deck_html_with_palette(&deck, false, &palette), true),
+            // A deck that parses still renders (existing stored decks keep opening); the
+            // validator's verdict only decides the reported build status.
+            Ok(deck) => {
+                let build_ok = agents_sandbox::validate_deck(&deck).is_ok();
+                (
+                    render_deck_html_with_palette(&deck, false, &palette),
+                    build_ok,
+                    build_ok,
+                )
+            }
             Err(err) => (
                 wrap_html_preview_with_palette(
                     &format!(
@@ -160,6 +190,7 @@ pub(crate) async fn compile_prism_html(
                     &palette,
                 ),
                 false,
+                false,
             ),
         },
         _ => (
@@ -173,16 +204,19 @@ pub(crate) async fn compile_prism_html(
                 &palette,
             ),
             true,
+            true,
         ),
     };
 
     if cacheable {
         cache_put(state, cache_key, html.clone());
     }
-    Ok(html)
+    Ok(CompiledPreview { html, build_ok })
 }
 
-pub(crate) fn isolated_html_response(html: String, cache_control: &'static str) -> Response {
+/// The isolated preview response. Its build status travels in `X-Prism-Build-Status`, and a
+/// failed build is never cacheable.
+pub(crate) fn isolated_html_response(html: String, build_ok: bool) -> Response {
     let mut response = Html(html).into_response();
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
@@ -203,8 +237,16 @@ pub(crate) fn isolated_html_response(html: String, cache_control: &'static str) 
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(
+        HeaderName::from_static("x-prism-build-status"),
+        HeaderValue::from_static(if build_ok { "ok" } else { "failed" }),
+    );
+    headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(cache_control),
+        HeaderValue::from_static(if build_ok {
+            "private, max-age=300"
+        } else {
+            "no-store"
+        }),
     );
     response
 }
@@ -303,7 +345,7 @@ async fn render_prism_version(
             row
         };
 
-        let html = compile_prism_html(
+        let compiled = compile_prism_html(
             &state,
             &kind,
             &title,
@@ -312,7 +354,7 @@ async fn render_prism_version(
             design_snapshot.as_ref(),
         )
         .await?;
-        Ok(isolated_html_response(html, "private, max-age=300"))
+        Ok(isolated_html_response(compiled.html, compiled.build_ok))
     }
     .await;
     result.unwrap_or_else(|err| err.into_response(&req_id))
@@ -386,7 +428,7 @@ async fn run_prism_code(
                     "SELECT v.body_content, v.entry_file, v.language \
                      FROM prisms p \
                      JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
-                       AND v.version = p.latest_version \
+                       AND v.version = prism_current_version(p.tenant_id, p.id) \
                      WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
                 )
                 .bind(principal.tenant_id.as_uuid())
@@ -517,4 +559,47 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(render_prism_version))
         .routes(routes!(run_prism_code))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::header;
+
+    use super::isolated_html_response;
+
+    #[test]
+    fn a_failed_preview_says_failed_and_is_never_cached() {
+        let response = isolated_html_response("<p>broken</p>".to_owned(), false);
+        let headers = response.headers();
+        assert_eq!(
+            headers
+                .get("x-prism-build-status")
+                .and_then(|v| v.to_str().ok()),
+            Some("failed")
+        );
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+    }
+
+    #[test]
+    fn a_successful_preview_says_ok_and_may_be_cached() {
+        let response = isolated_html_response("<p>fine</p>".to_owned(), true);
+        let headers = response.headers();
+        assert_eq!(
+            headers
+                .get("x-prism-build-status")
+                .and_then(|v| v.to_str().ok()),
+            Some("ok")
+        );
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=300")
+        );
+    }
 }

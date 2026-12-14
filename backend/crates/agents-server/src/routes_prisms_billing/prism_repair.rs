@@ -1,0 +1,637 @@
+//! The one automatic repair of an invalid answer artifact: the exact stored source and its
+//! diagnostics go back to the model that wrote that version (`prism_versions.model`), the
+//! reply passes the same output guard as a turn, and the corrected source is validated again
+//! before it may become a new version. At most one repair per chat occurrence: the claim is an
+//! atomic update, so racing requests or a retry cannot both repair the same occurrence.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use agents_auth::sessions::Principal;
+use agents_guard::CompiledPolicy;
+use agents_kernel::{ApiError, ErrorCode, PrismId};
+use agents_llm::TokenUsage;
+use agents_llm::client::{Cancel, LlmDelta};
+use agents_mcp::jcs::sha256_hex;
+use agents_prism::{ManifestFileEntry, build_manifest};
+use agents_prompts::{PromptId, prompt};
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::artifact_tags::{parse_answer_artifacts, unwrap_fence};
+use super::prism_save::{content_type_for, entry_file_for, parse_stored_language};
+use super::prism_validate::{
+    OccurrenceKey, PendingPrismCheck, ValidationOutcome, VersionValidation, validate_and_store,
+    validate_body,
+};
+use super::prisms::parse_prism_kind;
+use super::shared::tenant_tx;
+use crate::AppState;
+use crate::routes_workspace::chat_guard::OutputGuard;
+use crate::routes_workspace::chat_replies::build_llm_request;
+use crate::routes_workspace::prism_turn::usable_version_model;
+use crate::routes_workspace::usage::{SideUsage, UsagePurpose, record_side_usage};
+
+/// After this long a repair claim left by a crash may be taken again.
+const REPAIR_CLAIM_STALE_MINUTES: i64 = 15;
+
+const REPAIR_SYSTEM_PROMPT: &str = prompt(PromptId::PrismRepair).text;
+
+/// A repair that takes longer than this is given up, well before its claim may be taken again.
+const REPAIR_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How often, one second apart, to look again at a check another request is running.
+const CHECK_WAITS: u32 = 120;
+
+/// The user prompt for a repair: the exact stored source and the diagnostics that failed it.
+pub(crate) fn repair_prompt(source: &str, diagnostics: &[String]) -> String {
+    let listed = if diagnostics.is_empty() {
+        "The build check failed, with no further detail recorded.".to_owned()
+    } else {
+        diagnostics
+            .iter()
+            .map(|d| format!("- {d}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "This artifact source failed its build check.\n\nDiagnostics:\n{listed}\n\n\
+         Stored source:\n{source}\n\nReturn the corrected source only."
+    )
+}
+
+/// The corrected source from a repair reply: an artifact tag's body when the model wrapped one,
+/// otherwise the reply with any outer fence unwrapped (the stored source was already unwrapped).
+pub(crate) fn extract_candidate(reply: &str) -> Option<String> {
+    let tagged = parse_answer_artifacts(reply)
+        .into_iter()
+        .find(|artifact| !artifact.incomplete && !artifact.body.trim().is_empty());
+    let candidate = match tagged {
+        Some(artifact) => artifact.body,
+        None => unwrap_fence(reply),
+    };
+    (!candidate.trim().is_empty()).then_some(candidate)
+}
+
+/// Whether an occurrence row may be claimed for repair now: never claimed, or a claim a crash
+/// left stale. A final outcome (`first_pass`, `repaired`, `failed`) is never claimed again.
+pub(crate) fn repair_claimable(
+    status: Option<&str>,
+    claimed_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    match status {
+        None => true,
+        Some("repairing") => claimed_at.is_some_and(|at| {
+            now.signed_duration_since(at) >= TimeDelta::minutes(REPAIR_CLAIM_STALE_MINUTES)
+        }),
+        Some(_) => false,
+    }
+}
+
+/// Runs the post-commit pass for every artifact a finished turn saved: validate each version,
+/// then repair the invalid ones once. Failures here never fail the turn; they are recorded on
+/// the version and its occurrence instead.
+pub(crate) async fn run_checks(
+    state: AppState,
+    principal: Principal,
+    checks: Vec<PendingPrismCheck>,
+    policy: Arc<CompiledPolicy>,
+) {
+    for check in checks {
+        let occurrence = OccurrenceKey {
+            chat_id: check.chat_id,
+            message_id: check.message_id.clone(),
+            ordinal: check.ordinal,
+        };
+        let Some(view) = checked_view(&state, &principal, &check, &occurrence).await else {
+            continue;
+        };
+        if view.validation_status == "invalid" {
+            attempt_repair(
+                &state,
+                &principal,
+                &check,
+                &view.validation_diagnostics,
+                &policy,
+            )
+            .await;
+        }
+    }
+}
+
+/// The finished check of one version. The browser's own save of the same answer may have started it
+/// first; that request repairs nothing, so this pass waits for its result.
+async fn checked_view(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    occurrence: &OccurrenceKey,
+) -> Option<VersionValidation> {
+    for _ in 0..CHECK_WAITS {
+        let view = validate_and_store(
+            state,
+            principal,
+            check.prism_id,
+            check.version,
+            Some(occurrence),
+        )
+        .await
+        .ok()?;
+        if view.validation_status != "checking" {
+            return Some(view);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
+}
+
+struct RepairContext {
+    kind: String,
+    title: String,
+    body: String,
+    model: Option<String>,
+    entry_file: String,
+    language: Option<String>,
+    design_snapshot: Option<Value>,
+    claimed_at: DateTime<Utc>,
+}
+
+/// Loads everything a repair needs and claims the occurrence in the same short transaction.
+/// Returns `None` when the occurrence is ineligible (gone, incognito, withdrawn, already
+/// repaired, or a newer version saved meanwhile) or when another caller holds the claim.
+async fn claim_repair(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+) -> Result<Option<RepairContext>, ApiError> {
+    let tenant = principal.tenant_id.as_uuid();
+    let mut tx = tenant_tx(state, principal).await?;
+    type ClaimRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<Value>,
+        i32,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+    );
+    let row: Option<ClaimRow> = sqlx::query_as(
+        "SELECT p.kind, p.title, COALESCE(v.body_content, ''), v.model, v.entry_file, \
+                v.language, v.design_snapshot_json, p.latest_version, s.is_incognito, \
+                COALESCE(m.status, ''), m.stopped, m.finish_outcome, o.repair_claimed_at, \
+                o.repair_status \
+         FROM prism_versions v \
+         JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+         JOIN chat_prism_occurrences o ON o.tenant_id = v.tenant_id AND o.prism_id = v.prism_id \
+           AND o.version = v.version AND o.chat_id = $4 AND o.message_id = $5 AND o.ordinal = $6 \
+         JOIN chat_sessions s ON s.tenant_id = o.tenant_id AND s.id = o.chat_id \
+         LEFT JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.chat_id \
+           AND m.id = $7::uuid \
+         WHERE v.tenant_id = $1 AND v.prism_id = $2 AND v.version = $3",
+    )
+    .bind(tenant)
+    .bind(check.prism_id)
+    .bind(check.version)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .bind(&check.message_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let Some((
+        kind,
+        title,
+        body,
+        model,
+        entry_file,
+        language,
+        design_snapshot,
+        latest_version,
+        is_incognito,
+        message_status,
+        stopped,
+        finish_outcome,
+        claimed_at,
+        repair_status,
+    )) = row
+    else {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    };
+    let eligible = !is_incognito
+        && latest_version == check.version
+        && message_status == "active"
+        && stopped.is_none()
+        && finish_outcome.as_deref() != Some("failed")
+        && repair_claimable(repair_status.as_deref(), claimed_at, Utc::now());
+    if !eligible {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    }
+    let claimed = sqlx::query(
+        "UPDATE chat_prism_occurrences SET repair_status = 'repairing', repair_claimed_at = now() \
+         WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
+           AND prism_id = $5 AND version = $6 \
+           AND (repair_status IS NULL \
+                OR (repair_status = 'repairing' \
+                    AND repair_claimed_at < now() - interval '15 minutes'))",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .bind(check.prism_id)
+    .bind(check.version)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if claimed.rows_affected() == 0 {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    }
+    let claim_row: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT repair_claimed_at FROM chat_prism_occurrences \
+         WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let Some(claimed_at) = claim_row else {
+        return Ok(None);
+    };
+    let kind_enum = parse_prism_kind(&kind).ok_or_else(|| ApiError::new(ErrorCode::Internal))?;
+    let entry_file = entry_file
+        .unwrap_or_else(|| entry_file_for(kind_enum, parse_stored_language(language.as_deref())));
+    Ok(Some(RepairContext {
+        kind,
+        title,
+        body,
+        model,
+        entry_file,
+        language,
+        design_snapshot,
+        claimed_at,
+    }))
+}
+
+/// Records a failed repair on the occurrence and the version it tried to fix.
+async fn finish_failed(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    claimed_at: DateTime<Utc>,
+) {
+    let tenant = principal.tenant_id.as_uuid();
+    let Ok(mut tx) = tenant_tx(state, principal).await else {
+        return;
+    };
+    let _ = sqlx::query(
+        "UPDATE chat_prism_occurrences SET repair_status = 'failed' \
+         WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
+           AND repair_status = 'repairing' AND repair_claimed_at = $5",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .bind(claimed_at)
+    .execute(tx.conn())
+    .await;
+    let _ = sqlx::query(
+        "UPDATE prism_versions SET repair_status = 'failed' \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND validation_status = 'invalid'",
+    )
+    .bind(tenant)
+    .bind(check.prism_id)
+    .bind(check.version)
+    .execute(tx.conn())
+    .await;
+    let _ = tx.commit().await;
+}
+
+async fn store_repaired(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    ctx: &RepairContext,
+    candidate: &str,
+    checked: &ValidationOutcome,
+    claimed_at: DateTime<Utc>,
+) -> bool {
+    let tenant = principal.tenant_id.as_uuid();
+    let Some(kind) = parse_prism_kind(&ctx.kind) else {
+        return false;
+    };
+    let Ok(mut tx) = tenant_tx(state, principal).await else {
+        return false;
+    };
+    // A newer version saved meanwhile wins; the repair goes nowhere.
+    let head: Option<i32> = sqlx::query_scalar(
+        "SELECT latest_version FROM prisms \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(check.prism_id)
+    .fetch_optional(tx.conn())
+    .await
+    .ok()
+    .flatten();
+    let Some(head_version) = head.filter(|head| *head == check.version) else {
+        let _ = tx.rollback().await;
+        return false;
+    };
+    let Some(new_version) = head_version.checked_add(1) else {
+        let _ = tx.rollback().await;
+        return false;
+    };
+    let Ok(new_version_u32) = u32::try_from(new_version) else {
+        let _ = tx.rollback().await;
+        return false;
+    };
+    let manifest = match build_manifest(
+        PrismId::from_uuid(check.prism_id),
+        principal.tenant_id,
+        new_version_u32,
+        kind,
+        ctx.entry_file.clone(),
+        vec![ManifestFileEntry {
+            path: ctx.entry_file.clone(),
+            content_type: content_type_for(kind).to_owned(),
+            size_bytes: u64::try_from(candidate.len()).unwrap_or_default(),
+            sha256_hex: sha256_hex(candidate),
+        }],
+    ) {
+        Ok(manifest) => manifest,
+        Err(_) => {
+            let _ = tx.rollback().await;
+            return false;
+        }
+    };
+    let diagnostics_json =
+        serde_json::to_string(&checked.diagnostics).unwrap_or_else(|_| "[]".to_owned());
+    let created = Utc::now();
+    let inserted = sqlx::query(
+        "INSERT INTO prism_versions \
+           (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
+            design_snapshot_json, entry_file, language, created_at, model, validation_status, \
+            validation_diagnostics, validation_checked_at, repair_status) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), 'repaired')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant)
+    .bind(check.prism_id)
+    .bind(new_version)
+    .bind(manifest.s3_object_key())
+    .bind(&manifest.content_sha256)
+    .bind(candidate)
+    .bind(ctx.design_snapshot.clone())
+    .bind(&ctx.entry_file)
+    .bind(ctx.language.as_deref())
+    .bind(created)
+    .bind(ctx.model.as_deref())
+    .bind(checked.status)
+    .bind(&diagnostics_json)
+    .execute(tx.conn())
+    .await;
+    if inserted.is_err() {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    let sha = sha256_hex(candidate);
+    let moved = sqlx::query(
+        "UPDATE chat_prism_occurrences SET version = $5, content_sha256 = $6, \
+            repair_status = 'repaired' \
+         WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
+           AND repair_status = 'repairing' AND repair_claimed_at = $7",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .bind(new_version)
+    .bind(&sha)
+    .bind(claimed_at)
+    .execute(tx.conn())
+    .await;
+    let moved = moved.is_ok_and(|result| result.rows_affected() == 1);
+    if !moved {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    let _ = sqlx::query(
+        "UPDATE prisms SET latest_version = $1, updated_at = now() \
+         WHERE tenant_id = $2 AND id = $3",
+    )
+    .bind(new_version)
+    .bind(tenant)
+    .bind(check.prism_id)
+    .execute(tx.conn())
+    .await;
+    let _ = sqlx::query(
+        "UPDATE prism_versions SET repair_status = 'repaired' \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+    )
+    .bind(tenant)
+    .bind(check.prism_id)
+    .bind(check.version)
+    .execute(tx.conn())
+    .await;
+    let _ = sqlx::query(
+        "UPDATE chat_prism_bindings SET latest_version = $4, latest_sha256 = $5, updated_at = now() \
+         WHERE tenant_id = $1 AND chat_id = $2 AND slug = $3 AND prism_id = $6",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(
+        sqlx::query_scalar::<_, String>(
+            "SELECT slug FROM chat_prism_occurrences \
+             WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
+        )
+        .bind(tenant)
+        .bind(check.chat_id)
+        .bind(&check.message_id)
+        .bind(check.ordinal)
+        .fetch_optional(tx.conn())
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default(),
+    )
+    .bind(new_version)
+    .bind(&sha)
+    .bind(check.prism_id)
+    .execute(tx.conn())
+    .await;
+    tx.commit().await.is_ok()
+}
+
+/// The call is paid for whether or not its source can be used.
+async fn record_usage(
+    state: &AppState,
+    principal: &Principal,
+    provider_family: &str,
+    model: &str,
+    usage: TokenUsage,
+) {
+    let side = SideUsage {
+        agent_id: None,
+        is_incognito: false,
+        provider_family,
+        catalog_model: model,
+        purpose: UsagePurpose::PrismRepair,
+        cost_micro_usd: 0,
+    };
+    let Ok(mut tx) = tenant_tx(state, principal).await else {
+        return;
+    };
+    if record_side_usage(&mut tx, side, usage).await.is_err() || tx.commit().await.is_err() {
+        tracing::warn!("prism repair usage not recorded");
+    }
+}
+
+async fn attempt_repair(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    diagnostics: &[String],
+    policy: &CompiledPolicy,
+) {
+    let Ok(Some(ctx)) = claim_repair(state, principal, check).await else {
+        return;
+    };
+    let claimed_at = ctx.claimed_at;
+    let Some(model) = usable_version_model(ctx.model.as_deref()) else {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    };
+    let prompt = repair_prompt(&ctx.body, diagnostics);
+    let Some((client, request, provider_family)) = build_llm_request(
+        state,
+        &prompt,
+        &model,
+        REPAIR_SYSTEM_PROMPT,
+        &[],
+        &[],
+        &[],
+        Some(policy),
+    ) else {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    };
+    let mut stream = client.stream(request, Cancel::never());
+    let mut text = String::new();
+    let mut usage: Option<TokenUsage> = None;
+    // A reply that broke off or reached its length limit is half a document, so it repairs nothing.
+    let whole = tokio::time::timeout(REPAIR_TIMEOUT, async {
+        while let Some(delta) = stream.next_delta().await {
+            match delta {
+                Ok(LlmDelta::Text(part)) => text.push_str(&part),
+                Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
+                Ok(LlmDelta::Done) => return true,
+                Ok(LlmDelta::ToolCallDelta(_)) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    drop(stream);
+    if let Some(usage) = usage {
+        record_usage(state, principal, provider_family, &model, usage).await;
+    }
+    if !whole {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    }
+    // The same output guard as a turn: a withdrawn reply repairs nothing.
+    let (masked, answer, _) = OutputGuard::whole(policy, &text);
+    let candidate = if answer.retraction_reason().is_none() {
+        extract_candidate(&masked)
+    } else {
+        None
+    };
+    let Some(candidate) = candidate else {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    };
+    let checked = validate_body(
+        state,
+        &ctx.kind,
+        &ctx.title,
+        &candidate,
+        ctx.design_snapshot.as_ref(),
+    )
+    .await;
+    if checked.status == "invalid" {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    }
+    if !store_repaired(
+        state, principal, check, &ctx, &candidate, &checked, claimed_at,
+    )
+    .await
+    {
+        finish_failed(state, principal, check, claimed_at).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_repair_prompt_carries_the_exact_source_and_diagnostics() {
+        let prompt = repair_prompt("<svg><rect></svg>", &["unclosed element <rect>".to_owned()]);
+        assert!(prompt.contains("<svg><rect></svg>"), "{prompt}");
+        assert!(prompt.contains("unclosed element <rect>"), "{prompt}");
+        assert!(prompt.contains("corrected source only"), "{prompt}");
+    }
+
+    #[test]
+    fn a_candidate_comes_from_a_tag_or_a_bare_reply() {
+        let tagged = extract_candidate(
+            "Here you go <rantai-artifact id=\"x\" kind=\"svg\"><svg></svg></rantai-artifact>",
+        );
+        assert_eq!(tagged.as_deref(), Some("<svg></svg>"));
+        let bare = extract_candidate("```svg\n<svg></svg>\n```");
+        assert_eq!(bare.as_deref(), Some("<svg></svg>"));
+        assert_eq!(extract_candidate("   "), None);
+    }
+
+    #[test]
+    fn only_an_unclaimed_or_stale_occurrence_can_be_claimed() {
+        let at = Utc::now();
+        assert!(repair_claimable(None, None, at));
+        assert!(!repair_claimable(Some("repairing"), Some(at), at));
+        let stale = at - TimeDelta::minutes(16);
+        assert!(repair_claimable(Some("repairing"), Some(stale), at));
+        assert!(!repair_claimable(Some("repaired"), Some(stale), at));
+        assert!(!repair_claimable(Some("failed"), Some(stale), at));
+        assert!(!repair_claimable(Some("first_pass"), None, at));
+    }
+}

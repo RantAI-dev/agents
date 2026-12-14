@@ -37,6 +37,15 @@ pub struct DeckSlide {
     pub speaker_notes: Option<String>,
 }
 
+/// A metric bullet renders as a value card plus its label, split on `:` or ` - `.
+fn is_metric_line(line: &str) -> bool {
+    let (value, label) = match line.split_once(':').or_else(|| line.split_once(" - ")) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    !value.trim().is_empty() && !label.trim().is_empty()
+}
+
 /// Validates the deck before rendering; every problem is returned in one pass.
 ///
 /// # Errors
@@ -50,6 +59,25 @@ pub fn validate_deck(deck: &DeckDocument) -> Result<(), Vec<FieldError>> {
             "Deck title must not be empty.",
         ));
     }
+    if !matches!(deck.aspect_ratio.trim(), "16:9" | "4:3") {
+        errors.push(FieldError::new(
+            "/aspectRatio",
+            "unsupported",
+            "Deck aspect ratio must be 16:9 or 4:3.",
+        ));
+    }
+    let theme = deck.theme_id.trim();
+    if theme.is_empty()
+        || !theme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        errors.push(FieldError::new(
+            "/themeId",
+            "invalid_slug",
+            "Deck theme id must be a non-empty slug.",
+        ));
+    }
     if !(MIN_SLIDES..=MAX_SLIDES).contains(&deck.slides.len()) {
         errors.push(FieldError::new(
             "/slides",
@@ -58,6 +86,29 @@ pub fn validate_deck(deck: &DeckDocument) -> Result<(), Vec<FieldError>> {
         ));
     }
     for (index, slide) in deck.slides.iter().enumerate() {
+        if slide.heading.trim().is_empty() {
+            errors.push(FieldError::new(
+                format!("/slides/{index}/heading"),
+                "non_empty",
+                "Slide heading must not be empty.",
+            ));
+        }
+        let needed = match slide.layout_kind {
+            SlideLayoutKind::Title => 0,
+            SlideLayoutKind::TwoColumn => 2,
+            SlideLayoutKind::Bullets | SlideLayoutKind::Metric | SlideLayoutKind::Diagram => 1,
+        };
+        if slide.bullets.len() < needed
+            || slide.bullets.iter().any(|b| b.trim().is_empty())
+            || (slide.layout_kind == SlideLayoutKind::Metric
+                && slide.bullets.iter().any(|b| !is_metric_line(b)))
+        {
+            errors.push(FieldError::new(
+                format!("/slides/{index}/bullets"),
+                "invalid_bullets",
+                "This layout needs non-empty bullets; a metric line needs a value and a label (\"42%: growth\").",
+            ));
+        }
         if slide.bullets.len() > MAX_BULLETS_PER_SLIDE {
             errors.push(FieldError::new(
                 format!("/slides/{index}/bullets"),
@@ -86,16 +137,23 @@ mod tests {
     use super::*;
 
     fn slide(number: u32, kind: SlideLayoutKind) -> DeckSlide {
+        let bullets = if kind == SlideLayoutKind::Metric {
+            vec!["42%: growth".to_owned()]
+        } else {
+            vec!["first".to_owned()]
+        };
         DeckSlide {
             slide_number: number,
             layout_kind: kind,
             heading: format!("Slide {number}"),
-            bullets: vec!["first".to_owned()],
+            bullets,
             speaker_notes: Some("notes".to_owned()),
         }
     }
 
     fn sample_deck() -> DeckDocument {
+        let mut two_col = slide(3, SlideLayoutKind::TwoColumn);
+        two_col.bullets = vec!["left".to_owned(), "right".to_owned()];
         DeckDocument {
             title: "Quarterly review".to_owned(),
             theme_id: "corporate".to_owned(),
@@ -103,7 +161,7 @@ mod tests {
             slides: vec![
                 slide(1, SlideLayoutKind::Title),
                 slide(2, SlideLayoutKind::Bullets),
-                slide(3, SlideLayoutKind::TwoColumn),
+                two_col,
                 slide(4, SlideLayoutKind::Metric),
                 slide(5, SlideLayoutKind::Diagram),
             ],
@@ -207,6 +265,75 @@ mod tests {
                 "/slides/0/slideNumber".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn aspect_ratio_must_be_a_supported_ratio() {
+        let mut deck = sample_deck();
+        deck.aspect_ratio = "21:9".to_owned();
+        assert_eq!(validate_fields(&deck), vec!["/aspectRatio".to_owned()]);
+        deck.aspect_ratio = String::new();
+        assert_eq!(validate_fields(&deck), vec!["/aspectRatio".to_owned()]);
+        deck.aspect_ratio = "4:3".to_owned();
+        assert_eq!(validate_deck(&deck), Ok(()));
+    }
+
+    #[test]
+    fn theme_id_must_be_a_non_empty_slug() {
+        let mut deck = sample_deck();
+        deck.theme_id = "  ".to_owned();
+        assert_eq!(validate_fields(&deck), vec!["/themeId".to_owned()]);
+        deck.theme_id = "Corporate Dark!".to_owned();
+        assert_eq!(validate_fields(&deck), vec!["/themeId".to_owned()]);
+        deck.theme_id = "minimal-dark_2".to_owned();
+        assert_eq!(validate_deck(&deck), Ok(()));
+    }
+
+    #[test]
+    fn every_slide_heading_must_be_non_empty() {
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.get_mut(1) {
+            slide.heading = "   ".to_owned();
+        }
+        assert_eq!(validate_fields(&deck), vec!["/slides/1/heading".to_owned()]);
+    }
+
+    #[test]
+    fn layouts_that_need_bullets_require_them() {
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.get_mut(1) {
+            slide.bullets = Vec::new();
+        }
+        assert_eq!(validate_fields(&deck), vec!["/slides/1/bullets".to_owned()]);
+        // A title slide may carry no subtitle bullet.
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.first_mut() {
+            slide.bullets = Vec::new();
+        }
+        assert_eq!(validate_deck(&deck), Ok(()));
+    }
+
+    #[test]
+    fn metric_lines_need_a_value_and_a_label() {
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.get_mut(3) {
+            slide.bullets = vec!["42 percent".to_owned()];
+        }
+        assert_eq!(validate_fields(&deck), vec!["/slides/3/bullets".to_owned()]);
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.get_mut(3) {
+            slide.bullets = vec!["42%: growth".to_owned(), "100 - users".to_owned()];
+        }
+        assert_eq!(validate_deck(&deck), Ok(()));
+    }
+
+    #[test]
+    fn blank_bullet_lines_are_rejected() {
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.get_mut(1) {
+            slide.bullets = vec!["  ".to_owned()];
+        }
+        assert_eq!(validate_fields(&deck), vec!["/slides/1/bullets".to_owned()]);
     }
 
     #[test]

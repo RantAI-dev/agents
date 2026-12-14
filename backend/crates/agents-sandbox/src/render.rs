@@ -274,11 +274,9 @@ import { createRoot } from "react-dom/client";
 import * as UserModule from "./user.tsx";
 
 const Mod = UserModule as Record<string, unknown>;
-const Candidate =
-  Mod.default ||
-  Mod.App ||
-  Object.values(Mod).find((v) => typeof v === "function") ||
-  (() => React.createElement("div", { style: { padding: 24, color: "#b91c1c" } }, "No React component exported. Export a default function component."));
+// Only a default or `App` export is mountable: mounting any other exported function would render
+// an unrelated helper the author never meant as the app.
+const Candidate = Mod.default || Mod.App;
 
 class PrismErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -323,13 +321,60 @@ class PrismErrorBoundary extends React.Component<
 }
 
 const el = document.getElementById("root");
-if (el) {
+if (el && typeof Candidate === "function") {
   const Comp = Candidate as React.ComponentType;
   createRoot(el).render(
     React.createElement(PrismErrorBoundary, null, React.createElement(Comp)),
   );
+} else {
+  try {
+    window.parent.postMessage(
+      {
+        source: "rantai-prism",
+        type: "error",
+        code: "no_mountable_export",
+        message: "No mountable React export: export a default component or a component named App.",
+      },
+      "*",
+    );
+  } catch (_) {}
 }
 "##
+}
+
+/// Whether the source exports something the harness can mount: a default export, or `App`. Reads
+/// words, not syntax: a source it lets through wrongly still reports the missing export when it runs,
+/// while one refused wrongly would hide a working app.
+#[must_use]
+pub fn has_mountable_react_export(source: &str) -> bool {
+    let words: Vec<&str> = source
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let exported_here = words.windows(2).any(|pair| pair == ["export", "default"])
+        || words.windows(3).any(|three| {
+            matches!(
+                three,
+                [
+                    "export",
+                    "function" | "const" | "let" | "var" | "class",
+                    "App"
+                ]
+            )
+        });
+    exported_here
+        || source.match_indices("export").any(|(at, word)| {
+            source
+                .get(at.saturating_add(word.len())..)
+                .map(str::trim_start)
+                .and_then(|rest| rest.strip_prefix('{'))
+                .and_then(|rest| rest.split_once('}'))
+                .is_some_and(|(names, _)| {
+                    names.split(',').any(|name| {
+                        matches!(name.split_whitespace().last(), Some("default" | "App"))
+                    })
+                })
+        })
 }
 
 /// Normalizes user TSX so `React` is available even if omitted in JSX, and ensures a component
@@ -581,4 +626,59 @@ pub fn render_deck_html_with_palette(
          window.addEventListener('keydown',function(e){{if(e.key==='ArrowRight'||e.key===' ')show(i+1);if(e.key==='ArrowLeft')show(i-1);}});}})();</script>\
          </body></html>"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_react_entry_harness, has_mountable_react_export};
+
+    #[test]
+    fn only_default_or_app_exports_are_mountable() {
+        assert!(has_mountable_react_export(
+            "export default function App() {}"
+        ));
+        assert!(has_mountable_react_export("export function App() {}"));
+        assert!(has_mountable_react_export("export const App = () => null;"));
+        assert!(has_mountable_react_export(
+            "function Dashboard() {}\nexport { Dashboard as default };"
+        ));
+        assert!(has_mountable_react_export(
+            "export {\n  App,\n  helper,\n};"
+        ));
+        assert!(has_mountable_react_export("x;export default()=>null"));
+        assert!(!has_mountable_react_export(
+            "export function AppHeader() {}"
+        ));
+        assert!(!has_mountable_react_export("export { App as Main };"));
+        assert!(!has_mountable_react_export("export function helper() {}"));
+        assert!(!has_mountable_react_export("function App() {}"));
+        assert!(!has_mountable_react_export(""));
+    }
+
+    #[test]
+    fn an_app_without_a_mountable_export_reports_a_structured_error_and_mounts_nothing() {
+        let harness = build_react_entry_harness();
+        // The structured event carries a stable code the host can branch on.
+        assert!(
+            harness.contains("code: \"no_mountable_export\""),
+            "structured error code missing"
+        );
+        assert!(harness.contains("type: \"error\""), "error event missing");
+        // No fallback component is mounted in place of the app.
+        assert!(
+            !harness.contains("No React component exported"),
+            "helper fallback must not be mounted"
+        );
+        assert!(
+            !harness.contains("Object.values(Mod).find"),
+            "an unrelated exported function must not be mounted"
+        );
+    }
+
+    #[test]
+    fn the_harness_still_mounts_a_named_or_default_export() {
+        let harness = build_react_entry_harness();
+        assert!(harness.contains("Mod.default"), "default export mounts");
+        assert!(harness.contains("Mod.App"), "named App export mounts");
+    }
 }

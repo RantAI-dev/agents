@@ -28,7 +28,7 @@ pub use policy::{
     validate_quota_with_policy,
 };
 pub use render::{
-    render_deck_html, render_deck_html_with_palette, wrap_html_preview,
+    has_mountable_react_export, render_deck_html, render_deck_html_with_palette, wrap_html_preview,
     wrap_html_preview_with_palette,
 };
 pub use session::SandboxSessionScope;

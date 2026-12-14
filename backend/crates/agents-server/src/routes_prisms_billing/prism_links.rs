@@ -71,8 +71,8 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        let latest_row: Option<i32> = match sqlx::query_scalar(
-            "SELECT latest_version FROM prisms \
+        let shown: Option<i32> = match sqlx::query_scalar(
+            "SELECT prism_current_version(tenant_id, id) FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(principal.tenant_id.as_uuid())
@@ -83,7 +83,8 @@ async fn create_public_link(
             Ok(value) => value,
             Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
-        let Some(latest_version) = latest_row else {
+        // A link with no version named shows the version the gallery shows.
+        let Some(latest_version) = shown else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         };
         let version = match body.version {

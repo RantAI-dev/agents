@@ -58,6 +58,10 @@ type VersionListRow = (
     String,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<String>,
 );
 type HeadVersionRow = (
     String,
@@ -76,6 +80,11 @@ struct PrismRow {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     design_system_id: Option<Uuid>,
+    current_version: Option<i32>,
+    validation_status: Option<String>,
+    validation_diagnostics: Option<String>,
+    validation_checked_at: Option<DateTime<Utc>>,
+    repair_status: Option<String>,
 }
 
 fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
@@ -88,8 +97,26 @@ fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
         updated_at: Some(format_iso_utc(row.updated_at)),
         design_system_id: row.design_system_id,
         owned_by_me: row.owner_user_id == viewer,
+        current_version: row.current_version,
+        validation_status: super::prism_validate::effective_status(
+            row.validation_status.as_deref(),
+            row.validation_checked_at,
+            Utc::now(),
+        )
+        .to_owned(),
+        validation_diagnostics: super::prism_validate::parse_diagnostics(
+            row.validation_diagnostics.as_deref(),
+        ),
+        repair_status: row.repair_status,
     }
 }
+
+/// SQL fragment joining the shown (current) version's check state onto a `prisms` alias `p`.
+const CURRENT_VERSION_COLUMNS: &str = "prism_current_version(p.tenant_id, p.id) AS current_version, \
+     cv.validation_status, cv.validation_diagnostics, cv.validation_checked_at, cv.repair_status";
+const CURRENT_VERSION_JOIN: &str = "LEFT JOIN prism_versions cv \
+     ON cv.tenant_id = p.tenant_id AND cv.prism_id = p.id \
+     AND cv.version = prism_current_version(p.tenant_id, p.id)";
 
 #[utoipa::path(
     get,
@@ -133,9 +160,10 @@ async fn list_prisms(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let rows: Vec<PrismRow> = match sqlx::query_as(
-        "SELECT p.id, p.owner_user_id, p.kind, p.title, p.latest_version, p.created_at, p.updated_at, p.design_system_id \
-         FROM prisms p \
+    let rows: Vec<PrismRow> = match sqlx::query_as(&format!(
+        "SELECT p.id, p.owner_user_id, p.kind, p.title, p.latest_version, p.created_at, p.updated_at, p.design_system_id, \
+                {CURRENT_VERSION_COLUMNS} \
+         FROM prisms p {CURRENT_VERSION_JOIN} \
          WHERE p.tenant_id = $1 AND p.deleted_at IS NULL \
            AND ($2::uuid IS NULL OR p.id < $2::uuid) \
            AND ($6::text IS NULL OR p.title ILIKE ('%' || $6 || '%') \
@@ -148,7 +176,7 @@ async fn list_prisms(
                     OR (g.principal_kind = 'org_unit' AND g.principal_id = ANY($4))) \
            ) \
          ORDER BY p.id DESC LIMIT $5",
-    )
+    ))
     .bind(principal.tenant_id.as_uuid())
     .bind(query.cursor)
     .bind(principal.user_id.as_uuid())
@@ -263,8 +291,8 @@ async fn create_prism(
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9)",
+            design_snapshot_json, entry_file, language, saved_by_person) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, true)",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -294,20 +322,32 @@ async fn create_prism(
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
-    match tx.commit().await {
-        Ok(()) => Json(PrismDto {
-            id: prism_uuid,
-            kind: prism_kind_str(body.kind).to_owned(),
-            title: body.title.trim().to_owned(),
-            latest_version: 1,
-            created_at: format_iso_utc(created),
-            updated_at: Some(format_iso_utc(created)),
-            design_system_id,
-            owned_by_me: true,
-        })
-        .into_response(),
-        Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    if tx.commit().await.is_err() {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    // The save is committed; a Studio save always becomes current, diagnostics included.
+    let view = super::prism_validate::validate_and_store(&state, &principal, prism_uuid, 1, None)
+        .await
+        .ok();
+    Json(PrismDto {
+        id: prism_uuid,
+        kind: prism_kind_str(body.kind).to_owned(),
+        title: body.title.trim().to_owned(),
+        latest_version: 1,
+        created_at: format_iso_utc(created),
+        updated_at: Some(format_iso_utc(created)),
+        design_system_id,
+        owned_by_me: true,
+        current_version: view.as_ref().and_then(|v| v.current_version).or(Some(1)),
+        validation_status: view
+            .as_ref()
+            .map_or_else(|| "unchecked".to_owned(), |v| v.validation_status.clone()),
+        validation_diagnostics: view
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.validation_diagnostics.clone()),
+        repair_status: view.and_then(|v| v.repair_status),
+    })
+    .into_response()
 }
 
 #[utoipa::path(
@@ -338,10 +378,12 @@ async fn get_prism(
         Ok(value) => value,
         Err(err) => return err.into_response(&req_id),
     };
-    let row: Option<PrismRow> = match sqlx::query_as(
-        "SELECT id, owner_user_id, kind, title, latest_version, created_at, updated_at, design_system_id FROM prisms \
-         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
-    )
+    let row: Option<PrismRow> = match sqlx::query_as(&format!(
+        "SELECT p.id, p.owner_user_id, p.kind, p.title, p.latest_version, p.created_at, p.updated_at, p.design_system_id, \
+                {CURRENT_VERSION_COLUMNS} \
+         FROM prisms p {CURRENT_VERSION_JOIN} \
+         WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
+    ))
     .bind(principal.tenant_id.as_uuid())
     .bind(id)
     .fetch_optional(tx.conn())
@@ -373,7 +415,8 @@ async fn get_prism(
     }
     let version_rows: Vec<VersionListRow> = match sqlx::query_as(
         "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content, \
-                entry_file, language \
+                entry_file, language, validation_status, validation_diagnostics, \
+                validation_checked_at, repair_status \
          FROM prism_versions WHERE tenant_id = $1 AND prism_id = $2 ORDER BY version DESC",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -387,7 +430,20 @@ async fn get_prism(
     let versions = version_rows
         .into_iter()
         .map(
-            |(vid, version, key, sha, at, body_content, entry_file, language)| PrismVersionDto {
+            |(
+                vid,
+                version,
+                key,
+                sha,
+                at,
+                body_content,
+                entry_file,
+                language,
+                validation_status,
+                validation_diagnostics,
+                validation_checked_at,
+                repair_status,
+            )| PrismVersionDto {
                 id: vid,
                 version,
                 manifest_object_key: key,
@@ -396,6 +452,16 @@ async fn get_prism(
                 created_at: format_iso_utc(at),
                 entry_file,
                 language,
+                validation_status: super::prism_validate::effective_status(
+                    validation_status.as_deref(),
+                    validation_checked_at,
+                    Utc::now(),
+                )
+                .to_owned(),
+                validation_diagnostics: super::prism_validate::parse_diagnostics(
+                    validation_diagnostics.as_deref(),
+                ),
+                repair_status,
             },
         )
         .collect();
@@ -623,8 +689,8 @@ async fn create_prism_version(
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, \
-            body_content, design_snapshot_json, entry_file, language) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            body_content, design_snapshot_json, entry_file, language, saved_by_person) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -656,20 +722,32 @@ async fn create_prism_version(
     {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
-    match tx.commit().await {
-        Ok(()) => Json(PrismVersionDto {
-            id: version_id,
-            version,
-            manifest_object_key: manifest.s3_object_key(),
-            content_sha256: manifest.content_sha256,
-            body_content,
-            created_at: format_iso_utc(created),
-            entry_file: Some(response_entry),
-            language: stored_language.map(|l| l.as_str().to_owned()),
-        })
-        .into_response(),
-        Err(_) => ApiError::new(ErrorCode::Internal).into_response(&req_id),
+    if tx.commit().await.is_err() {
+        return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
+    // Committed first, then checked with no transaction open. A Studio save always becomes
+    // current; its diagnostics still come back on this version.
+    let view = super::prism_validate::validate_and_store(&state, &principal, id, version, None)
+        .await
+        .ok();
+    Json(PrismVersionDto {
+        id: version_id,
+        version,
+        manifest_object_key: manifest.s3_object_key(),
+        content_sha256: manifest.content_sha256,
+        body_content,
+        created_at: format_iso_utc(created),
+        entry_file: Some(response_entry),
+        language: stored_language.map(|l| l.as_str().to_owned()),
+        validation_status: view
+            .as_ref()
+            .map_or_else(|| "unchecked".to_owned(), |v| v.validation_status.clone()),
+        validation_diagnostics: view
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.validation_diagnostics.clone()),
+        repair_status: view.and_then(|v| v.repair_status),
+    })
+    .into_response()
 }
 
 type UpdatedPrismRow = (
@@ -731,9 +809,28 @@ async fn update_prism(
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
+        type ViewRow = (
+            Option<i32>,
+            Option<String>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+            Option<String>,
+        );
+        let view_row: Option<ViewRow> =
+            sqlx::query_as(&format!(
+                "SELECT {CURRENT_VERSION_COLUMNS} FROM prisms p {CURRENT_VERSION_JOIN} \
+                 WHERE p.tenant_id = $1 AND p.id = $2",
+            ))
+            .bind(principal.tenant_id.as_uuid())
+            .bind(pid)
+            .fetch_optional(tx.conn())
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let (current_version, v_status, v_diag, v_at, repair_status) =
+            view_row.unwrap_or((None, None, None, None, None));
         Ok(Json(PrismDto {
             id: pid,
             kind,
@@ -743,6 +840,15 @@ async fn update_prism(
             updated_at: updated_at.map(format_iso_utc),
             design_system_id: ds_id,
             owned_by_me: owner_uid == principal.user_id.as_uuid(),
+            current_version,
+            validation_status: super::prism_validate::effective_status(
+                v_status.as_deref(),
+                v_at,
+                Utc::now(),
+            )
+            .to_owned(),
+            validation_diagnostics: super::prism_validate::parse_diagnostics(v_diag.as_deref()),
+            repair_status,
         })
         .into_response())
     }

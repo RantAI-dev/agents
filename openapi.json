@@ -14416,6 +14416,14 @@
             "type": "string",
             "description": "The binding key this chat versions by (same value as `slug` today): a tag id, or a\nmessage-scoped key for an unnamed tag, a repeated id in one answer, or a fence."
           },
+          "currentVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version shown for this Prism (newest not invalid); `null` when it is gone."
+          },
           "kind": {
             "type": "string"
           },
@@ -14430,12 +14438,29 @@
             "type": "string",
             "format": "uuid"
           },
+          "repairStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Repair outcome for the occurrence that last saved onto this binding."
+          },
           "slug": {
             "type": "string"
           },
           "status": {
             "type": "string",
             "description": "`saved` when this binding still names the Prism's head, `conflict` when the head has\nmoved past what this chat last knew, `failed` when the Prism is gone."
+          },
+          "validationDiagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "validationStatus": {
+            "type": "string",
+            "description": "Build-check state of the binding's version."
           }
         },
         "additionalProperties": false
@@ -14471,12 +14496,29 @@
             "type": "string",
             "format": "uuid"
           },
+          "repairStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Repair outcome for this occurrence (`repairing`, `first_pass`, `repaired`, `failed`)."
+          },
           "slug": {
             "type": "string"
           },
           "status": {
             "type": "string",
             "description": "`saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone."
+          },
+          "validationDiagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "validationStatus": {
+            "type": "string",
+            "description": "Build-check state of the version this occurrence points at."
           },
           "version": {
             "type": "integer",
@@ -20514,6 +20556,14 @@
           "createdAt": {
             "type": "string"
           },
+          "currentVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version share links, the gallery and exports show: the newest not-invalid version,\nor the newest overall when every version is invalid. A version a person saved is never\npassed over."
+          },
           "designSystemId": {
             "type": [
               "string",
@@ -20535,6 +20585,13 @@
           "ownedByMe": {
             "type": "boolean"
           },
+          "repairStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Repair outcome for the current version of an answer artifact (`first_pass`, `repaired`,\n`failed`); `null` when no repair was attempted or needed."
+          },
           "title": {
             "type": "string"
           },
@@ -20543,6 +20600,17 @@
               "string",
               "null"
             ]
+          },
+          "validationDiagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Short build-check diagnostics for the current version; empty when it passed."
+          },
+          "validationStatus": {
+            "type": "string",
+            "description": "Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`)."
           }
         },
         "additionalProperties": false
@@ -20745,6 +20813,24 @@
           },
           "manifestObjectKey": {
             "type": "string"
+          },
+          "repairStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`)."
+          },
+          "validationDiagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Short build-check diagnostics; empty when the version passed or was not checked."
+          },
+          "validationStatus": {
+            "type": "string",
+            "description": "Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from\nbefore validation existed read as `unchecked`."
           },
           "version": {
             "type": "integer",
@@ -22956,6 +23042,14 @@
           "bindingKey": {
             "type": "string"
           },
+          "currentVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version this Prism shows (newest not invalid, or newest when all are invalid)."
+          },
           "kind": {
             "type": "string"
           },
@@ -22969,6 +23063,22 @@
           "prismId": {
             "type": "string",
             "format": "uuid"
+          },
+          "repairStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "validationDiagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "validationStatus": {
+            "type": "string",
+            "description": "Build-check state of the saved version; a person's save is stored either way."
           }
         },
         "additionalProperties": false
