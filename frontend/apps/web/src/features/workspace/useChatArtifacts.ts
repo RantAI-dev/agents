@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import type { CanvasTarget } from "../prisms/PrismCanvasPane";
+import { prismsEnabled } from "../settings/preferences";
 import { type ArtifactCardState, IDLE_CARD } from "./ArtifactCard";
 import {
   type ArtifactRegistry,
@@ -9,7 +10,6 @@ import {
   loadRegistry,
   occurrenceKey,
   saveArtifact,
-  slugForPrism,
 } from "./artifactSync";
 import { type ParsedArtifact, splitArtifacts } from "./artifacts";
 import type { ChatThread } from "./chatThread";
@@ -25,7 +25,6 @@ export interface ChatArtifacts {
   openPrism: (prismId: string, version: number | null) => void;
   selectVersion: (prismId: string, version: number) => void;
   close: () => void;
-  slugFor: (prismId: string) => string | null;
 }
 
 interface Pending {
@@ -154,6 +153,24 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     [api, keep],
   );
 
+  /** With Prisms off the server saves only what was asked for, so nothing more is saved here. */
+  const showSaved = useCallback(
+    (items: readonly Pending[], openLast: boolean) => {
+      const id = chatRef.current;
+      if (!id) return;
+      refresh(id);
+      queue.current = queue.current.then(() => {
+        if (chatRef.current !== id) return;
+        const { seen } = registries.current.get(id) ?? EMPTY_REGISTRY;
+        const last = items.flatMap((i) => seen[occurrenceKey(i.messageId, i.ordinal)] ?? []).at(-1);
+        setReloadKey((n) => n + 1);
+        if (last && openLast) setTarget({ type: "prism", ...last });
+        else setTarget((t) => (t?.type === "draft" ? null : t));
+      });
+    },
+    [refresh],
+  );
+
   useEffect(() => {
     for (const m of messages) {
       if (m.role !== "assistant") continue;
@@ -175,7 +192,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       }
       const done = completedArtifacts(m.storedId ?? m.id, m.content);
       if (done.length === 0) setTarget((t) => (t?.type === "draft" ? null : t));
-      else persist(done, !dismissed.current.has(m.id));
+      else (prismsEnabled() ? persist : showSaved)(done, !dismissed.current.has(m.id));
     }
     // The stored chat replaced an answer whose connection was lost: its cards have new ids.
     const replaced = [...live.current].filter((id) => !messages.some((m) => m.id === id));
@@ -183,7 +200,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     for (const id of replaced) live.current.delete(id);
     setTarget((t) => (t?.type === "draft" ? null : t));
     if (chatId && !incognito) refresh(chatId);
-  }, [messages, streaming, incognito, chatId, persist, refresh]);
+  }, [messages, streaming, incognito, chatId, persist, refresh, showSaved]);
 
   const ownerOf = (messageId: string) => messages.find((m) => m.id === messageId);
   const keyOf = (messageId: string, ordinal: number) =>
@@ -254,6 +271,5 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     selectVersion: (prismId, version) =>
       setTarget((t) => (t?.type === "prism" && t.prismId === prismId ? { ...t, version } : t)),
     close,
-    slugFor: (prismId) => slugForPrism(registry, prismId),
   };
 }

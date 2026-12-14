@@ -4,6 +4,7 @@ import type {
   ChatDetailDto,
   ChatSessionDto,
   ChatStreamEvent,
+  PrismIntent,
   ProjectDto,
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
@@ -23,6 +24,8 @@ export interface ThreadMessage {
   citations?: readonly ChatCitationDto[];
   /** Files uploaded with a user turn (`POST /v1/files`), rendered above the prompt. */
   attachments?: readonly ChatAttachmentDto[];
+  /** What a control asked for with this user turn, so Retry asks for the same. */
+  prismIntent?: PrismIntent;
   /** Tool steps the agent took for this answer, live while it streams. */
   toolCalls?: readonly ToolCallTrace[];
   /** The agent Auto routed this answer to, from the run's `route` frame. */
@@ -68,6 +71,7 @@ export type ThreadAction =
       turn: Turn;
       text: string;
       attachments?: readonly ChatAttachmentDto[] | undefined;
+      prismIntent?: PrismIntent | undefined;
     }
   | { type: "chat-created"; turn: Turn; chat: ChatSessionDto }
   | { type: "stream-event"; turn: Turn; event: ChatStreamEvent }
@@ -278,6 +282,15 @@ function isLatest(state: ChatThread, turn: Turn): boolean {
   return last === turn.userId || last === turn.assistantId;
 }
 
+/** What a control asked for with the latest question that has this text. */
+export function intentOf(
+  messages: readonly ThreadMessage[],
+  question: string,
+): PrismIntent | undefined {
+  const asked = messages.filter((m) => m.role === "user" && m.content === question);
+  return asked.at(-1)?.prismIntent;
+}
+
 export function threadReducer(state: ChatThread, action: ThreadAction): ChatThread {
   if (isStale(state, action)) return state;
   switch (action.type) {
@@ -302,6 +315,7 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
             ...(action.attachments && action.attachments.length > 0
               ? { attachments: action.attachments }
               : {}),
+            ...(action.prismIntent ? { prismIntent: action.prismIntent } : {}),
           },
           { id: action.turn.assistantId, role: "assistant", content: "", status: "streaming" },
         ],

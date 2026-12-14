@@ -20287,6 +20287,17 @@
               "format": "uuid"
             }
           },
+          "prismIntent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrismIntent",
+                "description": "An explicit creation or edit intent for this turn (B2b). Absent, the turn follows\nthe chat's bound Prisms and the person's Prism setting."
+              }
+            ]
+          },
           "routing": {
             "type": [
               "string",
@@ -20454,6 +20465,23 @@
         },
         "additionalProperties": false
       },
+      "PrismCreateIntent": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrismKind",
+                "description": "The suggested kind. A format the person names in their text wins over it."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "PrismDetailDto": {
         "type": "object",
         "required": [
@@ -20515,6 +20543,24 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrismEditIntent": {
+        "type": "object",
+        "required": [
+          "prismId",
+          "version"
+        ],
+        "properties": {
+          "prismId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -20589,6 +20635,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "PrismIntent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "create"
+            ],
+            "properties": {
+              "create": {
+                "$ref": "#/components/schemas/PrismCreateIntent"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "edit"
+            ],
+            "properties": {
+              "edit": {
+                "$ref": "#/components/schemas/PrismEditIntent"
+              }
+            }
+          }
+        ],
+        "description": "What this turn asks for in Prisms, when the person says so outright instead of leaving\nthe model to guess from the chat text: a new Prism, or an edit of one version of an\nexisting Prism."
       },
       "PrismKind": {
         "type": "string",

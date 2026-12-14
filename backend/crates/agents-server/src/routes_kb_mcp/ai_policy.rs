@@ -850,6 +850,7 @@ async fn post_admin_ai_policy_prompt_preview(
             cite_sources: agent.cite_sources,
             is_knowledge_chat,
             has_kb_tools,
+            prisms_enabled: prefs.prisms,
             today: &today,
         });
         let prompt_revs = built

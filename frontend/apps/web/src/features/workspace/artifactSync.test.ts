@@ -1,13 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { PrismConflictError, saveVersion } from "../prisms/prismModel";
-import {
-  EMPTY_REGISTRY,
-  NewerVersionError,
-  loadRegistry,
-  saveArtifact,
-  slugForPrism,
-} from "./artifactSync";
+import { EMPTY_REGISTRY, NewerVersionError, loadRegistry, saveArtifact } from "./artifactSync";
 import type { ParsedArtifact } from "./artifacts";
 import { openBlock } from "./openInPrism";
 
@@ -58,10 +52,9 @@ describe("the server's saved artifacts", () => {
     expect(seen[0]?.body).toEqual({ messageId: ANSWER, ordinal: 0, replaceNewer: false });
     expect(r.occurrence).toEqual({ prismId: PRISM, version: 2 });
     expect(r.registry.seen[`${ANSWER}#0`]).toEqual(r.occurrence);
-    expect(slugForPrism(r.registry, PRISM)).toBe("counter");
   });
 
-  test("a code block goes out with its source, and has no tag id to reuse", async () => {
+  test("a code block goes out with its source", async () => {
     const { api, seen } = mockApi(() => savedAs(1, `${ANSWER}:0:fence-code-1`));
     const script = artifact("console.log(1)", {
       kind: "code",
@@ -69,11 +62,10 @@ describe("the server's saved artifacts", () => {
       origin: "fence",
       language: "javascript",
     });
-    const r = await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 0, script);
+    await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 0, script);
     expect(seen[0]?.body).toMatchObject({
       fence: { kind: "code", language: "javascript", title: "Script", body: "console.log(1)" },
     });
-    expect(slugForPrism(r.registry, PRISM)).toBeNull();
   });
 
   test("newer versions are replaced only when the person asks", async () => {
@@ -115,7 +107,6 @@ describe("the server's saved artifacts", () => {
       }),
     );
     expect(await loadRegistry(api, CHAT)).toEqual({
-      slugs: { kpi: PRISM },
       seen: { "m1#0": { prismId: PRISM, version: 3 } },
     });
   });

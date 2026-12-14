@@ -290,6 +290,7 @@ async fn test_agent(
                 cite_sources,
                 is_knowledge_chat,
                 has_kb_tools,
+                prisms_enabled: user_ctx.prefs.prisms,
                 today: &today,
             });
             tx.commit().await.map_err(|_| internal())?;

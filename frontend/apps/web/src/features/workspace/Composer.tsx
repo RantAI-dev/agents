@@ -1,4 +1,10 @@
-import type { AgentDto, ChatAttachmentDto, KbDto, ProjectDto } from "@rantai/api-client";
+import type {
+  AgentDto,
+  ChatAttachmentDto,
+  KbDto,
+  PrismIntent,
+  ProjectDto,
+} from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
 import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
@@ -28,6 +34,7 @@ export interface SendExtras {
   prismIds: string[];
   /** Files uploaded through `/v1/files`; the text stays clean of inlined content. */
   attachments?: ChatAttachmentDto[];
+  prismIntent?: PrismIntent | undefined;
 }
 
 /** Per-chat context the shell owns, so it survives the composer remounting once docked. */

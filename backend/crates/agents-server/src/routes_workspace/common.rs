@@ -231,6 +231,31 @@ pub struct ChatDetailDto {
     pub active_run_id: Option<Uuid>,
 }
 
+/// What this turn asks for in Prisms, when the person says so outright instead of leaving
+/// the model to guess from the chat text: a new Prism, or an edit of one version of an
+/// existing Prism.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PrismIntent {
+    Create(PrismCreateIntent),
+    Edit(PrismEditIntent),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismCreateIntent {
+    /// The suggested kind. A format the person names in their text wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<agents_prism::PrismKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismEditIntent {
+    pub prism_id: Uuid,
+    pub version: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostMessageRequest {
@@ -253,6 +278,10 @@ pub struct PostMessageRequest {
     pub design_system_id: Option<Uuid>,
     #[serde(default)]
     pub prism_ids: Option<Vec<Uuid>>,
+    /// An explicit creation or edit intent for this turn (B2b). Absent, the turn follows
+    /// the chat's bound Prisms and the person's Prism setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prism_intent: Option<PrismIntent>,
     #[serde(default)]
     pub tool_ids: Option<Vec<Uuid>>,
     #[serde(default)]
