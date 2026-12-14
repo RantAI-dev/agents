@@ -1,13 +1,19 @@
 // Which Prism version each artifact card of a chat stands for. The server saves the artifacts of an
 // answer when it finishes; here the cards only ask it which version that was, or to save one again.
 
-import { ApiRequestError } from "@rantai/api-client";
+import { ApiRequestError, type ChatPrismOccurrenceDto } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
 import type { ParsedArtifact } from "./artifacts";
+
+/** The server checks a version after saving it, and repairs a broken answer once. */
+export type ArtifactCheck = "checking" | "fixing" | "broken";
 
 export interface ArtifactOccurrence {
   prismId: string;
   version: number;
+  check?: ArtifactCheck | undefined;
+  /** It failed its check and no repair has begun; one may be about to. */
+  unrepaired?: boolean | undefined;
 }
 
 export interface ArtifactRegistry {
@@ -24,6 +30,14 @@ export function occurrenceKey(messageId: string, ordinal: number): string {
 /** The Prism has versions made elsewhere that this answer lacks; nothing was saved. */
 export class NewerVersionError extends Error {
   override name = "NewerVersionError";
+}
+
+function occurrenceOf(o: ChatPrismOccurrenceDto): ArtifactOccurrence {
+  const { prismId, version, validationStatus, repairStatus } = o;
+  if (repairStatus === "repairing") return { prismId, version, check: "fixing" };
+  if (validationStatus === "checking") return { prismId, version, check: "checking" };
+  if (validationStatus !== "invalid") return { prismId, version };
+  return { prismId, version, check: "broken", ...(repairStatus ? {} : { unrepaired: true }) };
 }
 
 export interface SavedCard {
@@ -52,7 +66,7 @@ export async function saveArtifact(
       replaceNewer,
       ...(origin === "fence" ? { fence: { kind, language, title, body } } : {}),
     });
-    const occurrence = { prismId: saved.prismId, version: saved.occurrence.version };
+    const occurrence = occurrenceOf(saved.occurrence);
     return {
       occurrence,
       registry: {
@@ -73,10 +87,21 @@ export async function loadRegistry(api: RantaiApi, chatId: string): Promise<Arti
   const registry: ArtifactRegistry = { seen: {} };
   for (const o of occurrences) {
     if (o.status === "failed") continue;
-    registry.seen[occurrenceKey(o.messageId, o.ordinal)] = {
-      prismId: o.prismId,
-      version: o.version,
-    };
+    registry.seen[occurrenceKey(o.messageId, o.ordinal)] = occurrenceOf(o);
   }
   return registry;
+}
+
+export interface ChangedCheck {
+  from: ArtifactOccurrence;
+  to: ArtifactOccurrence;
+}
+
+/** The cards whose check ended, or whose version a repair replaced, between two loads. */
+export function changedChecks(before: ArtifactRegistry, after: ArtifactRegistry): ChangedCheck[] {
+  return Object.entries(after.seen).flatMap(([key, to]) => {
+    const from = before.seen[key];
+    if (!from || from.prismId !== to.prismId) return [];
+    return from.version === to.version && from.check === to.check ? [] : [{ from, to }];
+  });
 }

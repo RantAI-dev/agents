@@ -137,6 +137,11 @@ export function filterPrisms(
   );
 }
 
+/** The version its card and a new link show: the newest one that works. */
+export function shownVersion(prism: PrismDto): number {
+  return prism.currentVersion ?? prism.latestVersion;
+}
+
 export function latestVersion(detail: PrismDetailDto): PrismVersionDto | null {
   let best: PrismVersionDto | null = null;
   for (const v of detail.versions) if (!best || v.version > best.version) best = v;

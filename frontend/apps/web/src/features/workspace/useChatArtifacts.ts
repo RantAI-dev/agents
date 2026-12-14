@@ -7,6 +7,7 @@ import {
   type ArtifactRegistry,
   EMPTY_REGISTRY,
   NewerVersionError,
+  changedChecks,
   loadRegistry,
   occurrenceKey,
   saveArtifact,
@@ -26,6 +27,10 @@ export interface ChatArtifacts {
   selectVersion: (prismId: string, version: number) => void;
   close: () => void;
 }
+
+const CHECK_EVERY_MS = 2000;
+/** A repair of a broken version begins within this many asks, or not at all. */
+const REPAIR_STARTS_WITHIN = 5;
 
 interface Pending {
   /** The stored answer's id. */
@@ -71,6 +76,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const [reloadKey, setReloadKey] = useState(0);
   const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  /** How often this chat was asked again since it opened or last saved. */
+  const [asked, setAsked] = useState(0);
   const [conflicts, setConflicts] = useState<ReadonlySet<string>>(new Set());
   /** Per chat, because a save can end after the person went on to another one. */
   const registries = useRef(new Map<string, ArtifactRegistry>());
@@ -92,7 +99,21 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       queue.current = queue.current.then(async () => {
         // Without the list the cards still work: opening one asks the server for its version.
         const next = await loadRegistry(api, id).catch(() => null);
-        if (next) keep(id, next);
+        if (!next) return;
+        const before = registries.current.get(id) ?? EMPTY_REGISTRY;
+        keep(id, next);
+        const changed = changedChecks(before, next);
+        if (chatRef.current !== id || changed.length === 0) return;
+        setReloadKey((n) => n + 1);
+        setTarget((t) => {
+          const moved = changed.find(
+            ({ from }) =>
+              t?.type === "prism" && t.prismId === from.prismId && t.version === from.version,
+          );
+          return moved
+            ? { type: "prism", prismId: moved.to.prismId, version: moved.to.version }
+            : t;
+        });
       });
     },
     [api, keep],
@@ -108,6 +129,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     const next =
       chatId && !incognito ? (registries.current.get(chatId) ?? EMPTY_REGISTRY) : EMPTY_REGISTRY;
     setRegistry(next);
+    setAsked(0);
     if (!chatId) {
       live.current.clear();
       return;
@@ -115,10 +137,24 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     if (!incognito) refresh(chatId);
   }, [chatId, incognito, refresh]);
 
+  // A check or a repair ends on the server without telling this page, so ask until it has.
+  useEffect(() => {
+    if (!chatId || incognito) return;
+    const seen = Object.values(registry.seen);
+    const running = seen.some((o) => o.check === "checking" || o.check === "fixing");
+    if (!running && !(seen.some((o) => o.unrepaired) && asked < REPAIR_STARTS_WITHIN)) return;
+    const wait = setTimeout(() => {
+      refresh(chatId);
+      setAsked((n) => n + 1);
+    }, CHECK_EVERY_MS);
+    return () => clearTimeout(wait);
+  }, [chatId, incognito, registry, refresh, asked]);
+
   const persist = useCallback(
     (items: readonly Pending[], openLast: boolean, replaceNewer = false) => {
       const id = chatRef.current;
       if (!id || items.length === 0) return;
+      setAsked(0);
       const keys = items.map((i) => occurrenceKey(i.messageId, i.ordinal));
       setSaving((s) => new Set([...s, ...keys]));
       queue.current = queue.current.then(async () => {
@@ -158,6 +194,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     (items: readonly Pending[], openLast: boolean) => {
       const id = chatRef.current;
       if (!id) return;
+      setAsked(0);
       refresh(id);
       queue.current = queue.current.then(() => {
         if (chatRef.current !== id) return;
@@ -217,6 +254,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       return IDLE_CARD;
     return {
       version: seen?.version ?? null,
+      // Broken is only said once no repair is coming.
+      check: seen?.unrepaired && asked < REPAIR_STARTS_WITHIN ? "checking" : seen?.check,
       saving: saving.has(key),
       failed: failed.has(key),
       conflict: conflicts.has(key),

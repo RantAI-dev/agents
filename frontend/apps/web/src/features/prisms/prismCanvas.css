@@ -468,6 +468,34 @@
   }
 }
 
+/* A version that failed its check */
+.pc-check {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rai-danger) 35%, var(--rai-hair));
+  background: color-mix(in srgb, var(--rai-danger) 8%, var(--rai-bg-base));
+  font-size: 12.5px;
+}
+.pc-check__text {
+  flex: 1;
+  min-width: 0;
+}
+.pc-check__title {
+  margin: 0;
+  color: var(--rai-text-primary);
+}
+.pc-check__list {
+  max-height: 96px;
+  margin: 4px 0 0;
+  padding-left: 16px;
+  overflow: auto;
+  color: var(--rai-text-secondary);
+  overflow-wrap: anywhere;
+}
+
 /* Console / errors */
 .pc-console {
   flex: none;

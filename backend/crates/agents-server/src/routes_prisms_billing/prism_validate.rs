@@ -97,6 +97,8 @@ fn finish_diagnostics(mut diagnostics: Vec<String>, body: &str, invalid: bool) -
                 .to_owned(),
         );
     }
+    let mut seen = std::collections::HashSet::new();
+    diagnostics.retain(|line| seen.insert(line.clone()));
     diagnostics.truncate(MAX_DIAGNOSTICS);
     diagnostics.into_iter().map(|d| shorten(&d)).collect()
 }
@@ -145,7 +147,7 @@ fn has_bare_ampersand(text: &str) -> bool {
     })
 }
 
-const BARE_AMPERSAND: &str = "a bare & or an entity XML does not have; write &amp; or a number";
+const BARE_AMPERSAND: &str = "an & on its own breaks the image; write &amp; instead";
 
 #[derive(Debug, Clone)]
 pub(crate) struct ValidationOutcome {
@@ -618,6 +620,9 @@ mod tests {
     #[tokio::test]
     async fn a_masked_failure_says_masked_in_its_diagnostics() {
         let state = AppState::default();
+        let twice = "<svg a=\"&\"><text>&</text></svg>";
+        let checked = validate_body(&state, "svg", "T", twice, None).await;
+        assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
         let checked = validate_body(&state, "svg", "T", "<svg><text>[EMAIL]</text>", None).await;
         assert_eq!(checked.status, "invalid");
         assert!(

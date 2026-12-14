@@ -3,6 +3,7 @@ import { Button, Icon, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import "./prismCanvas.css";
 import { type MenuItem, Popover } from "./CanvasMenus";
+import { CheckNote } from "./CheckNote";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
 import { PrismTitleMenu } from "./PrismTitleMenu";
@@ -379,6 +380,7 @@ export function PrismCanvas({
           {notice}
         </output>
       ) : null}
+      {current ? <CheckNote prism={prism} version={current} onFix={fix} /> : null}
 
       <div
         className="pc-body"

@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from "rea
 import { pageSnippet } from "../knowledge/kbFiles";
 import { SlideView } from "./DeckPlayer";
 import "./prismThumb.css";
-import { asPrismKind, latestVersion, parseDeck } from "./prismModel";
+import { asPrismKind, parseDeck, shownVersion } from "./prismModel";
 import { isFrameKind, loadRenderedHtml, peekRenderedHtml, svgDataUrl } from "./prismRuntime";
 import { PrismCardCover } from "./prismTemplates";
 
@@ -45,10 +45,12 @@ const sources = new WeakMap<RantaiApi, Map<string, string>>();
 async function loadSource(api: RantaiApi, prism: PrismDto): Promise<string> {
   const known = sources.get(api) ?? new Map<string, string>();
   sources.set(api, known);
-  const key = `${prism.id}:${prism.latestVersion}`;
+  const version = shownVersion(prism);
+  const key = `${prism.id}:${version}`;
   const hit = known.get(key);
   if (hit !== undefined) return hit;
-  const body = latestVersion(await api.getPrism(prism.id))?.bodyContent ?? "";
+  const { versions } = await api.getPrism(prism.id);
+  const body = versions.find((v) => v.version === version)?.bodyContent ?? "";
   known.set(key, body);
   return body;
 }
@@ -140,7 +142,8 @@ export function PrismThumb({ api, prism }: { api?: RantaiApi | undefined; prism:
   const ref = useRef<HTMLDivElement>(null);
   const near = useNear(ref);
   const kind = asPrismKind(prism.kind);
-  const { id, latestVersion: version } = prism;
+  const { id } = prism;
+  const version = shownVersion(prism);
   const [loaded, setLoaded] = useState<{ version: number; source: string } | null>(() => {
     const source = isFrameKind(kind) ? peekRenderedHtml(id, version) : null;
     return source === null ? null : { version, source };
