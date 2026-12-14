@@ -185,9 +185,9 @@ fn find_rid_ranges(
             continue;
         }
 
-        if tag == "script" || tag == "style" {
-            // Raw-text elements can hold markup-like strings; skip them so a
-            // JS string cannot fake an element boundary.
+        if is_raw_text_element(&tag) {
+            // Raw-text and escapable raw-text elements can hold markup-like text; skip them so a
+            // string inside one cannot fake an element boundary.
             let close_token = format!("</{tag}");
             let resume = html
                 .get(tag_end + 1..)
@@ -221,7 +221,28 @@ fn find_rid_ranges(
 
     found.retain(|(rid, _, _)| wanted.contains_key(rid.as_str()));
     found.sort_by_key(|(_, start, _)| *start);
+    // A parent and its child (or any two ranges that share bytes) cannot both be replaced:
+    // applying the inner edit would move the outer range's end. Reject before anything changes.
+    for pair in found.windows(2) {
+        let (Some((first_rid, _first_start, first_end)), Some((second_rid, second_start, _))) =
+            (pair.first(), pair.get(1))
+        else {
+            continue;
+        };
+        if *second_start < *first_end {
+            return Err(PrismError::OverlappingRids(
+                first_rid.clone(),
+                second_rid.clone(),
+            ));
+        }
+    }
     Ok(found)
+}
+
+/// Elements whose content is text, not markup (HTML raw-text and escapable raw-text elements).
+/// `plaintext` never closes, so scanning resumes at the end of the input.
+fn is_raw_text_element(tag: &str) -> bool {
+    matches!(tag, "script" | "style")
 }
 
 fn starts_with_at(value: &str, offset: usize, prefix: &str) -> bool {
@@ -517,6 +538,58 @@ mod tests {
             return;
         };
         assert_eq!(patched, "<div data-rid=\"body\">new</div>");
+    }
+
+    #[test]
+    fn overlapping_parent_and_child_patches_are_rejected_naming_both() {
+        let html = "<div data-rid=\"o\"><b data-rid=\"i\">X</b></div><p>Keep</p>";
+        assert_eq!(
+            apply_data_rid_patches(html, &[op("o", "New"), op("i", "Longer")]),
+            Err(PrismError::OverlappingRids("o".to_owned(), "i".to_owned()))
+        );
+        // Reversed op order names the same pair in document order.
+        assert_eq!(
+            apply_data_rid_patches(html, &[op("i", "Longer"), op("o", "New")]),
+            Err(PrismError::OverlappingRids("o".to_owned(), "i".to_owned()))
+        );
+    }
+
+    #[test]
+    fn adjacent_and_separate_patches_are_accepted() {
+        let adjacent = "<div data-rid=\"a\">x</div><div data-rid=\"b\">y</div>";
+        let Some(patched) = patched_ok(apply_data_rid_patches(
+            adjacent,
+            &[op("a", "1"), op("b", "2")],
+        )) else {
+            return;
+        };
+        assert_eq!(patched, "<div data-rid=\"a\">1</div><div data-rid=\"b\">2</div>");
+
+        let separate = "<p data-rid=\"a\">🙂é</p>keep<p data-rid=\"b\">中文</p>";
+        let Some(patched) = patched_ok(apply_data_rid_patches(
+            separate,
+            &[op("a", "🙂🙂"), op("b", "字")],
+        )) else {
+            return;
+        };
+        assert_eq!(
+            patched,
+            "<p data-rid=\"a\">🙂🙂</p>keep<p data-rid=\"b\">字</p>"
+        );
+    }
+
+    #[test]
+    fn overlapping_multibyte_patches_are_rejected() {
+        let html = "<div data-rid=\"o\">🙂<b data-rid=\"i\">中文é</b></div>";
+        assert_eq!(
+            apply_data_rid_patches(html, &[op("o", "x"), op("i", "y")]),
+            Err(PrismError::OverlappingRids("o".to_owned(), "i".to_owned()))
+        );
+        // The inner patch alone is valid input and is accepted.
+        let Some(patched) = patched_ok(apply_data_rid_patches(html, &[op("i", "y")])) else {
+            return;
+        };
+        assert_eq!(patched, "<div data-rid=\"o\">🙂<b data-rid=\"i\">y</b></div>");
     }
 
     #[test]

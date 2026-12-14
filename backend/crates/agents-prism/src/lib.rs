@@ -32,6 +32,8 @@ pub enum PrismError {
     RidNotFound(String),
     #[error("multiple elements carry data-rid: {0}")]
     DuplicateRid(String),
+    #[error("data-rid patches overlap: {0} and {1}")]
+    OverlappingRids(String, String),
     #[error("script tags are not permitted in comment-patched content")]
     ScriptInPatchContent,
     #[error("MessageChannel nonce mismatch")]
@@ -59,6 +61,7 @@ impl PrismError {
             | Self::NonceMismatch
             | Self::EmptyNonce
             | Self::UserGestureRequired => ErrorCode::PermissionDenied,
+            Self::OverlappingRids(..) => ErrorCode::InvalidRequest,
             Self::InvalidPath(_)
             | Self::DuplicatePath(_)
             | Self::InvalidDesignTokens
