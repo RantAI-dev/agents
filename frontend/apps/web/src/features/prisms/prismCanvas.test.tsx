@@ -510,12 +510,15 @@ describe("Prism comments & AI-fix loop", () => {
       selector: "header > button.cta",
       tagName: "button",
       quotedText: "Order now",
+      openTag: "",
+      nth: undefined,
+      of: undefined,
     });
 
     const threads = groupCommentThreads(sampleComments);
     expect(threads).toHaveLength(1);
     expect(threads[0]?.replies).toHaveLength(1);
-    const payload = buildCommentsFixPayload("Taichan Solo", "react", 2, threads, [
+    const payload = buildCommentsFixPayload("Taichan Solo", "react", 2, "", threads, [
       "TypeError: x is undefined",
     ]);
     expect(payload).toContain("selector: button.cta");

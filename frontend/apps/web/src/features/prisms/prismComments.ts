@@ -2,6 +2,7 @@
 // structured AI debug/fix prompts (single comment or batch + console diagnostics).
 
 import type { PrismCommentDto, PrismKind } from "@rantai/api-client";
+import { locate } from "./commentSpots";
 
 export type CommentAnchorKind = "element" | "text" | "code_line" | "general";
 
@@ -11,6 +12,11 @@ export interface CommentAnchor {
   selector?: string | undefined;
   tagName?: string | undefined;
   quotedText?: string | undefined;
+  /** The opening tag as the page has it. */
+  openTag?: string | undefined;
+  /** Which one it is of the `of` elements with the same opening tag and text. */
+  nth?: number | undefined;
+  of?: number | undefined;
   lineStart?: number | undefined;
   lineEnd?: number | undefined;
   codeSnippet?: string | undefined;
@@ -43,6 +49,9 @@ export function readAnchor(raw: unknown): CommentAnchor {
     selector: asStr(o.selector),
     tagName: asStr(o.tagName),
     quotedText: asStr(o.quotedText),
+    openTag: asStr(o.openTag),
+    nth: asNum(o.nth),
+    of: asNum(o.of),
     lineStart: asNum(o.lineStart),
     lineEnd: asNum(o.lineEnd),
     codeSnippet: asStr(o.codeSnippet),
@@ -122,37 +131,46 @@ export function previewPinsForVersion(
   return pins;
 }
 
+/** Where a comment points, as the AI can find it in the source it is about to edit. */
+function targetOf(c: PrismCommentDto, kind: PrismKind, version: number, source: string): string {
+  if (c.anchorKind === "general") return "the whole document";
+  const a = readAnchor(c.anchor);
+  const sameVersion = c.version === version;
+  const parts: string[] = [];
+  const line = c.anchorKind === "code_line" ? a.lineStart : undefined;
+  if (line !== undefined && sameVersion) {
+    parts.push(a.lineEnd && a.lineEnd !== line ? `lines ${line}-${a.lineEnd}` : `line ${line}`);
+    if (a.codeSnippet) parts.push(`code: \`${a.codeSnippet.slice(0, 120)}\``);
+    return parts.join(" | ");
+  }
+  if (a.selector) parts.push(`selector: ${a.selector}`);
+  if (a.quotedText) parts.push(`text: "${a.quotedText.slice(0, 140)}"`);
+  if (a.codeSnippet) parts.push(`code: \`${a.codeSnippet.slice(0, 120)}\``);
+  if (sameVersion && a.nth && a.of && a.of > 1) {
+    parts.push(`number ${a.nth} of ${a.of} that look the same`);
+  }
+  const spot = locate(kind, source, a, sameVersion);
+  if (spot.type === "found") parts.push(`source line ${spot.line}: \`${spot.excerpt}\``);
+  if (spot.type === "unclear") parts.push(`could be source lines ${spot.lines.join(", ")}`);
+  if (spot.type === "missing" && !sameVersion) parts.push("not found in this version");
+  if (!sameVersion) parts.push(`made on v${c.version}`);
+  return parts.join(" | ");
+}
+
 /** Builds structured review/debug instructions for AI from 1 or N comments + console errors. */
 export function buildCommentsFixPayload(
   title: string,
   kind: PrismKind,
   version: number,
+  source: string,
   threads: readonly CommentThread[],
   consoleErrors: readonly string[] = [],
 ): string {
   const lines: string[] = [`Review comments on ${kind} artifact "${title}" (v${version}):`, ""];
-  threads.forEach((t, idx) => {
-    const c = t.root;
-    const a = readAnchor(c.anchor);
-    const parts: string[] = [];
-    if (c.anchorKind === "code_line" && a.lineStart !== undefined) {
-      parts.push(
-        a.lineEnd && a.lineEnd !== a.lineStart
-          ? `lines ${a.lineStart}-${a.lineEnd}`
-          : `line ${a.lineStart}`,
-      );
-      if (a.codeSnippet) parts.push(`code: \`${a.codeSnippet.slice(0, 120)}\``);
-    } else if (c.anchorKind === "element" || c.anchorKind === "text") {
-      if (a.selector) parts.push(`selector: ${a.selector}`);
-      if (a.quotedText) parts.push(`text: "${a.quotedText.slice(0, 140)}"`);
-    }
-    // Lines and selectors moved since: the model has to find the place by its text.
-    if (c.version !== version) parts.push(`made on v${c.version}, its place may have moved`);
-    const target = parts.length > 0 ? ` [${parts.join(" | ")}]` : "";
-    lines.push(`${idx + 1}. (${c.authorLabel}${target}): ${c.body}`);
-    for (const r of t.replies) {
-      lines.push(`   - Reply (${r.authorLabel}): ${r.body}`);
-    }
+  threads.forEach(({ root, replies }, idx) => {
+    const target = targetOf(root, kind, version, source);
+    lines.push(`${idx + 1}. (${root.authorLabel}${target ? ` [${target}]` : ""}): ${root.body}`);
+    for (const r of replies) lines.push(`   - Reply (${r.authorLabel}): ${r.body}`);
   });
   if (consoleErrors.length > 0) {
     lines.push(
@@ -161,5 +179,9 @@ export function buildCommentsFixPayload(
       ...consoleErrors.slice(-5).map((e) => `- ${e}`),
     );
   }
+  lines.push(
+    "",
+    "Change only the place each comment points to, not others that look like it. If several places fit, change the one that fits the comment best and only that one. If its place is gone, leave that comment out.",
+  );
   return lines.join("\n");
 }

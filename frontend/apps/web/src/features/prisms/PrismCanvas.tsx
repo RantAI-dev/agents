@@ -135,7 +135,14 @@ export function PrismCanvas({
 
   const askAiFixComments = (threads: readonly CommentThread[]) => {
     if (!onFix || threads.length === 0) return;
-    const payload = buildCommentsFixPayload(prism.title, kind, version, threads, consoleErrors);
+    const payload = buildCommentsFixPayload(
+      prism.title,
+      kind,
+      version,
+      body,
+      threads,
+      consoleErrors,
+    );
     setCommentMode(false);
     onFix({
       prismId: prism.id,
