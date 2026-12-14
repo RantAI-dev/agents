@@ -371,6 +371,26 @@ impl FileExtractor {
         })
     }
 
+    /// How many pages a PDF says it has; 1 for every other file and for one that cannot be read.
+    /// Waits for a free place, as [`Self::extract`] does.
+    pub async fn page_count(&self, filename: &str, bytes: &Bytes) -> i32 {
+        if !matches!(
+            detect_file_type(filename, bytes),
+            Some((_, AttachmentKind::Pdf))
+        ) {
+            return 1;
+        }
+        let Ok(_place) = self.places.acquire().await else {
+            return 1;
+        };
+        let Ok(work) = WorkDir::with_input(&self.work_root, bytes).await else {
+            return 1;
+        };
+        let info = self.pdf_info(&work.input()).await;
+        info.and_then(|info| i32::try_from(info.page_count).ok())
+            .unwrap_or(1)
+    }
+
     fn found(&self, mut text: String) -> Result<String, Unreadable> {
         if let Some((end, _)) = text.char_indices().nth(self.limits.text_chars) {
             text.truncate(end);
