@@ -4,7 +4,7 @@ import { useState } from "react";
 import { languageName } from "../workspace/artifacts";
 import { CodeView } from "./SourceViews";
 import { CanvasGlyph } from "./canvasGlyphs";
-import { runCode, runFailed, runSummary } from "./prismRuntime";
+import { runCode, runFailed, runSummary, skipReason } from "./prismRuntime";
 
 const LANGUAGES: readonly CodeLanguage[] = ["python", "javascript", "typescript"];
 
@@ -51,6 +51,7 @@ export function CodeRunner({
   };
 
   const failed = result ? runFailed(result) : false;
+  const skipped = result?.skippedOutputs ?? [];
   const images = result?.outputs.filter((o) => o.mimeType.startsWith("image/")) ?? [];
 
   return (
@@ -152,7 +153,17 @@ export function CodeRunner({
             {result.stderr ? (
               <pre className="pc-term__out pc-term__out--err">{result.stderr}</pre>
             ) : null}
-            {!result.stdout && !result.stderr && result.outputs.length === 0 ? (
+            {result.isIncomplete ? (
+              <p className="pc-term__note">
+                The connection to the sandbox was lost, so this output may not be everything. Run it
+                again.
+              </p>
+            ) : null}
+            {!result.stdout &&
+            !result.stderr &&
+            result.outputs.length === 0 &&
+            !result.isIncomplete &&
+            !result.isPartial ? (
               <p className="pc-term__idle">The program finished without printing anything.</p>
             ) : null}
             {images.length > 0 ? (
@@ -177,6 +188,20 @@ export function CodeRunner({
                   </li>
                 ))}
               </ul>
+            ) : null}
+            {skipped.length > 0 ? (
+              <div className="pc-term__note">
+                <p>Some files weren't kept:</p>
+                <ul>
+                  {skipped.map((s) => (
+                    <li key={s.filename}>
+                      <span className="rai-mono">{s.filename}</span> ({skipReason(s.reason)})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : result.isPartial ? (
+              <p className="pc-term__note">The files this run made couldn't be listed.</p>
             ) : null}
           </div>
         ) : null}

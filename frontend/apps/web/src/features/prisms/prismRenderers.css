@@ -313,6 +313,22 @@
 .pc-term__file:hover {
   background: var(--rai-hover);
 }
+.pc-term__note {
+  margin: 0;
+  padding: 0 14px;
+  max-width: 70ch;
+  font-size: 12.5px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+  color: var(--rai-text-secondary);
+}
+.pc-term__note p {
+  margin: 0;
+}
+.pc-term__note ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 
 /* Markdown document */
 .pc-doc {

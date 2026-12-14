@@ -10,7 +10,7 @@ use agents_kernel::{ApiError, ErrorCode};
 use agents_mcp::jcs::sha256_hex;
 use agents_sandbox::{
     CodeLanguage, DeckDocument, ResolvedDesignPalette, SandboxSessionScope,
-    render_deck_html_with_palette, render_markdown_document, resolve_svg_theme,
+    render_deck_html_with_palette, render_markdown_article, resolve_svg_theme,
     wrap_html_preview_with_palette,
 };
 use axum::Json;
@@ -29,6 +29,9 @@ use crate::http::request_id;
 use crate::routes_workspace::common::internal;
 
 const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
+/// A run can leave thousands of files behind; the answer names this many of the skipped ones.
+const MAX_REPORTED_SKIPS: usize = 50;
+
 const RENDER_CACHE_REVISION: &str = "v5";
 
 /// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox allow-scripts`
@@ -170,7 +173,7 @@ pub(crate) async fn compile_prism_html(
             )
         }
         "markdown" => {
-            let rendered = render_markdown_document(body, ISOLATED_PREVIEW_CSP);
+            let rendered = render_markdown_article(body, ISOLATED_PREVIEW_CSP);
             (
                 wrap_html_preview_with_palette(&rendered, title, &palette),
                 true,
@@ -487,7 +490,16 @@ async fn run_prism_code(
 
         // Persist any generated output files (e.g. PNG charts, CSVs) to S3 + chat_attachments
         // so downloads stay 100% tenant- and user-authorized via `/v1/files/{id}/content`.
-        let is_partial = run.is_partial();
+        let mut is_partial = run.is_partial();
+        let mut skipped_outputs: Vec<SkippedOutputDto> = run
+            .skipped_outputs
+            .into_iter()
+            .take(MAX_REPORTED_SKIPS)
+            .map(|s| SkippedOutputDto {
+                filename: s.filename,
+                reason: s.reason,
+            })
+            .collect();
         let is_incomplete = run.incomplete;
         let mut outputs = Vec::with_capacity(run.outputs.len());
         for out_file in run.outputs {
@@ -506,6 +518,8 @@ async fn run_prism_code(
                 .await
                 .is_err()
             {
+                is_partial = true;
+                skipped_outputs.push(SkippedOutputDto::unsaved(out_file.filename));
                 continue;
             }
             let kind_str = if out_file.mime_type.starts_with("image/") {
@@ -549,6 +563,9 @@ async fn run_prism_code(
                     size_bytes,
                     content_url: format!("/v1/files/{file_id}/content"),
                 });
+            } else {
+                is_partial = true;
+                skipped_outputs.push(SkippedOutputDto::unsaved(out_file.filename));
             }
         }
 
@@ -559,14 +576,7 @@ async fn run_prism_code(
             language: lang.as_str().to_owned(),
             stdout: run.stdout,
             stderr: run.stderr,
-            skipped_outputs: run
-                .skipped_outputs
-                .iter()
-                .map(|s| SkippedOutputDto {
-                    filename: s.filename.clone(),
-                    reason: s.reason.clone(),
-                })
-                .collect(),
+            skipped_outputs,
             is_partial,
             is_incomplete,
             outputs,

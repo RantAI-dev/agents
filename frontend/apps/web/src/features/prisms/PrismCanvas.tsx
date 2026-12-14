@@ -29,6 +29,7 @@ import {
   isFrameKind,
   loadRenderedHtml,
   sourceExtension,
+  themedSvg,
 } from "./prismRuntime";
 import { usePrismComments } from "./usePrismComments";
 
@@ -111,6 +112,8 @@ export function PrismCanvas({
   const current = versions.find((v) => v.version === selected) ?? latest;
   const version = current?.version ?? 0;
   const body = current?.bodyContent ?? "";
+  // An image carries its own theme; the source stays exactly as it was written.
+  const graphic = kind === "svg" ? themedSvg(body, current?.resolvedTheme) : body;
   const prev = current ? previousVersion(versions, current.version) : null;
   const language = kind === "code" ? codeLanguageOf(body, current?.entryFile) : null;
   const ext = sourceExtension(kind, language);
@@ -187,7 +190,7 @@ export function PrismCanvas({
     },
   ];
   if (kind === "svg" || (kind === "mermaid" && svg)) {
-    const source = kind === "svg" ? body : (svg ?? "");
+    const source = kind === "svg" ? graphic : (svg ?? "");
     downloads.push(
       {
         id: "svg",
@@ -404,7 +407,7 @@ export function PrismCanvas({
                     version={version}
                     kind={kind}
                     title={prism.title}
-                    body={body}
+                    body={graphic}
                     language={language ?? undefined}
                     viewport={viewport}
                     onFix={fix}

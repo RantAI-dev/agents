@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { apiWithFetch } from "../../lib/api";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
@@ -56,6 +57,48 @@ describe("deck layouts", () => {
     expect(html[4]).toContain('data-layout="diagram"');
     expect(html[4]?.match(/dk-flow__node/g)).toHaveLength(3);
     expect(html[4]).toContain("5 / 5");
+  });
+
+  test("every shared case shows what the server's deck page shows", () => {
+    const at = new URL("../../../../../../tests/fixtures/deck-render.json", import.meta.url);
+    const { cases } = JSON.parse(readFileSync(at, "utf8")) as {
+      cases: { name: string; deck: DeckDocument; slides: Record<string, unknown>[] }[];
+    };
+    expect(cases.length).toBeGreaterThan(0);
+    const texts = (html: string, re: RegExp) => [...html.matchAll(re)].map((m) => m[1] ?? "");
+    const li = (html: string) => texts(html, /<li>([^<]*)<\/li>/g);
+    for (const { name, deck, slides } of cases) {
+      const shown = deck.slides.map((s, i) => {
+        const html = renderToStaticMarkup(
+          <SlideView slide={s} deckTitle={deck.title} index={i} total={deck.slides.length} />,
+        );
+        const layout = /data-layout="([^"]+)"/.exec(html)?.[1];
+        const heading = texts(html, /<h2[^>]*>([^<]*)</g)[0];
+        const one = (cls: string) => texts(html, new RegExp(`class="${cls}">([^<]*)<`, "g"))[0];
+        if (layout === "title") {
+          const rest = { subtitle: one("dk-sub") ?? "", meta: one("dk-meta") ?? "" };
+          return { layout, eyebrow: one("dk-eyebrow"), heading, ...rest };
+        }
+        if (layout === "two_column") {
+          const [left, right] = texts(html, /<ul[^>]*>(.*?)<\/ul>/g).map(li);
+          return { layout, heading, left, right };
+        }
+        if (layout === "metric") {
+          const metrics = html.split('class="dk-metric"').slice(1);
+          return {
+            layout,
+            heading,
+            metrics: metrics.map((m) => ({
+              value: texts(m, /dk-metric__value">([^<]*)</g)[0],
+              label: texts(m, /dk-metric__label">([^<]*)</g)[0] ?? "",
+            })),
+          };
+        }
+        if (layout === "diagram") return { layout, heading, steps: texts(html, /<span>([^<]*)</g) };
+        return { layout, heading, bullets: li(html) };
+      });
+      expect({ name, slides: shown }).toEqual({ name, slides } as never);
+    }
   });
 
   test("metric and column splitting", () => {

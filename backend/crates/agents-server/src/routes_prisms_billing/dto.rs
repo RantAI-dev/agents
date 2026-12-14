@@ -426,8 +426,18 @@ pub struct PrismRunOutputDto {
 pub struct SkippedOutputDto {
     pub filename: String,
     /// Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,
-    /// `hidden`, `unreadable`).
+    /// `hidden`, `unreadable`, `unsaved`).
     pub reason: String,
+}
+
+impl SkippedOutputDto {
+    /// A file that came back from the run but could not be stored.
+    pub(super) fn unsaved(filename: String) -> Self {
+        Self {
+            filename,
+            reason: "unsaved".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

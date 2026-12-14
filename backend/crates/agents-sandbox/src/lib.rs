@@ -30,7 +30,7 @@ pub use executor::{
     SkippedOutputFile,
 };
 pub use layout_guard::{LayoutAuditReport, LayoutViolation, evaluate_layout_guard};
-pub use markdown::render_markdown_document;
+pub use markdown::render_markdown_article;
 pub use policy::{
     QuotaPolicy, SandboxError, SandboxQuota, select_driver, validate_quota,
     validate_quota_with_policy,

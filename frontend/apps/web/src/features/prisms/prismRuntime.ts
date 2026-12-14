@@ -235,15 +235,33 @@ export function codeLanguageOf(body: string, entryFile?: string | null): CodeLan
 
 /** "Exit 0 · 280ms", "Timed out · 10.0s". */
 export function runSummary(
-  run: Pick<RunPrismCodeResponse, "exitCode" | "timedOut" | "durationMs">,
+  run: Pick<RunPrismCodeResponse, "exitCode" | "timedOut" | "durationMs" | "isIncomplete">,
 ) {
   const ms = run.durationMs;
   const took = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
-  return run.timedOut ? `Timed out · ${took}` : `Exit ${run.exitCode} · ${took}`;
+  if (run.timedOut) return `Timed out · ${took}`;
+  return run.isIncomplete ? `Cut off · ${took}` : `Exit ${run.exitCode} · ${took}`;
 }
 
-export function runFailed(run: Pick<RunPrismCodeResponse, "exitCode" | "timedOut">): boolean {
-  return run.timedOut || run.exitCode !== 0;
+/** A run that was cut off never said how it ended, so it did not succeed either. */
+export function runFailed(
+  run: Pick<RunPrismCodeResponse, "exitCode" | "timedOut" | "isIncomplete">,
+): boolean {
+  return run.timedOut || run.isIncomplete === true || run.exitCode !== 0;
+}
+
+const SKIPPED: Record<string, string> = {
+  too_large: "over 10 MB",
+  too_many: "more than 8 files",
+  unsupported_type: "file type not supported",
+  empty: "empty",
+  hidden: "hidden file",
+  unreadable: "couldn't be read",
+  unsaved: "couldn't be saved",
+};
+
+export function skipReason(reason: string): string {
+  return SKIPPED[reason] ?? "not kept";
 }
 
 export function runCode(
@@ -303,6 +321,20 @@ export function svgSize(svg: string): { width: number; height: number } {
   const width = num("width") ?? (vb ? Number(vb[1]) : 300);
   const height = num("height") ?? (vb ? Number(vb[2]) : 150);
   return { width: width || 300, height: height || 150 };
+}
+
+/**
+ * The drawing with its version's theme inside, as the server exports it: an image has no page around
+ * it, so `var(--ds-*)` finds nothing there. Comes first, so the drawing's own styles still win.
+ */
+export function themedSvg(svg: string, theme: Readonly<Record<string, string>> = {}): string {
+  const vars = Object.entries(theme);
+  if (vars.length === 0 || !svg.includes("--ds-")) return svg;
+  const open = /<svg\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i.exec(svg);
+  if (!open || open[0].endsWith("/>")) return svg;
+  const at = open.index + open[0].length;
+  const style = `<style>:root{${vars.map(([name, value]) => `${name}:${value};`).join("")}}</style>`;
+  return svg.slice(0, at) + style + svg.slice(at);
 }
 
 export function svgDataUrl(svg: string): string {

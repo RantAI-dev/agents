@@ -7,11 +7,11 @@
 use crate::design_tokens::ResolvedDesignPalette;
 
 /// Returns `svg` with a `<style>` defining every `--ds-*` variable from `palette` inserted
-/// as the first child of the root `<svg>` element. A document with no `<svg>` tag, or one
-/// already carrying the theme, is returned unchanged.
+/// as the first child of the root `<svg>` element, where the drawing's own styles still win.
+/// A document with no `<svg>` tag, or one that uses no theme variable, is returned unchanged.
 #[must_use]
 pub fn resolve_svg_theme(svg: &str, palette: &ResolvedDesignPalette) -> String {
-    if svg.contains("--ds-bg:") {
+    if !svg.contains("--ds-") {
         return svg.to_owned();
     }
     let lower = svg.to_ascii_lowercase();
@@ -44,7 +44,12 @@ pub fn resolve_svg_theme(svg: &str, palette: &ResolvedDesignPalette) -> String {
         declarations.push_str(&value);
         declarations.push(';');
     }
+    // Palette values are allowlisted in `design_tokens`, so none can close the element.
     let style = format!("<style>:root{{{declarations}}}</style>");
+    // Already themed, or an empty `<svg/>` with no inside to carry a style.
+    if svg.contains(&style) || svg[..insert_at].ends_with("/>") {
+        return svg.to_owned();
+    }
     let mut out = String::with_capacity(svg.len() + style.len());
     out.push_str(&svg[..insert_at]);
     out.push_str(&style);
@@ -84,15 +89,32 @@ mod tests {
     }
 
     #[test]
-    fn non_svg_and_already_themed_documents_are_untouched() {
+    fn a_drawing_that_sets_one_variable_itself_still_gets_the_others_first() {
+        let svg = "<svg><style>:root{--ds-bg:#fff}</style><rect fill=\"var(--ds-accent)\"/></svg>";
+        let out = resolve_svg_theme(svg, &ResolvedDesignPalette::default());
+        let theirs = out.find(":root{--ds-bg:#fff}").unwrap_or(0);
+        let ours = out.find("--ds-accent:#c2613a;").unwrap_or(usize::MAX);
+        assert!(ours < theirs, "{out}");
+        assert_eq!(
+            resolve_svg_theme(&out, &ResolvedDesignPalette::default()),
+            out
+        );
+    }
+
+    #[test]
+    fn documents_without_theme_variables_or_an_inside_are_untouched() {
         assert_eq!(
             resolve_svg_theme("<p>hi</p>", &ResolvedDesignPalette::default()),
             "<p>hi</p>"
         );
-        let themed = "<svg><style>:root{--ds-bg:#fff;}</style><rect/></svg>";
-        assert_eq!(
-            resolve_svg_theme(themed, &ResolvedDesignPalette::default()),
-            themed
-        );
+        for svg in [
+            "<svg><rect fill=\"#123\"/></svg>",
+            "<svg style=\"color:var(--ds-accent)\"/>",
+        ] {
+            assert_eq!(
+                resolve_svg_theme(svg, &ResolvedDesignPalette::default()),
+                svg
+            );
+        }
     }
 }

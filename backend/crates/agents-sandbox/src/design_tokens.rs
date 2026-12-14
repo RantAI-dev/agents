@@ -75,12 +75,12 @@ pub fn unknown_token_paths(tokens: &Value) -> Vec<String> {
             .iter()
             .find(|(name, _)| *name == group.as_str())
         {
-            None => warnings.push(format!("{group} is not read by any renderer")),
+            None => warnings.push(group.clone()),
             Some((_, keys)) => {
                 if let Some(sub) = value.as_object() {
                     for key in sub.keys() {
                         if !keys.contains(&key.as_str()) {
-                            warnings.push(format!("{group}.{key} is not read by any renderer"));
+                            warnings.push(format!("{group}.{key}"));
                         }
                     }
                 }

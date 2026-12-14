@@ -170,6 +170,8 @@ pub struct CodeRunResult {
     pub stderr: String,
     pub outputs: Vec<SandboxOutputFile>,
     pub skipped_outputs: Vec<SkippedOutputFile>,
+    /// The output directory could not be read after the run.
+    pub outputs_unlisted: bool,
     /// The run's event stream ended without a valid terminal event.
     pub incomplete: bool,
     pub session_reused: bool,
@@ -180,7 +182,7 @@ impl CodeRunResult {
     /// True when some produced files were not kept, so `outputs` is not the whole result.
     #[must_use]
     pub fn is_partial(&self) -> bool {
-        !self.skipped_outputs.is_empty()
+        self.outputs_unlisted || !self.skipped_outputs.is_empty()
     }
 }
 
@@ -701,6 +703,7 @@ impl DockerSandboxExecutor {
                 stderr: out.stderr,
                 outputs: collected.files,
                 skipped_outputs: collected.skipped,
+                outputs_unlisted: collected.unlisted,
                 incomplete: false,
                 session_reused: false,
                 backend: "docker".to_owned(),

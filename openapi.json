@@ -23212,7 +23212,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,\n`hidden`, `unreadable`)."
+            "description": "Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,\n`hidden`, `unreadable`, `unsaved`)."
           }
         },
         "additionalProperties": false

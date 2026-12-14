@@ -23,6 +23,8 @@ pub struct SkippedOutputFile {
 pub struct CollectedOutputs {
     pub files: Vec<SandboxOutputFile>,
     pub skipped: Vec<SkippedOutputFile>,
+    /// The directory could not be read, so nothing is known about what the run produced.
+    pub unlisted: bool,
 }
 
 pub(crate) fn detect_output_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
@@ -61,6 +63,7 @@ pub(crate) fn classify_output(filename: &str, bytes: &[u8]) -> Result<&'static s
 pub(crate) async fn collect_output_files(out_dir: &Path) -> CollectedOutputs {
     let mut collected = CollectedOutputs::default();
     let Ok(mut entries) = fs::read_dir(out_dir).await else {
+        collected.unlisted = true;
         return collected;
     };
     let mut paths: Vec<PathBuf> = Vec::new();

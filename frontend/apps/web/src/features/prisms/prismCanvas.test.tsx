@@ -25,6 +25,7 @@ import {
   runCode,
   runSummary,
   svgSize,
+  themedSvg,
 } from "./prismRuntime";
 
 const ID = "0193b5c2-0000-7000-8000-0000000000c1";
@@ -277,6 +278,32 @@ describe("Run in Sandbox", () => {
     expect(html).not.toContain("Fix with AI");
   });
 
+  test("a run says what was not kept, and that a cut-off one did not end", () => {
+    const show = (run: Partial<RunPrismCodeResponse>) =>
+      renderToStaticMarkup(
+        <CodeRunner
+          api={offline}
+          prismId={ID}
+          version={1}
+          body="print(1)"
+          initialLanguage="python"
+          fileUrl={(u) => u}
+          initialResult={{ ...RUN, ...run }}
+        />,
+      );
+    expect(show({})).not.toContain("pc-term__note");
+    const partial = show({
+      isPartial: true,
+      skippedOutputs: [{ filename: "raw.bin", reason: "unsupported_type" }],
+    });
+    expect(partial).toContain("raw.bin</span> (file type not supported)");
+    expect(partial).toContain("Exit 0");
+    const cut = show({ isIncomplete: true, exitCode: -1, stdout: "", outputs: [] });
+    expect(cut).toContain("Cut off · 280ms");
+    expect(cut).toContain("The connection to the sandbox was lost");
+    expect(cut).not.toContain("finished without printing");
+  });
+
   test("a failed run offers Fix with AI", () => {
     const failed = { ...RUN, exitCode: 1, stderr: "NameError: x", outputs: [] };
     const html = renderToStaticMarkup(
@@ -409,6 +436,28 @@ describe("exact-version sharing", () => {
 describe("SVG viewer", () => {
   const SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><script>alert(1)</script></svg>';
+
+  test("a themed drawing carries its version's colours, its source does not", () => {
+    const theme = { "--ds-accent": "#123abc" };
+    const art = '<svg viewBox="0 0 1 1" data-x="a>b"><rect fill="var(--ds-accent)"/></svg>';
+    const themed = themedSvg(art, theme);
+    expect(themed).toContain('"a>b"><style>:root{--ds-accent:#123abc;}</style><rect');
+    for (const same of ['<svg><rect fill="#111"/></svg>', '<svg color="var(--ds-accent)"/>']) {
+      expect(themedSvg(same, theme)).toBe(same);
+    }
+    const d = detail("svg", [art]);
+    const versions = d.versions.map((v) => ({ ...v, resolvedTheme: theme }));
+    const html = renderToStaticMarkup(
+      <PrismCanvas
+        api={offline}
+        detail={{ ...d, versions }}
+        selected={1}
+        onSelect={() => undefined}
+        mode="pane"
+      />,
+    );
+    expect(html).toContain(encodeURIComponent("--ds-accent:#123abc;"));
+  });
 
   test("renders inert as an image with zoom, surfaces and exports", () => {
     const html = renderToStaticMarkup(<SvgViewer svg={SVG} title="Logo" initialSurface="dark" />);

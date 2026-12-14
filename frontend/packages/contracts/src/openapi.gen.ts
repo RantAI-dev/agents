@@ -6248,7 +6248,7 @@ export interface components {
         SkippedOutputDto: {
             filename: string;
             /** @description Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,
-             *     `hidden`, `unreadable`). */
+             *     `hidden`, `unreadable`, `unsaved`). */
             reason: string;
         };
         /** @enum {string} */

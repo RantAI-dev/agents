@@ -854,6 +854,7 @@ impl CubeSandboxClient {
             stderr: out.stderr,
             outputs: collected.files,
             skipped_outputs: collected.skipped,
+            outputs_unlisted: collected.unlisted,
             incomplete: out.incomplete,
             session_reused,
             backend: "cubesandbox".to_owned(),
@@ -895,8 +896,10 @@ impl CubeSandboxClient {
             )
             .await
         else {
+            collected.unlisted = true;
             return collected;
         };
+        collected.unlisted = ls.incomplete || ls.timed_out;
         let mut names: Vec<String> = ls
             .stdout
             .lines()
@@ -907,6 +910,14 @@ impl CubeSandboxClient {
         names.sort();
 
         for name in names {
+            // Each kept file costs a download, so nothing past the cap is fetched.
+            if collected.files.len() >= MAX_OUTPUT_FILES {
+                collected.skipped.push(SkippedOutputFile {
+                    filename: name,
+                    reason: "too_many".to_owned(),
+                });
+                continue;
+            }
             let remote = format!("/work/out/{name}");
             let bytes = match self.download_file(handle, &remote).await {
                 Ok(bytes) => bytes,
@@ -929,20 +940,11 @@ impl CubeSandboxClient {
                     filename: name,
                     reason: reason.to_owned(),
                 }),
-                Ok(mime) => {
-                    if collected.files.len() >= MAX_OUTPUT_FILES {
-                        collected.skipped.push(SkippedOutputFile {
-                            filename: name,
-                            reason: "too_many".to_owned(),
-                        });
-                    } else {
-                        collected.files.push(crate::executor::SandboxOutputFile {
-                            filename: name,
-                            mime_type: mime.to_owned(),
-                            bytes,
-                        });
-                    }
-                }
+                Ok(mime) => collected.files.push(crate::executor::SandboxOutputFile {
+                    filename: name,
+                    mime_type: mime.to_owned(),
+                    bytes,
+                }),
             }
         }
         collected

@@ -8,6 +8,33 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::render::escape_html_text;
 
+/// Set like the app's own document view: a readable column, ruled tables, code on a surface.
+const DOCUMENT_STYLE: &str = "<style>\
+    .doc{max-width:72ch;margin:0 auto;padding:20px 0 48px;overflow-wrap:break-word}\
+    .doc h1,.doc h2,.doc h3{line-height:1.25;margin:1.6em 0 .5em}\
+    .doc h1{font-size:1.9em;margin-top:0}.doc h2{font-size:1.35em}.doc h3{font-size:1.1em}\
+    .doc a{color:var(--ds-accent);text-underline-offset:2px}\
+    .doc img{max-width:100%;height:auto}\
+    .doc code{font:.88em var(--ds-font-mono);background:var(--ds-surface);border-radius:5px;padding:.1em .35em}\
+    .doc pre{overflow:auto;background:var(--ds-surface);border:1px solid var(--ds-border);border-radius:var(--ds-radius);padding:14px 16px}\
+    .doc pre code{background:none;padding:0}\
+    .doc blockquote{margin:1.2em 0;padding:.8em 1.1em;background:var(--ds-accent-soft);border-radius:var(--ds-radius)}\
+    .doc blockquote>:first-child{margin-top:0}.doc blockquote>:last-child{margin-bottom:0}\
+    .doc table{display:block;max-width:100%;overflow:auto;border-collapse:collapse;margin:1.2em 0}\
+    .doc th,.doc td{text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid var(--ds-border)}\
+    .doc hr{border:0;border-top:1px solid var(--ds-border);margin:2em 0}\
+    .doc li:has(>input[type=checkbox]){list-style:none;margin-left:-1.4em}\
+    </style>";
+
+/// The whole document, styled from the page's theme variables.
+#[must_use]
+pub fn render_markdown_article(source: &str, page_csp: &str) -> String {
+    format!(
+        "{DOCUMENT_STYLE}<article class=\"doc\">{}</article>",
+        render_markdown_document(source, page_csp)
+    )
+}
+
 /// Renders Markdown to a sanitized HTML fragment for a page served under `page_csp`.
 #[must_use]
 pub fn render_markdown_document(source: &str, page_csp: &str) -> String {
