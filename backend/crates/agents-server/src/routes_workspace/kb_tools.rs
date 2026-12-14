@@ -662,6 +662,7 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut search = ToolSearch::defer(&mut request, ctx.mcp_tools);
     let mut memory = StagedMemory::default();
     let mut failed = false;
+    let mut truncated = false;
     // A provider refusal withdraws the answer; it is not a run failure.
     let mut model_refused = false;
 
@@ -724,6 +725,11 @@ pub(crate) async fn run_agentic_llm_loop(
                     if error == LlmError::Refused {
                         model_refused = true;
                         failed = false;
+                    } else if error == LlmError::MaxTokens {
+                        // Cut off at the output limit: keep the partial text, but no later step
+                        // may build on it.
+                        truncated = true;
+                        failed = false;
                     } else {
                         // A cancellation the answer guard or the person asked for is not a failure.
                         failed = !watch.stops_writes() && !watch.stopped();
@@ -735,7 +741,7 @@ pub(crate) async fn run_agentic_llm_loop(
         total_input_tokens = total_input_tokens.saturating_add(step_in);
         total_output_tokens = total_output_tokens.saturating_add(step_out);
 
-        if failed || pending.is_empty() || watch.stopped() {
+        if failed || truncated || pending.is_empty() || watch.stopped() {
             break;
         }
 
@@ -875,6 +881,7 @@ pub(crate) async fn run_agentic_llm_loop(
         input_tokens: total_input_tokens,
         output_tokens: total_output_tokens,
         failed,
+        truncated,
         answer,
         pii_output,
         memory,

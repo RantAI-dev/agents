@@ -508,6 +508,7 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
         StreamEventKind::RunCompleted { .. } => "done",
         StreamEventKind::RunCancelled { .. } => "cancelled",
         StreamEventKind::RunFailed { .. } => "failed",
+        StreamEventKind::RunTruncated { .. } => "truncated",
         StreamEventKind::RunStarted { .. } => "start",
         StreamEventKind::ToolCallStarted { .. } => "tool_call",
         StreamEventKind::ToolResult { .. } => "tool_result",
@@ -523,7 +524,7 @@ pub(crate) fn event_name(kind: &StreamEventKind) -> &'static str {
 pub(crate) fn frame(envelope: &StreamEventEnvelope) -> String {
     let data = serde_json::to_string(&envelope.kind).unwrap_or_else(|_| "{}".to_owned());
     let event = event_name(&envelope.kind);
-    if matches!(event, "done" | "cancelled") {
+    if matches!(event, "done" | "cancelled" | "truncated") {
         format!("event: {event}\ndata: {data}\n\n")
     } else {
         format!("id: {}\nevent: {event}\ndata: {data}\n\n", envelope.cursor)

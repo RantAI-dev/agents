@@ -34,6 +34,9 @@ pub(super) struct TurnRecord<'a> {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub failed: bool,
+    /// The model stopped at its output limit; the stored partial is kept but counts for nothing
+    /// that needs a finished answer (scoring, memory).
+    pub truncated: bool,
     pub record_usage: bool,
     pub input_blocked: bool,
     pub prompt_revs: Option<&'a str>,
@@ -71,6 +74,7 @@ pub(super) async fn store_turn(
         RunStatus::Completed | RunStatus::Failed => return Err(()),
     };
     let stopped = status == RunStatus::Cancelled;
+    let truncated = turn.truncated && status == RunStatus::Completed;
     // Serialize concurrent appends on the same session so MAX(seq)+1 never collides.
     let locked = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM chat_sessions \
@@ -113,9 +117,9 @@ pub(super) async fn store_turn(
         || answer.retraction_reason().is_some()
         || stopped;
     // The version belongs to the agent that ran, so it is only stored next to that agent.
-    let scorable_version = chat
-        .agent_version_id
-        .filter(|_| status == RunStatus::Completed && !withheld && route.agent_id == chat.agent_id);
+    let scorable_version = chat.agent_version_id.filter(|_| {
+        status == RunStatus::Completed && !withheld && !truncated && route.agent_id == chat.agent_id
+    });
     let exclude_from_memory =
         chat.is_incognito || !chat.memory_policy.enqueue_extraction || withheld;
     let assistant_content = answer.persisted_content(turn.reply);
@@ -270,14 +274,14 @@ pub(super) async fn store_turn(
     .map_err(|_| ())?;
     // The model was told that these changes wait for the end. A failed turn has no answer to show for
     // them, so it keeps none either.
-    if status == RunStatus::Completed && !withheld {
+    if status == RunStatus::Completed && !withheld && !truncated {
         turn.memory
             .apply(&mut tx, principal)
             .await
             .map_err(|_| ())?;
     }
     // Nor may a background extraction call read it.
-    let extraction_job = if withheld {
+    let extraction_job = if withheld || truncated {
         None
     } else {
         enqueue_memory_extraction(

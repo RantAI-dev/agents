@@ -104,6 +104,15 @@ pub enum StreamEventKind {
     RunFailed {
         reason: String,
     },
+    /// The model stopped at its output limit and what it produced is stored as a partial answer.
+    /// Distinct from `RunCompleted` (a finished answer) and `RunFailed` (no answer stands): the
+    /// client keeps the partial text but must not present it as done.
+    RunTruncated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_message_id: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assistant_message_id: Option<MessageId>,
+    },
 }
 
 impl StreamEventKind {
@@ -121,7 +130,10 @@ impl StreamEventKind {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::RunCompleted { .. } | Self::RunCancelled { .. } | Self::RunFailed { .. }
+            Self::RunCompleted { .. }
+                | Self::RunCancelled { .. }
+                | Self::RunFailed { .. }
+                | Self::RunTruncated { .. }
         )
     }
 }
@@ -424,6 +436,32 @@ mod tests {
             })
         );
         assert!(!StreamEventKind::Heartbeat.is_terminal());
+    }
+
+    #[test]
+    fn run_truncated_is_terminal_and_distinct_from_completed_and_failed() {
+        let (user, assistant) = (MessageId::new(), MessageId::new());
+        let kind = StreamEventKind::RunTruncated {
+            user_message_id: Some(user),
+            assistant_message_id: Some(assistant),
+        };
+        assert!(kind.is_terminal());
+        assert_eq!(
+            serde_json::to_value(&kind).unwrap_or(serde_json::Value::Null),
+            serde_json::json!({
+                "kind": "run_truncated",
+                "user_message_id": user.to_string(),
+                "assistant_message_id": assistant.to_string(),
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(StreamEventKind::RunTruncated {
+                user_message_id: None,
+                assistant_message_id: None,
+            })
+            .unwrap_or(serde_json::Value::Null),
+            serde_json::json!({"kind": "run_truncated"})
+        );
     }
 
     #[test]

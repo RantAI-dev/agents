@@ -379,6 +379,7 @@ async fn test_agent(
             }
 
             let mut failed = false;
+            let mut truncated = false;
             let mut final_citations = initial_citations;
             let answer = match build_llm_request(
                 &state_clone,
@@ -417,6 +418,7 @@ async fn test_agent(
                     .await;
                     final_citations = turn.citations;
                     failed = turn.failed;
+                    truncated = turn.truncated;
                     turn.answer
                 }
                 None => {
@@ -446,7 +448,12 @@ async fn test_agent(
                     .emit(StreamEventKind::Citations { citations: values })
                     .await;
             }
-            let terminal = if failed {
+            let terminal = if truncated && !failed {
+                StreamEventKind::RunTruncated {
+                    user_message_id: None,
+                    assistant_message_id: None,
+                }
+            } else if failed {
                 StreamEventKind::RunFailed {
                     reason: "preview model failure".to_owned(),
                 }

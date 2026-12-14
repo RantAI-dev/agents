@@ -110,6 +110,10 @@ pub struct LlmRequest {
     pub wire_format: WireFormat,
     /// Anthropic requires an explicit cap; OpenAI-compatible providers ignore it when absent.
     pub max_tokens: u32,
+    /// Whether a caller chose `max_tokens` with [`Self::with_max_tokens`]. Only then is the cap
+    /// sent to an OpenAI-compatible provider: the Anthropic default above is not a limit any
+    /// OpenAI-style model was configured with, and inventing one could exceed a model's own cap.
+    pub(crate) max_tokens_explicit: bool,
     /// Ask for the answer without a reasoning pass (`LlmRequest::without_thinking`).
     pub(crate) skip_thinking: bool,
 }
@@ -135,6 +139,7 @@ impl LlmRequest {
             response_format: None,
             wire_format,
             max_tokens: anthropic::DEFAULT_MAX_TOKENS,
+            max_tokens_explicit: false,
             skip_thinking: false,
         }
     }
@@ -155,6 +160,7 @@ impl LlmRequest {
     #[must_use]
     pub const fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
+        self.max_tokens_explicit = true;
         self
     }
 
@@ -181,6 +187,9 @@ impl LlmRequest {
             }
             if self.skip_thinking {
                 object.insert("thinking".to_owned(), json!({"type": "disabled"}));
+            }
+            if self.max_tokens_explicit {
+                object.insert("max_tokens".to_owned(), json!(self.max_tokens));
             }
         }
         body
@@ -841,7 +850,19 @@ impl LlmStream {
                 self.handle_tool_delta(call);
             }
         }
-        PayloadOutcome::Continue
+        // The OpenAI equivalents of Anthropic's `max_tokens` / `refusal` stops: the text above
+        // stays delivered, but the answer is typed incomplete/refused, never a clean finish.
+        match choice.get("finish_reason").and_then(Value::as_str) {
+            Some("length") => {
+                self.finish_with(LlmError::MaxTokens, false);
+                PayloadOutcome::Failed
+            }
+            Some("content_filter") => {
+                self.finish_with(LlmError::Refused, false);
+                PayloadOutcome::Failed
+            }
+            _ => PayloadOutcome::Continue,
+        }
     }
 
     fn handle_anthropic_payload(&mut self, payload: &str) -> PayloadOutcome {
@@ -1022,5 +1043,81 @@ mod tests {
             object.get("response_format"),
             Some(&json!({"type": "json_object"}))
         );
+    }
+
+    #[test]
+    fn openai_body_sends_max_tokens_only_when_a_caller_chose_one() {
+        assert!(request().body().get("max_tokens").is_none());
+        let chosen = request().with_max_tokens(4096).body();
+        assert_eq!(chosen.get("max_tokens"), Some(&json!(4096)));
+    }
+
+    fn openai_stream() -> LlmStream {
+        LlmClient::builder()
+            .allow_loopback_for_tests()
+            .build()
+            .stream(request(), Cancel::never())
+    }
+
+    #[test]
+    fn openai_length_finish_is_a_typed_truncation_after_the_partial_text() {
+        let mut stream = openai_stream();
+        let payload = json!({
+            "choices": [{
+                "delta": {"content": "half an ans"},
+                "finish_reason": "length"
+            }]
+        })
+        .to_string();
+        assert!(matches!(
+            stream.handle_openai_payload(&payload),
+            PayloadOutcome::Failed
+        ));
+        let pending: Vec<Result<LlmDelta, LlmError>> = stream.pending.drain(..).collect();
+        assert_eq!(pending.first(), Some(&Ok(LlmDelta::Text("half an ans".to_owned()))));
+        assert!(matches!(pending.last(), Some(Err(LlmError::MaxTokens))));
+    }
+
+    #[test]
+    fn openai_content_filter_finish_is_a_typed_refusal() {
+        let mut stream = openai_stream();
+        let payload = json!({
+            "choices": [{"delta": {"content": ""}, "finish_reason": "content_filter"}]
+        })
+        .to_string();
+        assert!(matches!(
+            stream.handle_openai_payload(&payload),
+            PayloadOutcome::Failed
+        ));
+        assert!(stream
+            .pending
+            .iter()
+            .any(|delta| matches!(delta, Err(LlmError::Refused))));
+    }
+
+    #[test]
+    fn openai_stop_tool_calls_and_missing_finish_reasons_stay_normal() {
+        for payload in [
+            json!({"choices": [{"delta": {"content": "x"}, "finish_reason": "stop"}]}),
+            json!({"choices": [{"delta": {"content": "x"}, "finish_reason": "tool_calls"}]}),
+            json!({"choices": [{"delta": {"content": "x"}}]}),
+            json!({"choices": [{"delta": {"content": "x"}, "finish_reason": null}]}),
+        ] {
+            let mut stream = openai_stream();
+            assert!(
+                matches!(
+                    stream.handle_openai_payload(&payload.to_string()),
+                    PayloadOutcome::Continue
+                ),
+                "payload {payload} must stay a normal stream"
+            );
+            assert!(
+                stream
+                    .pending
+                    .iter()
+                    .all(|delta| delta.is_ok()),
+                "payload {payload} must not carry a typed failure"
+            );
+        }
     }
 }
