@@ -12,7 +12,7 @@ use agents_egress::{EgressError, EgressPolicy, build_pinned_client};
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use thiserror::Error;
-use tracing::{instrument, warn};
+use tracing::warn;
 use url::Url;
 
 use crate::TokenUsage;
