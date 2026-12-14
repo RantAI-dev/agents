@@ -285,7 +285,7 @@ impl ChatContext {
         let prisms_enabled = user_ctx.prefs.prisms || body.prism_intent.is_some();
         let mut prism_turn = PrismTurnState {
             enabled: prisms_enabled,
-            known: None,
+            known: Vec::new(),
             edit_target: None,
         };
         let mut budget = SourceBudget::new(model.as_deref());
@@ -298,7 +298,7 @@ impl ChatContext {
                 model,
             );
             budget = SourceBudget::new(model.as_deref());
-            prism_turn.known = Some(KnownPrismHead {
+            prism_turn.known.push(KnownPrismHead {
                 prism_id: target.prism_id,
                 version: target.head_version,
                 tag_id: target.tag_id.clone(),
@@ -310,11 +310,11 @@ impl ChatContext {
             prism_sections.push(create_intent_block(intent));
         }
         let attached_ids: Vec<Uuid> = body.prism_ids.clone().unwrap_or_default();
-        if !attached_ids.is_empty()
-            && let Some(block) =
-                load_attached_prisms_block(tx, user, id, &attached_ids, &mut budget).await?
-        {
-            prism_sections.push(block);
+        if !attached_ids.is_empty() {
+            let (block, known) =
+                load_attached_prisms_block(tx, user, id, &attached_ids, &mut budget).await?;
+            prism_sections.extend(block);
+            prism_turn.known.extend(known);
         }
         if body.prism_intent.is_none() && prisms_enabled {
             let follow_up =
@@ -322,7 +322,7 @@ impl ChatContext {
             if let Some(block) = follow_up.block {
                 prism_sections.push(block);
             }
-            prism_turn.known = follow_up.known;
+            prism_turn.known.extend(follow_up.known);
         }
         let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
         let loaded_attachments = match body.attachment_ids.as_deref() {

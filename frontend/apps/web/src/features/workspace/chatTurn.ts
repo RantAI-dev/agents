@@ -3,6 +3,7 @@ import {
   type ChatAttachmentDto,
   type ChatSessionDto,
   type PostMessageRequest,
+  type PrismIntent,
   REPLAY_LOST,
   newRunId,
 } from "@rantai/api-client";
@@ -56,6 +57,8 @@ export interface TurnInput {
   attachmentIds?: readonly string[];
   /** Prisms attached from the workspace as context for this turn. */
   prismIds?: readonly string[];
+  /** Set when a control, not the text, asked for a new Prism or a change to one. */
+  prismIntent?: PrismIntent | undefined;
   /** MCP tools explicitly enabled for this turn. */
   toolIds?: readonly string[];
   /** Design system the answer should follow. */
@@ -75,6 +78,7 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
     ...(attachmentIds ? { attachmentIds } : {}),
     ...(kbIds ? { kbIds } : {}),
     ...(prismIds ? { prismIds } : {}),
+    ...(input.prismIntent ? { prismIntent: input.prismIntent } : {}),
     ...(toolIds ? { toolIds } : {}),
     ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
     ...(input.useMemory !== undefined ? { useMemory: input.useMemory && !input.incognito } : {}),
@@ -233,7 +237,8 @@ export async function runChatTurn(
   session?: AbortSignal,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
-  dispatch({ type: "user-sent", turn, text: input.text, attachments: input.attachments });
+  const { text, attachments, prismIntent } = input;
+  dispatch({ type: "user-sent", turn, text, attachments, prismIntent });
   // While the chat is still being created nothing has been asked, so Stop lands at once.
   const onAbort = () => {
     if (!isLeaving(signal)) dispatch({ type: "stopped", turn });

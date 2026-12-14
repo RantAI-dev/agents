@@ -22,6 +22,7 @@ import {
   type ThreadAction,
   type ThreadMessage,
   emptyThread,
+  intentOf,
   threadReducer,
 } from "./chatThread";
 import { contextFields, runChatTurn } from "./chatTurn";
@@ -357,6 +358,26 @@ describe("context forwarding", () => {
       designSystemId: "ds1",
       useMemory: false,
     });
+  });
+
+  test("what a button asked for goes out, and stays on the question for Retry", async () => {
+    const prismIntent = { edit: { prismId: "p1", version: 3 } };
+    const { api, seen } = mockApi(
+      () =>
+        new Response('event: done\ndata: {"kind":"run_completed"}\n\n', {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    );
+    let thread = { ...emptyThread(false), chatId: "c1" };
+    await runChatTurn(
+      api,
+      { chatId: "c1", incognito: false, text: "Fix it", model: "auto", prismIntent },
+      (action) => {
+        thread = threadReducer(thread, action) as typeof thread;
+      },
+    );
+    expect(seen[0]?.body).toMatchObject({ content: "Fix it", prismIntent });
+    expect(intentOf(thread.messages, "Fix it")).toEqual(prismIntent);
   });
 
   test("Incognito never sends knowledge or memory; empty lists are omitted", () => {

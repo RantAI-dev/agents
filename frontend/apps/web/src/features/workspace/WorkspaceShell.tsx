@@ -14,7 +14,7 @@ import { offSwitchFor, useOffAgents } from "../agents/useOffAgents";
 import { type KnowledgePlace, KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import { PrismsView } from "../prisms/PrismsView";
-import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
+import { type FixRequest, fixContext, fixPrompt } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
@@ -33,6 +33,7 @@ import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
   emptyThread,
+  intentOf,
   loadSidebar,
   threadFromDetail,
   threadReducer,
@@ -222,6 +223,7 @@ export function WorkspaceShell({
       projectId: incognito ? null : selectedProjectId,
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
       prismIds: extras.prismIds,
+      prismIntent: extras.prismIntent,
       attachments: extras.attachments ?? [],
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
@@ -259,9 +261,6 @@ export function WorkspaceShell({
       text: prompt,
       ...targetFields(),
       projectId: project.id,
-      kbIds: [],
-      prismIds: [],
-      attachments: [],
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory,
@@ -291,9 +290,7 @@ export function WorkspaceShell({
       text: prompt,
       ...targetFields(),
       projectId: null,
-      kbIds: [],
-      prismIds: [],
-      attachments: [],
+      prismIntent: { create: {} },
       toolIds: chatCtx.toolIds,
       designSystemId,
       useMemory: chatCtx.useMemory,
@@ -328,7 +325,11 @@ export function WorkspaceShell({
 
   /** Retry re-sends the prompt and its files as a new turn; the earlier answer stays. */
   const retry = (prompt: string, attachments: readonly ChatAttachmentDto[] = []) =>
-    send(prompt, { prismIds: [], attachments: [...attachments] });
+    send(prompt, {
+      prismIds: [],
+      attachments: [...attachments],
+      prismIntent: intentOf(thread.messages, prompt),
+    });
   const agentSwitch = useAgentSwitch({
     api,
     thread,
@@ -353,9 +354,7 @@ export function WorkspaceShell({
     setOpenPrismId(prismId);
   };
 
-  /** "Fix with AI": a targeted turn in this chat, with the Prism attached as context. */
-  const fixWithAi = (req: FixRequest) =>
-    send(fixPrompt(req, artifacts.slugFor(req.prismId)), { prismIds: [req.prismId] });
+  const fixWithAi = (req: FixRequest) => send(fixPrompt(req), fixContext(req));
 
   const hasThread = thread.messages.length > 0;
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;

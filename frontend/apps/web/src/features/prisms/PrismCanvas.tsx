@@ -142,6 +142,7 @@ export function PrismCanvas({
       title: prism.title,
       kind,
       version,
+      owned: prism.ownedByMe ?? false,
       error: payload,
       mode: "comments",
     });
@@ -154,7 +155,15 @@ export function PrismCanvas({
 
   const fix = onFix
     ? (error: string) =>
-        onFix({ prismId: prism.id, title: prism.title, kind, version, error, mode: "error" })
+        onFix({
+          prismId: prism.id,
+          title: prism.title,
+          kind,
+          version,
+          owned: prism.ownedByMe ?? false,
+          error,
+          mode: "error",
+        })
     : undefined;
   const png = (source: string) =>
     svgToPngBlob(source).then(

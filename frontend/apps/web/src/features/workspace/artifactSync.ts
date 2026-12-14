@@ -11,13 +11,11 @@ export interface ArtifactOccurrence {
 }
 
 export interface ArtifactRegistry {
-  /** Binding key (a tag id, or a message-scoped key for anything without its own) → its Prism. */
-  slugs: Record<string, string>;
   /** `messageId#ordinal` → the exact version that card saved. */
   seen: Record<string, ArtifactOccurrence>;
 }
 
-export const EMPTY_REGISTRY: ArtifactRegistry = { slugs: {}, seen: {} };
+export const EMPTY_REGISTRY: ArtifactRegistry = { seen: {} };
 
 export function occurrenceKey(messageId: string, ordinal: number): string {
   return `${messageId}#${ordinal}`;
@@ -26,14 +24,6 @@ export function occurrenceKey(messageId: string, ordinal: number): string {
 /** The Prism has versions made elsewhere that this answer lacks; nothing was saved. */
 export class NewerVersionError extends Error {
   override name = "NewerVersionError";
-}
-
-/** The tag id a Prism was created from, for "Fix with AI" prompts that must reuse it. */
-export function slugForPrism(registry: ArtifactRegistry, prismId: string): string | null {
-  for (const [key, id] of Object.entries(registry.slugs)) {
-    if (id === prismId) return key.includes(":") ? null : key;
-  }
-  return null;
 }
 
 export interface SavedCard {
@@ -66,7 +56,6 @@ export async function saveArtifact(
     return {
       occurrence,
       registry: {
-        slugs: { ...registry.slugs, [saved.bindingKey]: saved.prismId },
         seen: { ...registry.seen, [occurrenceKey(messageId, ordinal)]: occurrence },
       },
     };
@@ -80,11 +69,8 @@ export async function saveArtifact(
 
 /** What the server has saved for a chat. A deleted Prism is left out, so its card saves anew. */
 export async function loadRegistry(api: RantaiApi, chatId: string): Promise<ArtifactRegistry> {
-  const { bindings, occurrences } = await api.getChatPrismRegistry(chatId);
-  const registry: ArtifactRegistry = { slugs: {}, seen: {} };
-  for (const b of bindings) {
-    if (b.status !== "failed") registry.slugs[b.bindingKey] = b.prismId;
-  }
+  const { occurrences } = await api.getChatPrismRegistry(chatId);
+  const registry: ArtifactRegistry = { seen: {} };
   for (const o of occurrences) {
     if (o.status === "failed") continue;
     registry.seen[occurrenceKey(o.messageId, o.ordinal)] = {

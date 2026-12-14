@@ -87,26 +87,28 @@ async fn save_artifact(
         model: Some(model.to_owned()),
         ..ArtifactSaveBase::default()
     };
-    // The version the prompt carried is the known one: an explicit edit names its
-    // Prism (applying only to a single same-kind artifact), a follow-up names the
-    // head it showed under its tag id. A head that moved since then still conflicts.
-    if let Some(edit) = &chat.prism_turn.edit_target {
-        if artifact_total == 1 && kind_slug(artifact.kind) == edit.kind {
-            base.known_prism_id = Some(edit.prism_id);
-            base.expected_head = Some(edit.head_version);
-            base.explicit_prism_id = Some(edit.prism_id);
-            base.explicit_kind = Some(edit.kind.clone());
-        }
-    } else if let Some(known) = &chat.prism_turn.known {
-        let artifact_slug = artifact
-            .named_slug
-            .as_deref()
-            .unwrap_or(artifact.slug.as_str());
-        if known.tag_id.as_deref() == Some(artifact_slug) && known.kind == kind_slug(artifact.kind)
-        {
-            base.known_prism_id = Some(known.prism_id);
-            base.expected_head = Some(known.version);
-        }
+    // The version the prompt carried is the known one, so only a head that moved since conflicts.
+    // An edit the person asked for goes to the Prism they named, whatever id the answer used.
+    let kind = kind_slug(artifact.kind);
+    let edit = chat
+        .prism_turn
+        .edit_target
+        .as_ref()
+        .filter(|edit| artifact_total == 1 && edit.kind == kind);
+    if let Some(edit) = edit {
+        base.known_prism_id = Some(edit.prism_id);
+        base.expected_head = Some(edit.head_version);
+        base.explicit_prism_id = Some(edit.prism_id);
+        base.explicit_kind = Some(edit.kind.clone());
+    } else if let Some(known) = chat
+        .prism_turn
+        .known
+        .iter()
+        .find(|known| known.tag_id.is_some() && known.tag_id == artifact.named_slug)
+        .filter(|known| known.kind == kind)
+    {
+        base.known_prism_id = Some(known.prism_id);
+        base.expected_head = Some(known.version);
     }
     let saved = save_answer_artifact(
         tx,

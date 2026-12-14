@@ -23,12 +23,9 @@ pub(crate) const MAX_PRISM_ATTACHMENTS: usize = 5;
 
 /// How many source characters one turn may spend on Prism sources, by model.
 ///
-/// The budget reserves at most a quarter of the model's context window for Prism
-/// sources (about four characters per token, so the character budget is numerically
-/// the token budget of that quarter), capped so a very large window cannot let one
-/// turn spend unbounded prompt space on documents. Windows are the documented
-/// sizes of the house aliases and the conservative default for any other concrete
-/// model; test and local-echo models get a small window because they have none.
+/// At most a quarter of the model's context window, at about four characters per token, so the
+/// characters come to the window's token count. Capped, because every turn of a chat with a Prism
+/// pays for its source. Windows are those of the house models, and a careful default for others.
 pub(crate) fn prism_budget_chars(model: Option<&str>) -> usize {
     let raw = model
         .map(str::trim)
@@ -41,8 +38,7 @@ pub(crate) fn prism_budget_chars(model: Option<&str>) -> usize {
         _ if raw.contains("hy4") && !raw.contains("flash") => 256_000,
         _ => 128_000,
     };
-    // One quarter of the window, and never more than 160k characters of sources.
-    (window_tokens / 4).min(160_000)
+    window_tokens.min(160_000)
 }
 
 /// Remaining source budget for a turn, spent in the order blocks are built.
@@ -305,7 +301,7 @@ pub(crate) struct KnownPrismHead {
 pub(crate) struct PrismTurnState {
     /// Prisms are on for this turn: the personal setting, or an explicit intent.
     pub enabled: bool,
-    pub known: Option<KnownPrismHead>,
+    pub known: Vec<KnownPrismHead>,
     pub edit_target: Option<PrismEditTarget>,
 }
 
@@ -527,8 +523,9 @@ pub(crate) async fn load_attached_prisms_block(
     chat_id: Uuid,
     ids: &[Uuid],
     budget: &mut SourceBudget,
-) -> Result<Option<String>, ApiError> {
+) -> Result<(Option<String>, Vec<KnownPrismHead>), ApiError> {
     refuse_too_many_prisms(ids)?;
+    let mut known: Vec<KnownPrismHead> = Vec::new();
     let mut sections: Vec<String> = Vec::new();
     let mut seen: Vec<Uuid> = Vec::new();
     for &prism_id in ids {
@@ -559,8 +556,15 @@ pub(crate) async fn load_attached_prisms_block(
             },
             budget,
         ));
+        known.push(KnownPrismHead {
+            prism_id,
+            version: head_version,
+            tag_id,
+            kind,
+        });
     }
-    Ok((!sections.is_empty()).then(|| sections.join("\n\n")))
+    let block = (!sections.is_empty()).then(|| sections.join("\n\n"));
+    Ok((block, known))
 }
 
 /// What a follow-up turn without an intent needs: the most recently touched bound
@@ -666,16 +670,14 @@ mod tests {
 
     #[test]
     fn budget_depends_on_the_model_window_and_is_documented() {
-        // 128k window: a quarter at ~4 chars/token is 32,000 tokens' worth of chars,
-        // numerically 32,000... the constants here pin the documented mapping.
-        assert_eq!(prism_budget_chars(Some("auto")), 32_000);
-        assert_eq!(prism_budget_chars(Some("nano")), 32_000);
-        assert_eq!(prism_budget_chars(Some("prime")), 64_000);
-        assert_eq!(prism_budget_chars(Some("hy4")), 64_000);
-        assert_eq!(prism_budget_chars(Some("hy4-flash")), 32_000);
-        assert_eq!(prism_budget_chars(Some("local-echo")), 8_192);
-        assert_eq!(prism_budget_chars(Some("some-future-model")), 32_000);
-        assert_eq!(prism_budget_chars(None), 32_000);
+        assert_eq!(prism_budget_chars(Some("auto")), 128_000);
+        assert_eq!(prism_budget_chars(Some("nano")), 128_000);
+        assert_eq!(prism_budget_chars(Some("prime")), 160_000);
+        assert_eq!(prism_budget_chars(Some("hy4")), 160_000);
+        assert_eq!(prism_budget_chars(Some("hy4-flash")), 128_000);
+        assert_eq!(prism_budget_chars(Some("local-echo")), 32_768);
+        assert_eq!(prism_budget_chars(Some("some-future-model")), 128_000);
+        assert_eq!(prism_budget_chars(None), 128_000);
     }
 
     fn numbered_lines(count: usize) -> String {

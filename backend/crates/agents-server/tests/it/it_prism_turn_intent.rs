@@ -620,6 +620,51 @@ async fn studio_edit_between_turns_reaches_the_next_prompt_without_conflict() ->
 }
 
 #[tokio::test]
+async fn an_attached_prism_is_known_at_the_version_it_was_shown() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    for slug in ["first", "second"] {
+        fx.stub.enqueue(&Fx::tag(slug, "<h1>ONE</h1>"))?;
+        fx.turn(chat, json!({ "content": "make a page" })).await?;
+    }
+    let reg = fx.registry(chat).await?;
+    let prism_of = |slug: &str| -> TestResult<Uuid> {
+        let found = reg
+            .get("bindings")
+            .and_then(Value::as_array)
+            .and_then(|all| {
+                all.iter()
+                    .find(|b| b.get("slug").and_then(Value::as_str) == Some(slug))
+            })
+            .and_then(|b| b.get("prismId"))
+            .cloned()
+            .ok_or("binding")?;
+        Ok(serde_json::from_value(found)?)
+    };
+    let first = prism_of("first")?;
+    // Both changed in Studio, the attached one earlier, so it is not the latest touched.
+    fx.studio_version(first, "<h1>STUDIO-FIRST</h1>", 1).await?;
+    fx.studio_version(prism_of("second")?, "<h1>STUDIO-SECOND</h1>", 1)
+        .await?;
+
+    fx.stub.enqueue(&Fx::tag("first", "<h1>THREE</h1>"))?;
+    fx.turn(
+        chat,
+        json!({ "content": "ubah judulnya", "prismIds": [first] }),
+    )
+    .await?;
+    let versions = fx.versions(first).await?;
+    assert_eq!(
+        versions.first().map(|(v, body)| (*v, body.as_str())),
+        Some((3, "<h1>THREE</h1>")),
+        "{versions:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_head_that_moves_during_the_answer_still_conflicts() -> TestResult {
     let Some(fx) = Fx::new().await? else {
         return Ok(());

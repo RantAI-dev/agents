@@ -17,6 +17,7 @@ import {
   type ViewportId,
   codeLanguageOf,
   consoleReducer,
+  fixContext,
   fixPrompt,
   loadRenderedHtml,
   parseBridgeMessage,
@@ -162,15 +163,21 @@ describe("iframe bridge → console → Fix with AI", () => {
     ).not.toContain("Fix with AI");
   });
 
-  test("the fix prompt names the version and reuses the artifact slug", () => {
-    const prompt = fixPrompt(
-      { prismId: ID, title: "Counter", kind: "react", version: 2, error: "boom" },
-      "counter-app",
-    );
+  test("the fix prompt names the version and the error, and no raw tag", () => {
+    const req = {
+      prismId: ID,
+      title: "Counter",
+      kind: "react",
+      version: 2,
+      error: "boom",
+    } as const;
+    const prompt = fixPrompt({ ...req, owned: true });
     expect(prompt).toContain('"Counter" (v2) fails with');
     expect(prompt).toContain("boom");
-    expect(prompt).toContain('<rantai-artifact id="counter-app" kind="react"');
-    expect(prompt).toContain("v3");
+    expect(prompt).not.toContain("rantai-artifact");
+    const prismIntent = { edit: { prismId: ID, version: 2 } };
+    expect(fixContext({ ...req, owned: true })).toEqual({ prismIds: [], prismIntent });
+    expect(fixContext({ ...req, owned: false })).toEqual({ prismIds: [ID] });
   });
 
   test("compiled HTML is passed through srcDoc into the sandbox", () => {
@@ -513,19 +520,16 @@ describe("Prism comments & AI-fix loop", () => {
     expect(payload).toContain("Increase contrast on mobile");
     expect(payload).toContain("Reply (Shiro Demo)");
     expect(payload).toContain("TypeError: x is undefined");
-    const prompt = fixPrompt(
-      {
-        prismId: ID,
-        title: "Taichan Solo",
-        kind: "react",
-        version: 2,
-        error: payload,
-        mode: "comments",
-      },
-      "taichan-solo",
-    );
+    const prompt = fixPrompt({
+      prismId: ID,
+      title: "Taichan Solo",
+      kind: "react",
+      version: 2,
+      owned: true,
+      error: payload,
+      mode: "comments",
+    });
     expect(prompt).toContain("Address every review comment above");
-    expect(prompt).toContain('id="taichan-solo"');
   });
 
   test("drawer shows Ask AI to fix & Fix all for editors, hides them for read-only viewers", () => {

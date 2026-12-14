@@ -1,7 +1,13 @@
 // Pure rules behind the Prism canvas: the iframe bridge protocol, the console it feeds, the
 // "Fix with AI" prompt, viewport presets, deck navigation, file names and the render cache.
 
-import type { CodeLanguage, PrismKind, RantaiApi, RunPrismCodeResponse } from "@rantai/api-client";
+import type {
+  CodeLanguage,
+  PrismIntent,
+  PrismKind,
+  RantaiApi,
+  RunPrismCodeResponse,
+} from "@rantai/api-client";
 import { inferLanguage } from "../workspace/artifacts";
 
 // ---- iframe bridge ----
@@ -118,22 +124,21 @@ export interface FixRequest {
   title: string;
   kind: PrismKind;
   version: number;
+  /** Their own Prism, which they can certainly change. */
+  owned: boolean;
   /** The diagnostics or structured review comments for AI to address. */
   error: string;
   /** `"error"` (default) frames as runtime/build fix; `"comments"` frames as review feedback. */
   mode?: "error" | "comments" | undefined;
 }
 
-/** A targeted prompt; with a slug the model re-emits the same artifact id, so it versions. */
-export function fixPrompt(req: FixRequest, slug: string | null): string {
-  const tag = slug
-    ? `Reply with the complete corrected artifact as <rantai-artifact id="${slug}" kind="${req.kind}" title="${req.title.replaceAll('"', "'")}">…</rantai-artifact> so it becomes v${req.version + 1}.`
-    : "Reply with the complete corrected source.";
+/** What the person asks for; the server adds the source and how to return it. */
+export function fixPrompt(req: FixRequest): string {
   if (req.mode === "comments") {
     return [
       req.error.trim(),
       "",
-      `Address every review comment above while preserving all working functionality and visual craft. ${tag}`,
+      "Address every review comment above while preserving all working functionality and visual craft.",
     ].join("\n");
   }
   return [
@@ -141,8 +146,20 @@ export function fixPrompt(req: FixRequest, slug: string | null): string {
     "```",
     req.error.trim().slice(0, 4000),
     "```",
-    `Find the cause and fix it. ${tag}`,
+    "Find the cause and fix it.",
   ].join("\n");
+}
+
+/**
+ * What goes with the prompt. Asking to edit a Prism shared for viewing is refused, so a shared one
+ * goes as context.
+ */
+export function fixContext(req: FixRequest): { prismIds: string[]; prismIntent?: PrismIntent } {
+  if (!req.owned) return { prismIds: [req.prismId] };
+  return {
+    prismIds: [],
+    prismIntent: { edit: { prismId: req.prismId, version: req.version } },
+  };
 }
 
 // ---- Viewports ----
