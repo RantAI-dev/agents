@@ -31,6 +31,8 @@ export interface ThreadMessage {
   retracted?: Retraction;
   /** The person stopped this turn. On a user message: before any answer text existed. */
   stopped?: boolean;
+  /** The model reached its output limit, so this answer is only its first part. */
+  cutOff?: boolean;
   /** The stored answer's id, once it can be scored. It may differ from `id`, which stays put. */
   scoreId?: string;
   score?: Score;
@@ -192,6 +194,13 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
       };
     case "done":
       return scorable(finish(state, turn), turn, event.assistantMessageId);
+    case "truncated": {
+      const over = finish(state, turn);
+      return {
+        ...over,
+        messages: patch(over.messages, turn.assistantId, (m) => ({ ...m, cutOff: true })),
+      };
+    }
     case "cancelled":
       return stop(state, turn);
     default:
@@ -349,7 +358,8 @@ export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): C
         id: m.id,
         role: m.role === "user" ? "user" : "assistant",
         content: m.content,
-        status: "done",
+        status: m.finishOutcome === "failed" ? "failed" : "done",
+        ...(m.finishOutcome === "truncated" ? { cutOff: true } : {}),
         ...(m.canScore ? { scoreId: m.id, score: m.score ?? null } : {}),
         ...(m.isStopped ? { stopped: true } : {}),
         // The server stores a withdrawn answer as an empty tombstone; show it as withdrawn.

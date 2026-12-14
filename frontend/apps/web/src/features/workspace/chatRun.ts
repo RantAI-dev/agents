@@ -4,7 +4,7 @@ import { ApiRequestError, type ChatStreamEvent, type ChatStreamResult } from "@r
 import type { RantaiApi } from "../../lib/api";
 
 /** `gone`: the run can't be followed any more; the chat itself holds whatever was kept. */
-export type RunEnd = "done" | "cancelled" | "failed" | "gone";
+export type RunEnd = "done" | "truncated" | "cancelled" | "failed" | "gone";
 
 export type Wait = (ms: number, signal?: AbortSignal) => Promise<void>;
 

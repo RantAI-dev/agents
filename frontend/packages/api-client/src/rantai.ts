@@ -184,8 +184,12 @@ export function createRantaiApi(config: ApiClientConfig) {
       if (frame.id) result.lastEventId = frame.id;
       const event = decodeChatFrame(frame);
       if (!event) return;
-      if (event.type === "done" || event.type === "cancelled" || event.type === "failed") {
-        result.outcome = event.type;
+      switch (event.type) {
+        case "done":
+        case "truncated":
+        case "cancelled":
+        case "failed":
+          result.outcome = event.type;
       }
       onEvent(event);
     });

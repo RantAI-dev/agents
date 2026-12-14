@@ -29,6 +29,7 @@ export interface TestEntry {
   toolCalls?: readonly ToolCallTrace[];
   failed?: boolean;
   stopped?: boolean;
+  cutOff?: boolean;
   /** The reply was withdrawn; only the reason is kept. */
   retracted?: Retraction | null;
   /** True while the reply is still streaming. */
@@ -139,7 +140,7 @@ export function TestPanel({
       controller.signal,
     )
       .then((r) => {
-        patch({ toolCalls: r.toolCalls });
+        patch({ toolCalls: r.toolCalls, cutOff: r.cutOff });
         if (r.failed) patch({ failed: true, text: r.reason || r.reply || "The test run failed." });
       })
       .catch((err) =>
@@ -444,6 +445,9 @@ export function TestMessage({
           <MarkdownBody source={m.text} className="ag-md" />
         )}
         {m.stopped ? <span className="ag-muted">Stopped.</span> : null}
+        {m.cutOff ? (
+          <span className="ag-muted">Cut off: the answer reached the model's length limit.</span>
+        ) : null}
         {save ? <SaveCaseRow save={save} /> : null}
       </div>
     </li>

@@ -120,6 +120,8 @@ export interface TestTurnResult extends TestTurnUpdate {
   failed: boolean;
   /** The server's reason when the run failed, if it gave one. */
   reason: string | null;
+  /** The model reached its output limit; `reply` is only the first part. */
+  cutOff: boolean;
 }
 
 /**
@@ -167,7 +169,15 @@ export async function runTestTurn(
   );
   toolCalls = settleToolCalls(toolCalls);
   const failed = result.outcome === "failed" && !retracted;
-  return { reply, citations, toolCalls, retracted, failed, reason };
+  return {
+    reply,
+    citations,
+    toolCalls,
+    retracted,
+    failed,
+    reason,
+    cutOff: result.outcome === "truncated",
+  };
 }
 
 // ---- Access grants ----

@@ -370,7 +370,8 @@ enum ArtifactOpen {
 /// Parses a `<rantai-artifact ...>` opening tag at `start` (which must point at `<`).
 ///
 /// An opening tag is well-formed only when a `>` closes it outside quotes and no `<` appears
-/// outside quotes first. Anything else is ordinary prose text, so a malformed opening can never
+/// outside quotes first. As in the web parser (`artifactTags.ts`), a quote opens only after `=`
+/// and ends at a line break, so both see the same source. Anything else is ordinary prose text, so a malformed opening can never
 /// smuggle an unsanitized image into prose.
 fn artifact_open_at(text: &str, start: usize) -> ArtifactOpen {
     let rest = text.get(start..).unwrap_or("");
@@ -399,12 +400,14 @@ fn artifact_open_at(text: &str, start: usize) -> ArtifactOpen {
     while index < text.len() {
         let byte = byte_at(text, index).unwrap_or(0);
         if let Some(active) = quote {
-            if byte == active {
+            if byte == active || byte == b'\n' {
                 quote = None;
             }
         } else {
             match byte {
-                b'"' | b'\'' => quote = Some(byte),
+                b'"' | b'\'' if span(text, after_name, index).trim_end().ends_with('=') => {
+                    quote = Some(byte);
+                }
                 b'<' => return ArtifactOpen::NotArtifact,
                 b'>' => {
                     let self_closing = span(text, after_name, index).trim_end().ends_with('/');
@@ -462,10 +465,37 @@ fn could_be_media_tag(text: &str, start: usize) -> bool {
     .any(|tag| could_grow_into(rest, &format!("<{tag}")))
 }
 
+/// What the text at a scan position belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Prose,
+    Artifact,
+    /// Inside a fenced block opened by this many backticks.
+    Fence(usize),
+}
+
 struct ScanOutcome {
     consumed: usize,
-    in_artifact: bool,
+    mode: Mode,
     next_line_start: bool,
+}
+
+/// The end of the line starting at `start`, and whether its line break is there.
+fn line_end(text: &str, start: usize) -> (usize, bool) {
+    match text.get(start..).and_then(|rest| rest.find('\n')) {
+        Some(relative) => (start + relative + 1, true),
+        None => (text.len(), false),
+    }
+}
+
+/// The end of the backtick run that closes a fence of `run_len` on the line at `start`. Any
+/// indent closes it: a renderer that does not agree still shows the rest as code.
+fn fence_close_at(text: &str, start: usize, run_len: usize) -> Option<usize> {
+    let (end, _) = line_end(text, start);
+    let line = span(text, start, end);
+    let indent = line.len() - line.trim_start().len();
+    let run = line.trim_start().bytes().take_while(|b| *b == b'`').count();
+    (run >= run_len).then_some(start + indent + run)
 }
 
 /// Scans `text`, appending its sanitized form to `output`.
@@ -480,14 +510,43 @@ fn scan_into(
     allowed_proxy_prefix: &str,
     output: &mut String,
     final_: bool,
-    in_artifact: bool,
+    mode: Mode,
     line_start: bool,
 ) -> ScanOutcome {
     let mut index = 0usize;
-    let mut in_artifact = in_artifact;
+    let mut mode = mode;
 
     while index < text.len() {
-        if in_artifact {
+        if let Mode::Fence(run_len) = mode {
+            // Code shows as it is written. Only the start of a line can end the block, so that is
+            // all a stream has to wait for.
+            let at_line_start = if index == 0 {
+                line_start
+            } else {
+                byte_at(text, index - 1) == Some(b'\n')
+            };
+            let (end, whole_line) = line_end(text, index);
+            if at_line_start {
+                let undecided = span(text, index, end)
+                    .trim_start()
+                    .bytes()
+                    .all(|byte| byte == b'`');
+                if undecided && !whole_line && !final_ {
+                    break;
+                }
+                if let Some(close) = fence_close_at(text, index, run_len) {
+                    output.push_str(span(text, index, close));
+                    index = close;
+                    mode = Mode::Prose;
+                    continue;
+                }
+            }
+            output.push_str(span(text, index, end));
+            index = end;
+            continue;
+        }
+
+        if mode == Mode::Artifact {
             // Artifact source passes through byte for byte until its closing tag.
             let Some(relative) = text.get(index..).and_then(|rest| rest.find('<')) else {
                 output.push_str(span(text, index, text.len()));
@@ -499,7 +558,7 @@ fn scan_into(
                 ArtifactClose::Complete(end) => {
                     output.push_str(span(text, index, end));
                     index = end;
-                    in_artifact = false;
+                    mode = Mode::Prose;
                 }
                 ArtifactClose::Incomplete if !final_ => {
                     output.push_str(span(text, index, lt));
@@ -533,8 +592,8 @@ fn scan_into(
         }
 
         // Code spans follow CommonMark: inline spans require an exact matching backtick count and
-        // cannot cross a blank line; fenced blocks (3+ backticks at line start) close on a matching
-        // line-start fence.
+        // cannot cross a blank line; a fenced block (3+ backticks at line start) runs to its closing
+        // fence, or to the end when there is none.
         if byte_at(text, index) == Some(b'`') {
             let mut run_end = index;
             while byte_at(text, run_end) == Some(b'`') {
@@ -546,18 +605,32 @@ fn scan_into(
             } else {
                 byte_at(text, index - 1) == Some(b'\n')
             };
-            let is_fence = run_len >= 3 && at_line_start;
+            if run_end >= text.len() && !final_ {
+                break;
+            }
+            if run_len >= 3 && at_line_start {
+                // The rest of the opening line can still close a one-line code span.
+                let (end, whole_line) = line_end(text, run_end);
+                if !span(text, run_end, end).contains('`') {
+                    if !whole_line && !final_ {
+                        break;
+                    }
+                    output.push_str(span(text, index, end));
+                    index = end;
+                    mode = Mode::Fence(run_len);
+                    continue;
+                }
+            }
             let mut search = run_end;
             let mut close_end = None;
             let mut blank_line = false;
             while search < text.len() {
-                if !is_fence
-                    && ((byte_at(text, search) == Some(b'\n')
-                        && byte_at(text, search + 1) == Some(b'\n'))
-                        || (byte_at(text, search) == Some(b'\r')
-                            && byte_at(text, search + 1) == Some(b'\n')
-                            && byte_at(text, search + 2) == Some(b'\r')
-                            && byte_at(text, search + 3) == Some(b'\n')))
+                if (byte_at(text, search) == Some(b'\n')
+                    && byte_at(text, search + 1) == Some(b'\n'))
+                    || (byte_at(text, search) == Some(b'\r')
+                        && byte_at(text, search + 1) == Some(b'\n')
+                        && byte_at(text, search + 2) == Some(b'\r')
+                        && byte_at(text, search + 3) == Some(b'\n'))
                 {
                     blank_line = true;
                     break;
@@ -567,14 +640,11 @@ fn scan_into(
                     while byte_at(text, candidate) == Some(b'`') {
                         candidate += 1;
                     }
-                    let cand_len = candidate - search;
-                    let valid_close = if is_fence {
-                        (search == 0 || byte_at(text, search - 1) == Some(b'\n'))
-                            && cand_len >= run_len
-                    } else {
-                        cand_len == run_len
-                    };
-                    if valid_close {
+                    // The run may still grow with the next chunk, and then it closes nothing.
+                    if candidate >= text.len() && !final_ {
+                        break;
+                    }
+                    if candidate - search == run_len {
                         close_end = Some(candidate);
                         break;
                     }
@@ -643,7 +713,9 @@ fn scan_into(
                 ArtifactOpen::Complete { end, self_closing } => {
                     output.push_str(span(text, index, end));
                     index = end;
-                    in_artifact = !self_closing;
+                    if !self_closing {
+                        mode = Mode::Artifact;
+                    }
                     continue;
                 }
                 ArtifactOpen::Incomplete if !final_ => break,
@@ -687,7 +759,7 @@ fn scan_into(
     };
     ScanOutcome {
         consumed: index,
-        in_artifact,
+        mode,
         next_line_start,
     }
 }
@@ -699,7 +771,14 @@ fn scan_into(
 #[must_use]
 pub fn sanitize_markdown_images(md: &str, allowed_proxy_prefix: &str) -> String {
     let mut output = String::with_capacity(md.len());
-    scan_into(md, allowed_proxy_prefix, &mut output, true, false, true);
+    scan_into(
+        md,
+        allowed_proxy_prefix,
+        &mut output,
+        true,
+        Mode::Prose,
+        true,
+    );
     output
 }
 
@@ -713,7 +792,7 @@ pub fn sanitize_markdown_images(md: &str, allowed_proxy_prefix: &str) -> String 
 pub struct StreamingImageSanitizer<'a> {
     allowed_proxy_prefix: &'a str,
     pending: String,
-    in_artifact: bool,
+    mode: Mode,
     line_start: bool,
 }
 
@@ -723,7 +802,7 @@ impl<'a> StreamingImageSanitizer<'a> {
         Self {
             allowed_proxy_prefix,
             pending: String::new(),
-            in_artifact: false,
+            mode: Mode::Prose,
             line_start: true,
         }
     }
@@ -731,7 +810,7 @@ impl<'a> StreamingImageSanitizer<'a> {
     /// Whether the text emitted so far opened an artifact that no closing tag has ended.
     #[must_use]
     pub const fn in_artifact(&self) -> bool {
-        self.in_artifact
+        matches!(self.mode, Mode::Artifact)
     }
 
     pub fn push(&mut self, chunk: &str) -> String {
@@ -742,11 +821,11 @@ impl<'a> StreamingImageSanitizer<'a> {
             self.allowed_proxy_prefix,
             &mut output,
             false,
-            self.in_artifact,
+            self.mode,
             self.line_start,
         );
         self.pending.drain(..outcome.consumed);
-        self.in_artifact = outcome.in_artifact;
+        self.mode = outcome.mode;
         self.line_start = outcome.next_line_start;
         output
     }
@@ -755,14 +834,14 @@ impl<'a> StreamingImageSanitizer<'a> {
     /// returned for the caller to emit through the same guards as any other delta), so the next
     /// step's prose is prose again. Held artifact text is released unchanged first.
     pub fn finish_step(&mut self) -> String {
-        if !self.in_artifact {
+        if !self.in_artifact() {
             return String::new();
         }
         // Held artifact text (at most a partial closing tag) passes unchanged, then the
         // synthetic close ends the element. Prose held back is untouched: it is not final yet.
         let mut output = std::mem::take(&mut self.pending);
         output.push_str("</rantai-artifact>");
-        self.in_artifact = false;
+        self.mode = Mode::Prose;
         self.line_start = false;
         output
     }
@@ -775,11 +854,11 @@ impl<'a> StreamingImageSanitizer<'a> {
             self.allowed_proxy_prefix,
             &mut output,
             true,
-            self.in_artifact,
+            self.mode,
             self.line_start,
         );
         self.pending.drain(..outcome.consumed);
-        self.in_artifact = outcome.in_artifact;
+        self.mode = outcome.mode;
         self.line_start = outcome.next_line_start;
         output
     }
@@ -1052,6 +1131,12 @@ mod tests {
             "<rantai-artifact id=\"x\" <img src='https://evil.example/a.png'>",
             "code `![x](https://evil.example/a.png)` span ![y](https://evil.example/b.png)",
             "```\n![x](https://evil.example/a.png)\n```\nafter ![y](https://evil.example/b.png)",
+            "```js\nlet a = `x`;\n\n![x](https://evil.example/a.png)",
+            "```\n  ```\n![x](https://evil.example/a.png)",
+            "````\n```\n![x](https://evil.example/a.png)\n````\n![y](https://evil.example/b.png)",
+            "```one line``` ![x](https://evil.example/a.png)",
+            "`a`` b` ![x](https://evil.example/a.png)",
+            "<rantai-artifact id=\"a\n>x</rantai-artifact> ![x](https://evil.example/a.png) \" >",
             "a stray ` tick\n\n![x](https://evil.example/a.png)\n\nnext",
             "\\![not](https://evil.example/a.png) ![shortcut] and ![ref][r]",
             "text <im and <img and ![alt](https://evil.example/a.png) end <i",
@@ -1070,6 +1155,28 @@ mod tests {
         assert_eq!(sanitizer.push("g src='data:image/png;base64,AA=='/>"), "");
         assert_eq!(sanitizer.push(" world"), " world");
         assert_eq!(sanitizer.flush(), "");
+    }
+
+    #[test]
+    fn a_code_block_streams_line_by_line_before_it_closes() {
+        let mut sanitizer = StreamingImageSanitizer::new(PROXY);
+        assert_eq!(sanitizer.push("```js\nlet a"), "```js\nlet a");
+        assert_eq!(sanitizer.push(" = 1;\n``"), " = 1;\n");
+        assert_eq!(sanitizer.push("`\nafter "), "```\nafter ");
+        assert_eq!(
+            sanitizer.push("![x](https://evil.example/a.png) end"),
+            " end"
+        );
+    }
+
+    #[test]
+    fn a_quote_left_open_in_the_tag_does_not_carry_prose_into_the_artifact() {
+        let md =
+            "<rantai-artifact id=\"a\n>x</rantai-artifact> ![x](https://evil.example/a.png)\" >";
+        assert_eq!(
+            sanitize_markdown_images(md, PROXY),
+            "<rantai-artifact id=\"a\n>x</rantai-artifact> \" >"
+        );
     }
 
     #[test]

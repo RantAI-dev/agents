@@ -48,6 +48,8 @@ export type ChatStreamEvent =
   | { type: "redact"; id: string | null; start: number; end: number; label: string; slot: number }
   /** The ids are those of the stored messages; agent previews store none. */
   | ({ type: "done"; id: string | null } & StoredTurnIds)
+  /** The model reached its output limit; the text so far is kept as a partial answer. */
+  | ({ type: "truncated"; id: string | null } & StoredTurnIds)
   /** The person stopped the run, here or on another device. */
   | ({ type: "cancelled"; id: string | null } & StoredTurnIds)
   | { type: "failed"; id: string | null; reason: string };
@@ -66,7 +68,7 @@ export interface ChatStreamResult {
   runId: string | null;
   /** Last `id:` seen; send it back as `Last-Event-ID` to resume after a disconnect. */
   lastEventId: string | null;
-  outcome: "done" | "cancelled" | "failed" | "incomplete";
+  outcome: "done" | "truncated" | "cancelled" | "failed" | "incomplete";
 }
 
 function parseData(data: string): Record<string, unknown> {
@@ -194,6 +196,8 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
     }
     case "done":
       return { type: "done", id, ...storedIds(data) };
+    case "truncated":
+      return { type: "truncated", id, ...storedIds(data) };
     case "cancelled":
       return { type: "cancelled", id, ...storedIds(data) };
     case "failed":

@@ -60,7 +60,7 @@
   color: var(--rai-text-muted);
 }
 /* The person ended this turn; what was written stays. */
-.msg__stopped {
+.msg__ending {
   display: block;
   margin-top: 4px;
   font-size: 13px;

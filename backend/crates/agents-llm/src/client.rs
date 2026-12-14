@@ -19,8 +19,6 @@ use crate::TokenUsage;
 use crate::anthropic::{self, AnthropicEvent, StopReason};
 use crate::circuit_breaker::{CircuitBreaker, ProviderModel};
 use crate::deadlines::StreamDeadlines;
-use crate::json_call::{JSON_CALL_ATTEMPTS, degrade_response_format};
-use crate::json_repair::parse_json_response;
 use crate::sse::{SseEvent, SseParser};
 use crate::wire::{chat_completions_url, drain_error_body, estimated_usage_for, parse_usage};
 
@@ -110,10 +108,6 @@ pub struct LlmRequest {
     pub wire_format: WireFormat,
     /// Anthropic requires an explicit cap; OpenAI-compatible providers ignore it when absent.
     pub max_tokens: u32,
-    /// Whether a caller chose `max_tokens` with [`Self::with_max_tokens`]. Only then is the cap
-    /// sent to an OpenAI-compatible provider: the Anthropic default above is not a limit any
-    /// OpenAI-style model was configured with, and inventing one could exceed a model's own cap.
-    pub(crate) max_tokens_explicit: bool,
     /// Ask for the answer without a reasoning pass (`LlmRequest::without_thinking`).
     pub(crate) skip_thinking: bool,
 }
@@ -139,7 +133,6 @@ impl LlmRequest {
             response_format: None,
             wire_format,
             max_tokens: anthropic::DEFAULT_MAX_TOKENS,
-            max_tokens_explicit: false,
             skip_thinking: false,
         }
     }
@@ -160,7 +153,6 @@ impl LlmRequest {
     #[must_use]
     pub const fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
-        self.max_tokens_explicit = true;
         self
     }
 
@@ -188,9 +180,6 @@ impl LlmRequest {
             if self.skip_thinking {
                 object.insert("thinking".to_owned(), json!({"type": "disabled"}));
             }
-            if self.max_tokens_explicit {
-                object.insert("max_tokens".to_owned(), json!(self.max_tokens));
-            }
         }
         body
     }
@@ -200,7 +189,7 @@ pub use crate::cancel::{Cancel, CancelHandle};
 
 #[derive(Debug, Clone)]
 pub struct LlmClient {
-    deadlines: StreamDeadlines,
+    pub(crate) deadlines: StreamDeadlines,
     breaker: Arc<CircuitBreaker>,
     egress_policy: EgressPolicy,
     max_retries: u32,
@@ -299,154 +288,12 @@ impl LlmClient {
         Arc::clone(&self.breaker)
     }
 
-    /// Runs one bounded, non-interactive completion and returns the parsed JSON plus token usage.
-    ///
-    /// The stream is drained, never surfaced: side calls only need the verdict. When the provider
-    /// rejects the requested `response_format` with a 4xx, the call degrades once to
-    /// `json_object` and once to prompt-only JSON, all inside the same total deadline. Parsing is
-    /// strict first and then the shared extract-and-repair path.
-    ///
-    /// # Errors
-    /// Returns [`JsonCallError::Timeout`] when a deadline expires, [`JsonCallError::Http`] for a
-    /// provider status, [`JsonCallError::Transport`] for a network or policy failure,
-    /// [`JsonCallError::Parse`] when no JSON can be recovered, and [`JsonCallError::Cancelled`]
-    /// when cancellation wins.
-    #[instrument(skip_all, fields(provider = %request.provider, model = %request.model))]
-    pub async fn complete_json(
-        &self,
-        request: &LlmRequest,
-        limits: JsonCallLimits,
-    ) -> Result<JsonCompletion, JsonCallError> {
-        let started = Instant::now();
-        let mut format = request.response_format.clone();
-        let mut attempts: u8 = 0;
-        loop {
-            attempts = attempts.saturating_add(1);
-            let remaining = limits.overall_deadline.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return Err(JsonCallError::Timeout);
-            }
-            let deadline = StreamDeadlines {
-                first_token_timeout: limits.first_token_timeout.min(remaining),
-                inter_chunk_idle_timeout: self.deadlines.inter_chunk_idle_timeout.min(remaining),
-                overall_run_deadline: remaining,
-                ..self.deadlines
-            };
-            let mut attempt_request = request.clone();
-            attempt_request.response_format = format.clone();
-            let mut stream = LlmClient {
-                deadlines: deadline,
-                ..self.clone()
-            }
-            .stream(attempt_request, Cancel::never());
-
-            let mut text = String::new();
-            let mut usage = None;
-            let mut failure = None;
-            while let Some(delta) = stream.next_delta().await {
-                match delta {
-                    Ok(LlmDelta::Text(part)) => text.push_str(&part),
-                    Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
-                    Ok(LlmDelta::Done) => break,
-                    Ok(LlmDelta::ToolCallDelta(_)) => {}
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
-
-            if let Some(error) = failure {
-                let mapped = JsonCallError::from_stream(error);
-                let rejected_format =
-                    mapped.is_format_rejection() && stream.rejection_mentions_response_format();
-                if rejected_format
-                    && attempts < JSON_CALL_ATTEMPTS
-                    && let Some(degraded) = degrade_response_format(&format)
-                {
-                    warn!(
-                        attempts,
-                        "provider rejected the response format; retrying a simpler JSON mode"
-                    );
-                    // Anthropic has no `json_object` mode, so the schema degrades straight to
-                    // prompt-only JSON instead of sending an empty middle attempt.
-                    let anthropic_object_mode = request.wire_format
-                        == WireFormat::AnthropicMessages
-                        && matches!(degraded, Some(JsonResponseFormat::JsonObject));
-                    format = if anthropic_object_mode {
-                        None
-                    } else {
-                        degraded
-                    };
-                    continue;
-                }
-                warn!(error = ?mapped, attempts, "side JSON call failed");
-                return Err(mapped);
-            }
-
-            let Some(value) = parse_json_response(&text) else {
-                warn!(
-                    attempts,
-                    bytes = text.len(),
-                    "side JSON call returned no parseable JSON"
-                );
-                return Err(JsonCallError::Parse);
-            };
-            let usage = usage.unwrap_or_else(|| estimated_usage_for(&request.messages, &text, ""));
-            return Ok(JsonCompletion { value, usage });
-        }
-    }
-
-    /// Runs one bounded completion and returns its text plus token usage.
-    ///
-    /// This is the non-JSON sibling of [`Self::complete_json`], for side calls whose contract is a
-    /// short piece of text rather than a document (a safety model's `Safety: …` verdict). It makes
-    /// exactly one attempt: there is no response-format fallback to degrade through.
-    ///
-    /// # Errors
-    /// Returns [`JsonCallError::Timeout`] when either deadline expires, [`JsonCallError::Http`] for
-    /// a provider status, [`JsonCallError::Transport`] for a network or egress failure,
-    /// [`JsonCallError::Parse`] when the stream ends without its done sentinel, and
-    /// [`JsonCallError::Cancelled`] when cancellation wins.
-    #[instrument(skip_all, fields(provider = %request.provider, model = %request.model))]
-    pub async fn complete_text(
-        &self,
-        request: &LlmRequest,
-        limits: JsonCallLimits,
-    ) -> Result<TextCompletion, JsonCallError> {
-        let remaining = limits.overall_deadline;
-        if remaining.is_zero() {
-            return Err(JsonCallError::Timeout);
-        }
-        let deadline = StreamDeadlines {
-            first_token_timeout: limits.first_token_timeout.min(remaining),
-            inter_chunk_idle_timeout: self.deadlines.inter_chunk_idle_timeout.min(remaining),
-            overall_run_deadline: remaining,
-            ..self.deadlines
-        };
-        let mut stream = LlmClient {
-            deadlines: deadline,
+    /// The same client with other time limits, for a side call that has its own.
+    pub(crate) fn with_deadlines(&self, deadlines: StreamDeadlines) -> Self {
+        Self {
+            deadlines,
             ..self.clone()
         }
-        .stream(request.clone(), Cancel::never());
-
-        let mut text = String::new();
-        let mut usage = None;
-        while let Some(delta) = stream.next_delta().await {
-            match delta {
-                Ok(LlmDelta::Text(part)) => text.push_str(&part),
-                Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
-                Ok(LlmDelta::Done) => break,
-                Ok(LlmDelta::ToolCallDelta(_)) => {}
-                Err(error) => {
-                    let mapped = JsonCallError::from_stream(error);
-                    warn!(error = ?mapped, "side text call failed");
-                    return Err(mapped);
-                }
-            }
-        }
-        let usage = usage.unwrap_or_else(|| estimated_usage_for(&request.messages, &text, ""));
-        Ok(TextCompletion { text, usage })
     }
 
     /// Starts a stream. The returned value borrows neither the client nor the request.
@@ -475,6 +322,7 @@ impl LlmClient {
             rejection: None,
             anthropic: anthropic::StreamState::default(),
             stop_reason: None,
+            cut_short: None,
             finished: false,
         }
     }
@@ -529,6 +377,9 @@ pub struct LlmStream {
     rejection: Option<String>,
     anthropic: anthropic::StreamState,
     stop_reason: Option<StopReason>,
+    /// An OpenAI `finish_reason` that says the answer is not whole. Reported at the end of the
+    /// stream, because the frame with the billed usage only comes after it.
+    cut_short: Option<LlmError>,
     finished: bool,
 }
 
@@ -826,7 +677,8 @@ impl LlmStream {
             self.fail(LlmError::InvalidResponse);
             return PayloadOutcome::Failed;
         }
-        if let Some(usage) = value.get("usage") {
+        // With `include_usage` every frame but the last carries `"usage": null`.
+        if let Some(usage) = value.get("usage").filter(|usage| usage.is_object()) {
             self.provider_usage = Some(parse_usage(usage));
         }
         let Some(choices) = value.get("choices").and_then(Value::as_array) else {
@@ -835,6 +687,13 @@ impl LlmStream {
         let Some(choice) = choices.first() else {
             return PayloadOutcome::Continue;
         };
+        // The OpenAI equivalents of Anthropic's `max_tokens` / `refusal` stops: the text stays
+        // delivered, but the answer is typed incomplete or refused, never a clean finish.
+        match choice.get("finish_reason").and_then(Value::as_str) {
+            Some("length") => self.cut_short = Some(LlmError::MaxTokens),
+            Some("content_filter") => self.cut_short = Some(LlmError::Refused),
+            _ => {}
+        }
         let Some(delta) = choice.get("delta") else {
             return PayloadOutcome::Continue;
         };
@@ -850,19 +709,7 @@ impl LlmStream {
                 self.handle_tool_delta(call);
             }
         }
-        // The OpenAI equivalents of Anthropic's `max_tokens` / `refusal` stops: the text above
-        // stays delivered, but the answer is typed incomplete/refused, never a clean finish.
-        match choice.get("finish_reason").and_then(Value::as_str) {
-            Some("length") => {
-                self.finish_with(LlmError::MaxTokens, false);
-                PayloadOutcome::Failed
-            }
-            Some("content_filter") => {
-                self.finish_with(LlmError::Refused, false);
-                PayloadOutcome::Failed
-            }
-            _ => PayloadOutcome::Continue,
-        }
+        PayloadOutcome::Continue
     }
 
     fn handle_anthropic_payload(&mut self, payload: &str) -> PayloadOutcome {
@@ -952,6 +799,10 @@ impl LlmStream {
     }
 
     fn finalize(&mut self, completed: bool) {
+        if let Some(error) = self.cut_short.take() {
+            self.finish_with(error, false);
+            return;
+        }
         if !completed {
             self.fail(LlmError::StreamTruncated);
             return;
@@ -968,6 +819,13 @@ impl LlmStream {
     }
 
     fn fail(&mut self, error: LlmError) {
+        // The answer had already ended; only its usage frame went missing.
+        if error != LlmError::Cancelled
+            && let Some(ending) = self.cut_short.take()
+        {
+            self.finish_with(ending, false);
+            return;
+        }
         self.finish_with(error, true);
     }
 
@@ -1043,83 +901,5 @@ mod tests {
             object.get("response_format"),
             Some(&json!({"type": "json_object"}))
         );
-    }
-
-    #[test]
-    fn openai_body_sends_max_tokens_only_when_a_caller_chose_one() {
-        assert!(request().body().get("max_tokens").is_none());
-        let chosen = request().with_max_tokens(4096).body();
-        assert_eq!(chosen.get("max_tokens"), Some(&json!(4096)));
-    }
-
-    fn openai_stream() -> LlmStream {
-        LlmClient::builder()
-            .allow_loopback_for_tests()
-            .build()
-            .stream(request(), Cancel::never())
-    }
-
-    #[test]
-    fn openai_length_finish_is_a_typed_truncation_after_the_partial_text() {
-        let mut stream = openai_stream();
-        let payload = json!({
-            "choices": [{
-                "delta": {"content": "half an ans"},
-                "finish_reason": "length"
-            }]
-        })
-        .to_string();
-        assert!(matches!(
-            stream.handle_openai_payload(&payload),
-            PayloadOutcome::Failed
-        ));
-        let pending: Vec<Result<LlmDelta, LlmError>> = stream.pending.drain(..).collect();
-        assert_eq!(
-            pending.first(),
-            Some(&Ok(LlmDelta::Text("half an ans".to_owned())))
-        );
-        assert!(matches!(pending.last(), Some(Err(LlmError::MaxTokens))));
-    }
-
-    #[test]
-    fn openai_content_filter_finish_is_a_typed_refusal() {
-        let mut stream = openai_stream();
-        let payload = json!({
-            "choices": [{"delta": {"content": ""}, "finish_reason": "content_filter"}]
-        })
-        .to_string();
-        assert!(matches!(
-            stream.handle_openai_payload(&payload),
-            PayloadOutcome::Failed
-        ));
-        assert!(
-            stream
-                .pending
-                .iter()
-                .any(|delta| matches!(delta, Err(LlmError::Refused)))
-        );
-    }
-
-    #[test]
-    fn openai_stop_tool_calls_and_missing_finish_reasons_stay_normal() {
-        for payload in [
-            json!({"choices": [{"delta": {"content": "x"}, "finish_reason": "stop"}]}),
-            json!({"choices": [{"delta": {"content": "x"}, "finish_reason": "tool_calls"}]}),
-            json!({"choices": [{"delta": {"content": "x"}}]}),
-            json!({"choices": [{"delta": {"content": "x"}, "finish_reason": null}]}),
-        ] {
-            let mut stream = openai_stream();
-            assert!(
-                matches!(
-                    stream.handle_openai_payload(&payload.to_string()),
-                    PayloadOutcome::Continue
-                ),
-                "payload {payload} must stay a normal stream"
-            );
-            assert!(
-                stream.pending.iter().all(|delta| delta.is_ok()),
-                "payload {payload} must not carry a typed failure"
-            );
-        }
     }
 }

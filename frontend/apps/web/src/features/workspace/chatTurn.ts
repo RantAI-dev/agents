@@ -306,7 +306,7 @@ export async function rejoinChatRun(
   try {
     const end = await watchRun(api, { ...run, turn }, dispatch, signal);
     // The frames carry no uploaded files; the stored question does.
-    const settled = end === "done" || end === "cancelled";
+    const settled = end !== "failed" && end !== "gone";
     if (settled || end === "gone") await reloadChat(api, run.chatId, turn, dispatch, settled);
   } catch {
     dispatch({ type: "lost", turn });

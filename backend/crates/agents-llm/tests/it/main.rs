@@ -339,6 +339,65 @@ async fn provider_usage_counts_are_exact_u64() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn an_answer_cut_short_keeps_its_text_and_its_billed_usage() -> TestResult {
+    for (reason, expected) in [
+        ("length", Err(LlmError::MaxTokens)),
+        ("content_filter", Err(LlmError::Refused)),
+        ("stop", Ok(LlmDelta::Done)),
+        ("tool_calls", Ok(LlmDelta::Done)),
+    ] {
+        for usage_arrives in [true, false] {
+            // A clean finish without its end marker is a broken stream, tested above.
+            if !usage_arrives && expected.is_ok() {
+                continue;
+            }
+            let (base_url, listener) = bind_stub().await?;
+            let server = tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let _ = read_request(&mut stream).await;
+                    let _ = write_headers(&mut stream, "200 OK", SSE_HEADERS).await;
+                    let last = json!({
+                        "choices": [{"delta": {"content": "half"}, "finish_reason": reason}],
+                        "usage": null
+                    });
+                    let _ = write_chunk(&mut stream, &sse(&last.to_string())).await;
+                    if usage_arrives {
+                        let usage = json!({
+                            "choices": [],
+                            "usage": {"prompt_tokens": 11, "completion_tokens": 4096}
+                        });
+                        let _ = write_chunk(&mut stream, &sse(&usage.to_string())).await;
+                        let _ = write_chunk(&mut stream, &done_frame()).await;
+                    }
+                    finish_chunks(&mut stream).await;
+                }
+            });
+            let mut stream = stub_client().stream(request(base_url), Cancel::never());
+            let mut deltas = Vec::new();
+            while let Some(delta) = stream.next_delta().await {
+                deltas.push(delta);
+            }
+            server.abort();
+
+            assert_eq!(deltas.first(), Some(&Ok(LlmDelta::Text("half".to_owned()))));
+            assert_eq!(deltas.last(), Some(&expected));
+            let usage = deltas.iter().find_map(|delta| match delta {
+                Ok(LlmDelta::Usage(usage)) => Some(usage),
+                _ => None,
+            });
+            let source = usage.map(|usage| usage.source);
+            if usage_arrives {
+                assert_eq!(source, Some(UsageSource::Provider));
+                assert_eq!(usage.map(|usage| usage.output_tokens), Some(4096));
+            } else {
+                assert_eq!(source, Some(UsageSource::Estimated));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn json_repair_fixes_fences_and_trailing_commas() -> TestResult {
     let schema = ToolArgSchema::default();
