@@ -102,8 +102,14 @@ pub fn render_markdown_document(source: &str, page_csp: &str) -> String {
                             &mut out,
                             &mut image_stack,
                             &format!(
-                                "<a href=\"{}\" rel=\"noopener noreferrer\">",
-                                escape_html_text(&dest_url)
+                                "<a href=\"{}\"{} rel=\"noopener noreferrer\">",
+                                escape_html_text(&dest_url),
+                                // The frame around a shared page may not leave it.
+                                if scheme_of(&dest_url).is_some() {
+                                    " target=\"_blank\""
+                                } else {
+                                    ""
+                                }
                             ),
                         );
                     }
@@ -353,7 +359,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("<a href=\"https://example.com\" rel=\"noopener noreferrer\">ok</a>"),
+            html.contains("<a href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\">ok</a>"),
             "{html}"
         );
         assert!(
