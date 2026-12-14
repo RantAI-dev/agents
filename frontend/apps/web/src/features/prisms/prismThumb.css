@@ -1,0 +1,64 @@
+/* A Prism at card size: the running page, the drawing, the first slide or the opening text. */
+
+.pt {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-bottom: 1px solid var(--rai-hair);
+  background: var(--rai-bg-surface);
+  pointer-events: none;
+}
+.pt > .pz-cover {
+  height: 100%;
+  border-bottom: 0;
+}
+.pt-page {
+  position: absolute;
+  inset: 0;
+}
+.pt-page iframe {
+  display: block;
+  border: 0;
+  background: #fff;
+  transform-origin: 0 0;
+}
+.pt-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.pt-slide {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  padding: 0 14px;
+}
+.pt-text,
+.pt-code {
+  position: absolute;
+  inset: 16px 22px 0;
+  margin: 0;
+  padding: 14px 16px 0;
+  overflow: hidden;
+  border-radius: 4px 4px 0 0;
+  background: var(--rai-bg-base);
+  color: var(--rai-text-secondary);
+  font-size: 10px;
+  line-height: 1.55;
+}
+.pt-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.pt-text strong {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--rai-text-primary);
+}
+.pt-code {
+  font-family: var(--rai-font-mono);
+  white-space: pre;
+}

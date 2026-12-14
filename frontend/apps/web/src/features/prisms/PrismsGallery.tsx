@@ -8,6 +8,7 @@ import {
 } from "../../components/OwnershipTabs";
 import { type Resource, failureCopy } from "../../lib/resource";
 import "./prismGallery.css";
+import { PrismThumb } from "./PrismThumb";
 import { SharePopover } from "./SharePopover";
 import { PRISM_KINDS, asPrismKind } from "./prismModel";
 import {
@@ -219,10 +220,17 @@ export function PrismsGallery({
                 const hasMenu = Boolean(onDuplicate || onDelete || api);
                 return (
                   <li key={p.id} className="pz-card-wrap">
-                    <button type="button" className="pz-card" onClick={() => onOpen(p)}>
-                      <PrismCardCover kind={kind} />
-                      <span className="pz-card__body">
-                        <b className="pz-card__title">{p.title}</b>
+                    <div className="pz-card">
+                      <PrismThumb api={api} prism={p} />
+                      <div className="pz-card__body">
+                        <button
+                          type="button"
+                          className="pz-card__title pz-card__open"
+                          title={p.title}
+                          onClick={() => onOpen(p)}
+                        >
+                          {p.title}
+                        </button>
                         <span className="pz-card__meta">
                           <span>{HUMAN_KIND_LABELS[kind]}</span>
                           <span aria-hidden="true">·</span>
@@ -234,8 +242,8 @@ export function PrismsGallery({
                             </>
                           ) : null}
                         </span>
-                      </span>
-                    </button>
+                      </div>
+                    </div>
                     {hasMenu ? (
                       <div className="pz-card-menu">
                         <button
