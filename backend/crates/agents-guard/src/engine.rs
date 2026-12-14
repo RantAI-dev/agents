@@ -794,6 +794,17 @@ mod tests {
     }
 
     #[test]
+    fn addresses_every_machine_has_are_not_personal() {
+        for source in [
+            "http://127.0.0.1:8000",
+            "--host 0.0.0.0",
+            "http://[::1]:8000",
+        ] {
+            assert!(labels(source).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
     fn double_colons_in_source_code_are_not_ip_addresses() {
         for source in [
             "body::before { content: \"\"; }",
@@ -805,7 +816,7 @@ mod tests {
             assert!(labels(source).is_empty(), "{source}");
         }
         for address in [
-            "[::1]:8080",
+            "[2001:db8::7]:8080",
             "fe80::1%eth0",
             "2001:db8::/32",
             "ip=2001:db8::a1",

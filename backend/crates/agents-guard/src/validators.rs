@@ -5,7 +5,7 @@
 //! birth-date and province rules tell them apart. Validators are pure functions over the matched
 //! text, so a custom recognizer can reuse any of them (`Validator` in `agents_core::ai_policy`).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 /// The check applied to every match of one pattern.
@@ -243,12 +243,18 @@ pub(crate) fn mod11(text: &str) -> bool {
     sum.is_multiple_of(11)
 }
 
+/// `127.0.0.1` and `0.0.0.0` name the machine itself and tell nothing about a person, but masking
+/// them breaks every setup guide.
+fn names_a_host(address: IpAddr) -> bool {
+    !address.is_loopback() && !address.is_unspecified()
+}
+
 fn is_ipv4(candidate: &Candidate<'_>) -> bool {
     let boundary =
         |character: Option<char>| !matches!(character, Some(c) if c.is_ascii_digit() || c == '.');
     boundary(candidate.before())
         && boundary(candidate.after())
-        && Ipv4Addr::from_str(candidate.matched()).is_ok()
+        && Ipv4Addr::from_str(candidate.matched()).is_ok_and(|ip| names_a_host(ip.into()))
 }
 
 /// `d::bef` inside `body::before` and the path `ade::add` both parse as IPv6, so an address may not
@@ -261,7 +267,7 @@ fn is_ipv6(candidate: &Candidate<'_>) -> bool {
         .any(|byte| byte.is_ascii_digit())
         && boundary(candidate.before())
         && boundary(candidate.after())
-        && Ipv6Addr::from_str(candidate.matched()).is_ok()
+        && Ipv6Addr::from_str(candidate.matched()).is_ok_and(|ip| names_a_host(ip.into()))
 }
 
 /// One number in ten passes Luhn, so a row of drawing coordinates (`110 190 190 248 280 212`) often

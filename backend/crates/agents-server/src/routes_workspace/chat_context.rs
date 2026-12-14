@@ -324,7 +324,7 @@ impl ChatContext {
             }
             prism_turn.known.extend(follow_up.known);
         }
-        budget.drop_stale_sources(&mut history);
+        budget.refresh_older_sources(&mut history);
         let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
