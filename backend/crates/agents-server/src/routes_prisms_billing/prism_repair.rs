@@ -5,6 +5,7 @@
 //! atomic update, so racing requests or a retry cannot both repair the same occurrence.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use agents_auth::sessions::Principal;
 use agents_guard::CompiledPolicy;
@@ -13,6 +14,7 @@ use agents_llm::TokenUsage;
 use agents_llm::client::{Cancel, LlmDelta};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, build_manifest};
+use agents_prompts::{PromptId, prompt};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use uuid::Uuid;
@@ -20,7 +22,8 @@ use uuid::Uuid;
 use super::artifact_tags::{parse_answer_artifacts, unwrap_fence};
 use super::prism_save::{content_type_for, entry_file_for, parse_stored_language};
 use super::prism_validate::{
-    OccurrenceKey, PendingPrismCheck, ValidationOutcome, validate_and_store, validate_body,
+    OccurrenceKey, PendingPrismCheck, ValidationOutcome, VersionValidation, validate_and_store,
+    validate_body,
 };
 use super::prisms::parse_prism_kind;
 use super::shared::tenant_tx;
@@ -28,14 +31,18 @@ use crate::AppState;
 use crate::routes_workspace::chat_guard::OutputGuard;
 use crate::routes_workspace::chat_replies::build_llm_request;
 use crate::routes_workspace::prism_turn::usable_version_model;
+use crate::routes_workspace::usage::{SideUsage, UsagePurpose, record_side_usage};
 
 /// After this long a repair claim left by a crash may be taken again.
 const REPAIR_CLAIM_STALE_MINUTES: i64 = 15;
 
-const REPAIR_SYSTEM_PROMPT: &str = "You repair one Prism artifact that failed its build check. \
-Return only the corrected artifact source: no explanation, no markdown fences, and no \
-<rantai-artifact> tags. Keep everything the source already does right; change only what the \
-diagnostics name.";
+const REPAIR_SYSTEM_PROMPT: &str = prompt(PromptId::PrismRepair).text;
+
+/// A repair that takes longer than this is given up, well before its claim may be taken again.
+const REPAIR_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How often, one second apart, to look again at a check another request is running.
+const CHECK_WAITS: u32 = 120;
 
 /// The user prompt for a repair: the exact stored source and the diagnostics that failed it.
 pub(crate) fn repair_prompt(source: &str, diagnostics: &[String]) -> String {
@@ -98,18 +105,8 @@ pub(crate) async fn run_checks(
             message_id: check.message_id.clone(),
             ordinal: check.ordinal,
         };
-        let view = match validate_and_store(
-            &state,
-            &principal,
-            check.prism_id,
-            check.version,
-            false,
-            Some(&occurrence),
-        )
-        .await
-        {
-            Ok(view) => view,
-            Err(_) => continue,
+        let Some(view) = checked_view(&state, &principal, &check, &occurrence).await else {
+            continue;
         };
         if view.validation_status == "invalid" {
             attempt_repair(
@@ -122,6 +119,32 @@ pub(crate) async fn run_checks(
             .await;
         }
     }
+}
+
+/// The finished check of one version. The browser's own save of the same answer may have started it
+/// first; that request repairs nothing, so this pass waits for its result.
+async fn checked_view(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    occurrence: &OccurrenceKey,
+) -> Option<VersionValidation> {
+    for _ in 0..CHECK_WAITS {
+        let view = validate_and_store(
+            state,
+            principal,
+            check.prism_id,
+            check.version,
+            Some(occurrence),
+        )
+        .await
+        .ok()?;
+        if view.validation_status != "checking" {
+            return Some(view);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
 }
 
 struct RepairContext {
@@ -310,10 +333,6 @@ async fn finish_failed(
     let _ = tx.commit().await;
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one argument per fact the repaired version row is built from"
-)]
 async fn store_repaired(
     state: &AppState,
     principal: &Principal,
@@ -321,9 +340,6 @@ async fn store_repaired(
     ctx: &RepairContext,
     candidate: &str,
     checked: &ValidationOutcome,
-    usage: Option<TokenUsage>,
-    provider_family: &str,
-    model: &str,
     claimed_at: DateTime<Utc>,
 ) -> bool {
     let tenant = principal.tenant_id.as_uuid();
@@ -427,7 +443,7 @@ async fn store_repaired(
         return false;
     }
     let _ = sqlx::query(
-        "UPDATE prisms SET latest_version = $1, current_version = $1, updated_at = now() \
+        "UPDATE prisms SET latest_version = $1, updated_at = now() \
          WHERE tenant_id = $2 AND id = $3",
     )
     .bind(new_version)
@@ -470,28 +486,31 @@ async fn store_repaired(
     .bind(check.prism_id)
     .execute(tx.conn())
     .await;
-    // Charged like any other turn: one usage row for the repair call, in the same transaction.
-    if let Some(usage) = usage {
-        let _ = sqlx::query(
-            "INSERT INTO usage_events \
-               (id, tenant_id, user_id, run_id, provider_family, catalog_model, \
-                input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, occurred_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())",
-        )
-        .bind(Uuid::now_v7())
-        .bind(tenant)
-        .bind(principal.user_id.as_uuid())
-        .bind(check.run_id)
-        .bind(provider_family)
-        .bind(model)
-        .bind(i64::try_from(usage.input_tokens).unwrap_or(i64::MAX))
-        .bind(i64::try_from(usage.cache_read_tokens).unwrap_or(i64::MAX))
-        .bind(i64::try_from(usage.output_tokens).unwrap_or(i64::MAX))
-        .bind(i64::try_from(usage.reasoning_tokens).unwrap_or(i64::MAX))
-        .execute(tx.conn())
-        .await;
-    }
     tx.commit().await.is_ok()
+}
+
+/// The call is paid for whether or not its source can be used.
+async fn record_usage(
+    state: &AppState,
+    principal: &Principal,
+    provider_family: &str,
+    model: &str,
+    usage: TokenUsage,
+) {
+    let side = SideUsage {
+        agent_id: None,
+        is_incognito: false,
+        provider_family,
+        catalog_model: model,
+        purpose: UsagePurpose::PrismRepair,
+        cost_micro_usd: 0,
+    };
+    let Ok(mut tx) = tenant_tx(state, principal).await else {
+        return;
+    };
+    if record_side_usage(&mut tx, side, usage).await.is_err() || tx.commit().await.is_err() {
+        tracing::warn!("prism repair usage not recorded");
+    }
 }
 
 async fn attempt_repair(
@@ -526,14 +545,28 @@ async fn attempt_repair(
     let mut stream = client.stream(request, Cancel::never());
     let mut text = String::new();
     let mut usage: Option<TokenUsage> = None;
-    while let Some(delta) = stream.next_delta().await {
-        match delta {
-            Ok(LlmDelta::Text(part)) => text.push_str(&part),
-            Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
-            Ok(LlmDelta::Done) => break,
-            Ok(LlmDelta::ToolCallDelta(_)) => {}
-            Err(_) => break,
+    // A reply that broke off or reached its length limit is half a document, so it repairs nothing.
+    let whole = tokio::time::timeout(REPAIR_TIMEOUT, async {
+        while let Some(delta) = stream.next_delta().await {
+            match delta {
+                Ok(LlmDelta::Text(part)) => text.push_str(&part),
+                Ok(LlmDelta::Usage(reported)) => usage = Some(reported),
+                Ok(LlmDelta::Done) => return true,
+                Ok(LlmDelta::ToolCallDelta(_)) => {}
+                Err(_) => return false,
+            }
         }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    drop(stream);
+    if let Some(usage) = usage {
+        record_usage(state, principal, provider_family, &model, usage).await;
+    }
+    if !whole {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
     }
     // The same output guard as a turn: a withdrawn reply repairs nothing.
     let (masked, answer, _) = OutputGuard::whole(policy, &text);
@@ -559,16 +592,7 @@ async fn attempt_repair(
         return;
     }
     if !store_repaired(
-        state,
-        principal,
-        check,
-        &ctx,
-        &candidate,
-        &checked,
-        usage,
-        provider_family,
-        &model,
-        claimed_at,
+        state, principal, check, &ctx, &candidate, &checked, claimed_at,
     )
     .await
     {

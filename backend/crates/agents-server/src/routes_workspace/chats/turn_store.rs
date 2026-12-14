@@ -76,7 +76,6 @@ async fn save_artifact(
     artifact: &ParsedArtifact,
     model: &str,
     artifact_total: usize,
-    run_id: Uuid,
 ) -> Option<PendingPrismCheck> {
     let ordinal = artifact.ordinal;
     if sqlx::query("SAVEPOINT prism_save")
@@ -141,7 +140,6 @@ async fn save_artifact(
             ordinal,
             prism_id: saved.prism_id,
             version: saved.version,
-            run_id,
         }),
         Ok(_) => None,
     };
@@ -319,7 +317,6 @@ pub(super) async fn store_turn(
             artifact,
             turn.model,
             artifact_total,
-            key.run_id.as_uuid(),
         )
         .await
         {

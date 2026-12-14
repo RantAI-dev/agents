@@ -112,11 +112,11 @@ fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
 }
 
 /// SQL fragment joining the shown (current) version's check state onto a `prisms` alias `p`.
-const CURRENT_VERSION_COLUMNS: &str = "p.current_version, \
+const CURRENT_VERSION_COLUMNS: &str = "prism_current_version(p.tenant_id, p.id) AS current_version, \
      cv.validation_status, cv.validation_diagnostics, cv.validation_checked_at, cv.repair_status";
 const CURRENT_VERSION_JOIN: &str = "LEFT JOIN prism_versions cv \
      ON cv.tenant_id = p.tenant_id AND cv.prism_id = p.id \
-     AND cv.version = COALESCE(p.current_version, p.latest_version)";
+     AND cv.version = prism_current_version(p.tenant_id, p.id)";
 
 #[utoipa::path(
     get,
@@ -291,8 +291,8 @@ async fn create_prism(
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9)",
+            design_snapshot_json, entry_file, language, saved_by_person) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, true)",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -326,10 +326,9 @@ async fn create_prism(
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
     // The save is committed; a Studio save always becomes current, diagnostics included.
-    let view =
-        super::prism_validate::validate_and_store(&state, &principal, prism_uuid, 1, true, None)
-            .await
-            .ok();
+    let view = super::prism_validate::validate_and_store(&state, &principal, prism_uuid, 1, None)
+        .await
+        .ok();
     Json(PrismDto {
         id: prism_uuid,
         kind: prism_kind_str(body.kind).to_owned(),
@@ -690,8 +689,8 @@ async fn create_prism_version(
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, \
-            body_content, design_snapshot_json, entry_file, language) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            body_content, design_snapshot_json, entry_file, language, saved_by_person) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -728,10 +727,9 @@ async fn create_prism_version(
     }
     // Committed first, then checked with no transaction open. A Studio save always becomes
     // current; its diagnostics still come back on this version.
-    let view =
-        super::prism_validate::validate_and_store(&state, &principal, id, version, true, None)
-            .await
-            .ok();
+    let view = super::prism_validate::validate_and_store(&state, &principal, id, version, None)
+        .await
+        .ok();
     Json(PrismVersionDto {
         id: version_id,
         version,

@@ -217,8 +217,8 @@ async fn duplicate_prism(
         let created = Utc::now();
         sqlx::query(
             "INSERT INTO prisms \
-               (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, current_version, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, 1, 1, $7, $7)",
+               (id, tenant_id, owner_user_id, kind, title, design_system_id, latest_version, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7)",
         )
         .bind(new_id)
         .bind(principal.tenant_id.as_uuid())
@@ -336,15 +336,16 @@ async fn get_chat_prism_registry(
         let binding_rows: Vec<BindingRow> = sqlx::query_as(
             "SELECT b.slug, b.prism_id, b.kind, b.latest_version, b.latest_sha256, \
                         CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version, \
-                        p.current_version, v.validation_status, v.validation_diagnostics, \
+                        prism_current_version(p.tenant_id, p.id), v.validation_status, v.validation_diagnostics, \
                         v.validation_checked_at, \
-                        (SELECT o.repair_status FROM chat_prism_occurrences o \
+                        (SELECT CASE WHEN o.repair_status = 'repairing' AND o.repair_claimed_at < now() - interval '15 minutes' \
+                             THEN 'failed' ELSE o.repair_status END FROM chat_prism_occurrences o \
                          WHERE o.tenant_id = b.tenant_id AND o.chat_id = b.chat_id AND o.slug = b.slug \
                          ORDER BY o.created_at DESC LIMIT 1) AS repair_status \
              FROM chat_prism_bindings b \
              LEFT JOIN prisms p ON p.tenant_id = b.tenant_id AND p.id = b.prism_id \
              LEFT JOIN prism_versions v ON v.tenant_id = b.tenant_id AND v.prism_id = b.prism_id \
-               AND v.version = COALESCE(p.current_version, b.latest_version) \
+               AND v.version = prism_current_version(p.tenant_id, p.id) \
              WHERE b.tenant_id = $1 AND b.chat_id = $2 \
              ORDER BY b.updated_at DESC",
         )
@@ -358,7 +359,8 @@ async fn get_chat_prism_registry(
             "SELECT o.message_id, o.ordinal, o.slug, o.prism_id, o.version, o.content_sha256, \
                         CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version, \
                         v.validation_status, v.validation_diagnostics, v.validation_checked_at, \
-                        o.repair_status \
+                        CASE WHEN o.repair_status = 'repairing' AND o.repair_claimed_at < now() - interval '15 minutes' \
+                             THEN 'failed' ELSE o.repair_status END \
              FROM chat_prism_occurrences o \
              LEFT JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id \
              LEFT JOIN prism_versions v ON v.tenant_id = o.tenant_id AND v.prism_id = o.prism_id \
@@ -729,7 +731,6 @@ async fn save_chat_prism(
                     &principal,
                     saved.prism_id,
                     saved.version,
-                    false,
                     Some(&super::prism_validate::OccurrenceKey {
                         chat_id,
                         message_id: body.message_id.to_string(),

@@ -23,6 +23,8 @@ pub(crate) enum UsagePurpose {
     Guard,
     /// One agent or judge call made by an eval run (`docs/design/agent-evals-v2.md`).
     Eval,
+    /// The one automatic repair of a Prism whose build check failed.
+    PrismRepair,
 }
 
 impl UsagePurpose {
@@ -33,6 +35,7 @@ impl UsagePurpose {
             Self::Decision => "decision",
             Self::Guard => "guard",
             Self::Eval => "eval",
+            Self::PrismRepair => "prism_repair",
         }
     }
 }

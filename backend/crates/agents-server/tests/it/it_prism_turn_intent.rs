@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 fn sse_text(text: &str) -> String {
     let chunk = json!({"choices": [{"delta": {"content": text}}]});
-    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}});
+    format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
 }
 
 /// Answers every model call with the next queued reply and keeps each request body, so a
@@ -1103,5 +1104,47 @@ async fn an_invalid_answer_artifact_is_repaired_once_by_its_own_model() -> TestR
         .filter(|body| body.contains("failed its build check"))
         .count();
     assert_eq!(repair_calls, 1, "one repair per occurrence");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repair_that_is_still_invalid_stores_nothing_but_is_paid_for() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    let broken = "{\"title\":\"\",\"slides\":[]}";
+    fx.stub.enqueue(&format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{broken}</rantai-artifact>"
+    ))?;
+    fx.stub.enqueue(broken)?;
+    fx.turn(chat, json!({ "content": "make a deck" })).await?;
+
+    let mut occ = Value::Null;
+    for _ in 0..100 {
+        occ = fx
+            .registry(chat)
+            .await?
+            .pointer("/occurrences/0")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if occ.get("repairStatus").and_then(Value::as_str) == Some("failed") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        occ.get("repairStatus").and_then(Value::as_str),
+        Some("failed"),
+        "{occ}"
+    );
+    assert_eq!(occ.get("version").and_then(Value::as_i64), Some(1));
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let paid: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM usage_events WHERE purpose = 'prism_repair'",
+    )
+    .fetch_one(tx.conn())
+    .await?;
+    assert_eq!(paid, 1, "the repair call used tokens");
     Ok(())
 }

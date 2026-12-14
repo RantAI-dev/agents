@@ -428,7 +428,7 @@ async fn run_prism_code(
                     "SELECT v.body_content, v.entry_file, v.language \
                      FROM prisms p \
                      JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
-                       AND v.version = COALESCE(p.current_version, p.latest_version) \
+                       AND v.version = prism_current_version(p.tenant_id, p.id) \
                      WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
                 )
                 .bind(principal.tenant_id.as_uuid())

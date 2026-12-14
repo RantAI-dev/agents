@@ -39,7 +39,6 @@ pub(crate) struct PendingPrismCheck {
     pub ordinal: i32,
     pub prism_id: Uuid,
     pub version: i32,
-    pub run_id: Uuid,
 }
 
 #[derive(Debug, Clone)]
@@ -102,30 +101,51 @@ fn finish_diagnostics(mut diagnostics: Vec<String>, body: &str, invalid: bool) -
     diagnostics.into_iter().map(|d| shorten(&d)).collect()
 }
 
-/// Whether the stored source carries a guard mask placeholder (`[EMAIL]`, `[PHONE]`, ...), the
-/// mark masking leaves where a span was replaced before the source was stored.
+/// Whether the stored source carries a guard mask placeholder (`[EMAIL]`, `[PHONE]`, ...). An index
+/// such as `items[MAX]` has the same shape, so a bracket straight after a name does not count.
 pub(crate) fn looks_masked(body: &str) -> bool {
-    let mut rest = body;
-    while let Some(open) = rest.find('[') {
-        let after = rest.get(open.saturating_add(1)..).unwrap_or_default();
-        match after.find(']') {
-            Some(close) => {
-                let token = after.get(..close).unwrap_or_default();
-                if token.len() >= 2
-                    && token.len() <= 32
-                    && token
-                        .chars()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-                {
-                    return true;
-                }
-                rest = after.get(close.saturating_add(1)..).unwrap_or_default();
+    let mut before = None;
+    for (at, c) in body.char_indices() {
+        if c == '['
+            && !before
+                .is_some_and(|b: char| b.is_alphanumeric() || matches!(b, '_' | '$' | ')' | ']'))
+        {
+            let name: String = body
+                .get(at.saturating_add(1)..)
+                .unwrap_or_default()
+                .chars()
+                .take(33)
+                .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            let closed = body
+                .get(at.saturating_add(1).saturating_add(name.len())..)
+                .is_some_and(|rest| rest.starts_with(']'));
+            if closed && name.len() >= 3 && name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return true;
             }
-            None => return false,
         }
+        before = Some(c);
     }
     false
 }
+
+/// A `&` that starts no XML entity stops a browser from showing the SVG as an image.
+fn has_bare_ampersand(text: &str) -> bool {
+    text.split('&').skip(1).any(|after| {
+        let Some((name, _)) = after.split_once(';') else {
+            return true;
+        };
+        let code = name.strip_prefix('#').is_some_and(|code| {
+            code.strip_prefix('x').map_or_else(
+                || !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()),
+                |hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            )
+        });
+        !code && !matches!(name, "amp" | "lt" | "gt" | "quot" | "apos")
+    })
+}
+
+const BARE_AMPERSAND: &str = "a bare & or an entity XML does not have; write &amp; or a number";
 
 #[derive(Debug, Clone)]
 pub(crate) struct ValidationOutcome {
@@ -256,6 +276,9 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
                 diagnostics.push(format!("unterminated tag <{name}>"));
                 break;
             };
+            if has_bare_ampersand(rest.get(..tag_end).unwrap_or_default()) {
+                diagnostics.push(BARE_AMPERSAND.to_owned());
+            }
             if stack.is_empty() {
                 roots += 1;
                 if roots == 1 && name != "svg" {
@@ -272,6 +295,9 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
         } else {
             let text_end = rest.find('<').unwrap_or(rest.len());
             let text = rest.get(..text_end).unwrap_or_default();
+            if has_bare_ampersand(text) {
+                diagnostics.push(BARE_AMPERSAND.to_owned());
+            }
             if stack.is_empty() && !text.trim().is_empty() {
                 diagnostics.push("text outside the root element".to_owned());
             }
@@ -304,21 +330,6 @@ fn deck_diagnostics(body: &str) -> Vec<String> {
                 .collect(),
         },
     }
-}
-
-type VersionStatusRow = (i32, Option<String>, Option<DateTime<Utc>>);
-
-/// The current version for rows of `(version, stored status, checked at)`: the newest whose
-/// effective status is not `invalid`, or the newest overall when every version is invalid.
-pub(crate) fn current_version_for(rows: &[VersionStatusRow], now: DateTime<Utc>) -> Option<i32> {
-    let mut sorted: Vec<&VersionStatusRow> = rows.iter().collect();
-    sorted.sort_by_key(|row| std::cmp::Reverse(row.0));
-    for row in &sorted {
-        if effective_status(row.1.as_deref(), row.2, now) != "invalid" {
-            return Some(row.0);
-        }
-    }
-    sorted.first().map(|row| row.0)
 }
 
 /// Checks one stored body by kind, outside any transaction. React goes through the existing
@@ -409,33 +420,6 @@ pub(crate) async fn validate_body(
     }
 }
 
-async fn recompute_current(
-    tx: &mut TenantTx<'_>,
-    tenant: Uuid,
-    prism_id: Uuid,
-    force_current: Option<i32>,
-    now: DateTime<Utc>,
-) -> Result<Option<i32>, ApiError> {
-    let rows: Vec<VersionStatusRow> = sqlx::query_as(
-        "SELECT version, validation_status, validation_checked_at FROM prism_versions \
-         WHERE tenant_id = $1 AND prism_id = $2 ORDER BY version DESC",
-    )
-    .bind(tenant)
-    .bind(prism_id)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-    let current = force_current.or_else(|| current_version_for(&rows, now));
-    sqlx::query("UPDATE prisms SET current_version = $1 WHERE tenant_id = $2 AND id = $3")
-        .bind(current)
-        .bind(tenant)
-        .bind(prism_id)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-    Ok(current)
-}
-
 async fn read_view(
     tx: &mut TenantTx<'_>,
     tenant: Uuid,
@@ -452,7 +436,7 @@ async fn read_view(
     );
     let row: Option<ViewRow> = sqlx::query_as(
         "SELECT v.validation_status, v.validation_diagnostics, v.validation_checked_at, \
-                v.repair_status, p.current_version \
+                v.repair_status, prism_current_version(p.tenant_id, p.id) \
          FROM prism_versions v JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
          WHERE v.tenant_id = $1 AND v.prism_id = $2 AND v.version = $3",
     )
@@ -475,15 +459,12 @@ async fn read_view(
 
 /// Validates one stored version and records the outcome. The version is claimed as `checking`
 /// in a short transaction (concurrent callers see the claim and do not check twice), the check
-/// itself runs with no transaction open, and the result plus the Prism's current version land
-/// in a second short transaction. `force_current` is a person's own Studio save: it becomes
-/// current even when invalid, with the diagnostics still recorded.
+/// itself runs with no transaction open, and the result lands in a second short transaction.
 pub(crate) async fn validate_and_store(
     state: &AppState,
     principal: &Principal,
     prism_id: Uuid,
     version: i32,
-    force_current: bool,
     occurrence: Option<&OccurrenceKey>,
 ) -> Result<VersionValidation, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
@@ -567,13 +548,7 @@ pub(crate) async fn validate_and_store(
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
     }
-    let force = force_current.then_some(version);
-    recompute_current(&mut tx, tenant, prism_id, force, Utc::now()).await?;
-    let view = read_view(&mut tx, tenant, prism_id, version, now).await?;
-    let mut view = view;
-    if checked.status == "ok" && view.repair_status.is_none() {
-        view.repair_status = Some("first_pass".to_owned());
-    }
+    let view = read_view(&mut tx, tenant, prism_id, version, Utc::now()).await?;
     tx.commit()
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
@@ -611,6 +586,9 @@ mod tests {
         assert!(!svg_diagnostics("<div></div>").is_empty());
         assert!(!svg_diagnostics("hello <svg></svg>").is_empty());
         assert!(!svg_diagnostics("").is_empty());
+        assert!(!svg_diagnostics("<svg><text>R&D</text></svg>").is_empty());
+        assert!(!svg_diagnostics("<svg><a href=\"?a=1&b=2\"/></svg>").is_empty());
+        assert!(svg_diagnostics("<svg><text>R&amp;D &#169; &#xA9;</text></svg>").is_empty());
     }
 
     #[test]
@@ -628,27 +606,12 @@ mod tests {
     }
 
     #[test]
-    fn current_version_skips_invalid_but_falls_back_to_the_newest() {
-        let at = now();
-        let rows: Vec<VersionStatusRow> = vec![
-            (1, Some("ok".into()), Some(at)),
-            (2, Some("invalid".into()), Some(at)),
-            (3, Some("invalid".into()), Some(at)),
-        ];
-        assert_eq!(current_version_for(&rows, at), Some(1));
-        let all_bad: Vec<VersionStatusRow> = rows.iter().skip(1).cloned().collect();
-        assert_eq!(current_version_for(&all_bad, at), Some(3));
-        // An old, unchecked row is not invalid: it stays current.
-        let with_old: Vec<VersionStatusRow> =
-            vec![(2, Some("invalid".into()), Some(at)), (1, None, None)];
-        assert_eq!(current_version_for(&with_old, at), Some(1));
-        assert_eq!(current_version_for(&[], at), None);
-    }
-
-    #[test]
     fn mask_placeholders_are_recognised() {
         assert!(looks_masked("<p>call [PHONE] now</p>"));
         assert!(!looks_masked("<p>[not a mask]</p>"));
+        assert!(!looks_masked(
+            "const last = items[MAX]; rows[10]; const a = [10];"
+        ));
         assert!(!looks_masked("<p>plain</p>"));
     }
 

@@ -61,6 +61,7 @@ pub enum PromptId {
     AttachmentOnly,
     AttachmentVision,
     EvalJudge,
+    PrismRepair,
 }
 
 impl PromptId {
@@ -99,6 +100,7 @@ impl PromptId {
             Self::AttachmentOnly => "attachment_only",
             Self::AttachmentVision => "attachment_vision",
             Self::EvalJudge => "eval_judge",
+            Self::PrismRepair => "prism_repair",
         }
     }
 
@@ -138,6 +140,7 @@ impl PromptId {
             Self::AttachmentOnly,
             Self::AttachmentVision,
             Self::EvalJudge,
+            Self::PrismRepair,
         ]
     }
 }
@@ -302,6 +305,11 @@ const EVAL_JUDGE: Prompt = Prompt {
     rev: 1,
     text: include_str!("../prompts/eval/judge.md"),
 };
+const PRISM_REPAIR: Prompt = Prompt {
+    id: PromptId::PrismRepair,
+    rev: 1,
+    text: include_str!("../prompts/prism/repair.md"),
+};
 
 /// The prompt registered under `id`, with its current revision.
 #[must_use]
@@ -339,6 +347,7 @@ pub const fn prompt(id: PromptId) -> &'static Prompt {
         PromptId::AttachmentOnly => &ATTACHMENT_ONLY,
         PromptId::AttachmentVision => &ATTACHMENT_VISION,
         PromptId::EvalJudge => &EVAL_JUDGE,
+        PromptId::PrismRepair => &PRISM_REPAIR,
     }
 }
 

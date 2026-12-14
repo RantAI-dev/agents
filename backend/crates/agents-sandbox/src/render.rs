@@ -321,18 +321,39 @@ if (el && typeof Candidate === "function") {
 "##
 }
 
-/// Whether the source exports a component the harness can mount: a default export, or a named
-/// `App` export. Any other exported function is a helper, not the app.
+/// Whether the source exports something the harness can mount: a default export, or `App`. Reads
+/// words, not syntax: a source it lets through wrongly still reports the missing export when it runs,
+/// while one refused wrongly would hide a working app.
 #[must_use]
 pub fn has_mountable_react_export(source: &str) -> bool {
-    source.lines().any(|line| {
-        let t = line.trim_start();
-        t.starts_with("export default")
-            || t.starts_with("export function App")
-            || t.starts_with("export const App")
-            || t.starts_with("export class App")
-            || (t.starts_with("export {") && t.contains("App"))
-    })
+    let words: Vec<&str> = source
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let exported_here = words.windows(2).any(|pair| pair == ["export", "default"])
+        || words.windows(3).any(|three| {
+            matches!(
+                three,
+                [
+                    "export",
+                    "function" | "const" | "let" | "var" | "class",
+                    "App"
+                ]
+            )
+        });
+    exported_here
+        || source.match_indices("export").any(|(at, word)| {
+            source
+                .get(at.saturating_add(word.len())..)
+                .map(str::trim_start)
+                .and_then(|rest| rest.strip_prefix('{'))
+                .and_then(|rest| rest.split_once('}'))
+                .is_some_and(|(names, _)| {
+                    names.split(',').any(|name| {
+                        matches!(name.split_whitespace().last(), Some("default" | "App"))
+                    })
+                })
+        })
 }
 
 /// Normalizes user TSX so `React` is available even if omitted in JSX, and ensures a component
@@ -597,6 +618,17 @@ mod tests {
         ));
         assert!(has_mountable_react_export("export function App() {}"));
         assert!(has_mountable_react_export("export const App = () => null;"));
+        assert!(has_mountable_react_export(
+            "function Dashboard() {}\nexport { Dashboard as default };"
+        ));
+        assert!(has_mountable_react_export(
+            "export {\n  App,\n  helper,\n};"
+        ));
+        assert!(has_mountable_react_export("x;export default()=>null"));
+        assert!(!has_mountable_react_export(
+            "export function AppHeader() {}"
+        ));
+        assert!(!has_mountable_react_export("export { App as Main };"));
         assert!(!has_mountable_react_export("export function helper() {}"));
         assert!(!has_mountable_react_export("function App() {}"));
         assert!(!has_mountable_react_export(""));

@@ -45,8 +45,8 @@ pub struct PrismDto {
     #[serde(default)]
     pub owned_by_me: bool,
     /// The version share links, the gallery and exports show: the newest not-invalid version,
-    /// or the newest overall when every version is invalid. `null` on rows from before this
-    /// field existed; then `latestVersion` is the shown version.
+    /// or the newest overall when every version is invalid. A version a person saved is never
+    /// passed over.
     #[serde(default)]
     pub current_version: Option<i32>,
     /// Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`).
@@ -164,7 +164,7 @@ pub struct ChatPrismBindingDto {
     /// `saved` when this binding still names the Prism's head, `conflict` when the head has
     /// moved past what this chat last knew, `failed` when the Prism is gone.
     pub status: String,
-    /// The version shown for this Prism (newest not invalid); `null` before validation existed.
+    /// The version shown for this Prism (newest not invalid); `null` when it is gone.
     #[serde(default)]
     pub current_version: Option<i32>,
     /// Build-check state of the binding's version.
@@ -195,7 +195,7 @@ pub struct ChatPrismOccurrenceDto {
     pub validation_status: String,
     #[serde(default)]
     pub validation_diagnostics: Vec<String>,
-    /// Repair outcome for this occurrence (`first_pass`, `repaired`, `failed`).
+    /// Repair outcome for this occurrence (`repairing`, `first_pass`, `repaired`, `failed`).
     #[serde(default)]
     pub repair_status: Option<String>,
 }
