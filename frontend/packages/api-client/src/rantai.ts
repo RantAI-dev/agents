@@ -45,6 +45,7 @@ export type UploadFileRequest = Schemas["UploadFileRequest"];
 export type CreateChatRequest = Schemas["CreateChatRequest"];
 export type PostMessageRequest = Schemas["PostMessageRequest"];
 export type PrismIntent = Schemas["PrismIntent"];
+export type ChatPrismOccurrenceDto = Schemas["ChatPrismOccurrenceDto"];
 export type MemoryPage = Schemas["MemoryPage"];
 export type MemoryDto = Schemas["MemoryDto"];
 export type MemorySection = Schemas["MemorySection"];

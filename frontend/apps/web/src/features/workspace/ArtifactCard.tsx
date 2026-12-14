@@ -3,6 +3,7 @@ import { useState } from "react";
 import { CanvasGlyph, KIND_GLYPHS } from "../prisms/canvasGlyphs";
 import "./artifactCard.css";
 import { CodeBlock } from "./MarkdownBody";
+import type { ArtifactCheck } from "./artifactSync";
 import { type ParsedArtifact, artifactSubtitle } from "./artifacts";
 
 export interface ArtifactCardState {
@@ -12,6 +13,8 @@ export interface ArtifactCardState {
   failed: boolean;
   /** The Prism got newer versions elsewhere, which this answer does not have. */
   conflict?: boolean;
+  /** How the server's check of that version stands, when there is something to say. */
+  check?: ArtifactCheck | undefined;
   /** Open in the canvas right now. */
   active: boolean;
 }
@@ -48,6 +51,10 @@ function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: bo
   if (state.failed)
     return <span className="art-card__meta art-card__meta--warn">Not saved · Retry</span>;
   if (state.conflict) return <span className="art-card__meta art-card__meta--warn">Not saved</span>;
+  if (state.check === "checking") return <span className="art-card__meta">Checking…</span>;
+  if (state.check === "fixing") return <span className="art-card__meta">Fixing an error…</span>;
+  if (state.check === "broken")
+    return <span className="art-card__meta art-card__meta--warn">Has errors</span>;
   if (state.version !== null) {
     return (
       <span className="art-card__ver rai-mono" title={`Saved as version ${state.version}`}>
