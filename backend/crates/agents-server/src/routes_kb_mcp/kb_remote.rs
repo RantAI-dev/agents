@@ -280,6 +280,11 @@ async fn upload_kb_file(
             let indexed = match backend.engine(&state) {
                 Engine::Service(service) => {
                     keep_preview(&mut document, &bytes);
+                    let pages = state
+                        .file_extractor
+                        .page_count(&document.filename, &bytes)
+                        .await;
+                    document.page_count = pages.clamp(1, MAX_DOC_PAGES);
                     send(service, &backend, &document, &document.filename, &bytes)
                         .await
                         .map_err(|_| ApiError::new(ErrorCode::UpstreamFailed))?

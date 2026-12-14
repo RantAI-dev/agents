@@ -3,6 +3,7 @@
 //! Lightweight `pgvector 0.8` hybrid probes for `conversation_search` and Auto-Agent routing stay
 //! in `agents-db`; their I/O-free RRF merger and HNSW guardrails live in [`rrf`].
 
+mod page_numbers;
 pub mod rantai_kb;
 pub mod rrf;
 pub mod service;
