@@ -3839,7 +3839,7 @@ export interface components {
             bindingKey: string;
             /**
              * Format: int32
-             * @description The version shown for this Prism (newest not invalid); `null` before validation existed.
+             * @description The version shown for this Prism (newest not invalid); `null` when it is gone.
              */
             currentVersion?: number | null;
             kind: string;
@@ -3867,7 +3867,7 @@ export interface components {
             ordinal: number;
             /** Format: uuid */
             prismId: string;
-            /** @description Repair outcome for this occurrence (`first_pass`, `repaired`, `failed`). */
+            /** @description Repair outcome for this occurrence (`repairing`, `first_pass`, `repaired`, `failed`). */
             repairStatus?: string | null;
             slug: string;
             /** @description `saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone. */
@@ -5472,8 +5472,8 @@ export interface components {
             /**
              * Format: int32
              * @description The version share links, the gallery and exports show: the newest not-invalid version,
-             *     or the newest overall when every version is invalid. `null` on rows from before this
-             *     field existed; then `latestVersion` is the shown version.
+             *     or the newest overall when every version is invalid. A version a person saved is never
+             *     passed over.
              */
             currentVersion?: number | null;
             /** Format: uuid */
