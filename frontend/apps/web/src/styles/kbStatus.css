@@ -49,19 +49,6 @@
 }
 
 /* Document rows */
-.kb-doc__open {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--rai-text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-.kb-doc__open:hover {
-  color: var(--rai-accent);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 .kb-doc__version {
   padding: 0 6px;
   border-radius: var(--rai-radius-pill);
@@ -69,12 +56,6 @@
   color: var(--rai-accent-subtle-text);
   font-size: 10.5px;
   font-weight: 500;
-}
-.kb-doc__acts {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
 }
 .kb-job {
   display: flex;
@@ -128,6 +109,10 @@
   white-space: nowrap;
   color: var(--rai-text-primary);
   font-weight: 500;
+}
+.kb-drop__hint {
+  display: block;
+  margin-top: 4px;
 }
 .kb-drop__size,
 .kb-drop__hint {
@@ -236,6 +221,20 @@
   flex: none;
   margin-top: 2px;
   color: var(--rai-warning);
+}
+.kb-callout p {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-callout.is-danger {
+  align-items: center;
+  border-color: color-mix(in srgb, var(--rai-danger) 40%, transparent);
+  background: color-mix(in srgb, var(--rai-danger) 8%, transparent);
+}
+.kb-callout.is-danger > svg {
+  margin-top: 0;
+  color: var(--rai-danger);
 }
 .kb-callout__list {
   margin: 4px 0 0;

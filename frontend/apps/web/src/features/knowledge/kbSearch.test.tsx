@@ -3,7 +3,7 @@ import type { ChatCitationDto, KbCapabilitiesDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
 import { KbEnginePill, engineLabel } from "./KbEngine";
-import { KbSearchBar, TemporalFilters } from "./KnowledgeView";
+import { KbSearchBar, TemporalFilters } from "./KbSearchPanel";
 import { SearchInsightsStrip } from "./PassageHits";
 import { EMPTY_INSIGHTS, confidenceBand, degradeText, searchKnowledge } from "./kbSearch";
 

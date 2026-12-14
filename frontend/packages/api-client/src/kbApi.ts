@@ -10,11 +10,15 @@ interface FetchResult<T> {
   response: Response;
 }
 
+/** The platform's own Blob: this package is shared with clients that have no DOM types. */
+export type FileBlob = Awaited<ReturnType<Response["blob"]>>;
+
 export function createKbMethods(
   client: OpenApiClient,
   unwrap: <T>(call: Promise<FetchResult<T>>) => Promise<T>,
   unwrapEmpty: (call: Promise<FetchResult<unknown>>) => Promise<void>,
   pageQuery: (cursor?: string) => { cursor?: string },
+  rawBlob: (path: string) => Promise<FileBlob>,
 ) {
   return {
     getKbCapabilities: () => unwrap(client.GET("/v1/kb/capabilities")),
@@ -90,6 +94,9 @@ export function createKbMethods(
           body,
         }),
       ),
+    /** The original bytes, typed as the server labels them; 404 when only the text was kept. */
+    getKbDocumentFile: (id: string, docId: string): Promise<FileBlob> =>
+      rawBlob(`/v1/kb/${encodeURIComponent(id)}/documents/${encodeURIComponent(docId)}/file`),
     deleteKbDocument: (id: string, docId: string) =>
       unwrapEmpty(
         client.DELETE("/v1/kb/{id}/documents/{docId}", { params: { path: { id, docId } } }),

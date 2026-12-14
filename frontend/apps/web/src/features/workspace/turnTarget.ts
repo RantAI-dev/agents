@@ -1,5 +1,7 @@
 // Which agent, mode, routing and model one turn is sent with. Pure, so the composer's three
 // entry points (main chat, project chat, quick start) cannot drift apart.
+import type { AgentDto } from "@rantai/api-client";
+import { DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import type { ChatMode } from "./data";
 
 export interface TurnTarget {
@@ -31,4 +33,9 @@ export function turnTarget(opts: {
     null;
   const mode = agentId || chatMode === "auto" ? null : chatMode;
   return { agentId, mode, routing: null, model };
+}
+
+/** The agent answers from documents: the built-in Knowledge Chat, or one with its own sources. */
+export function readsKnowledge(agent: Pick<AgentDto, "intendedPurpose" | "kbIds">): boolean {
+  return agent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE || agent.kbIds.length > 0;
 }

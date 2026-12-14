@@ -18,6 +18,7 @@ export function IndexRoute() {
       routeView={routeView}
       routeChatId={baseTarget.chatId}
       routeProjectId={baseTarget.projectId}
+      routeKnowledge={{ kbId: baseTarget.kbId, docId: baseTarget.docId }}
       onNavigatePath={(to, replace) => void navigate({ to, ...(replace ? { replace } : {}) })}
     />
   );

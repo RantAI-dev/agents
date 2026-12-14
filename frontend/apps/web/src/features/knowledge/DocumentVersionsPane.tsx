@@ -3,6 +3,8 @@ import { Badge, Button } from "@rantai/ui";
 import { useEffect, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
+import { formatDay } from "./kbFiles";
+import { versionPill } from "./kbUpload";
 
 const REINDEX_NOTES: Record<string, string> = {
   indexing: "Indexing again. The list shows when it is ready.",
@@ -69,10 +71,12 @@ export function DocumentVersionsPane({
     <div className="kbi-versions">
       <div className="kbi__bar">
         <span className="kb-note">
-          {data?.docKey ? `Version timeline for ${data.docKey}` : "Document version history"}
+          {data?.docKey
+            ? `Every version filed under ${data.docKey}.`
+            : "Give documents the same doc key to keep their versions together."}
         </span>
         <Button size="sm" variant="secondary" disabled={reindexing} onClick={handleReindex}>
-          {reindexing ? "Reindexing…" : "Reindex document"}
+          {reindexing ? "Reindexing…" : "Reindex"}
         </Button>
       </div>
       {note ? <p className="kb-note">{note}</p> : null}
@@ -89,13 +93,13 @@ export function DocumentVersionsPane({
               <div className="kb-col__main">
                 <span className="kb-col__meta">
                   <span className="kb-col__name">
-                    {v.title} {v.docVersion ? `(${v.docVersion})` : ""}
+                    {v.title} {versionPill(v.docVersion) ?? ""}
                   </span>
                   <span className="kb-col__desc">
                     {v.effectiveFrom
-                      ? `Effective ${v.effectiveFrom.slice(0, 10)}`
-                      : new Date(v.createdAt).toLocaleDateString()}
-                    {v.effectiveTo ? ` → ${v.effectiveTo.slice(0, 10)}` : ""} · {v.pageCount}p
+                      ? `Effective ${formatDay(v.effectiveFrom)}`
+                      : `Added ${formatDay(v.createdAt)}`}
+                    {v.effectiveTo ? ` to ${formatDay(v.effectiveTo)}` : ""}
                   </span>
                 </span>
                 <Badge tone={v.docId === doc.id ? "accent" : "neutral"}>
