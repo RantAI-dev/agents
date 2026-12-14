@@ -3,8 +3,8 @@
 import type { DesignSystemDto, RantaiApi } from "@rantai/api-client";
 
 export const STARTER_TOKENS = `{
-  "color": { "brand": "#2f6bff", "ink": "#0f172a", "paper": "#ffffff" },
-  "font": { "display": "Inter", "body": "Inter" },
+  "color": { "accent": "#2f6bff", "text": "#0f172a", "background": "#ffffff" },
+  "typography": { "displayFont": "Inter", "bodyFont": "Inter" },
   "radius": { "card": "12px" }
 }`;
 

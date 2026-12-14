@@ -4,7 +4,8 @@ use super::*;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const SECRET: &str = "Krakatau vault code is 4711.";
+/// Not a bare number: a random id in a response can hold one.
+const SECRET: &str = "Krakatau vault code is KR-4711.";
 const OPEN: &str = "Krakatau opening hours are nine to five.";
 
 /// A base with one document only a unit may read, and one for everybody. Returns the unit. The owner
@@ -78,7 +79,7 @@ async fn what_a_step_made_from_a_lost_passage_is_withheld_too() -> TestResult {
         assert_eq!(text_at(&run, "/status")?, "succeeded", "{run}");
         let before = outputs(&run)?;
         for (step, (output, withheld)) in before.iter().zip(withheld).enumerate() {
-            let has_it = output.to_string().contains("4711");
+            let has_it = output.to_string().contains("KR-4711");
             assert_eq!(has_it, withheld || step == 0, "{step}: {output}");
         }
         let runs = format!("/v1/pipelines/{pipeline}/runs");
@@ -98,7 +99,7 @@ async fn what_a_step_made_from_a_lost_passage_is_withheld_too() -> TestResult {
 
         f.leave(unit, &f.owner).await?;
         for run in shown().await? {
-            assert!(!run.to_string().contains("4711"), "{run}");
+            assert!(!run.to_string().contains("KR-4711"), "{run}");
             let now = outputs(&run)?;
             for (step, (output, withheld)) in now.iter().zip(withheld).enumerate() {
                 assert_eq!(output.is_null(), withheld, "{step}: {output}");
@@ -153,7 +154,7 @@ async fn a_resumed_run_does_not_use_a_passage_that_was_lost_while_it_waited() ->
             ("succeeded", true)
         };
         assert_eq!(text_at(&ended, "/status")?, status, "{ended}");
-        assert_eq!(ended.to_string().contains("4711"), has_it, "{ended}");
+        assert_eq!(ended.to_string().contains("KR-4711"), has_it, "{ended}");
         if lost {
             // Nor is it waiting in the row.
             let mut tx = f.pool.begin_tenant(f.tenant, Some(f.owner.id)).await?;
@@ -311,13 +312,13 @@ async fn an_approved_call_made_from_a_lost_passage_does_not_leave() -> TestResul
         let request = text_at(&run, "/stepStates/1/invocationId")?.to_owned();
         let request = format!("/v1/mcp/requests/{request}");
         let asked = f.get(&f.owner, &request).await?;
-        assert!(asked.to_string().contains("4711"), "{asked}");
+        assert!(asked.to_string().contains("KR-4711"), "{asked}");
         if lost {
             f.leave(unit, &f.owner).await?;
         }
         let listed = f.get(&f.owner, "/v1/mcp/requests").await?;
         for shown in [f.get(&f.owner, &request).await?, listed] {
-            assert_eq!(shown.to_string().contains("4711"), !lost, "{shown}");
+            assert_eq!(shown.to_string().contains("KR-4711"), !lost, "{shown}");
         }
 
         let before = wall.posted();
@@ -339,9 +340,9 @@ async fn an_approved_call_made_from_a_lost_passage_does_not_leave() -> TestResul
             let ended = f.ok(&f.owner, Method::POST, &path, Some(json!({}))).await?;
             let status = if lost { "failed" } else { "succeeded" };
             assert_eq!(text_at(&ended, "/status")?, status, "{ended}");
-            assert_eq!(ended.to_string().contains("4711"), !lost, "{ended}");
+            assert_eq!(ended.to_string().contains("KR-4711"), !lost, "{ended}");
         }
-        assert_eq!(decided.contains("4711"), !lost, "{decided}");
+        assert_eq!(decided.contains("KR-4711"), !lost, "{decided}");
         let calls = wall.posted() - before;
         assert_eq!(
             calls,
@@ -351,7 +352,7 @@ async fn an_approved_call_made_from_a_lost_passage_does_not_leave() -> TestResul
         if !lost {
             f.leave(unit, &f.owner).await?;
             let shown = f.get(&f.owner, &request).await?;
-            assert!(!shown.to_string().contains("4711"), "{shown}");
+            assert!(!shown.to_string().contains("KR-4711"), "{shown}");
         }
     }
     Ok(())

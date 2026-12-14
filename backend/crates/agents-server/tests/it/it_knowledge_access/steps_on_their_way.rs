@@ -123,7 +123,7 @@ async fn a_source_lost_while_the_other_server_is_asked_does_not_leave() -> TestR
             interrupted?;
             let answer = answer?;
             assert_eq!(wall.posted() - before, usize::from(!lost), "{case}");
-            assert_eq!(answer.to_string().contains("4711"), !lost, "{case}");
+            assert_eq!(answer.to_string().contains("KR-4711"), !lost, "{case}");
             // A decision answers with the request, and the run is told when it goes on.
             let run = match (way, &waiting) {
                 (Way::Decided, Some(_)) if !lost => continue,

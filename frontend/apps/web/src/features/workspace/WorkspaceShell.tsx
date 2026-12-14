@@ -13,6 +13,7 @@ import { agentGlyph } from "../agents/aiDraft";
 import { offSwitchFor, useOffAgents } from "../agents/useOffAgents";
 import { type KnowledgePlace, KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
+import type { PromptBriefInput } from "../prisms/PrismsGallery";
 import { PrismsView } from "../prisms/PrismsView";
 import { type FixRequest, fixContext, fixPrompt } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
@@ -64,7 +65,7 @@ import {
   isWorkspaceViewBlocked,
   loadWorkspaceExtras,
 } from "./workspaceFeatures";
-import { knowledgeRoute, pathForChat, pathForProject, pathForView } from "./workspaceUrl";
+import * as url from "./workspaceUrl";
 
 export interface WorkspaceShellProps {
   api?: RantaiApi;
@@ -76,6 +77,8 @@ export interface WorkspaceShellProps {
   routeProjectId?: string | null;
   /** Route-driven knowledge base and document (`/knowledge/:kbId/:docId`). */
   routeKnowledge?: KnowledgePlace;
+  /** Route-driven open Prism (`/prisms/:prismId`). */
+  routePrismId?: string | null;
   /** Syncs workspace navigation into the URL router. */
   onNavigatePath?: (to: string, replace?: boolean) => void;
 }
@@ -86,6 +89,7 @@ export function WorkspaceShell({
   routeChatId = null,
   routeProjectId = null,
   routeKnowledge,
+  routePrismId = null,
   onNavigatePath,
 }: WorkspaceShellProps) {
   const health = useHealth();
@@ -106,7 +110,6 @@ export function WorkspaceShell({
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [activeKbs, setActiveKbs] = useState<KbDto[]>([]);
   const chatCtx = useChatContext();
-  const [openPrismId, setOpenPrismId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("account");
   const [settingsMemoryOpen, setSettingsMemoryOpen] = useState(false);
@@ -186,9 +189,8 @@ export function WorkspaceShell({
     }
     threadDispatch({ type: "reset", incognito: next.incognito });
     chatCtx.reset();
-    setOpenPrismId(null);
     dispatch(action);
-    onNavigatePath?.(pathForView(next.view));
+    onNavigatePath?.(url.pathForView(next.view));
   };
 
   /** Agent, mode, routing and model for the next turn, shared by every way a turn starts. */
@@ -208,7 +210,7 @@ export function WorkspaceShell({
   const startTurn = (input: TurnInput) => {
     const onCreated = (chat: ChatSessionDto, left: boolean) => {
       setCreated((list) => withCreatedChat(list, chat));
-      if (!chat.isIncognito && !left) onNavigatePath?.(pathForChat(chat.id), true);
+      if (!chat.isIncognito && !left) onNavigatePath?.(url.pathForChat(chat.id), true);
     };
     void runChatTurn(api, input, threadDispatch, answer.watch(), onCreated, answer.session());
   };
@@ -238,7 +240,7 @@ export function WorkspaceShell({
     // A thread nobody watches would stay half-written; opening its chat again loads it afresh.
     if (thread.streaming) threadDispatch({ type: "reset", incognito: false });
     dispatch({ type: "new-chat" });
-    onNavigatePath?.(pathForChat(id));
+    onNavigatePath?.(url.pathForChat(id));
   };
 
   const startChatWithAgent = (agent: AgentDto) => {
@@ -276,13 +278,7 @@ export function WorkspaceShell({
   };
 
   /** Prompt-first creation from Prisms gallery/templates: starts a fresh chat and streams into the split canvas. */
-  const startPrismBrief = ({
-    prompt,
-    designSystemId,
-  }: {
-    prompt: string;
-    designSystemId: string | null;
-  }) => {
+  const startPrismBrief = ({ prompt, designSystemId }: PromptBriefInput) => {
     go({ type: "new-chat" });
     const input = {
       chatId: null,
@@ -351,7 +347,7 @@ export function WorkspaceShell({
 
   const openInStudio = (prismId: string) => {
     go({ type: "navigate", view: "prisms" });
-    setOpenPrismId(prismId);
+    onNavigatePath?.(url.pathForPrism(prismId));
   };
 
   const fixWithAi = (req: FixRequest) => send(fixPrompt(req), fixContext(req));
@@ -425,7 +421,7 @@ export function WorkspaceShell({
             <ProjectWorkspace
               api={api}
               projectId={routeProjectId}
-              onBack={() => onNavigatePath?.(pathForView("projects"))}
+              onBack={() => onNavigatePath?.(url.pathForView("projects"))}
               onOpenChat={openRecent}
               onStartChat={startChatInProjectWithPrompt}
               onProjectUpdated={(updated) =>
@@ -445,7 +441,7 @@ export function WorkspaceShell({
             projects={projects}
             api={api}
             onProjectsChange={setProjectsOverride}
-            onOpenProject={(p) => onNavigatePath?.(pathForProject(p.id))}
+            onOpenProject={(p) => onNavigatePath?.(url.pathForProject(p.id))}
             onStartChatInProject={startChatInProject}
           />
         );
@@ -463,7 +459,7 @@ export function WorkspaceShell({
           <PrismsView
             api={api}
             onStartPrismBrief={startPrismBrief}
-            {...(openPrismId ? { initialPrismId: openPrismId } : {})}
+            {...url.prismRoute(routePrismId, onNavigatePath)}
           />
         );
       case "tools":
@@ -473,7 +469,7 @@ export function WorkspaceShell({
           <KnowledgeView
             api={api}
             onAskKnowledge={askKnowledge}
-            {...knowledgeRoute(routeKnowledge, onNavigatePath)}
+            {...url.knowledgeRoute(routeKnowledge, onNavigatePath)}
           />
         );
       case "chat":

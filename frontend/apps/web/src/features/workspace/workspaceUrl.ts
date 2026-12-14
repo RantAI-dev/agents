@@ -7,6 +7,7 @@ export interface WorkspaceRouteTarget {
   projectId: string | null;
   kbId: string | null;
   docId: string | null;
+  prismId: string | null;
 }
 
 const VIEW_PATHS: Record<Exclude<WorkspaceView, "chat">, string> = {
@@ -34,6 +35,11 @@ export function pathForProject(projectId: string): string {
   return `/projects/${encodeURIComponent(projectId)}`;
 }
 
+/** Maps the open Prism, or the gallery when none is, to its URL path. */
+export function pathForPrism(prismId: string | null): string {
+  return prismId ? `${VIEW_PATHS.prisms}/${encodeURIComponent(prismId)}` : VIEW_PATHS.prisms;
+}
+
 /** Maps an open knowledge base, and the document open in it, to its URL path. */
 export function pathForKnowledge(kbId: string | null, docId: string | null = null): string {
   if (!kbId) return VIEW_PATHS.knowledge;
@@ -51,6 +57,14 @@ export function knowledgeRoute(
   return { route: { place, hrefFor, go: (to, replace) => navigate(hrefFor(to), replace) } };
 }
 
+/** The same for the Prisms view. */
+export function prismRoute(
+  prismId: string | null,
+  navigate: ((to: string) => void) | undefined,
+): { prismId?: string | null; onOpen?: (prismId: string | null) => void } {
+  return navigate ? { prismId, onOpen: (id) => navigate(pathForPrism(id)) } : {};
+}
+
 /** The decoded path segments, or none when one is malformed. */
 function segments(path: string): string[] {
   try {
@@ -64,7 +78,7 @@ function target(
   view: WorkspaceView,
   ids: Partial<Omit<WorkspaceRouteTarget, "view">> = {},
 ): WorkspaceRouteTarget {
-  return { view, chatId: null, projectId: null, kbId: null, docId: null, ...ids };
+  return { view, chatId: null, projectId: null, kbId: null, docId: null, prismId: null, ...ids };
 }
 
 /** Parses a browser pathname into the active workspace view and what is open in it. */
@@ -74,6 +88,7 @@ export function routeTargetFromPath(pathname: string): WorkspaceRouteTarget {
   const [head, first = null, second = null, ...rest] = segments(clean);
   if (head === "chat") return target("chat", { chatId: second ? null : first });
   if (head === "projects") return target("projects", { projectId: second ? null : first });
+  if (head === "prisms") return target("prisms", { prismId: second ? null : first });
   if (head === "knowledge") {
     return target("knowledge", rest.length > 0 ? {} : { kbId: first, docId: second });
   }
