@@ -5394,6 +5394,7 @@ export interface components {
             mode?: string | null;
             model?: string | null;
             prismIds?: string[] | null;
+            prismIntent?: null | components["schemas"]["PrismIntent"];
             /** @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
              *     Only the first message of an empty session can set it (§3.4). */
             routing?: string | null;
@@ -5444,6 +5445,9 @@ export interface components {
             canResolve: boolean;
             data: components["schemas"]["PrismCommentDto"][];
         };
+        PrismCreateIntent: {
+            kind?: null | components["schemas"]["PrismKind"];
+        };
         PrismDetailDto: {
             prism: components["schemas"]["PrismDto"];
             versions: components["schemas"]["PrismVersionDto"][];
@@ -5460,6 +5464,12 @@ export interface components {
             ownedByMe?: boolean;
             title: string;
             updatedAt?: string | null;
+        };
+        PrismEditIntent: {
+            /** Format: uuid */
+            prismId: string;
+            /** Format: int32 */
+            version: number;
         };
         PrismGrantDto: {
             accessLevel: string;
@@ -5478,6 +5488,14 @@ export interface components {
             ownerUserId: string;
             /** Format: uuid */
             tenantId: string;
+        };
+        /** @description What this turn asks for in Prisms, when the person says so outright instead of leaving
+         *     the model to guess from the chat text: a new Prism, or an edit of one version of an
+         *     existing Prism. */
+        PrismIntent: {
+            create: components["schemas"]["PrismCreateIntent"];
+        } | {
+            edit: components["schemas"]["PrismEditIntent"];
         };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";

@@ -606,9 +606,8 @@ async fn save_chat_prism(
             body.ordinal,
             &artifact,
             &ArtifactSaveBase {
-                design_system_id: None,
-                design_snapshot: None,
                 replace_newer: body.replace_newer,
+                ..ArtifactSaveBase::default()
             },
         )
         .await?;

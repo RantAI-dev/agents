@@ -27,6 +27,55 @@ pub struct ArtifactSaveBase {
     pub design_system_id: Option<Uuid>,
     pub design_snapshot: Option<Value>,
     pub replace_newer: bool,
+    /// The model this turn runs, recorded on every version the save writes.
+    pub model: Option<String>,
+    /// The Prism whose head the prompt carried, and that head's version: a save
+    /// conflicts only when the head has moved past it since the prompt was built.
+    pub known_prism_id: Option<Uuid>,
+    pub expected_head: Option<i32>,
+    /// An explicit edit intent the caller resolved for this answer: the Prism it
+    /// named, with the head it had when the prompt was built. Applies only when
+    /// the caller asserts it (a single same-kind artifact in the answer).
+    pub explicit_prism_id: Option<Uuid>,
+    pub explicit_kind: Option<String>,
+}
+
+/// Moves one chat binding (by tag slug) onto a Prism version, creating the binding
+/// when the answer's tag is new to this chat.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per stored binding column"
+)]
+async fn upsert_binding(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat: Uuid,
+    binding_key: &str,
+    prism_id: Uuid,
+    kind: &str,
+    version: i32,
+    sha: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO chat_prism_bindings \
+           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+         ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
+           prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
+           latest_version = EXCLUDED.latest_version, \
+           latest_sha256 = EXCLUDED.latest_sha256, updated_at = now()",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(chat)
+    .bind(binding_key)
+    .bind(prism_id)
+    .bind(kind)
+    .bind(version)
+    .bind(sha)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,8 +278,8 @@ async fn create_prism_for_artifact(
     sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language, created_at) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10)",
+            design_snapshot_json, entry_file, language, created_at, model) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -242,6 +291,7 @@ async fn create_prism_for_artifact(
     .bind(&entry_file)
     .bind(language.map(|l| l.as_str()))
     .bind(created)
+    .bind(base.model.as_deref())
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -257,24 +307,17 @@ async fn create_prism_for_artifact(
     .map_err(|_| internal())?;
     // The binding names this Prism wholesale: a kind switch must not inherit the old Prism's
     // version or digest (the `GREATEST(...)` mix the old upsert produced).
-    sqlx::query(
-        "INSERT INTO chat_prism_bindings \
-           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, 1, $6, now()) \
-         ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
-           prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
-           latest_version = EXCLUDED.latest_version, \
-           latest_sha256 = EXCLUDED.latest_sha256, updated_at = now()",
+    upsert_binding(
+        tx,
+        principal,
+        chat,
+        binding_key,
+        prism_id,
+        kind_slug(artifact.kind),
+        1,
+        sha,
     )
-    .bind(principal.tenant_id.as_uuid())
-    .bind(chat)
-    .bind(binding_key)
-    .bind(prism_id)
-    .bind(kind_slug(artifact.kind))
-    .bind(sha)
-    .execute(tx.conn())
-    .await
-    .map_err(|_| internal())?;
+    .await?;
     Ok(CreatedPrism {
         prism_id,
         version: 1,
@@ -451,8 +494,58 @@ pub async fn save_answer_artifact(
     let binding_lock_key = format!("{tenant}:{chat}:binding:{binding_key}");
     advisory_lock(tx, &binding_lock_key).await?;
 
-    let binding: Option<(Uuid, String, i32, String)> = sqlx::query_as(
-        "SELECT prism_id, kind, latest_version, latest_sha256 FROM chat_prism_bindings \
+    // An explicit edit intent names the Prism itself: a single same-kind artifact
+    // belongs to it even under another tag id, as the next version after the head
+    // the prompt was built with (conflicting only if that head moved meanwhile).
+    let explicit_target = match (
+        base.explicit_prism_id,
+        base.expected_head,
+        base.explicit_kind.as_deref(),
+    ) {
+        (Some(target), Some(expected), Some(target_kind)) if target_kind == kind => {
+            Some((target, expected))
+        }
+        _ => None,
+    };
+    if let Some((target, expected)) = explicit_target {
+        return match existing_version(
+            tx,
+            principal,
+            chat,
+            &binding_key,
+            artifact,
+            base,
+            &sha,
+            target,
+            expected,
+            &kind,
+        )
+        .await?
+        {
+            ExistingOutcome::Saved(saved) => {
+                insert_occurrence(
+                    tx,
+                    principal,
+                    chat,
+                    message_id,
+                    ordinal,
+                    &binding_key,
+                    &sha,
+                    saved,
+                )
+                .await
+            }
+            ExistingOutcome::Terminal(outcome) => Ok(outcome),
+            ExistingOutcome::CreateNew => Ok(SaveOutcome::NotSaved {
+                reason: NotSavedReason::NotFound,
+                binding_key: binding_key.clone(),
+                kind: kind.clone(),
+            }),
+        };
+    }
+
+    let binding: Option<(Uuid, String, i32)> = sqlx::query_as(
+        "SELECT prism_id, kind, latest_version FROM chat_prism_bindings \
          WHERE tenant_id = $1 AND chat_id = $2 AND slug = $3 FOR UPDATE",
     )
     .bind(tenant)
@@ -463,7 +556,12 @@ pub async fn save_answer_artifact(
     .map_err(|_| internal())?;
 
     let (prism_id, version, latest_version) = match binding {
-        Some((bound_prism, bound_kind, bound_version, bound_sha)) if bound_kind == kind => {
+        Some((bound_prism, bound_kind, bound_version)) if bound_kind == kind => {
+            let expected_head = if base.known_prism_id == Some(bound_prism) {
+                base.expected_head.unwrap_or(bound_version)
+            } else {
+                bound_version
+            };
             match existing_version(
                 tx,
                 principal,
@@ -473,8 +571,7 @@ pub async fn save_answer_artifact(
                 base,
                 &sha,
                 bound_prism,
-                bound_version,
-                &bound_sha,
+                expected_head,
                 &kind,
             )
             .await?
@@ -584,8 +681,10 @@ enum ExistingOutcome {
     CreateNew,
 }
 
-/// The same-kind binding path: edit permission, the stale-head conflict, and the body comparison
-/// against the current head only (an older version's body is a deliberate revert, so it versions).
+/// The same-kind path onto an existing Prism: edit permission, the stale-head
+/// conflict against `expected_head` (the head the prompt was built with, or the
+/// binding's known version), and the body comparison against the current head
+/// only (an older version's body is a deliberate revert, so it versions).
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per fact about the binding and its head"
@@ -599,8 +698,7 @@ async fn existing_version(
     base: &ArtifactSaveBase,
     sha: &str,
     bound_prism: Uuid,
-    bound_version: i32,
-    bound_sha: &str,
+    expected_head: i32,
     kind: &str,
 ) -> Result<ExistingOutcome, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
@@ -638,7 +736,7 @@ async fn existing_version(
             kind: kind.to_owned(),
         }));
     }
-    if head_version != bound_version && !base.replace_newer {
+    if head_version != expected_head && !base.replace_newer {
         return Ok(ExistingOutcome::Terminal(SaveOutcome::Conflict {
             binding_key: binding_key.to_owned(),
             prism_id: bound_prism,
@@ -660,20 +758,17 @@ async fn existing_version(
         return Err(internal());
     };
     if head_body == artifact.body {
-        if bound_version != head_version || bound_sha != sha {
-            sqlx::query(
-                "UPDATE chat_prism_bindings SET latest_version = $4, latest_sha256 = $5, updated_at = now() \
-                 WHERE tenant_id = $1 AND chat_id = $2 AND slug = $3",
-            )
-            .bind(tenant)
-            .bind(chat)
-            .bind(binding_key)
-            .bind(head_version)
-            .bind(sha)
-            .execute(tx.conn())
-            .await
-            .map_err(|_| internal())?;
-        }
+        upsert_binding(
+            tx,
+            principal,
+            chat,
+            binding_key,
+            bound_prism,
+            kind,
+            head_version,
+            sha,
+        )
+        .await?;
         return Ok(ExistingOutcome::Saved(SavedArtifact {
             binding_key: binding_key.to_owned(),
             prism_id: bound_prism,
@@ -728,8 +823,8 @@ async fn existing_version(
     sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            design_snapshot_json, entry_file, language, created_at, model) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(Uuid::now_v7())
     .bind(tenant)
@@ -742,6 +837,7 @@ async fn existing_version(
     .bind(&entry_file)
     .bind(language.map(|l| l.as_str()))
     .bind(created)
+    .bind(base.model.as_deref())
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -757,18 +853,17 @@ async fn existing_version(
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
-    sqlx::query(
-        "UPDATE chat_prism_bindings SET latest_version = $4, latest_sha256 = $5, updated_at = now() \
-         WHERE tenant_id = $1 AND chat_id = $2 AND slug = $3",
+    upsert_binding(
+        tx,
+        principal,
+        chat,
+        binding_key,
+        bound_prism,
+        kind,
+        new_version,
+        sha,
     )
-    .bind(tenant)
-    .bind(chat)
-    .bind(binding_key)
-    .bind(new_version)
-    .bind(sha)
-    .execute(tx.conn())
-    .await
-    .map_err(|_| internal())?;
+    .await?;
     Ok(ExistingOutcome::Saved(SavedArtifact {
         binding_key: binding_key.to_owned(),
         prism_id: bound_prism,

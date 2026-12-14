@@ -16,7 +16,9 @@ use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
-use crate::routes_prisms_billing::artifact_tags::{ParsedArtifact, parse_answer_artifacts};
+use crate::routes_prisms_billing::artifact_tags::{
+    ParsedArtifact, kind_slug, parse_answer_artifacts,
+};
 use crate::routes_prisms_billing::prism_save::{ArtifactSaveBase, save_answer_artifact};
 use crate::routes_prisms_billing::shared::tenant_tx;
 
@@ -55,6 +57,10 @@ pub(super) struct StoredTurn {
 
 /// Saves one artifact of the answer behind a savepoint: an answer is kept even when its Prism is
 /// not, and the save endpoint repairs that when the card is opened.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per fact the save base is built from"
+)]
 async fn save_artifact(
     tx: &mut TenantTx<'_>,
     principal: &Principal,
@@ -62,6 +68,8 @@ async fn save_artifact(
     message_id: MessageId,
     chat: &ChatContext,
     artifact: &ParsedArtifact,
+    model: &str,
+    artifact_total: usize,
 ) {
     let ordinal = artifact.ordinal;
     if sqlx::query("SAVEPOINT prism_save")
@@ -72,11 +80,34 @@ async fn save_artifact(
         tracing::warn!(ordinal, %chat_id, "answer artifact savepoint failed");
         return;
     }
-    let base = ArtifactSaveBase {
+    let mut base = ArtifactSaveBase {
         design_system_id: chat.design_system_id,
         design_snapshot: chat.design_snapshot.clone(),
         replace_newer: false,
+        model: Some(model.to_owned()),
+        ..ArtifactSaveBase::default()
     };
+    // The version the prompt carried is the known one: an explicit edit names its
+    // Prism (applying only to a single same-kind artifact), a follow-up names the
+    // head it showed under its tag id. A head that moved since then still conflicts.
+    if let Some(edit) = &chat.prism_turn.edit_target {
+        if artifact_total == 1 && kind_slug(artifact.kind) == edit.kind {
+            base.known_prism_id = Some(edit.prism_id);
+            base.expected_head = Some(edit.head_version);
+            base.explicit_prism_id = Some(edit.prism_id);
+            base.explicit_kind = Some(edit.kind.clone());
+        }
+    } else if let Some(known) = &chat.prism_turn.known {
+        let artifact_slug = artifact
+            .named_slug
+            .as_deref()
+            .unwrap_or(artifact.slug.as_str());
+        if known.tag_id.as_deref() == Some(artifact_slug) && known.kind == kind_slug(artifact.kind)
+        {
+            base.known_prism_id = Some(known.prism_id);
+            base.expected_head = Some(known.version);
+        }
+    }
     let saved = save_answer_artifact(
         tx,
         principal,
@@ -180,7 +211,11 @@ pub(super) async fn store_turn(
         && status == RunStatus::Completed
         && !stopped
         && answer.retraction_reason().is_none()
-        && !chat.is_incognito;
+        && !chat.is_incognito
+        // Prisms off for this turn (setting and no intent) saves nothing: the
+        // answer's tags stay plain text and only an explicit save after `done`
+        // may still persist them through the save endpoint.
+        && chat.prism_turn.enabled;
     let prism_artifacts = if prism_eligible {
         parse_answer_artifacts(&assistant_content)
             .into_iter()
@@ -250,6 +285,7 @@ pub(super) async fn store_turn(
         .await
         .map_err(|_| ())?;
     }
+    let artifact_total = prism_artifacts.len();
     for artifact in &prism_artifacts {
         save_artifact(
             &mut tx,
@@ -258,6 +294,8 @@ pub(super) async fn store_turn(
             assistant_message_id,
             chat,
             artifact,
+            turn.model,
+            artifact_total,
         )
         .await;
     }

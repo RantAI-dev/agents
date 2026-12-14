@@ -15,16 +15,22 @@ use uuid::Uuid;
 use super::answer_outcome::replayable_message;
 use super::chat_grounding::{
     LoadedAttachmentMeta, UserContextRequest, UserPromptContext, interpolate_prompt,
-    load_attached_prisms_block, load_attachment_metadata, load_design_system_block,
-    load_user_context_scoped, refuse_incognito_files,
+    load_attachment_metadata, load_design_system_block, load_user_context_scoped,
+    refuse_incognito_files,
 };
-use super::common::{ChatAttachmentDto, ChatCitationDto, PostMessageRequest, internal};
+use super::common::{
+    ChatAttachmentDto, ChatCitationDto, PostMessageRequest, PrismIntent, internal,
+};
 use super::kb_tools::kb_tool_definitions;
 use super::mcp_dispatch::{
     AuthorizedBoundPipeline, AuthorizedMcpTool, McpRuntimeTools, load_authorized_bound_pipelines,
     load_mcp_runtime,
 };
 use super::memory_tools::memory_tool_definitions;
+use super::prism_turn::{
+    KnownPrismHead, PrismTurnState, SourceBudget, create_intent_block, edit_intent_block,
+    edit_turn_model, load_attached_prisms_block, load_bound_follow_up_block, load_edit_target,
+};
 use super::project_access::require_project_access;
 use super::project_grounding::{ProjectGrounding, load_project_grounding};
 use crate::routes_kb_mcp::agent_binding::AgentBindings;
@@ -139,6 +145,9 @@ pub(super) struct ChatContext {
     /// its answer makes pin exactly what the prompt was built with.
     pub design_system_id: Option<Uuid>,
     pub design_snapshot: Option<Value>,
+    /// How this turn resolved Prisms (B2b): whether they are on, the head the prompt
+    /// carried, and any explicit edit target, for the save that follows the answer.
+    pub prism_turn: PrismTurnState,
 }
 
 impl ChatContext {
@@ -206,7 +215,7 @@ impl ChatContext {
         let is_knowledge_chat = requested_mode == Some("knowledge-chat")
             || requested_model == Some("knowledge-chat")
             || is_default_knowledge_agent;
-        let model = match requested_model {
+        let mut model = match requested_model {
             None | Some("" | "auto") => agent.as_ref().map(|agent| agent.model_id.clone()),
             Some(explicit) => Some(explicit.to_owned()),
         };
@@ -270,12 +279,52 @@ impl ChatContext {
             Some(ds_id) => load_design_system_block(tx, ds_id).await?,
             None => (None, None),
         };
-        let prisms_block = match body.prism_ids.as_deref() {
-            Some(prism_ids) if !prism_ids.is_empty() => {
-                load_attached_prisms_block(tx, user, prism_ids).await?
-            }
-            _ => None,
+        // Prisms are worked out once per turn: the personal setting, or an explicit
+        // intent. Incognito follows the same setting (see `load_user_context_scoped`);
+        // it still saves nothing, which `store_turn` enforces separately.
+        let prisms_enabled = user_ctx.prefs.prisms || body.prism_intent.is_some();
+        let mut prism_turn = PrismTurnState {
+            enabled: prisms_enabled,
+            known: None,
+            edit_target: None,
         };
+        let mut budget = SourceBudget::new(model.as_deref());
+        let mut prism_sections: Vec<String> = Vec::new();
+        if let Some(PrismIntent::Edit(intent)) = &body.prism_intent {
+            let target = load_edit_target(tx, user, id, intent).await?;
+            model = edit_turn_model(
+                body.model.as_deref(),
+                target.version_model.as_deref(),
+                model,
+            );
+            budget = SourceBudget::new(model.as_deref());
+            prism_turn.known = Some(KnownPrismHead {
+                prism_id: target.prism_id,
+                version: target.head_version,
+                tag_id: target.tag_id.clone(),
+                kind: target.kind.clone(),
+            });
+            prism_sections.push(edit_intent_block(&target, &mut budget));
+            prism_turn.edit_target = Some(target);
+        } else if let Some(PrismIntent::Create(intent)) = &body.prism_intent {
+            prism_sections.push(create_intent_block(intent));
+        }
+        let attached_ids: Vec<Uuid> = body.prism_ids.clone().unwrap_or_default();
+        if !attached_ids.is_empty()
+            && let Some(block) =
+                load_attached_prisms_block(tx, user, id, &attached_ids, &mut budget).await?
+        {
+            prism_sections.push(block);
+        }
+        if body.prism_intent.is_none() && prisms_enabled {
+            let follow_up =
+                load_bound_follow_up_block(tx, user, id, &attached_ids, &mut budget).await?;
+            if let Some(block) = follow_up.block {
+                prism_sections.push(block);
+            }
+            prism_turn.known = follow_up.known;
+        }
+        let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
                 if !is_incognito {
@@ -366,6 +415,7 @@ impl ChatContext {
             cite_sources,
             is_knowledge_chat,
             has_kb_tools,
+            prisms_enabled,
             today: &today,
         });
         let system_prompt = built.text;
@@ -391,6 +441,7 @@ impl ChatContext {
             prompt_revs,
             design_system_id: body.design_system_id.filter(|_| design_snapshot.is_some()),
             design_snapshot,
+            prism_turn,
         })
     }
 }
@@ -415,6 +466,8 @@ pub(crate) struct PromptInputs<'a> {
     pub cite_sources: bool,
     pub is_knowledge_chat: bool,
     pub has_kb_tools: bool,
+    /// Whether Prisms are on for this turn (personal setting or explicit intent).
+    pub prisms_enabled: bool,
     /// Today's date (`YYYY-MM-DD`), a platform value for the `{{today}}` placeholder.
     pub today: &'a str,
 }
@@ -488,6 +541,7 @@ pub(crate) fn build_system_prompt_with_revs(inputs: &PromptInputs<'_>) -> BuiltP
         cite_sources,
         is_knowledge_chat,
         has_kb_tools,
+        prisms_enabled,
         today,
     } = *inputs;
     let mut parts: Vec<String> = Vec::new();
@@ -514,7 +568,7 @@ pub(crate) fn build_system_prompt_with_revs(inputs: &PromptInputs<'_>) -> BuiltP
     } else {
         None
     };
-    let canvases_on = user_ctx.prefs.prisms;
+    let canvases_on = prisms_enabled;
 
     // 1. Platform rules (contracts). The date line ends the block.
     let mut platform: Vec<String> = Vec::new();
@@ -783,6 +837,7 @@ mod tests {
             cite_sources,
             is_knowledge_chat,
             has_kb_tools,
+            prisms_enabled: prefs.prisms,
             today: FIXED_TODAY,
         })
     }

@@ -749,6 +749,7 @@ async fn load_prepared(
         cite_sources: agent_cfg.cite_sources,
         is_knowledge_chat: is_kc,
         has_kb_tools,
+        prisms_enabled: user_ctx.prefs.prisms,
         today: &today,
     });
     tx.commit().await.map_err(|_| ())?;
