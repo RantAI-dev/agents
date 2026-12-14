@@ -254,7 +254,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       return IDLE_CARD;
     return {
       version: seen?.version ?? null,
-      check: seen?.check,
+      // Broken is only said once no repair is coming.
+      check: seen?.unrepaired && asked < REPAIR_STARTS_WITHIN ? "checking" : seen?.check,
       saving: saving.has(key),
       failed: failed.has(key),
       conflict: conflicts.has(key),

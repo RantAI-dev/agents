@@ -15,7 +15,7 @@ export interface CheckNoteProps {
 export function CheckNote({ prism, version, onFix }: CheckNoteProps) {
   const kind = asPrismKind(prism.kind);
   if (version.validationStatus !== "invalid" || (kind !== "svg" && kind !== "deck")) return null;
-  const found = version.validationDiagnostics ?? [];
+  const found = [...new Set(version.validationDiagnostics)];
   const shown = shownVersion(prism);
   return (
     <section className="pc-check" aria-label="Check result">
