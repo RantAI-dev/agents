@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import shared from "../../../../../../tests/fixtures/artifact-tags.json";
+import { DEFAULT_PREFERENCES, applyPreferences } from "../settings/preferences";
 import { ArtifactCard, IDLE_CARD } from "./ArtifactCard";
 import { ChatThreadView } from "./ChatThreadView";
 import {
@@ -225,6 +226,20 @@ describe("inline artifact cards", () => {
     expect(html).toContain("Writing…");
     expect(html).toContain("Mermaid Diagram");
     expect(html).not.toContain("&lt;rantai-artifact");
+  });
+
+  test("with Prisms off a code block stays a code block; a Prism that was asked for stays", () => {
+    const fence = "See:\n\n```mermaid\nflowchart LR\n  A-->B\n```\n";
+    const render = (md: string) =>
+      renderToStaticMarkup(<ChatThreadView thread={thread(md, "done")} />);
+    expect(render(fence)).toContain("art-card");
+    applyPreferences({ ...DEFAULT_PREFERENCES, prisms: false });
+    try {
+      expect(render(fence)).not.toContain("art-card");
+      expect(render(TAGGED)).toContain("art-card");
+    } finally {
+      applyPreferences(DEFAULT_PREFERENCES);
+    }
   });
 
   test("the canvas replaces the citation viewer in the split", () => {

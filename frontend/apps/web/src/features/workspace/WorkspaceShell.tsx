@@ -18,7 +18,7 @@ import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
-import { applyChatWidth, readPreferences } from "../settings/preferences";
+import { applyPreferences, readPreferences } from "../settings/preferences";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { approveToolRequest, denyToolRequest } from "../tools/tools";
@@ -310,7 +310,7 @@ export function WorkspaceShell({
   useEffect(() => {
     void api
       .getPersonalization()
-      .then((p) => applyChatWidth(readPreferences(p.preferencesJson).chatWidth))
+      .then((p) => applyPreferences(readPreferences(p.preferencesJson)))
       .catch(() => undefined);
   }, [api]);
 

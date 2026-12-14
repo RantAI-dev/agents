@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { withhold } from "../knowledge/citations";
+import { usePrismsEnabled } from "../settings/preferences";
 import { ScoreReasons } from "./AnswerScore";
 import { AnsweredBy, type AnsweredByProps } from "./AnsweredBy";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
@@ -80,11 +81,11 @@ export interface ChatThreadViewProps {
 export interface ArtifactHandlers {
   stateFor: (messageId: string, ordinal: number, artifact: ParsedArtifact) => ArtifactCardState;
   onOpen?: ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void) | undefined;
-  /** Opening a citation closes the canvas so only one side pane shows. */
   /** Saves an answer on top of versions made elsewhere since. */
   onReplaceNewer?:
     | ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void)
     | undefined;
+  /** Opening a citation closes the canvas so only one side pane shows. */
   onCloseCanvas?: (() => void) | undefined;
 }
 
@@ -212,6 +213,8 @@ export function ChatThreadView({
   onSwitchAgent,
   offSwitch,
 }: ChatThreadViewProps) {
+  // Off still shows tagged ones: the model sends those only to someone who asked for a Prism.
+  const prismsOn = usePrismsEnabled();
   const [open, setOpen] = useState<OpenSource | null>(null);
   /** Documents the server refused since this chat was loaded. */
   const [deniedDocs, setDeniedDocs] = useState<ReadonlySet<string>>(new Set());
@@ -278,7 +281,7 @@ export function ChatThreadView({
               const canRetry = asked !== null && (asked.content !== "" || !!asked.attachments);
               const parts =
                 m.role === "assistant"
-                  ? splitArtifacts(m.content, { live: m.status === "streaming" })
+                  ? splitArtifacts(m.content, { live: m.status === "streaming", fences: prismsOn })
                   : [];
               return (
                 <li
