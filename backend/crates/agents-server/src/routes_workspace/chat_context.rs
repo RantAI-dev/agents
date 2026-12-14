@@ -1035,7 +1035,7 @@ mod tests {
         for rev in [
             "platform_rules@1",
             "default_style@1",
-            "artifact_contract@2",
+            "artifact_contract@3",
             "canvas_craft@2",
             "art_direction@3",
             "answer_length@1",
@@ -1332,7 +1332,7 @@ mod tests {
 
     /// Size of the composed default chat prompt (no agent, no data, canvases on) is 6,582 bytes;
     /// this cap is that size plus 10% (§3 budget). Raising it is a reviewed edit with a reason.
-    /// Raised from 5,478 for artifact_contract@2: the rules for when to make a Prism, what each
+    /// Raised from 5,478 for artifact_contract@3: the rules for when to make a Prism, what each
     /// kind can run, and the deck schema, which models otherwise had to guess.
     const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 7_240;
 
