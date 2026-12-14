@@ -23,7 +23,7 @@
           { "value": "42%", "label": "Activation" },
           { "value": "Rp 1.2B", "label": "Revenue" },
           { "value": "3x", "label": "faster" }
-        ] },
+        ], "notes": [] },
         { "layout": "diagram", "heading": "Flow", "steps": ["Ask", "Build", "Ship"] }
       ]
     },
@@ -58,21 +58,20 @@
       ]
     },
     {
-      "name": "metric lines split on a dash, a colon, or before the label words",
+      "name": "metric lines split on a dash, a colon, or before the label words; a line without a label is a note",
       "deck": {
         "title": "Metrics",
         "themeId": "default",
         "aspectRatio": "16:9",
         "slides": [
-          { "slideNumber": 1, "layoutKind": "metric", "heading": "Growth", "bullets": ["100 - users", "42%: growth", "Profit"], "speakerNotes": null }
+          { "slideNumber": 1, "layoutKind": "metric", "heading": "Growth", "bullets": ["100 - users", "Measured in October", "42%: growth"], "speakerNotes": null }
         ]
       },
       "slides": [
         { "layout": "metric", "heading": "Growth", "metrics": [
           { "value": "100", "label": "users" },
-          { "value": "42%", "label": "growth" },
-          { "value": "Profit", "label": "" }
-        ] }
+          { "value": "42%", "label": "growth" }
+        ], "notes": ["Measured in October"] }
       ]
     }
   ]

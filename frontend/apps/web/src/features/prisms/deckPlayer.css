@@ -175,6 +175,13 @@
   font-size: 1.7cqw;
   color: #50565e;
 }
+.dk-metric-note {
+  margin: 1cqw 0 0;
+  max-width: 70ch;
+  font-size: 1.7cqw;
+  line-height: 1.45;
+  color: #50565e;
+}
 .dk-flow {
   display: flex;
   align-items: stretch;

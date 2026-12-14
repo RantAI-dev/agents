@@ -5,7 +5,7 @@
 //! birth-date and province rules tell them apart. Validators are pure functions over the matched
 //! text, so a custom recognizer can reuse any of them (`Validator` in `agents_core::ai_policy`).
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 /// The check applied to every match of one pattern.
@@ -14,6 +14,8 @@ pub(crate) enum Check {
     /// The pattern alone is the decision.
     None,
     Luhn,
+    /// Luhn over a number grouped the way cards are printed.
+    PaymentCard,
     Nik,
     Npwp,
     Iban,
@@ -36,6 +38,7 @@ impl Check {
         match self {
             Self::None => true,
             Self::Luhn => luhn(matched),
+            Self::PaymentCard => is_payment_card(candidate),
             Self::Nik => nik(matched),
             Self::Npwp => npwp(matched),
             Self::Iban => iban(matched),
@@ -240,19 +243,47 @@ pub(crate) fn mod11(text: &str) -> bool {
     sum.is_multiple_of(11)
 }
 
+/// `127.0.0.1` and `0.0.0.0` name the machine itself and tell nothing about a person, but masking
+/// them breaks every setup guide.
+fn names_a_host(address: IpAddr) -> bool {
+    !address.is_loopback() && !address.is_unspecified()
+}
+
 fn is_ipv4(candidate: &Candidate<'_>) -> bool {
     let boundary =
         |character: Option<char>| !matches!(character, Some(c) if c.is_ascii_digit() || c == '.');
     boundary(candidate.before())
         && boundary(candidate.after())
-        && Ipv4Addr::from_str(candidate.matched()).is_ok()
+        && Ipv4Addr::from_str(candidate.matched()).is_ok_and(|ip| names_a_host(ip.into()))
 }
 
+/// `d::bef` inside `body::before` and the path `ade::add` both parse as IPv6, so an address may not
+/// touch another word and must contain a digit.
 fn is_ipv6(candidate: &Candidate<'_>) -> bool {
-    let boundary = |character: Option<char>| !matches!(character, Some(c) if c.is_ascii_hexdigit() || c == ':' || c == '.');
-    boundary(candidate.before())
+    let boundary = |character: Option<char>| !matches!(character, Some(c) if c.is_alphanumeric() || matches!(c, ':' | '.' | '_'));
+    candidate
+        .matched()
+        .bytes()
+        .any(|byte| byte.is_ascii_digit())
+        && boundary(candidate.before())
         && boundary(candidate.after())
-        && Ipv6Addr::from_str(candidate.matched()).is_ok()
+        && Ipv6Addr::from_str(candidate.matched()).is_ok_and(|ip| names_a_host(ip.into()))
+}
+
+/// One number in ten passes Luhn, so a row of drawing coordinates (`110 190 190 248 280 212`) often
+/// does. Cards are printed in groups of four or more, only the last may be shorter, and are never
+/// the digits after a decimal point.
+fn is_payment_card(candidate: &Candidate<'_>) -> bool {
+    let groups: Vec<&str> = candidate.matched().split([' ', '-']).collect();
+    let grouped = groups
+        .split_last()
+        .is_some_and(|(_, leading)| leading.iter().all(|group| group.len() >= 4));
+    let decimal = candidate
+        .text
+        .get(..candidate.start)
+        .and_then(|prefix| prefix.strip_suffix('.'))
+        .is_some_and(|prefix| prefix.ends_with(|c: char| c.is_ascii_digit()));
+    grouped && !decimal && luhn(candidate.matched())
 }
 
 /// A number with `min..=max` digits that is not glued to other digits on either side.

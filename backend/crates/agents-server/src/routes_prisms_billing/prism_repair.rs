@@ -19,7 +19,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::artifact_tags::{parse_answer_artifacts, unwrap_fence};
 use super::prism_save::{content_type_for, entry_file_for, parse_stored_language};
 use super::prism_validate::{
     OccurrenceKey, PendingPrismCheck, ValidationOutcome, VersionValidation, validate_and_store,
@@ -32,6 +31,7 @@ use crate::routes_workspace::chat_guard::OutputGuard;
 use crate::routes_workspace::chat_replies::build_llm_request;
 use crate::routes_workspace::prism_turn::usable_version_model;
 use crate::routes_workspace::usage::{SideUsage, UsagePurpose, record_side_usage};
+use agents_sandbox::artifact_tags::{parse_answer_artifacts, unwrap_fence};
 
 /// After this long a repair claim left by a crash may be taken again.
 const REPAIR_CLAIM_STALE_MINUTES: i64 = 15;

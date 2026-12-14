@@ -1,0 +1,5 @@
+Here is the deck.
+
+<rantai-artifact id="deck" kind="deck" title="Deck">
+{"title":"Replay deck","themeId":"corporate","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"title","heading":"Replay deck","bullets":["Quarterly"],"speakerNotes":null},{"slideNumber":2,"layoutKind":"bullets","heading":"Highlights","bullets":["Revenue grew","Costs fell"],"speakerNotes":null}]}
+</rantai-artifact>

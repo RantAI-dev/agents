@@ -1,0 +1,6 @@
+Here is the flow.
+
+<rantai-artifact id="flow" kind="mermaid" title="Flow">
+flowchart TD
+  A[Start] --> B[Done]
+</rantai-artifact>

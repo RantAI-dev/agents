@@ -1,0 +1,5 @@
+Write it like this:
+
+```xml
+<rantai-artifact id="demo" kind="html" title="Demo"><p>x</p></rantai-artifact>
+```

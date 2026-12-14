@@ -29,6 +29,18 @@ export function splitMetric(bullet: string): { value: string; label: string } {
   return { value: bullet.trim(), label: "" };
 }
 
+/** Value and label cards, plus the lines without a label, which read as notes under them. */
+export function splitMetrics(bullets: readonly string[]) {
+  const metrics: { bullet: string; value: string; label: string }[] = [];
+  const notes: string[] = [];
+  for (const bullet of bullets) {
+    const m = splitMetric(bullet);
+    if (m.value && m.label) metrics.push({ bullet, ...m });
+    else notes.push(bullet.trim());
+  }
+  return { metrics, notes };
+}
+
 /** Two columns split on an explicit `---` / `||` bullet, otherwise down the middle. */
 export function splitColumns(bullets: readonly string[]): [string[], string[]] {
   const marker = bullets.findIndex((b) => /^\s*(-{3,}|\|\|)\s*$/.test(b));
@@ -79,24 +91,28 @@ export function SlideView({
       );
       break;
     }
-    case "metric":
+    case "metric": {
+      const { metrics, notes } = splitMetrics(bullets);
       content = (
         <>
           <h2 className="dk-h2">{slide.heading}</h2>
           <div className="dk-metrics">
-            {bullets.map((b) => {
-              const m = splitMetric(b);
-              return (
-                <div key={b} className="dk-metric">
-                  <span className="dk-metric__value">{m.value}</span>
-                  {m.label ? <span className="dk-metric__label">{m.label}</span> : null}
-                </div>
-              );
-            })}
+            {metrics.map((m) => (
+              <div key={m.bullet} className="dk-metric">
+                <span className="dk-metric__value">{m.value}</span>
+                <span className="dk-metric__label">{m.label}</span>
+              </div>
+            ))}
           </div>
+          {notes.map((note) => (
+            <p key={note} className="dk-metric-note">
+              {note}
+            </p>
+          ))}
         </>
       );
       break;
+    }
     case "diagram":
       content = (
         <>

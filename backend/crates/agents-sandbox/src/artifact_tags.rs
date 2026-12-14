@@ -1,12 +1,13 @@
 //! Pure `<rantai-artifact>` tag parsing for a finished answer, ported from the web parser.
 //!
 //! No I/O: the same cases in `tests/fixtures/artifact-tags.json` run against the TypeScript
-//! parser in the browser and this module on the server, so a tag means one thing in both.
+//! parser in the browser, the server, and the nightly eval, so a tag means one thing in all.
 
 use std::collections::HashMap;
 
 use agents_prism::PrismKind;
-use agents_sandbox::CodeLanguage;
+
+use crate::CodeLanguage;
 
 const NAME: &str = "<rantai-artifact";
 const CLOSE: &str = "</rantai-artifact>";

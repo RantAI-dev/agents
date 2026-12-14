@@ -1,5 +1,6 @@
 //! Sandbox backend capability detection (CubeSandbox KVM+XFS vs gVisor `runsc` fallback).
 
+pub mod artifact_tags;
 pub(crate) mod connect_frames;
 pub mod cubesandbox;
 pub mod deck;
@@ -21,7 +22,8 @@ use utoipa::ToSchema;
 
 pub use cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 pub use deck::{
-    DeckDocument, DeckSlide, SlideLayoutKind, split_columns, split_metric, validate_deck,
+    DeckDocument, DeckSlide, SlideLayoutKind, split_columns, split_metric, split_metrics,
+    validate_deck,
 };
 pub use design_tokens::{ResolvedDesignPalette, unknown_token_paths};
 pub use executor::{

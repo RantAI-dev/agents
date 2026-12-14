@@ -1,7 +1,8 @@
 //! Entry point: prints one concise JSON summary and exits non-zero on failure.
 //!
 //! `--suite pr` (the default) keeps the six-scenario replay output unchanged;
-//! `--suite nightly` runs the 60-scenario report with Wilson 95% intervals.
+//! `--suite nightly` runs the report pinned by
+//! `agents_eval::nightly::NIGHTLY_SCENARIO_COUNT` with Wilson 95% intervals.
 
 use std::process::ExitCode;
 

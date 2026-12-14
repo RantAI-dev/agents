@@ -92,6 +92,7 @@ describe("deck layouts", () => {
               value: texts(m, /dk-metric__value">([^<]*)</g)[0],
               label: texts(m, /dk-metric__label">([^<]*)</g)[0] ?? "",
             })),
+            notes: texts(html, /dk-metric-note">([^<]*)</g),
           };
         }
         if (layout === "diagram") return { layout, heading, steps: texts(html, /<span>([^<]*)</g) };

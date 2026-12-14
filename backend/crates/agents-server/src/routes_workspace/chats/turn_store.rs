@@ -16,14 +16,12 @@ use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
-use crate::routes_prisms_billing::artifact_tags::{
-    ParsedArtifact, kind_slug, parse_answer_artifacts,
-};
 use crate::routes_prisms_billing::prism_save::{
     ArtifactSaveBase, SaveOutcome, save_answer_artifact,
 };
 use crate::routes_prisms_billing::prism_validate::PendingPrismCheck;
 use crate::routes_prisms_billing::shared::tenant_tx;
+use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug, parse_answer_artifacts};
 
 /// Everything the turn knows once its answer is final.
 pub(super) struct TurnRecord<'a> {

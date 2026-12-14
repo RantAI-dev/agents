@@ -184,7 +184,7 @@ impl ChatContext {
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let history = rows.into_iter().rev().collect();
+        let mut history: Vec<(String, String)> = rows.into_iter().rev().collect();
         let (project_name, instructions, project_authorized) = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
                 Ok((name, instr)) => (name, instr, true),
@@ -324,6 +324,7 @@ impl ChatContext {
             }
             prism_turn.known.extend(follow_up.known);
         }
+        budget.refresh_older_sources(&mut history);
         let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
@@ -1034,7 +1035,7 @@ mod tests {
         for rev in [
             "platform_rules@1",
             "default_style@1",
-            "artifact_contract@2",
+            "artifact_contract@3",
             "canvas_craft@2",
             "art_direction@3",
             "answer_length@1",
@@ -1331,7 +1332,7 @@ mod tests {
 
     /// Size of the composed default chat prompt (no agent, no data, canvases on) is 6,582 bytes;
     /// this cap is that size plus 10% (§3 budget). Raising it is a reviewed edit with a reason.
-    /// Raised from 5,478 for artifact_contract@2: the rules for when to make a Prism, what each
+    /// Raised from 5,478 for artifact_contract@3: the rules for when to make a Prism, what each
     /// kind can run, and the deck schema, which models otherwise had to guess.
     const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 7_240;
 

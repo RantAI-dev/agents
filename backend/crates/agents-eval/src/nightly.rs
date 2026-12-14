@@ -1,11 +1,14 @@
-//! 60 deterministic nightly scenarios: four categories, fifteen cases each.
+//! Deterministic nightly scenarios: fifteen cases each for routing, rag and
+//! safety, plus the Prism category's own count (`PRISM_SCENARIOS_PER_CATEGORY`).
 //!
 //! No network, model spend or database is involved. Routing cases drive the
-//! real `agents-runtime` harness with scripted stubs; the other three categories
-//! use I/O-free evaluators that mirror the production invariants of their
-//! crates (the eval crate intentionally depends on runtime + kernel only).
+//! real `agents-runtime` harness with scripted stubs; Prism cases drive the
+//! real `agents-prism` / `agents-sandbox` code (including recorded-answer
+//! replays from `fixtures/prism/`); the remaining two categories use I/O-free
+//! evaluators that mirror the production invariants of their crates.
 
 mod prism;
+mod prism_replay;
 mod rag;
 mod routing;
 mod safety;
@@ -15,9 +18,12 @@ use serde::{Deserialize, Serialize};
 use crate::ScenarioResult;
 use crate::stats::{WilsonInterval, wilson_95};
 
-/// Scenario count pinned by the nightly contract.
+/// Scenario count for routing, rag and safety, pinned by the nightly contract.
 pub const SCENARIOS_PER_CATEGORY: usize = 15;
-pub const NIGHTLY_SCENARIO_COUNT: usize = SCENARIOS_PER_CATEGORY * 4;
+/// Prism carries its own count: one scenario per production rule, plus the
+/// recorded-answer replays (one good answer per kind, plus the bad ones).
+pub const PRISM_SCENARIOS_PER_CATEGORY: usize = 50;
+pub const NIGHTLY_SCENARIO_COUNT: usize = SCENARIOS_PER_CATEGORY * 3 + PRISM_SCENARIOS_PER_CATEGORY;
 
 /// The four nightly scenario families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +37,15 @@ pub enum NightlyCategory {
 
 impl NightlyCategory {
     pub const ALL: [Self; 4] = [Self::Routing, Self::Rag, Self::Prism, Self::Safety];
+
+    /// Pinned scenario count for this category.
+    #[must_use]
+    pub const fn scenario_count(self) -> usize {
+        match self {
+            Self::Prism => PRISM_SCENARIOS_PER_CATEGORY,
+            Self::Routing | Self::Rag | Self::Safety => SCENARIOS_PER_CATEGORY,
+        }
+    }
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -92,7 +107,7 @@ fn category_report(scenarios: &[ScenarioResult]) -> CategoryReport {
     }
 }
 
-/// Runs all 60 scenarios and folds them into a single report.
+/// Runs every nightly scenario and folds them into a single report.
 #[must_use]
 pub async fn run_nightly_suite() -> NightlyRun {
     let groups = [
@@ -144,7 +159,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn nightly_runs_exactly_sixty_scenarios_fifteen_per_category() {
+    async fn nightly_runs_pinned_counts_fifteen_except_prism() {
         let run = run_nightly_suite().await;
         assert_eq!(run.summary.scenario_count, NIGHTLY_SCENARIO_COUNT);
         assert_eq!(run.scenarios.len(), NIGHTLY_SCENARIO_COUNT);
@@ -154,14 +169,21 @@ mod tests {
                 .iter()
                 .filter(|(item, _)| *item == category)
                 .count();
-            assert_eq!(count, SCENARIOS_PER_CATEGORY, "category {category:?}");
+            assert_eq!(count, category.scenario_count(), "category {category:?}");
         }
+        assert_eq!(SCENARIOS_PER_CATEGORY, 15);
+        assert_eq!(PRISM_SCENARIOS_PER_CATEGORY, 50);
+        assert_eq!(NIGHTLY_SCENARIO_COUNT, 95);
     }
 
     #[tokio::test]
-    async fn nightly_passes_sixty_of_sixty_with_ordered_intervals() {
+    async fn nightly_passes_all_with_ordered_intervals() {
         let run = run_nightly_suite().await;
-        assert_eq!(run.summary.passed, 60, "failures: {:?}", run.scenarios);
+        assert_eq!(
+            run.summary.passed, NIGHTLY_SCENARIO_COUNT,
+            "failures: {:?}",
+            run.scenarios
+        );
         assert_eq!(run.summary.failed, 0);
         let intervals = [
             run.summary.overall,
@@ -179,16 +201,16 @@ mod tests {
                 "invalid interval: {interval:?}"
             );
         }
-        assert_eq!(run.summary.overall.total, 60);
-        for category in [
-            &run.summary.categories.routing,
-            &run.summary.categories.rag,
-            &run.summary.categories.prism,
-            &run.summary.categories.safety,
+        assert_eq!(run.summary.overall.total, NIGHTLY_SCENARIO_COUNT);
+        for (category, report) in [
+            (NightlyCategory::Routing, &run.summary.categories.routing),
+            (NightlyCategory::Rag, &run.summary.categories.rag),
+            (NightlyCategory::Prism, &run.summary.categories.prism),
+            (NightlyCategory::Safety, &run.summary.categories.safety),
         ] {
-            assert_eq!(category.scenario_count, 15);
-            assert_eq!(category.passed, 15);
-            assert_eq!(category.interval.total, 15);
+            assert_eq!(report.scenario_count, category.scenario_count());
+            assert_eq!(report.passed, category.scenario_count());
+            assert_eq!(report.interval.total, category.scenario_count());
         }
     }
 
@@ -198,8 +220,8 @@ mod tests {
         let json = serde_json::to_string(&summary).unwrap_or_default();
         for field in [
             "\"suite\":\"nightly\"",
-            "\"scenarioCount\":60",
-            "\"passed\":60",
+            &format!("\"scenarioCount\":{NIGHTLY_SCENARIO_COUNT}"),
+            &format!("\"passed\":{NIGHTLY_SCENARIO_COUNT}"),
             "\"failed\":0",
             "\"overall\"",
             "\"categories\"",

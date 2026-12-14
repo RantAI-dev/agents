@@ -544,25 +544,25 @@ pub fn render_deck_html_with_palette(
             );
             match slide.layout_kind {
                 SlideLayoutKind::Metric => {
+                    let (metrics, notes) = crate::deck::split_metrics(&slide.bullets);
                     slides_html.push_str("<div class=\"slide__metrics\">");
-                    for b in &slide.bullets {
-                        let (val, label) = crate::deck::split_metric(b);
-                        slides_html.push_str("<div class=\"metric-card\">");
+                    for (value, label) in &metrics {
                         let _ = write!(
                             slides_html,
-                            "<div class=\"metric-card__val\">{}</div>",
-                            escape_html_text(&val)
+                            "<div class=\"metric-card\"><div class=\"metric-card__val\">{}</div>\
+                             <div class=\"metric-card__label\">{}</div></div>",
+                            escape_html_text(value),
+                            escape_html_text(label)
                         );
-                        if !label.is_empty() {
-                            let _ = write!(
-                                slides_html,
-                                "<div class=\"metric-card__label\">{}</div>",
-                                escape_html_text(&label)
-                            );
-                        }
-                        slides_html.push_str("</div>");
                     }
                     slides_html.push_str("</div>");
+                    for note in notes {
+                        let _ = write!(
+                            slides_html,
+                            "<p class=\"slide__metric-note\">{}</p>",
+                            escape_html_text(note)
+                        );
+                    }
                 }
                 SlideLayoutKind::TwoColumn => {
                     let (left, right) = crate::deck::split_columns(&slide.bullets);
@@ -648,6 +648,7 @@ pub fn render_deck_html_with_palette(
          .metric-card{{padding:26px;border-radius:var(--ds-radius);background:var(--ds-bg);border:1px solid var(--ds-border)}}\
          .metric-card__val{{font-size:40px;font-weight:700;color:var(--ds-accent);font-variant-numeric:tabular-nums;letter-spacing:-.03em}}\
          .metric-card__label{{margin-top:8px;font-size:15px;line-height:1.4;color:var(--ds-muted)}}\
+         .slide__metric-note{{margin:14px 0 0;font-size:16px;line-height:1.45;color:var(--ds-muted)}}\
          .slide__notes{{margin-top:auto;padding-top:14px;border-top:1px solid var(--ds-border);font-size:13px;color:var(--ds-muted)}}\
          .nav{{margin-top:16px;display:flex;gap:10px;align-items:center;font-size:13px;color:var(--ds-muted)}}\
          .nav button{{background:var(--ds-surface);color:var(--ds-text);border:1px solid var(--ds-border);border-radius:999px;padding:6px 16px;cursor:pointer;font-size:13px;font-weight:500}}\
@@ -826,32 +827,28 @@ mod tests {
                             .and_then(Value::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        let mut labelled = 0_usize;
                         for m in &metrics {
                             let value = m.get("value").and_then(Value::as_str).unwrap_or("");
                             let label = m.get("label").and_then(Value::as_str).unwrap_or("");
-                            assert!(
-                                section.contains(&format!("metric-card__val\">{value}<")),
-                                "{name} slide {number}: metric value {value:?} missing:\n{section}"
+                            let card = format!(
+                                "metric-card__val\">{value}</div><div class=\"metric-card__label\">{label}<"
                             );
-                            if label.is_empty() {
-                                assert!(
-                                    !section.contains(&format!("metric-card__label\">{value}<")),
-                                    "{name} slide {number}: unlabelled metric shows the value as a label:\n{section}"
-                                );
-                            } else {
-                                labelled += 1;
-                                assert!(
-                                    section.contains(&format!("metric-card__label\">{label}<")),
-                                    "{name} slide {number}: metric label {label:?} missing:\n{section}"
-                                );
-                            }
+                            assert!(
+                                section.contains(&card),
+                                "{name} slide {number}: {card}:\n{section}"
+                            );
                         }
-                        assert_eq!(
-                            section.matches("metric-card__label").count(),
-                            labelled,
-                            "{name} slide {number}: label elements:\n{section}"
-                        );
+                        let notes = slide.get("notes").and_then(Value::as_array);
+                        let notes = notes.cloned().unwrap_or_default();
+                        for note in notes.iter().filter_map(Value::as_str) {
+                            let line = format!("slide__metric-note\">{note}<");
+                            assert!(
+                                section.contains(&line),
+                                "{name} slide {number}: {line}:\n{section}"
+                            );
+                        }
+                        assert_eq!(section.matches("metric-card__val").count(), metrics.len());
+                        assert_eq!(section.matches("slide__metric-note").count(), notes.len());
                     }
                     "diagram" => {
                         assert!(

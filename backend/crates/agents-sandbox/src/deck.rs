@@ -104,15 +104,16 @@ pub fn split_metric(bullet: &str) -> (String, String) {
     (trimmed.to_owned(), String::new())
 }
 
+fn is_column_marker(bullet: &str) -> bool {
+    let trimmed = bullet.trim();
+    trimmed == "||" || (trimmed.len() >= 3 && trimmed.bytes().all(|c| c == b'-'))
+}
+
 /// Splits two-column bullets on an explicit `---`/`||` marker line, otherwise down the
 /// middle (the first column taking the extra line). The marker itself never renders.
 #[must_use]
 pub fn split_columns(bullets: &[String]) -> (&[String], &[String]) {
-    let marker = bullets.iter().position(|b| {
-        let trimmed = b.trim();
-        trimmed == "||" || (trimmed.len() >= 3 && trimmed.bytes().all(|c| c == b'-'))
-    });
-    match marker {
+    match bullets.iter().position(|b| is_column_marker(b)) {
         Some(at) => (
             bullets.get(..at).unwrap_or(&[]),
             bullets.get(at + 1..).unwrap_or(&[]),
@@ -127,10 +128,21 @@ pub fn split_columns(bullets: &[String]) -> (&[String], &[String]) {
     }
 }
 
-/// A metric bullet is valid when it splits into a value and a label.
-fn is_metric_line(line: &str) -> bool {
-    let (value, label) = split_metric(line);
-    !value.is_empty() && !label.is_empty()
+/// Splits a metric slide into value and label cards and the lines shown as notes under them. A line
+/// without a label ("Measured in October") is a note.
+#[must_use]
+pub fn split_metrics(bullets: &[String]) -> (Vec<(String, String)>, Vec<&str>) {
+    let mut metrics = Vec::new();
+    let mut notes = Vec::new();
+    for bullet in bullets {
+        let (value, label) = split_metric(bullet);
+        if value.is_empty() || label.is_empty() {
+            notes.push(bullet.trim());
+        } else {
+            metrics.push((value, label));
+        }
+    }
+    (metrics, notes)
 }
 
 /// Validates the deck before rendering; every problem is returned in one pass.
@@ -185,18 +197,22 @@ pub fn validate_deck(deck: &DeckDocument) -> Result<(), Vec<FieldError>> {
             SlideLayoutKind::TwoColumn => 2,
             SlideLayoutKind::Bullets | SlideLayoutKind::Metric | SlideLayoutKind::Diagram => 1,
         };
-        if slide.bullets.len() < needed
+        // The line between two columns is layout, not content.
+        let marker = slide.layout_kind == SlideLayoutKind::TwoColumn
+            && slide.bullets.iter().any(|b| is_column_marker(b));
+        let count = slide.bullets.len() - usize::from(marker);
+        if count < needed
             || slide.bullets.iter().any(|b| b.trim().is_empty())
             || (slide.layout_kind == SlideLayoutKind::Metric
-                && slide.bullets.iter().any(|b| !is_metric_line(b)))
+                && split_metrics(&slide.bullets).0.is_empty())
         {
             errors.push(FieldError::new(
                 format!("/slides/{index}/bullets"),
                 "invalid_bullets",
-                "This layout needs non-empty bullets; a metric line needs a value and a label (\"42%: growth\").",
+                "This layout needs non-empty bullets; a metric slide needs at least one value with a label (\"42%: growth\").",
             ));
         }
-        if slide.bullets.len() > MAX_BULLETS_PER_SLIDE {
+        if count > MAX_BULLETS_PER_SLIDE {
             errors.push(FieldError::new(
                 format!("/slides/{index}/bullets"),
                 "too_many_bullets",
@@ -313,6 +329,24 @@ mod tests {
     }
 
     #[test]
+    fn the_column_marker_is_not_counted_as_a_bullet() {
+        let columns = |left: usize, right: usize| {
+            let mut deck = sample_deck();
+            if let Some(slide) = deck.slides.get_mut(2) {
+                slide.bullets = (1..=left).map(|n| format!("left {n}")).collect();
+                slide.bullets.push("---".to_owned());
+                slide
+                    .bullets
+                    .extend((1..=right).map(|n| format!("right {n}")));
+            }
+            validate_fields(&deck)
+        };
+        assert!(columns(4, 4).is_empty());
+        assert_eq!(columns(5, 4), vec!["/slides/2/bullets".to_owned()]);
+        assert_eq!(columns(1, 0), vec!["/slides/2/bullets".to_owned()]);
+    }
+
+    #[test]
     fn slide_numbers_must_be_sequential_and_one_based() {
         let mut deck = sample_deck();
         deck.slides = vec![slide(2, SlideLayoutKind::Title)];
@@ -401,8 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn metric_lines_need_a_value_and_a_label() {
-        // A lone word has no label, exactly as the web player renders it.
+    fn a_metric_slide_needs_one_line_with_a_value_and_a_label() {
         let mut deck = sample_deck();
         if let Some(slide) = deck.slides.get_mut(3) {
             slide.bullets = vec!["Profit".to_owned()];
@@ -415,6 +448,7 @@ mod tests {
                 "100 - users".to_owned(),
                 "42% — Activation".to_owned(),
                 "3x faster".to_owned(),
+                "Measured in October".to_owned(),
             ];
         }
         assert_eq!(validate_deck(&deck), Ok(()));

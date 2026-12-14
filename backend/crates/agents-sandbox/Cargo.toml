@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 agents-kernel.workspace = true
+agents-prism.workspace = true
 # Owner-approved 2026-12-14 (the one exception to no-new-dependency): shared Markdown
 # documents render server-side. Default features off; tables and task lists are runtime
 # options, not features.

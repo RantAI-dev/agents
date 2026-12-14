@@ -1,0 +1,1 @@
+<rantai-artifact id="x" kind="markdown" title="A > B">quoted marker body</rantai-artifact>
