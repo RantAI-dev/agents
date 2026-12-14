@@ -16111,6 +16111,13 @@
           "tokensJson": {},
           "updatedAt": {
             "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Token paths no renderer reads; the save still succeeds, these just have no effect."
           }
         },
         "additionalProperties": false
@@ -20821,6 +20828,16 @@
             ],
             "description": "Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`)."
           },
+          "resolvedTheme": {
+            "type": "object",
+            "description": "This version's resolved theme as `--ds-*` names and values, so a viewer outside the\napp (the web SVG viewer) can paint `var(--ds-*)` references with the pinned palette.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "validationDiagnostics": {
             "type": "array",
             "items": {
@@ -22759,6 +22776,14 @@
             "type": "integer",
             "format": "int32"
           },
+          "isIncomplete": {
+            "type": "boolean",
+            "description": "True when the run's event stream ended without a valid terminal event."
+          },
+          "isPartial": {
+            "type": "boolean",
+            "description": "True when `outputs` is not everything the run produced."
+          },
           "language": {
             "type": "string"
           },
@@ -22774,6 +22799,13 @@
               "null"
             ],
             "description": "True when an existing session microVM was reused or auto-resumed from pause."
+          },
+          "skippedOutputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkippedOutputDto"
+            },
+            "description": "Files the run produced that were not kept, each with its reason."
           },
           "stderr": {
             "type": "string"
@@ -23163,6 +23195,24 @@
             "items": {
               "$ref": "#/components/schemas/ShareDirectoryEntryDto"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "SkippedOutputDto": {
+        "type": "object",
+        "description": "A file the run produced that was not kept, with the reason why.",
+        "required": [
+          "filename",
+          "reason"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,\n`hidden`, `unreadable`, `unsaved`)."
           }
         },
         "additionalProperties": false

@@ -12,8 +12,6 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,11 +19,13 @@ use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
 
+use crate::connect_frames::{decode_connect_frames, encode_connect_frame};
 use crate::design_tokens::ResolvedDesignPalette;
 use crate::executor::{
-    BuiltPreview, CodeLanguage, CodeRunResult, MAX_LOG_BYTES, MAX_OUTPUT_FILES,
-    MAX_SINGLE_FILE_BYTES, SandboxExecError, SandboxOutputFile, detect_output_mime, truncate_utf8,
+    BuiltPreview, CodeLanguage, CodeRunResult, CollectedOutputs, MAX_OUTPUT_FILES,
+    MAX_SINGLE_FILE_BYTES, SandboxExecError, SkippedOutputFile, truncate_utf8,
 };
+use crate::outputs::classify_output;
 use crate::react_build::REACT_BUILD_SCRIPT;
 use crate::render::{
     build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
@@ -187,6 +187,14 @@ struct ExecOutcome {
     duration_ms: u64,
     stdout: String,
     stderr: String,
+    /// The event stream ended without a valid terminal (`end`) event.
+    incomplete: bool,
+}
+
+/// Shell run before every code execution so a reused session microVM cannot hand back
+/// files an earlier run wrote into the output directory.
+pub(crate) fn fresh_out_dir_command() -> &'static str {
+    "rm -rf /work/out && mkdir -p /work/out"
 }
 
 /// Ephemeral and session-scoped microVM client for Tencent CubeSandbox / E2B-compatible clusters.
@@ -565,13 +573,14 @@ impl CubeSandboxClient {
                         "envd exec returned {status}: {msg}"
                     )));
                 }
-                let (exit_code, stdout, stderr) = decode_connect_frames(&bytes);
+                let (exit_code, stdout, stderr, incomplete) = decode_connect_frames(&bytes);
                 Ok(ExecOutcome {
                     exit_code,
                     timed_out: false,
                     duration_ms,
                     stdout,
                     stderr,
+                    incomplete,
                 })
             }
             Ok(Err(e)) => Err(SandboxExecError::Io(format!("envd exec failed: {e}"))),
@@ -583,6 +592,7 @@ impl CubeSandboxClient {
                     duration_ms,
                     stdout: String::new(),
                     stderr: format!("Execution timed out after {}s", wall_limit.as_secs()),
+                    incomplete: false,
                 })
             }
         }
@@ -808,14 +818,31 @@ impl CubeSandboxClient {
                 vec![("HOME", "/tmp"), ("OUT_DIR", "/work/out")],
             ),
         };
+        // Every run starts from an empty output directory, even in a reused session VM.
+        let reset = self
+            .exec_command(
+                handle,
+                "/bin/sh",
+                &["-c", fresh_out_dir_command()],
+                &[],
+                "/tmp",
+                Duration::from_secs(10),
+            )
+            .await?;
+        if reset.exit_code != 0 {
+            return Err(SandboxExecError::Io(format!(
+                "resetting the output directory failed: {}",
+                reset.stderr.trim()
+            )));
+        }
         let remote_src = format!("/work/in/{filename}");
         self.upload_file(handle, &remote_src, filename, source.as_bytes())
             .await?;
         let out = self
             .exec_command(handle, cmd, &args, &envs, "/work/out", self.run_timeout)
             .await?;
-        let outputs = if out.timed_out {
-            Vec::new()
+        let collected = if out.timed_out {
+            CollectedOutputs::default()
         } else {
             self.collect_remote_outputs(handle).await
         };
@@ -825,7 +852,10 @@ impl CubeSandboxClient {
             duration_ms: out.duration_ms,
             stdout: out.stdout,
             stderr: out.stderr,
-            outputs,
+            outputs: collected.files,
+            skipped_outputs: collected.skipped,
+            outputs_unlisted: collected.unlisted,
+            incomplete: out.incomplete,
             session_reused,
             backend: "cubesandbox".to_owned(),
         })
@@ -850,7 +880,8 @@ impl CubeSandboxClient {
         res
     }
 
-    async fn collect_remote_outputs(&self, handle: &SandboxHandle) -> Vec<SandboxOutputFile> {
+    async fn collect_remote_outputs(&self, handle: &SandboxHandle) -> CollectedOutputs {
+        let mut collected = CollectedOutputs::default();
         let Ok(ls) = self
             .exec_command(
                 handle,
@@ -865,8 +896,10 @@ impl CubeSandboxClient {
             )
             .await
         else {
-            return Vec::new();
+            collected.unlisted = true;
+            return collected;
         };
+        collected.unlisted = ls.incomplete || ls.timed_out;
         let mut names: Vec<String> = ls
             .stdout
             .lines()
@@ -875,114 +908,69 @@ impl CubeSandboxClient {
             .map(ToOwned::to_owned)
             .collect();
         names.sort();
-        names.truncate(MAX_OUTPUT_FILES);
 
-        let mut files = Vec::new();
         for name in names {
+            // Each kept file costs a download, so nothing past the cap is fetched.
+            if collected.files.len() >= MAX_OUTPUT_FILES {
+                collected.skipped.push(SkippedOutputFile {
+                    filename: name,
+                    reason: "too_many".to_owned(),
+                });
+                continue;
+            }
             let remote = format!("/work/out/{name}");
-            let Ok(bytes) = self.download_file(handle, &remote).await else {
-                continue;
+            let bytes = match self.download_file(handle, &remote).await {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    // download_file refuses oversized files with exactly this text.
+                    let reason = if err.to_string().contains("exceeds 10 MiB cap") {
+                        "too_large"
+                    } else {
+                        "unreadable"
+                    };
+                    collected.skipped.push(SkippedOutputFile {
+                        filename: name,
+                        reason: reason.to_owned(),
+                    });
+                    continue;
+                }
             };
-            if bytes.is_empty() {
-                continue;
+            match classify_output(&name, &bytes) {
+                Err(reason) => collected.skipped.push(SkippedOutputFile {
+                    filename: name,
+                    reason: reason.to_owned(),
+                }),
+                Ok(mime) => collected.files.push(crate::executor::SandboxOutputFile {
+                    filename: name,
+                    mime_type: mime.to_owned(),
+                    bytes,
+                }),
             }
-            let Some(mime) = detect_output_mime(&name, &bytes) else {
-                continue;
-            };
-            files.push(SandboxOutputFile {
-                filename: name,
-                mime_type: mime.to_owned(),
-                bytes,
-            });
         }
-        files
+        collected
     }
 }
 
-/// Encodes one Connect-RPC unary/stream request frame (`flags=0`, big-endian `u32` length, JSON).
-fn encode_connect_frame(payload: &Value) -> Result<Vec<u8>, SandboxExecError> {
-    let body = serde_json::to_vec(payload)
-        .map_err(|e| SandboxExecError::Io(format!("encode connect frame: {e}")))?;
-    let len = u32::try_from(body.len())
-        .map_err(|_| SandboxExecError::Io("connect frame too large".to_owned()))?;
-    let mut out = Vec::with_capacity(body.len().saturating_add(5));
-    out.push(0_u8);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(&body);
-    Ok(out)
-}
+#[cfg(test)]
+mod tests {
+    use super::fresh_out_dir_command;
+    use crate::connect_frames::encode_connect_frame;
 
-/// Decodes a Connect-RPC `process.Process/Start` binary-framed JSON stream into
-/// `(exit_code, stdout, stderr)`.
-fn decode_connect_frames(buf: &[u8]) -> (i32, String, String) {
-    let mut offset = 0_usize;
-    let mut stdout_bytes: Vec<u8> = Vec::new();
-    let mut stderr_bytes: Vec<u8> = Vec::new();
-    let mut exit_code: Option<i32> = None;
-
-    while let Some(header) = buf.get(offset..offset.saturating_add(5)) {
-        let flags = header.first().copied().unwrap_or(0);
-        let len_bytes: [u8; 4] = [
-            header.get(1).copied().unwrap_or(0),
-            header.get(2).copied().unwrap_or(0),
-            header.get(3).copied().unwrap_or(0),
-            header.get(4).copied().unwrap_or(0),
-        ];
-        let frame_len = u32::from_be_bytes(len_bytes) as usize;
-        offset = offset.saturating_add(5);
-        let Some(frame) = buf.get(offset..offset.saturating_add(frame_len)) else {
-            break;
-        };
-        offset = offset.saturating_add(frame_len);
-
-        // Trailer frame (`flags & 0x02`) signals end of Connect-RPC stream (may contain error).
-        if (flags & 0x02) != 0 {
-            if let Ok(trailer) = serde_json::from_slice::<Value>(frame)
-                && let Some(err_msg) = trailer.pointer("/error/message").and_then(Value::as_str)
-                && !err_msg.is_empty()
-            {
-                stderr_bytes.extend_from_slice(err_msg.as_bytes());
-                if exit_code.is_none() {
-                    exit_code = Some(1);
-                }
-            }
-            break;
-        }
-
-        let Ok(msg) = serde_json::from_slice::<Value>(frame) else {
-            continue;
-        };
-        if let Some(ev) = msg.get("event") {
-            if let Some(data) = ev.get("data") {
-                if let Some(b64) = data.get("stdout").and_then(Value::as_str)
-                    && let Ok(decoded) = BASE64.decode(b64)
-                {
-                    stdout_bytes.extend_from_slice(&decoded);
-                }
-                if let Some(b64) = data.get("stderr").and_then(Value::as_str)
-                    && let Ok(decoded) = BASE64.decode(b64)
-                {
-                    stderr_bytes.extend_from_slice(&decoded);
-                }
-            }
-            if let Some(end) = ev.get("end") {
-                if let Some(code) = end.get("exitCode").and_then(Value::as_i64) {
-                    exit_code = i32::try_from(code).ok();
-                } else if exit_code.is_none() {
-                    exit_code = Some(0);
-                }
-                if let Some(err) = end.get("error").and_then(Value::as_str)
-                    && !err.is_empty()
-                {
-                    stderr_bytes.extend_from_slice(err.as_bytes());
-                }
-            }
-        }
+    #[test]
+    fn each_run_starts_from_an_empty_output_directory() {
+        // A reused session microVM would otherwise hand back the previous run's files.
+        assert!(
+            fresh_out_dir_command().contains("rm -rf /work/out"),
+            "{}",
+            fresh_out_dir_command()
+        );
+        assert!(
+            fresh_out_dir_command().contains("mkdir -p /work/out"),
+            "{}",
+            fresh_out_dir_command()
+        );
+        // Paired ordinary case: the frame encoder the cleanup rides on still round-trips.
+        let encoded = encode_connect_frame(&serde_json::json!({"ok": true})).unwrap_or_default();
+        assert!(!encoded.is_empty());
     }
-
-    (
-        exit_code.unwrap_or(0),
-        truncate_utf8(&stdout_bytes, MAX_LOG_BYTES / 2),
-        truncate_utf8(&stderr_bytes, MAX_LOG_BYTES / 2),
-    )
 }

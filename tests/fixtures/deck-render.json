@@ -1,0 +1,79 @@
+{
+  "about": "How a deck document renders, slide by slide. The web DeckPlayer and the server deck HTML both run these cases. Each case carries the deck exactly as stored and the structure both renderers must show for every slide.",
+  "cases": [
+    {
+      "name": "every layout kind",
+      "deck": {
+        "title": "Q3 Review",
+        "themeId": "default",
+        "aspectRatio": "16:9",
+        "slides": [
+          { "slideNumber": 1, "layoutKind": "title", "heading": "Q3 Review", "bullets": ["Board update"], "speakerNotes": null },
+          { "slideNumber": 2, "layoutKind": "bullets", "heading": "Highlights", "bullets": ["Shipped Prisms", "Doubled retention"], "speakerNotes": "Pause after retention." },
+          { "slideNumber": 3, "layoutKind": "two_column", "heading": "Then vs now", "bullets": ["Manual", "Slow", "---", "Automated", "Fast"], "speakerNotes": null },
+          { "slideNumber": 4, "layoutKind": "metric", "heading": "Numbers", "bullets": ["42% — Activation", "Rp 1.2B: Revenue", "3x faster"], "speakerNotes": null },
+          { "slideNumber": 5, "layoutKind": "diagram", "heading": "Flow", "bullets": ["Ask", "Build", "Ship"], "speakerNotes": null }
+        ]
+      },
+      "slides": [
+        { "layout": "title", "eyebrow": "Q3 Review", "heading": "Q3 Review", "subtitle": "Board update", "meta": "" },
+        { "layout": "bullets", "heading": "Highlights", "bullets": ["Shipped Prisms", "Doubled retention"] },
+        { "layout": "two_column", "heading": "Then vs now", "left": ["Manual", "Slow"], "right": ["Automated", "Fast"] },
+        { "layout": "metric", "heading": "Numbers", "metrics": [
+          { "value": "42%", "label": "Activation" },
+          { "value": "Rp 1.2B", "label": "Revenue" },
+          { "value": "3x", "label": "faster" }
+        ] },
+        { "layout": "diagram", "heading": "Flow", "steps": ["Ask", "Build", "Ship"] }
+      ]
+    },
+    {
+      "name": "a title slide carries its remaining bullets as metadata",
+      "deck": {
+        "title": "Board deck",
+        "themeId": "default",
+        "aspectRatio": "16:9",
+        "slides": [
+          { "slideNumber": 1, "layoutKind": "title", "heading": "Planning", "bullets": ["FY27 outlook", "12 Nov 2026", "Jakarta"], "speakerNotes": null }
+        ]
+      },
+      "slides": [
+        { "layout": "title", "eyebrow": "Board deck", "heading": "Planning", "subtitle": "FY27 outlook", "meta": "12 Nov 2026 · Jakarta" }
+      ]
+    },
+    {
+      "name": "two columns split on a pipe marker and down the middle without one",
+      "deck": {
+        "title": "Columns",
+        "themeId": "default",
+        "aspectRatio": "16:9",
+        "slides": [
+          { "slideNumber": 1, "layoutKind": "two_column", "heading": "Piped", "bullets": ["a", "||", "b", "c"], "speakerNotes": null },
+          { "slideNumber": 2, "layoutKind": "two_column", "heading": "Halved", "bullets": ["a", "b", "c"], "speakerNotes": null }
+        ]
+      },
+      "slides": [
+        { "layout": "two_column", "heading": "Piped", "left": ["a"], "right": ["b", "c"] },
+        { "layout": "two_column", "heading": "Halved", "left": ["a", "b"], "right": ["c"] }
+      ]
+    },
+    {
+      "name": "metric lines split on a dash, a colon, or before the label words",
+      "deck": {
+        "title": "Metrics",
+        "themeId": "default",
+        "aspectRatio": "16:9",
+        "slides": [
+          { "slideNumber": 1, "layoutKind": "metric", "heading": "Growth", "bullets": ["100 - users", "42%: growth", "Profit"], "speakerNotes": null }
+        ]
+      },
+      "slides": [
+        { "layout": "metric", "heading": "Growth", "metrics": [
+          { "value": "100", "label": "users" },
+          { "value": "42%", "label": "growth" },
+          { "value": "Profit", "label": "" }
+        ] }
+      ]
+    }
+  ]
+}

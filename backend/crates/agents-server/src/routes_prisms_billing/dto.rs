@@ -87,6 +87,10 @@ pub struct PrismVersionDto {
     /// Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`).
     #[serde(default)]
     pub repair_status: Option<String>,
+    /// This version's resolved theme as `--ds-*` names and values, so a viewer outside the
+    /// app (the web SVG viewer) can paint `var(--ds-*)` references with the pinned palette.
+    #[serde(default)]
+    pub resolved_theme: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -416,6 +420,26 @@ pub struct PrismRunOutputDto {
     pub content_url: String,
 }
 
+/// A file the run produced that was not kept, with the reason why.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkippedOutputDto {
+    pub filename: String,
+    /// Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,
+    /// `hidden`, `unreadable`, `unsaved`).
+    pub reason: String,
+}
+
+impl SkippedOutputDto {
+    /// A file that came back from the run but could not be stored.
+    pub(super) fn unsaved(filename: String) -> Self {
+        Self {
+            filename,
+            reason: "unsaved".to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunPrismCodeResponse {
@@ -432,6 +456,15 @@ pub struct RunPrismCodeResponse {
     /// Sandbox backend that executed this run (`"cubesandbox"` or `"docker"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// Files the run produced that were not kept, each with its reason.
+    #[serde(default)]
+    pub skipped_outputs: Vec<SkippedOutputDto>,
+    /// True when `outputs` is not everything the run produced.
+    #[serde(default)]
+    pub is_partial: bool,
+    /// True when the run's event stream ended without a valid terminal event.
+    #[serde(default)]
+    pub is_incomplete: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]

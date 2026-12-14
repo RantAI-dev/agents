@@ -4,7 +4,13 @@ import { pageSnippet } from "../knowledge/kbFiles";
 import { SlideView } from "./DeckPlayer";
 import "./prismThumb.css";
 import { asPrismKind, parseDeck, shownVersion } from "./prismModel";
-import { isFrameKind, loadRenderedHtml, peekRenderedHtml, svgDataUrl } from "./prismRuntime";
+import {
+  isFrameKind,
+  loadRenderedHtml,
+  peekRenderedHtml,
+  svgDataUrl,
+  themedSvg,
+} from "./prismRuntime";
 import { PrismCardCover } from "./prismTemplates";
 
 /** What a card draws: the compiled page, or the source of a Prism that needs no build. */
@@ -50,7 +56,9 @@ async function loadSource(api: RantaiApi, prism: PrismDto): Promise<string> {
   const hit = known.get(key);
   if (hit !== undefined) return hit;
   const { versions } = await api.getPrism(prism.id);
-  const body = versions.find((v) => v.version === version)?.bodyContent ?? "";
+  const found = versions.find((v) => v.version === version);
+  const source = found?.bodyContent ?? "";
+  const body = asPrismKind(prism.kind) === "svg" ? themedSvg(source, found?.resolvedTheme) : source;
   known.set(key, body);
   return body;
 }

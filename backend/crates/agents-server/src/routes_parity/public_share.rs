@@ -161,6 +161,13 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
         .map(|_| "<button type=\"button\" id=\"ctoggle\" class=\"cbtn\">Comments</button>")
         .unwrap_or_default();
     let comment_drawer = invite_token.map(invite_comments_panel).unwrap_or_default();
+    // A document is HTML we wrote ourselves with only safe links in it, so they may open a tab.
+    // Every other kind runs its author's code and gets no way out.
+    let frame_sandbox = if kind == "markdown" {
+        "allow-scripts allow-popups allow-popups-to-escape-sandbox"
+    } else {
+        "allow-scripts"
+    };
     let csp_header = if invite_token.is_some() {
         INVITE_CSP
     } else {
@@ -210,7 +217,7 @@ async fn render_shell(state: &AppState, shared: SharedPrism<'_>) -> Response {
          </style></head><body>\
          <header><div class=\"brand\"><span class=\"dot\" aria-hidden=\"true\"></span><h1>{safe_title}</h1></div>\
          <div class=\"meta\">{invited_badge}{comment_toggle}<span class=\"badge\">{safe_kind} &middot; v{version}</span></div></header>\
-         <main><iframe sandbox=\"allow-scripts\" srcdoc=\"{safe_body}\" title=\"Shared Prism content\" \
+         <main><iframe sandbox=\"{frame_sandbox}\" srcdoc=\"{safe_body}\" title=\"Shared Prism content\" \
          data-prism-id=\"{prism_id}\"></iframe>{comment_drawer}</main></body></html>"
     );
 

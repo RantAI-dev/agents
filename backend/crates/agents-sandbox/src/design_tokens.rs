@@ -4,7 +4,92 @@
 //! Mermaid v11 `themeVariables`. Untrusted token values are strictly allowlisted so they can never
 //! break out of `<style>` or inject arbitrary CSS/JS.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
+
+/// Token keys the renderers read, by group. Anything outside these lists in a saved design
+/// system has no effect, so the design-system response reports it as a warning.
+const COLOR_KEYS: &[&str] = &[
+    "paper",
+    "background",
+    "bg",
+    "canvas",
+    "surface",
+    "card",
+    "elevated",
+    "text",
+    "foreground",
+    "ink",
+    "primaryText",
+    "muted",
+    "textMuted",
+    "secondaryText",
+    "subtle",
+    "accent",
+    "primary",
+    "brand",
+    "accentSoft",
+    "primarySoft",
+    "tint",
+    "border",
+    "hairline",
+    "divider",
+];
+const TYPOGRAPHY_KEYS: &[&str] = &[
+    "bodyFont",
+    "sans",
+    "fontFamily",
+    "body",
+    "displayFont",
+    "headingFont",
+    "serif",
+    "display",
+    "monoFont",
+    "mono",
+    "codeFont",
+];
+const FONT_KEYS: &[&str] = &["body", "sans", "display", "serif", "mono"];
+const RADIUS_KEYS: &[&str] = &["md", "card", "base", "default"];
+const KNOWN_GROUPS: &[(&str, &[&str])] = &[
+    ("color", COLOR_KEYS),
+    ("typography", TYPOGRAPHY_KEYS),
+    ("font", FONT_KEYS),
+    ("radius", RADIUS_KEYS),
+];
+
+/// Reports token paths (for example `color.brandPink`) that no renderer reads, so a design
+/// system can warn about them without refusing the save.
+#[must_use]
+pub fn unknown_token_paths(tokens: &Value) -> Vec<String> {
+    let inner = tokens
+        .get("tokensJson")
+        .or_else(|| tokens.get("tokens"))
+        .unwrap_or(tokens);
+    let Some(obj) = inner.as_object() else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for (group, value) in obj {
+        match KNOWN_GROUPS
+            .iter()
+            .find(|(name, _)| *name == group.as_str())
+        {
+            None => warnings.push(group.clone()),
+            Some((_, keys)) => {
+                if let Some(sub) = value.as_object() {
+                    for key in sub.keys() {
+                        if !keys.contains(&key.as_str()) {
+                            warnings.push(format!("{group}.{key}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    warnings.sort();
+    warnings
+}
 
 /// Resolved, CSS-safe visual palette applied to a compiled Prism preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +213,7 @@ impl ResolvedDesignPalette {
             .unwrap_or(root);
         let color = tokens.get("color").unwrap_or(&Value::Null);
         let typo = tokens.get("typography").unwrap_or(&Value::Null);
+        let font_group = tokens.get("font").unwrap_or(&Value::Null);
         let radius = tokens.get("radius").unwrap_or(&Value::Null);
 
         let accent = sanitize_color(
@@ -135,7 +221,11 @@ impl ResolvedDesignPalette {
             &base.accent,
         );
         Self {
-            bg: sanitize_color(pick_str(color, &["background", "bg", "canvas"]), &base.bg),
+            // `paper` is the stylesheet name for the background value.
+            bg: sanitize_color(
+                pick_str(color, &["paper", "background", "bg", "canvas"]),
+                &base.bg,
+            ),
             surface: sanitize_color(
                 pick_str(color, &["surface", "card", "elevated"]),
                 &base.surface,
@@ -157,16 +247,20 @@ impl ResolvedDesignPalette {
                 pick_str(color, &["border", "hairline", "divider"]),
                 &base.border,
             ),
+            // `font.body` / `font.display` (and their typography spellings) name the same fonts.
             font_sans: sanitize_font(
-                pick_str(typo, &["bodyFont", "sans", "fontFamily"]),
+                pick_str(typo, &["bodyFont", "sans", "fontFamily", "body"])
+                    .or_else(|| pick_str(font_group, &["body", "sans"])),
                 &base.font_sans,
             ),
             font_display: sanitize_font(
-                pick_str(typo, &["displayFont", "headingFont", "serif"]),
+                pick_str(typo, &["displayFont", "headingFont", "serif", "display"])
+                    .or_else(|| pick_str(font_group, &["display", "serif"])),
                 &base.font_display,
             ),
             font_mono: sanitize_font(
-                pick_str(typo, &["monoFont", "mono", "codeFont"]),
+                pick_str(typo, &["monoFont", "mono", "codeFont"])
+                    .or_else(|| pick_str(font_group, &["mono"])),
                 &base.font_mono,
             ),
             radius: sanitize_radius(
@@ -206,6 +300,25 @@ impl ResolvedDesignPalette {
             font_mono = self.font_mono,
             radius = self.radius,
         )
+    }
+
+    /// The resolved theme as `--ds-*` custom-property names and values, for viewers (such as
+    /// the web SVG viewer) that render outside a page carrying the palette CSS.
+    #[must_use]
+    pub fn to_var_map(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("--ds-bg".to_owned(), self.bg.clone()),
+            ("--ds-surface".to_owned(), self.surface.clone()),
+            ("--ds-text".to_owned(), self.text.clone()),
+            ("--ds-muted".to_owned(), self.muted.clone()),
+            ("--ds-accent".to_owned(), self.accent.clone()),
+            ("--ds-accent-soft".to_owned(), self.accent_soft.clone()),
+            ("--ds-border".to_owned(), self.border.clone()),
+            ("--ds-font-sans".to_owned(), self.font_sans.clone()),
+            ("--ds-font-display".to_owned(), self.font_display.clone()),
+            ("--ds-font-mono".to_owned(), self.font_mono.clone()),
+            ("--ds-radius".to_owned(), self.radius.clone()),
+        ])
     }
 
     /// Produces Mermaid v11 `theme: "base"` variables matching the active palette.
@@ -258,6 +371,87 @@ mod tests {
         assert_eq!(p.bg, "#f8fafc");
         assert!(p.font_sans.starts_with("Plus Jakarta Sans,"));
         assert_eq!(p.radius, "16px");
+    }
+
+    #[test]
+    fn paper_and_font_group_names_are_accepted_aliases() {
+        let p = ResolvedDesignPalette::from_snapshot(Some(&json!({
+            "color": { "paper": "#efe9dc" },
+            "font": { "display": "Newsreader", "body": "Public Sans" }
+        })));
+        assert_eq!(p.bg, "#efe9dc", "color.paper names the background");
+        assert!(
+            p.font_display.starts_with("Newsreader,"),
+            "font.display: {}",
+            p.font_display
+        );
+        assert!(
+            p.font_sans.starts_with("Public Sans,"),
+            "font.body: {}",
+            p.font_sans
+        );
+
+        let q = ResolvedDesignPalette::from_snapshot(Some(&json!({
+            "typography": { "display": "Fraunces", "body": "Inter Tight" }
+        })));
+        assert!(
+            q.font_display.starts_with("Fraunces,"),
+            "typography.display: {}",
+            q.font_display
+        );
+        assert!(
+            q.font_sans.starts_with("Inter Tight,"),
+            "typography.body: {}",
+            q.font_sans
+        );
+    }
+
+    #[test]
+    fn theme_var_map_names_every_ds_variable() {
+        let map = ResolvedDesignPalette::default().to_var_map();
+        assert_eq!(map.get("--ds-accent").map(String::as_str), Some("#c2613a"));
+        assert_eq!(map.get("--ds-bg").map(String::as_str), Some("#faf9f6"));
+        assert!(map.contains_key("--ds-font-display"));
+        assert!(map.contains_key("--ds-radius"));
+        assert!(map.keys().all(|k| k.starts_with("--ds-")));
+    }
+
+    #[test]
+    fn token_paths_nobody_reads_are_reported() {
+        let warnings = unknown_token_paths(&json!({
+            "color": { "paper": "#ffffff", "brandPink": "#ff00aa" },
+            "typography": { "bodyFont": "Inter", "captionSize": "12px" },
+            "font": { "display": "Newsreader" },
+            "spacing": { "md": "8px" }
+        }));
+        assert!(
+            warnings.iter().any(|w| w.contains("color.brandPink")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("typography.captionSize")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("spacing")),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("color.paper")),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("font.display")),
+            "{warnings:?}"
+        );
+
+        let clean = unknown_token_paths(&json!({
+            "color": { "primary": "#111111" },
+            "typography": { "bodyFont": "Inter" }
+        }));
+        assert!(clean.is_empty(), "{clean:?}");
     }
 
     #[test]

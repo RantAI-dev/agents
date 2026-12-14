@@ -108,6 +108,9 @@ export function DesignSystemsPanel({
                   <span key={t}>{t}</span>
                 ))}
               </span>
+              {d.warnings?.length ? (
+                <p className="pz-ds__unused">Not used by Prisms: {d.warnings.join(", ")}</p>
+              ) : null}
               {d.designRulesMd ? <p className="pz-ds__rules">{d.designRulesMd}</p> : null}
               <span className="pz-ds__foot">
                 <span className="pz-muted">

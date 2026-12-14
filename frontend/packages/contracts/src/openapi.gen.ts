@@ -4275,6 +4275,8 @@ export interface components {
             name: string;
             tokensJson: unknown;
             updatedAt: string;
+            /** @description Token paths no renderer reads; the save still succeeds, these just have no effect. */
+            warnings?: string[];
         };
         DesignSystemsPage: {
             data: components["schemas"]["DesignSystemDto"][];
@@ -5551,6 +5553,11 @@ export interface components {
             manifestObjectKey: string;
             /** @description Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`). */
             repairStatus?: string | null;
+            /** @description This version's resolved theme as `--ds-*` names and values, so a viewer outside the
+             *     app (the web SVG viewer) can paint `var(--ds-*)` references with the pinned palette. */
+            resolvedTheme?: {
+                [key: string]: string;
+            };
             /** @description Short build-check diagnostics; empty when the version passed or was not checked. */
             validationDiagnostics?: string[];
             /** @description Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from
@@ -6108,10 +6115,16 @@ export interface components {
             durationMs: number;
             /** Format: int32 */
             exitCode: number;
+            /** @description True when the run's event stream ended without a valid terminal event. */
+            isIncomplete?: boolean;
+            /** @description True when `outputs` is not everything the run produced. */
+            isPartial?: boolean;
             language: string;
             outputs: components["schemas"]["PrismRunOutputDto"][];
             /** @description True when an existing session microVM was reused or auto-resumed from pause. */
             sessionReused?: boolean | null;
+            /** @description Files the run produced that were not kept, each with its reason. */
+            skippedOutputs?: components["schemas"]["SkippedOutputDto"][];
             stderr: string;
             stdout: string;
             timedOut: boolean;
@@ -6230,6 +6243,13 @@ export interface components {
         };
         ShareDirectoryResponse: {
             data: components["schemas"]["ShareDirectoryEntryDto"][];
+        };
+        /** @description A file the run produced that was not kept, with the reason why. */
+        SkippedOutputDto: {
+            filename: string;
+            /** @description Stable snake_case reason (`too_large`, `too_many`, `unsupported_type`, `empty`,
+             *     `hidden`, `unreadable`, `unsaved`). */
+            reason: string;
         };
         /** @enum {string} */
         SlideLayoutKind: "title" | "bullets" | "two_column" | "metric" | "diagram";

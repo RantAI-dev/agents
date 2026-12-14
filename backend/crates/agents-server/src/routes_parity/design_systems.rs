@@ -30,6 +30,8 @@ const COLUMNS: &str = "id, name, tokens_json, design_rules_md, created_at, updat
 
 fn dto(row: Row) -> DesignSystemDto {
     let (id, name, tokens, design_rules_md, created_at, updated_at) = row;
+    // Unread token paths are warnings on the response, never a reason to refuse the save.
+    let warnings = agents_sandbox::unknown_token_paths(&tokens.0);
     DesignSystemDto {
         id,
         name,
@@ -37,6 +39,7 @@ fn dto(row: Row) -> DesignSystemDto {
         design_rules_md,
         created_at: format_iso_utc(created_at),
         updated_at: format_iso_utc(updated_at),
+        warnings,
     }
 }
 

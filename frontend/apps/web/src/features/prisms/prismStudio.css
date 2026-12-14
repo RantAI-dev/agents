@@ -218,6 +218,13 @@
 .pz-ds__name {
   font-size: 14px;
 }
+.pz-ds__unused {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--rai-text-secondary);
+}
 .pz-ds__rules {
   margin: 0;
   display: -webkit-box;

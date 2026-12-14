@@ -451,6 +451,22 @@ async fn design_systems_crud_respects_tenant_isolation() -> TestResult {
         StatusCode::NOT_FOUND,
     )
     .await?;
+    // A Prism that used it must not keep it from being deleted, and stays readable after.
+    let body = "<h1>On brand</h1>";
+    let prism = f
+        .expect(
+            Method::POST,
+            "/v1/prisms",
+            Some(&f.admin_token),
+            Some(json!({
+                "kind": "html", "title": "On brand", "bodyContent": body,
+                "entryFile": "index.html", "designSystemId": id(&created)?,
+                "files": [{"path": "index.html", "contentType": "text/html",
+                           "sizeBytes": body.len(), "sha256Hex": agents_mcp::sha256_hex(body)}]
+            })),
+            StatusCode::OK,
+        )
+        .await?;
     f.expect(
         Method::DELETE,
         &path,
@@ -467,6 +483,19 @@ async fn design_systems_crud_respects_tenant_isolation() -> TestResult {
         StatusCode::NOT_FOUND,
     )
     .await?;
+    let kept = f
+        .expect(
+            Method::GET,
+            &format!("/v1/prisms/{}", id(&prism)?),
+            Some(&f.admin_token),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(
+        at(&kept, "/versions/0/resolvedTheme/--ds-accent")?,
+        "#123456"
+    );
     Ok(())
 }
 
