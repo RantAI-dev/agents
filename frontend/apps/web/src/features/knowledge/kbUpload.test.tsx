@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { KbDocumentDto, KbDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
-import { AddDocumentPanel, DocumentRows, VersioningFields } from "./KbDocuments";
+import { AddDocumentPanel, VersioningFields } from "./AddDocumentPanel";
+import { DocumentList } from "./DocumentCards";
 import {
   EMPTY_VERSION_DRAFT,
   FileTooLargeError,
@@ -159,35 +160,32 @@ describe("ingest jobs", () => {
     expect(docs[0]).toMatchObject({ status: "indexing", ingestJobId: "job-2", errorMessage: null });
   });
 
-  test("rows show live progress, a Retry on failed jobs, the version pill and Inspect", () => {
+  test("rows show live progress, a Retry on failed jobs, and the version pill", () => {
     const failed = { ...DOC, id: "d2", status: "failed", errorMessage: "OCR timed out" };
     const versioned = { ...DOC, id: "d3", status: "ready", docVersion: "2026.1", contentText: "x" };
-    const html = renderToStaticMarkup(
-      <DocumentRows
-        docs={[DOC, failed, versioned]}
-        busy={false}
-        jobs={{ [DOC.id]: { id: "job-1", status: "running", step: "chunking", progress: 0.66 } }}
-        onDelete={noop}
-        onRetry={noop}
-        onInspect={noop}
-      />,
-    );
+    const rows = (docs: KbDocumentDto[], canEdit = true) =>
+      renderToStaticMarkup(
+        <DocumentList
+          docs={docs}
+          busy={false}
+          canEdit={canEdit}
+          jobs={{ [DOC.id]: { id: "job-1", status: "running", step: "chunking", progress: 0.66 } }}
+          onOpen={noop}
+          onRetry={noop}
+          onDownload={noop}
+          onDelete={noop}
+        />,
+      );
+    const html = rows([DOC, failed, versioned]);
     expect(html).toContain("chunking · 66%");
     expect(html).toContain("width:66%");
     expect(html).toContain("Retry");
     expect(html).toContain("OCR timed out");
     expect(html).toContain("v2026.1");
-    expect(html).toContain("Inspect POJK 22 2023");
-    // Without a job id there is nothing to retry.
-    const orphan = renderToStaticMarkup(
-      <DocumentRows
-        docs={[{ ...failed, ingestJobId: null }]}
-        busy={false}
-        onDelete={noop}
-        onRetry={noop}
-      />,
-    );
-    expect(orphan).not.toContain("Retry");
+    expect(html).toContain("Actions for POJK 22 2023");
+    // Without a job id there is nothing to retry, and a viewer may not.
+    expect(rows([{ ...failed, ingestJobId: null }])).not.toContain("Retry");
+    expect(rows([failed], false)).not.toContain("Retry");
     expect(versionPill("v3")).toBe("v3");
   });
 
@@ -207,7 +205,9 @@ describe("ingest jobs", () => {
     expect(html).toContain("up to 50 MB");
     expect(html).toContain("Versioning (optional)");
     expect(html).not.toContain("Paste text or markdown");
-    const paste = renderToStaticMarkup(<AddDocumentPanel busy={false} onAdd={asyncFalse} />);
+    const paste = renderToStaticMarkup(
+      <AddDocumentPanel busy={false} onAdd={asyncFalse} defaultMode="paste" defaultDetails />,
+    );
     expect(paste).toContain('aria-label="Source type"');
     expect(paste).toContain("document");
     expect(paste).not.toContain("<select");

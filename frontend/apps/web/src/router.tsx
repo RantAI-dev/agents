@@ -39,6 +39,16 @@ const routeTree = rootRoute.addChildren([
       path: "/knowledge",
       component: emptyLeaf,
     }),
+    createRoute({
+      getParentRoute: () => workspaceLayout,
+      path: "/knowledge/$kbId",
+      component: emptyLeaf,
+    }),
+    createRoute({
+      getParentRoute: () => workspaceLayout,
+      path: "/knowledge/$kbId/$docId",
+      component: emptyLeaf,
+    }),
   ]),
   createRoute({ getParentRoute: () => rootRoute, path: "/landing", component: LandingRoute }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginRoute }),

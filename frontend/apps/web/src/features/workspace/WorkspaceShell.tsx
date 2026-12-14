@@ -9,10 +9,9 @@ import { useEffect, useReducer, useState } from "react";
 import { type RantaiApi, editionOf, api as liveApi, useHealth } from "../../lib/api";
 import { useResource } from "../../lib/resource";
 import { AgentsView } from "../agents/AgentsView";
-import { DEFAULT_KNOWLEDGE_CHAT_PURPOSE } from "../agents/agentDraft";
 import { agentGlyph } from "../agents/aiDraft";
 import { offSwitchFor, useOffAgents } from "../agents/useOffAgents";
-import { KnowledgeView } from "../knowledge/KnowledgeView";
+import { type KnowledgePlace, KnowledgeView } from "../knowledge/KnowledgeView";
 import { PrismCanvasPane } from "../prisms/PrismCanvasPane";
 import { PrismsView } from "../prisms/PrismsView";
 import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
@@ -47,11 +46,12 @@ import {
   type WorkspaceAction,
   type WorkspaceView,
   offersIncognito,
+  startsCollapsed,
   workspaceReducer,
 } from "./incognito";
 import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
 import { useRecentEdits } from "./recentEdits";
-import { turnTarget } from "./turnTarget";
+import { readsKnowledge, turnTarget } from "./turnTarget";
 import { useAgentModel } from "./useAgentModel";
 import { useAnswerStream } from "./useAnswerStream";
 import { useChatArtifacts } from "./useChatArtifacts";
@@ -63,14 +63,7 @@ import {
   isWorkspaceViewBlocked,
   loadWorkspaceExtras,
 } from "./workspaceFeatures";
-import { pathForChat, pathForProject, pathForView } from "./workspaceUrl";
-
-/** Phones start with the sidebar folded so the composer is visible. */
-function startsCollapsed(): boolean {
-  return (
-    typeof window !== "undefined" && (window.matchMedia?.("(max-width: 760px)").matches ?? false)
-  );
-}
+import { knowledgeRoute, pathForChat, pathForProject, pathForView } from "./workspaceUrl";
 
 export interface WorkspaceShellProps {
   api?: RantaiApi;
@@ -80,6 +73,8 @@ export interface WorkspaceShellProps {
   routeChatId?: string | null;
   /** Route-driven project ID (e.g. `/projects/:projectId`). */
   routeProjectId?: string | null;
+  /** Route-driven knowledge base and document (`/knowledge/:kbId/:docId`). */
+  routeKnowledge?: KnowledgePlace;
   /** Syncs workspace navigation into the URL router. */
   onNavigatePath?: (to: string, replace?: boolean) => void;
 }
@@ -89,6 +84,7 @@ export function WorkspaceShell({
   routeView,
   routeChatId = null,
   routeProjectId = null,
+  routeKnowledge,
   onNavigatePath,
 }: WorkspaceShellProps) {
   const health = useHealth();
@@ -371,10 +367,7 @@ export function WorkspaceShell({
     activeAgent?.name ?? (chatMode === "knowledge-chat" ? "Knowledge Chat" : "Just Chat");
   const knowledgeActive =
     activeKbs.length > 0 ||
-    (activeAgent
-      ? activeAgent.intendedPurpose === DEFAULT_KNOWLEDGE_CHAT_PURPOSE ||
-        activeAgent.kbIds.length > 0
-      : chatMode === "knowledge-chat");
+    (activeAgent ? readsKnowledge(activeAgent) : chatMode === "knowledge-chat");
   const chatTitle = recents.find((r) => r.id === thread.chatId)?.title ?? null;
   const composer = (
     <Composer
@@ -481,7 +474,13 @@ export function WorkspaceShell({
       case "tools":
         return <ToolsView api={api} />;
       case "knowledge":
-        return <KnowledgeView api={api} onAskKnowledge={askKnowledge} />;
+        return (
+          <KnowledgeView
+            api={api}
+            onAskKnowledge={askKnowledge}
+            {...knowledgeRoute(routeKnowledge, onNavigatePath)}
+          />
+        );
       case "chat":
         if (pendingChat) {
           return (

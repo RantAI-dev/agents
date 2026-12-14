@@ -181,8 +181,7 @@ export function KbCorpusPanel({
       {diag ? (
         <div className="kb-diag">
           <div className="kb-diag__head">
-            <strong>Collection diagnostics</strong>
-            <span className="rai-mono">{diag.backendKind}</span>
+            <h3>Health</h3>
             {kb.canEdit !== false && diag.pendingOutboxDeletions > 0 ? (
               <Button
                 size="sm"
@@ -209,7 +208,7 @@ export function KbCorpusPanel({
       ) : null}
 
       <div className="kb-connectors">
-        <strong>Feeds ({connectors.length})</strong>
+        <h3>Feeds</h3>
         <p className="kb-note">
           Your systems push documents to a feed through the API. Nothing is fetched from a source.
         </p>

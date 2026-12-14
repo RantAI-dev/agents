@@ -47,11 +47,6 @@ export function statusOf(status: string): { label: string; tone: BadgeTone } {
   }
 }
 
-export function snippetOf(text: string, max = 160): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
-}
-
 export function sourceTypeFor(filename: string): string {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   return ext === "md" || ext === "markdown" ? "markdown" : "document";

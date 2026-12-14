@@ -84,7 +84,7 @@ import type * as PrismTypes from "./prismTypes";
 export type * from "./accountTypes";
 import { createAccountMethods } from "./accountApi";
 export type * from "./kbTypes";
-import { createKbMethods } from "./kbApi";
+import { type FileBlob, createKbMethods } from "./kbApi";
 export type * from "./mcpTypes";
 import { createMcpMethods } from "./mcpApi";
 export type PipelineDto = Schemas["PipelineDto"];
@@ -145,7 +145,8 @@ export function createRantaiApi(config: ApiClientConfig) {
 
   const client = createClient<paths>({ baseUrl: config.baseUrl, fetch: send });
 
-  const rawJson = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
+  /** The raw response of a route `openapi-fetch` does not type; throws like the typed calls. */
+  const rawResponse = async (path: string, init: RequestInit = {}): Promise<Response> => {
     let res: Response;
     try {
       res = await send(new Request(joinUrl(config.baseUrl, path), init));
@@ -153,19 +154,13 @@ export function createRantaiApi(config: ApiClientConfig) {
       throw networkError();
     }
     if (!res.ok) throw await errorFromResponse(res);
-    return (await res.json()) as T;
+    return res;
   };
-
-  const rawText = async (path: string, init: RequestInit = {}): Promise<string> => {
-    let res: Response;
-    try {
-      res = await send(new Request(joinUrl(config.baseUrl, path), init));
-    } catch {
-      throw networkError();
-    }
-    if (!res.ok) throw await errorFromResponse(res);
-    return await res.text();
-  };
+  const rawJson = async <T>(path: string, init?: RequestInit): Promise<T> =>
+    (await (await rawResponse(path, init)).json()) as T;
+  const rawText = async (path: string, init?: RequestInit): Promise<string> =>
+    (await rawResponse(path, init)).text();
+  const rawBlob = async (path: string): Promise<FileBlob> => (await rawResponse(path)).blob();
 
   const streamRun = async (
     request: Request,
@@ -412,7 +407,7 @@ export function createRantaiApi(config: ApiClientConfig) {
       unwrapEmpty(client.DELETE("/v1/design-systems/{id}", { params: { path: { id } } })),
 
     // Knowledge Base & RAG
-    ...createKbMethods(client, unwrap, unwrapEmpty, pageQuery),
+    ...createKbMethods(client, unwrap, unwrapEmpty, pageQuery, rawBlob),
 
     // MCP Servers, Tools, Credentials, Grants, Approvals & Governance
     ...createMcpMethods(client, unwrap, unwrapEmpty, pageQuery),

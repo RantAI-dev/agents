@@ -1,9 +1,12 @@
 import { useId } from "react";
+import { Icon, type IconName } from "./Icon";
 import { cx } from "./cx";
 
 export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
+  /** Shows this icon instead of the label, which stays as the accessible name and tooltip. */
+  icon?: IconName;
   /** Shown but not pickable, e.g. a state derived from other settings. */
   disabled?: boolean;
 }
@@ -29,7 +32,7 @@ export function Segmented<T extends string>({
     <fieldset className={cx("seg", className)}>
       <legend className="sr-only">{label}</legend>
       {options.map((o) => (
-        <label key={o.value} className="seg__btn">
+        <label key={o.value} className="seg__btn" title={o.icon ? o.label : undefined}>
           <input
             type="radio"
             className="sr-only"
@@ -39,7 +42,14 @@ export function Segmented<T extends string>({
             disabled={o.disabled}
             onChange={() => onChange(o.value)}
           />
-          {o.label}
+          {o.icon ? (
+            <>
+              <Icon name={o.icon} size={15} />
+              <span className="sr-only">{o.label}</span>
+            </>
+          ) : (
+            o.label
+          )}
         </label>
       ))}
     </fieldset>

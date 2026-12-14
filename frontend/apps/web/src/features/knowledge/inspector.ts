@@ -76,6 +76,35 @@ export function tableTitle(table: RemoteTableDto, index: number): string {
   return table.title || table.caption || table.sheet || `Table ${index + 1}`;
 }
 
+function rowLimit(limit: number): number {
+  return Number.isFinite(limit) && limit > 0 ? Math.min(500, Math.floor(limit)) : 25;
+}
+
+const NUMBER_TYPE = /^(number|int|integer|float|decimal)$/i;
+
+/** The query the visual builder stands for, in the service's own grammar. */
+export function buildTableQuery(
+  columns: readonly TableColumn[],
+  form: {
+    limit: string;
+    filter: { column: string; op: string; value: string };
+    order: { column: string; dir: "asc" | "desc" };
+  },
+): Record<string, unknown> {
+  const query: Record<string, unknown> = { limit: rowLimit(Number.parseInt(form.limit, 10)) };
+  const { column, op } = form.filter;
+  const value = form.filter.value.trim();
+  if (column && value) {
+    // A number column compares numbers; everything else, and `contains`, compares text.
+    const type = columns.find((c) => c.name === column)?.type ?? "";
+    const num = Number(value);
+    const typed = NUMBER_TYPE.test(type) && op !== "contains" && !Number.isNaN(num) ? num : value;
+    query.filter = [{ column, op, value: typed }];
+  }
+  if (form.order.column) query.order_by = [{ key: form.order.column, dir: form.order.dir }];
+  return query;
+}
+
 export type ParsedQuery =
   | { ok: true; query: Record<string, unknown> }
   | { ok: false; error: string };
@@ -85,7 +114,7 @@ export type ParsedQuery =
  * in when it has none. Never SQL; a string or array is refused before it reaches the server.
  */
 export function parseTableQuery(limit: number, raw: string): ParsedQuery {
-  const rows = Number.isFinite(limit) && limit > 0 ? Math.min(500, Math.floor(limit)) : 25;
+  const rows = rowLimit(limit);
   const text = raw.trim();
   if (!text) return { ok: true, query: { limit: rows } };
   let parsed: unknown;

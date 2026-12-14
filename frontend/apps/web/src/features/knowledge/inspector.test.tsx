@@ -2,14 +2,17 @@ import { describe, expect, test } from "bun:test";
 import type { KbDocumentDto, RemoteSectionDto, RemoteTableDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { json, mockApi } from "../../lib/testing";
+import { DocumentViewer } from "./DocumentViewer";
+import { OutlinePane } from "./OutlinePane";
+import { QueryResultTable, TableCard, TablesPane } from "./TablesPane";
 import {
-  DocumentInspector,
-  OutlinePane,
-  QueryResultTable,
-  TableCard,
-  TablesPane,
-} from "./DocumentInspector";
-import { cellText, load, pageRange, parseTableQuery, tableColumns } from "./inspector";
+  buildTableQuery,
+  cellText,
+  load,
+  pageRange,
+  parseTableQuery,
+  tableColumns,
+} from "./inspector";
 
 const SECTIONS: RemoteSectionDto[] = [
   { id: "s1", title: "Ketentuan Umum", marker: "bab", level: 1, pageStart: 1, pageEnd: 4 },
@@ -141,6 +144,31 @@ describe("document inspector", () => {
     expect(html).toContain("—");
   });
 
+  test("the visual builder speaks the service's grammar and types numbers by their column", () => {
+    const columns = tableColumns(TABLE);
+    const form = {
+      limit: "10",
+      filter: { column: "denda_idr", op: ">", value: " 500 " },
+      order: { column: "pasal", dir: "desc" as const },
+    };
+    expect(buildTableQuery(columns, form)).toEqual({
+      limit: 10,
+      filter: [{ column: "denda_idr", op: ">", value: 500 }],
+      order_by: [{ key: "pasal", dir: "desc" }],
+    });
+    const text = { ...form, filter: { column: "pasal", op: "=", value: "5" }, limit: "x" };
+    expect(buildTableQuery(columns, text)).toMatchObject({
+      limit: 25,
+      filter: [{ column: "pasal", op: "=", value: "5" }],
+    });
+    const none = {
+      ...form,
+      filter: { ...form.filter, value: " " },
+      order: { ...form.order, column: "" },
+    };
+    expect(buildTableQuery(columns, none)).toEqual({ limit: 10 });
+  });
+
   test("the query is JSON, never SQL: limit by default, override merged, junk refused", () => {
     expect(parseTableQuery(25, "")).toEqual({ ok: true, query: { limit: 25 } });
     expect(parseTableQuery(9999, "")).toEqual({ ok: true, query: { limit: 500 } });
@@ -155,15 +183,55 @@ describe("document inspector", () => {
     expect(cellText(1.5)).toBe("1.50");
   });
 
-  test("the inspector opens on the outline tab, titled with the document and its version", () => {
+  test("a document opens on its preview, with the other modes beside it", () => {
     const { api } = mockApi(() => json({}));
-    const html = renderToStaticMarkup(
-      <DocumentInspector api={api} kbId={DOC.kbId} doc={DOC} onClose={noop} onChanged={noop} />,
-    );
+    const kb = {
+      id: DOC.kbId,
+      name: "Peraturan",
+      description: "",
+      documentCount: 1,
+      externalKbId: "",
+      createdAt: DOC.createdAt,
+    };
+    const view = (canEdit: boolean) =>
+      renderToStaticMarkup(
+        <DocumentViewer
+          api={api}
+          kb={{ ...kb, canEdit }}
+          doc={DOC}
+          caps={null}
+          busy={false}
+          onBack={noop}
+          onDownload={noop}
+          onDelete={noop}
+          onRetry={noop}
+          onChanged={noop}
+        />,
+      );
+    const html = view(true);
     expect(html).toContain("POJK 22 2023");
     expect(html).toContain("v2026.1");
-    expect(html).toContain("Outline &amp; reader");
-    expect(html).toContain("Loading outline");
+    expect(html).toContain("PDF · 48 pages");
+    expect(html).toMatch(/aria-selected="true"[^>]*>Preview</);
+    expect(html).toContain(">Text<");
+    expect(html).toContain(">Versions<");
+    expect(html).toContain("Delete");
+    expect(view(false)).not.toContain("Delete");
+  });
+
+  test("a section on a page offers that page of the original file", () => {
+    const pane = (onOpenPage?: () => void) =>
+      renderToStaticMarkup(
+        <OutlinePane
+          structure={{ kind: "ready", data: { sections: SECTIONS } }}
+          content={{ kind: "ready", data: { text: "Isi" } }}
+          activeId="s2"
+          onSelect={noop}
+          onOpenPage={onOpenPage}
+        />,
+      );
+    expect(pane(noop)).toContain("Open page 2");
+    expect(pane()).not.toContain("Open page");
   });
 
   test("the loaders hit structure, section content and table query routes", async () => {

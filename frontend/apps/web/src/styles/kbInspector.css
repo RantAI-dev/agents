@@ -1,11 +1,5 @@
 /* Document inspector: outline tree + exact reader, and extracted tables with a query runner. */
 
-.kbi__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
 .kbi__bar {
   display: flex;
   align-items: center;
@@ -18,8 +12,8 @@
 /* Outline & reader */
 .kbi-split {
   display: grid;
-  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(200px, 264px) minmax(0, 1fr);
+  gap: 28px;
   align-items: start;
 }
 .kbi-split--single {
@@ -27,15 +21,18 @@
 }
 .kbi-split__nav {
   position: sticky;
-  top: 0;
+  top: 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-height: 62vh;
-  padding: 10px;
+  gap: 6px;
+  max-height: calc(100dvh - 120px);
   overflow: auto;
-  border-radius: var(--rai-radius-md);
-  background: var(--rai-bg-surface);
+}
+.kbi-split__count {
+  margin: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--rai-text-muted);
 }
 .kbi-split__main {
   min-width: 0;
@@ -70,8 +67,7 @@
   color: var(--rai-text-primary);
 }
 .kbi-sec.is-active {
-  background: var(--rai-bg-elevated);
-  box-shadow: var(--rai-shadow-soft);
+  background: var(--rai-accent-subtle);
   color: var(--rai-text-primary);
 }
 .kbi-sec__marker {
@@ -96,26 +92,28 @@
 .kbi-reader {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  border: 1px solid var(--rai-hair);
-  border-radius: var(--rai-radius-md);
-  background: var(--rai-bg-elevated);
+  gap: 10px;
+  max-width: 76ch;
+}
+.kbi-reader__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
 }
 .kbi-reader__head {
   margin: 0;
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 600;
 }
 .kbi-reader__text {
   margin: 0;
-  max-height: 56vh;
-  overflow: auto;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   font-family: var(--rai-font-sans);
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: 14px;
+  line-height: 1.7;
   color: var(--rai-text-primary);
 }
 
@@ -170,20 +168,28 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  align-items: flex-end;
+  align-items: center;
 }
 .kbi-query__raw {
   width: 100%;
 }
 .kbi-builder {
   display: flex;
+  flex: 1 1 320px;
   flex-wrap: wrap;
   gap: 8px;
-  width: 100%;
 }
 .kbi-builder > * {
   flex: 1 1 130px;
   min-width: 110px;
+}
+.kbi-query__limit {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.kbi-query__limit .field__input {
+  width: 76px;
 }
 .kbi-reader__more {
   display: flex;
@@ -213,8 +219,6 @@
 }
 .kbi-warn {
   margin: 0;
-  padding: 6px 10px;
-  border-left: 2.5px solid var(--rai-warning);
   font-size: 12px;
   color: var(--rai-text-secondary);
 }
@@ -227,7 +231,8 @@
 .kbi-grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .kbi-grid th,
 .kbi-grid td {
@@ -235,6 +240,9 @@
   border-bottom: 1px solid var(--rai-hair);
   text-align: left;
   white-space: nowrap;
+}
+.kbi-grid .is-number {
+  text-align: right;
 }
 .kbi-grid th {
   position: sticky;

@@ -68,3 +68,10 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { incognito: false, view: action.view };
   }
 }
+
+/** Phones start with the sidebar folded so the composer is visible. */
+export function startsCollapsed(): boolean {
+  return (
+    typeof window !== "undefined" && (window.matchMedia?.("(max-width: 760px)").matches ?? false)
+  );
+}

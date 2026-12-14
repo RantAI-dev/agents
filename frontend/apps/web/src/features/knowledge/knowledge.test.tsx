@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { ChatCitationDto, KbDocumentDto, KbDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
-import { KbCollections } from "./KbCollections";
-import { AddDocumentPanel, DocumentRows } from "./KbDocuments";
-import { KbSearchBar } from "./KnowledgeView";
+import { AddDocumentPanel } from "./AddDocumentPanel";
+import { DocumentList } from "./DocumentCards";
+import { KbForm, KbRail } from "./KbRail";
+import { KbSearchBar } from "./KbSearchPanel";
 import {
   EMPTY_DOC_DRAFT,
   addDocument,
@@ -78,40 +79,36 @@ describe("knowledge bases", () => {
     expect(seen).toHaveLength(0);
   });
 
-  test("lists collections with their document count, and Ask in chat on the selected one", () => {
+  test("the rail lists every knowledge base with its count and marks the open one", () => {
     const html = renderToStaticMarkup(
-      <KbCollections
+      <KbRail
         kbs={[KB, { ...KB, id: "k2", name: "HR", documentCount: 0 }]}
         selectedId={KB.id}
         busy={false}
         onSelect={noop}
-        onCreate={asyncFalse}
-        onDelete={noop}
-        onAsk={noop}
       />,
     );
     expect(html).toContain("Vendor contracts");
     expect(html).toContain('aria-label="1 document"');
     expect(html).toContain('aria-label="0 documents"');
-    expect(html).toContain("Ask in chat");
-    expect(html).toContain('aria-label="Delete Vendor contracts"');
-    expect(html.match(/Ask in chat/g)).toHaveLength(1);
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1);
   });
 
-  test("the create form shows when asked for", () => {
-    const html = renderToStaticMarkup(
-      <KbCollections
-        kbs={[]}
-        selectedId={null}
-        busy={false}
-        onSelect={noop}
-        onCreate={asyncFalse}
-        onDelete={noop}
-        defaultCreating
-      />,
-    );
-    expect(html).toContain('aria-label="New knowledge base"');
-    expect(html).not.toContain("No knowledge bases yet");
+  test("the form can't be sent without a name and shows why a save failed", () => {
+    const form = (name: string) =>
+      renderToStaticMarkup(
+        <KbForm
+          initial={{ name, description: "" }}
+          submitLabel="Create"
+          busy={false}
+          error="That name is taken."
+          onSubmit={noop}
+          onCancel={noop}
+        />,
+      );
+    expect(form("  ")).toMatch(/<button[^>]*type="submit"[^>]*disabled/);
+    expect(form("HR")).not.toMatch(/<button[^>]*type="submit"[^>]*disabled/);
+    expect(form("HR")).toContain("That name is taken.");
   });
 });
 
@@ -173,44 +170,46 @@ describe("documents", () => {
     );
   });
 
-  test("a ready document says that its last reindex failed and keeps its snippet", () => {
-    const errorMessage = "Reindexing failed, and the earlier version is still in use.";
-    const row = (doc: KbDocumentDto) =>
-      renderToStaticMarkup(<DocumentRows docs={[doc]} busy={false} onDelete={noop} />);
-    const html = row({ ...DOC, errorMessage });
-    expect(html).toContain("Ready");
-    expect(html).toContain(errorMessage);
-    expect(html).toContain("Payment terms longer than 30 days");
-    expect(row(DOC)).not.toContain("kb-doc__error");
-  });
-
-  test("rows show title, filename, source, pages, status and snippet", () => {
-    const failed = { ...DOC, id: "d2", status: "failed", errorMessage: "Couldn't parse page 3" };
-    const html = renderToStaticMarkup(
-      <DocumentRows
-        docs={[DOC, failed, { ...DOC, id: "d3", status: "indexing" }]}
+  const list = (docs: KbDocumentDto[], canEdit = true) =>
+    renderToStaticMarkup(
+      <DocumentList
+        docs={docs}
         busy={false}
+        canEdit={canEdit}
+        onOpen={noop}
+        onRetry={noop}
+        onDownload={noop}
         onDelete={noop}
       />,
     );
+
+  test("a ready document says that its last reindex failed, and nothing when it did not", () => {
+    const errorMessage = "Reindexing failed, and the earlier version is still in use.";
+    const html = list([{ ...DOC, errorMessage }]);
+    expect(html).toContain(errorMessage);
+    // Only a failed job can be retried; this one is still in use.
+    expect(html).not.toContain("Retry");
+    expect(list([DOC])).not.toContain("kb-doc__error");
+  });
+
+  test("rows show title, filename, format and date, and a status only when not ready", () => {
+    const failed = { ...DOC, id: "d2", status: "failed", errorMessage: "Couldn't parse page 3" };
+    const html = list([DOC, failed, { ...DOC, id: "d3", status: "indexing" }]);
     expect(html).toContain("finance-policy.md");
-    expect(html).toContain("markdown");
-    expect(html).toContain("12 pages");
-    expect(html).toContain("Ready");
-    expect(html).toContain("Indexing");
-    expect(html).toContain("Failed");
+    expect(html).toContain("MD · ");
+    expect(html).not.toContain("Ready");
+    expect(html).toContain("Indexing: queued");
     expect(html).toContain("Couldn&#x27;t parse page 3");
-    expect(html).toContain("Payment terms longer than 30 days");
     expect(statusOf("weird").tone).toBe("neutral");
   });
 
   test("the add panel offers paste and upload, with a file input in upload mode", () => {
-    const paste = renderToStaticMarkup(<AddDocumentPanel busy={false} onAdd={asyncFalse} />);
+    const paste = renderToStaticMarkup(
+      <AddDocumentPanel busy={false} onAdd={asyncFalse} defaultMode="paste" />,
+    );
     expect(paste).toContain("Paste text");
     expect(paste).not.toContain('type="file"');
-    const upload = renderToStaticMarkup(
-      <AddDocumentPanel busy={false} onAdd={asyncFalse} defaultMode="upload" />,
-    );
+    const upload = renderToStaticMarkup(<AddDocumentPanel busy={false} onAdd={asyncFalse} />);
     expect(upload).toContain('type="file"');
     expect(upload).toContain(".md");
   });
