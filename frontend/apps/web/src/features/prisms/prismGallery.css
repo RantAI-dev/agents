@@ -11,6 +11,28 @@
 .pz-card-wrap {
   position: relative;
 }
+/* The title is the control and covers its card, so any spot opens the Prism. */
+.pz-card__open {
+  width: 100%;
+  padding: 0 24px 0 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.pz-card__open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+}
+.pz-card__open:focus-visible {
+  outline: none;
+}
+.pz-card:has(.pz-card__open:focus-visible) {
+  outline: 2px solid var(--rai-accent-ring);
+  outline-offset: 2px;
+}
 .pz-template-card {
   display: flex;
   flex-direction: column;
