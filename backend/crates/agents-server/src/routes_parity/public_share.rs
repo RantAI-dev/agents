@@ -93,7 +93,7 @@ fn invite_comments_panel(token: &str) -> String {
     if(!iframe || ev.source !== iframe.contentWindow) return;
     var d = ev.data;
     if(!d || d.source !== "rantai-prism" || d.type !== "pick") return;
-    pendingAnchor = {{ kind:"element", anchor:{{ xPct:d.xPct, yPct:d.yPct, selector:d.selector, tagName:d.tagName, quotedText:d.quotedText }} }};
+    pendingAnchor = {{ kind:"element", anchor:{{ xPct:d.xPct, yPct:d.yPct, selector:d.selector, tagName:d.tagName, quotedText:d.quotedText, openTag:d.openTag, nth:d.nth, of:d.of }} }};
     anchorEl.hidden = false;
     anchorEl.textContent = "Pinned: " + (d.quotedText || d.selector || d.tagName || "element");
     setPick(false);

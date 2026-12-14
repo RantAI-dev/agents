@@ -56,21 +56,38 @@ pub const RUNTIME_BRIDGE_SCRIPT: &str = r##"<script>
     (document.body || document.documentElement).appendChild(hl);
     return hl;
   }
+  function esc(s) { return window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/[^\w-]/g, "\\$&"); }
+  function matches(sel) { try { return document.querySelectorAll(sel).length; } catch (_) { return 0; } }
+  // The shortest path upwards that names this element and no other.
   function cssSelector(el) {
-    if (!el || el.nodeType !== 1) return "";
-    var parts = [];
-    var cur = el;
-    for (var depth = 0; cur && cur.nodeType === 1 && depth < 4; depth++) {
+    var path = "";
+    for (var cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
       var seg = cur.tagName.toLowerCase();
-      if (cur.id) { seg += "#" + cur.id.slice(0, 40); parts.unshift(seg); break; }
-      if (typeof cur.className === "string" && cur.className.trim()) {
-        var cls = cur.className.trim().split(/\s+/).slice(0, 2).join(".");
-        if (cls) seg += "." + cls.slice(0, 50);
+      if (cur.id) seg += "#" + esc(cur.id);
+      else {
+        var cls = (cur.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean).slice(0, 2);
+        seg += cls.map(function(c) { return "." + esc(c); }).join("");
       }
-      parts.unshift(seg);
-      cur = cur.parentElement;
+      var tail = path ? " > " + path : "";
+      if (matches(seg + tail) !== 1) {
+        var n = 1;
+        for (var s = cur.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === cur.tagName) n++;
+        seg += ":nth-of-type(" + n + ")";
+      }
+      path = seg + tail;
+      if (matches(path) === 1) return path;
     }
-    return parts.join(" > ").slice(0, 180);
+    return path;
+  }
+  function textOf(el) { return (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 180); }
+  function openTag(el) { return (/^<[^\s>]+(?:"[^"]*"|[^">])*>/.exec(el.cloneNode(false).outerHTML) || [""])[0].slice(0, 300); }
+  // Which one this is of the elements that look the same in the source.
+  function placeOf(el) {
+    var tag = openTag(el), text = textOf(el);
+    var same = Array.prototype.filter.call(document.getElementsByTagName(el.tagName), function(o) {
+      return openTag(o) === tag && textOf(o) === text;
+    });
+    return { openTag: tag, nth: same.indexOf(el) + 1, of: same.length };
   }
   window.addEventListener("message", function(ev) {
     var d = ev && ev.data;
@@ -101,7 +118,8 @@ pub const RUNTIME_BRIDGE_SCRIPT: &str = r##"<script>
     ev.stopPropagation();
     var sel = "";
     try { sel = String(window.getSelection ? window.getSelection() : "").trim(); } catch (_) {}
-    var txt = (sel || el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 180);
+    var txt = sel ? sel.replace(/\s+/g, " ").slice(0, 180) : textOf(el);
+    var place = placeOf(el);
     var w = Math.max(1, window.innerWidth || 1);
     var h = Math.max(1, window.innerHeight || 1);
     send("pick", {
@@ -109,7 +127,10 @@ pub const RUNTIME_BRIDGE_SCRIPT: &str = r##"<script>
       yPct: Math.max(0, Math.min(100, Math.round((ev.clientY / h) * 10000) / 100)),
       selector: cssSelector(el),
       tagName: String(el.tagName || "").toLowerCase().slice(0, 32),
-      quotedText: txt
+      quotedText: txt,
+      openTag: place.openTag,
+      nth: place.nth,
+      of: place.of
     });
   }, true);
 })();

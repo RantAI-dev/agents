@@ -218,6 +218,9 @@ export function FramePreview({
             selector: msg.selector,
             tagName: msg.tagName,
             quotedText: msg.quotedText,
+            openTag: msg.openTag,
+            nth: msg.nth,
+            of: msg.of,
           },
         });
       }
