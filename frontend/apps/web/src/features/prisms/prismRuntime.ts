@@ -131,7 +131,7 @@ export function fixPrompt(req: FixRequest, slug: string | null): string {
     : "Reply with the complete corrected source.";
   if (req.mode === "comments") {
     return [
-      req.error.trim().slice(0, 4000),
+      req.error.trim(),
       "",
       `Address every review comment above while preserving all working functionality and visual craft. ${tag}`,
     ].join("\n");
@@ -291,6 +291,12 @@ const renderedSync = new Map<string, string>();
 /** Synchronous cache read so remounting a preview never flashes or races an empty `srcDoc=""`. */
 export function peekRenderedHtml(prismId: string, version: number): string | null {
   return renderedSync.get(`${prismId}:${version}`) ?? null;
+}
+
+/** Drops a page, so that the next look asks the server to build it again. */
+export function forgetRenderedHtml(prismId: string, version: number): void {
+  rendered.delete(`${prismId}:${version}`);
+  renderedSync.delete(`${prismId}:${version}`);
 }
 
 /** Compiled HTML per immutable `prismId:version`; a failed compile is retried next time. */

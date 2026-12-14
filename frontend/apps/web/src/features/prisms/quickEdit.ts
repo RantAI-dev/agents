@@ -1,9 +1,11 @@
 // "Ask agent to edit…": the instruction and the current source go to the house model in an
 // incognito chat (so edits never land in the user's recents), the reply's code block becomes the
-// new source, and that is saved as the next version. Nothing is saved if the reply has no source.
+// new source, and that is saved as the next version. Only a finished, unaltered reply with exactly
+// one document of the right kind is saved.
 
 import type { PrismKind, PrismVersionDto, RantaiApi } from "@rantai/api-client";
-import { PrismConflictError, saveVersion } from "./prismModel";
+import { artifactsIn } from "../workspace/artifacts";
+import { PrismConflictError, parseDeck, saveVersion } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
   html: "html",
@@ -15,22 +17,59 @@ const FENCE_LANG: Record<PrismKind, string> = {
   deck: "json",
 };
 
+/** A fence longer than any in the document, so that its own code blocks cannot end it. */
+function fenceFor(body: string): string {
+  const longest = Math.max(2, ...[...body.matchAll(/`{3,}/g)].map((m) => m[0].length));
+  return "`".repeat(longest + 1);
+}
+
 export function editPrompt(kind: PrismKind, body: string, instruction: string): string {
-  const lang = FENCE_LANG[kind];
+  const fence = fenceFor(body);
   return [
     `Edit this ${kind} document. Instruction: ${instruction.trim()}`,
-    "Reply with the complete updated document in one fenced code block and nothing else.",
-    `\`\`\`${lang}`,
+    `Reply with the complete updated document in one code block that opens and closes with ${fence}, and nothing else. Change only what the instruction asks for. If you cannot do it, say why in one sentence without a code block.`,
+    `${fence}${FENCE_LANG[kind]}`,
     body,
-    "```",
+    fence,
   ].join("\n");
 }
 
-/** The first fenced block's contents, or the whole reply when the model skipped the fence. */
-export function extractSource(reply: string): string | null {
-  const fenced = /```[\w-]*\n([\s\S]*?)```/.exec(reply);
-  const text = (fenced?.[1] ?? reply).replace(/\n$/, "");
-  return text.trim() ? text : null;
+/** The one code block of a reply, from its first fence to the last that closes it. */
+function fencedBlock(reply: string): string | null {
+  const lines = reply.replace(/\r\n?/g, "\n").split("\n");
+  const first = lines.findIndex((l) => /^ {0,3}`{3,}[\w-]*\s*$/.test(l));
+  if (first < 0) return null;
+  const fence = /`{3,}/.exec(lines[first] ?? "")?.[0] ?? "```";
+  const closing = new RegExp(`^ {0,3}\`{${fence.length},}\\s*$`);
+  let depth = 1;
+  for (let i = first + 1; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (closing.test(line)) depth--;
+    else if (new RegExp(`^ {0,3}${fence}[\\w-]`).test(line)) depth++;
+    if (depth > 0) continue;
+    // A second block means the reply is not one document, and nothing says which one to keep.
+    const more = lines.slice(i + 1).some((l) => l.trimStart().startsWith("```"));
+    return more ? null : lines.slice(first + 1, i).join("\n");
+  }
+  return null;
+}
+
+function isKind(kind: PrismKind, source: string): boolean {
+  if (kind === "deck") return parseDeck(source) !== null;
+  if (kind === "svg") return /<svg[\s>][\s\S]*(<\/svg>|\/>)\s*$/i.test(source);
+  return kind !== "html" || /<[a-z!]/i.test(source);
+}
+
+/** The updated document in a reply, or null when the reply is not exactly one of that kind. */
+export function extractSource(kind: PrismKind, reply: string): string | null {
+  const tags = artifactsIn(reply, { fences: false });
+  const [tag] = tags;
+  const source = tag
+    ? tags.length === 1 && !tag.incomplete && tag.kind === kind
+      ? tag.body
+      : null
+    : fencedBlock(reply);
+  return source?.trim() && isKind(kind, source) ? source : null;
 }
 
 export type QuickEditResult =
@@ -52,7 +91,7 @@ export async function askAgentToEdit(
     const chat = await api.createChat({ title: `Edit: ${prism.title}`, isIncognito: true });
     let reply = "";
     let echoed = false;
-    let failed = false;
+    let withheld: string | null = null;
     const result = await api.sendChatMessageStream(
       chat.id,
       { content: editPrompt(kind, body, instruction) },
@@ -65,15 +104,29 @@ export async function askAgentToEdit(
           }
           reply += event.text;
         }
-        if (event.type === "failed") failed = true;
+        if (event.type === "retract") withheld = "A safety check withdrew that edit.";
+        // The masked text would replace what the document says, so the rest is no use either.
+        if (event.type === "redact") withheld ??= "A privacy rule masked part of that edit.";
       },
       signal,
     );
-    if (failed || result.outcome === "failed") {
-      return { kind: "failed", message: "The agent couldn't finish that edit." };
+    if (withheld) return { kind: "failed", message: `${withheld} Nothing was saved.` };
+    if (result.outcome !== "done") {
+      return {
+        kind: "failed",
+        message: "The agent couldn't finish that edit. Nothing was saved.",
+      };
     }
-    const source = extractSource(reply);
-    if (source === null) return { kind: "failed", message: "The agent didn't return a document." };
+    const source = extractSource(kind, reply);
+    if (source === null) {
+      const said = reply.trim();
+      // Often the agent asks something back; that answer is worth more than "no document".
+      const short = said !== "" && said.length <= 300 && !said.includes("```");
+      return {
+        kind: "failed",
+        message: short ? said : "The agent didn't return a whole document. Nothing was saved.",
+      };
+    }
     if (source === body) return { kind: "unchanged" };
     return {
       kind: "saved",

@@ -146,6 +146,8 @@ export function buildCommentsFixPayload(
       if (a.selector) parts.push(`selector: ${a.selector}`);
       if (a.quotedText) parts.push(`text: "${a.quotedText.slice(0, 140)}"`);
     }
+    // Lines and selectors moved since: the model has to find the place by its text.
+    if (c.version !== version) parts.push(`made on v${c.version}, its place may have moved`);
     const target = parts.length > 0 ? ` [${parts.join(" | ")}]` : "";
     lines.push(`${idx + 1}. (${c.authorLabel}${target}): ${c.body}`);
     for (const r of t.replies) {
@@ -159,5 +161,5 @@ export function buildCommentsFixPayload(
       ...consoleErrors.slice(-5).map((e) => `- ${e}`),
     );
   }
-  return lines.join("\n").slice(0, 3900);
+  return lines.join("\n");
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import type { CanvasTarget } from "../prisms/PrismCanvasPane";
+import { PrismConflictError } from "../prisms/prismModel";
 import { type ArtifactCardState, IDLE_CARD } from "./ArtifactCard";
 import {
   type ArtifactRegistry,
@@ -22,6 +23,8 @@ export interface ChatArtifacts {
   reloadKey: number;
   stateFor: (messageId: string, ordinal: number, artifact: ParsedArtifact) => ArtifactCardState;
   open: (messageId: string, ordinal: number, artifact: ParsedArtifact) => void;
+  /** Saves an answer on top of versions made elsewhere since, as the person asked. */
+  replaceNewer: (messageId: string, ordinal: number, artifact: ParsedArtifact) => void;
   openPrism: (prismId: string, version: number | null) => void;
   selectVersion: (prismId: string, version: number) => void;
   close: () => void;
@@ -34,10 +37,17 @@ interface Pending {
   artifact: ParsedArtifact;
 }
 
+function without(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  return set.has(key) ? new Set([...set].filter((k) => k !== key)) : set;
+}
+
 /** The tag artifacts of an answer that finished, in order, ready to save. */
 export function completedArtifacts(messageId: string, content: string): Pending[] {
   return splitArtifacts(content, { fences: false }).flatMap((p) =>
-    p.type === "artifact" && !p.artifact.streaming && p.artifact.body.trim()
+    p.type === "artifact" &&
+    !p.artifact.streaming &&
+    !p.artifact.incomplete &&
+    p.artifact.body.trim()
       ? [{ messageId, ordinal: p.ordinal, artifact: p.artifact }]
       : [],
   );
@@ -64,7 +74,9 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const [reloadKey, setReloadKey] = useState(0);
   const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
-  const regRef = useRef(registry);
+  const [conflicts, setConflicts] = useState<ReadonlySet<string>>(new Set());
+  /** Per chat, because a save can end after the person went on to another one. */
+  const registries = useRef(new Map<string, ArtifactRegistry>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const live = useRef(new Set<string>());
   const handled = useRef(new Set<string>());
@@ -73,6 +85,12 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const loadedFor = useRef<string | null | undefined>(undefined);
   const { chatId, incognito, messages } = thread;
 
+  const keep = useCallback((id: string, next: ArtifactRegistry) => {
+    registries.current.set(id, next);
+    saveRegistry(id, next);
+    if (chatRef.current === id) setRegistry(next);
+  }, []);
+
   useEffect(() => {
     const prev = chatRef.current;
     chatRef.current = chatId;
@@ -80,8 +98,11 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     if (prev !== null && prev !== chatId) setTarget(null);
     if (loadedFor.current === chatId) return;
     loadedFor.current = chatId;
-    const next = chatId && !incognito ? loadRegistry(chatId) : EMPTY_REGISTRY;
-    regRef.current = next;
+    const next =
+      chatId && !incognito
+        ? (registries.current.get(chatId) ?? loadRegistry(chatId))
+        : EMPTY_REGISTRY;
+    if (chatId) registries.current.set(chatId, next);
     setRegistry(next);
     if (!chatId) {
       live.current.clear();
@@ -89,21 +110,16 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       return;
     }
     if (!incognito) {
-      let active = true;
-      void hydrateRegistryFromServer(api, chatId, next).then((merged) => {
-        if (!active || chatRef.current !== chatId) return;
-        regRef.current = merged;
-        saveRegistry(chatId, merged);
-        setRegistry(merged);
+      // In the queue, so that no save starts from a list the server is about to correct.
+      queue.current = queue.current.then(async () => {
+        const known = registries.current.get(chatId) ?? EMPTY_REGISTRY;
+        keep(chatId, await hydrateRegistryFromServer(api, chatId, known));
       });
-      return () => {
-        active = false;
-      };
     }
-  }, [api, chatId, incognito]);
+  }, [api, chatId, incognito, keep]);
 
   const persist = useCallback(
-    (items: readonly Pending[], openLast: boolean) => {
+    (items: readonly Pending[], openLast: boolean, replaceNewer = false) => {
       const id = chatRef.current;
       if (!id || items.length === 0) return;
       const keys = items.map((i) => occurrenceKey(i.messageId, i.ordinal));
@@ -115,28 +131,29 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
           try {
             const r = await persistArtifact(
               api,
-              regRef.current,
+              registries.current.get(id) ?? EMPTY_REGISTRY,
               item.messageId,
               item.ordinal,
               item.artifact,
               id,
+              replaceNewer,
             );
-            regRef.current = r.registry;
+            keep(id, r.registry);
             last = r.occurrence;
-            setFailed((s) => (s.has(key) ? new Set([...s].filter((k) => k !== key)) : s));
-          } catch {
-            setFailed((s) => new Set(s).add(key));
+            setFailed((s) => without(s, key));
+            setConflicts((s) => without(s, key));
+          } catch (err) {
+            const mark = err instanceof PrismConflictError ? setConflicts : setFailed;
+            mark((s) => new Set(s).add(key));
           }
         }
-        if (chatRef.current !== id) return;
-        saveRegistry(id, regRef.current);
-        setRegistry(regRef.current);
         setSaving((s) => new Set([...s].filter((k) => !keys.includes(k))));
+        if (chatRef.current !== id) return;
         setReloadKey((n) => n + 1);
         if (last && openLast) setTarget({ type: "prism", ...last });
       });
     },
-    [api],
+    [api, keep],
   );
 
   useEffect(() => {
@@ -155,7 +172,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       if (!live.current.has(m.id) || handled.current.has(m.id)) continue;
       handled.current.add(m.id);
       // An answer that broke off was never cleared by the server; it can be read, not stored.
-      if (incognito || !chatId || m.status !== "done") {
+      if (incognito || !chatId || m.status !== "done" || m.stopped || m.retracted) {
         setTarget((t) => (t?.type === "draft" ? null : t));
         continue;
       }
@@ -172,24 +189,32 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       target?.type === "prism"
         ? seen !== undefined && target.prismId === seen.prismId && target.version === seen.version
         : target?.type === "draft" && artifact.streaming && target.artifact.slug === artifact.slug;
-    if (!seen && !active && !saving.has(key) && !failed.has(key)) return IDLE_CARD;
+    if (!seen && !active && !saving.has(key) && !failed.has(key) && !conflicts.has(key))
+      return IDLE_CARD;
     return {
       version: seen?.version ?? null,
       saving: saving.has(key),
       failed: failed.has(key),
+      conflict: conflicts.has(key),
       active: Boolean(active),
     };
   };
 
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
-    const seen = validSeenOccurrence(regRef.current, messageId, ordinal, artifact);
+    const seen = validSeenOccurrence(registry, messageId, ordinal, artifact);
     if (seen) {
       setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
       return;
     }
     // Until the server has cleared the answer, its text is shown but never stored.
     const owner = messages.find((m) => m.id === messageId);
-    if (artifact.streaming || owner?.status !== "done") {
+    const key = occurrenceKey(messageId, ordinal);
+    if (
+      artifact.streaming ||
+      artifact.incomplete ||
+      owner?.status !== "done" ||
+      conflicts.has(key)
+    ) {
       dismissed.current.delete(messageId);
       const unsaved = owner?.status !== "streaming";
       setTarget({ type: "draft", artifact, ...(unsaved ? { unsaved } : {}) });
@@ -198,6 +223,9 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     if (incognito || !chatRef.current) return;
     persist([{ messageId, ordinal, artifact }], true);
   };
+
+  const replaceNewer = (messageId: string, ordinal: number, artifact: ParsedArtifact) =>
+    persist([{ messageId, ordinal, artifact }], true, true);
 
   const close = () => {
     const last = messages[messages.length - 1];
@@ -210,6 +238,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     reloadKey,
     stateFor,
     open,
+    replaceNewer,
     openPrism: (prismId, version) => setTarget({ type: "prism", prismId, version }),
     selectVersion: (prismId, version) =>
       setTarget((t) => (t?.type === "prism" && t.prismId === prismId ? { ...t, version } : t)),

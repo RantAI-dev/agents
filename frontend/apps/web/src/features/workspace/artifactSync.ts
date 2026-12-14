@@ -4,13 +4,7 @@
 
 import { ApiRequestError } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
-import {
-  PrismConflictError,
-  entryFileFor,
-  manifestFor,
-  saveVersion,
-  sha256Hex,
-} from "../prisms/prismModel";
+import { entryFileFor, manifestFor, saveVersion, sha256Hex } from "../prisms/prismModel";
 import type { ParsedArtifact } from "./artifacts";
 
 export interface ArtifactBinding {
@@ -45,9 +39,11 @@ export function occurrenceKey(messageId: string, ordinal: number): string {
   return `${messageId}#${ordinal}`;
 }
 
-/** Tag slugs are chat-wide; a raw fence only ever versions itself. */
+/** Tag ids are chat-wide; a raw fence, or a tag without an id, only ever versions itself. */
 export function bindingKey(messageId: string, artifact: ParsedArtifact): string {
-  return artifact.origin === "fence" ? `${messageId}:${artifact.slug}` : artifact.slug;
+  return artifact.origin === "fence" || artifact.unnamed
+    ? `${messageId}:${artifact.slug}`
+    : artifact.slug;
 }
 
 /** Returns a cached occurrence only when it still matches this artifact's slug & Prism binding. */
@@ -107,22 +103,17 @@ async function nextVersion(
   binding: ArtifactBinding,
   artifact: ParsedArtifact,
   sha: string,
+  replaceNewer: boolean,
 ): Promise<ArtifactBinding> {
-  const save = (expectedBaseVersion: number) =>
-    saveVersion(api, binding.prismId, artifact.kind, artifact.body, {
-      expectedBaseVersion,
-      language: artifact.language,
-    });
-  try {
-    const v = await save(binding.latestVersion);
-    return withVersion(binding, v.version, sha);
-  } catch (err) {
-    if (!(err instanceof PrismConflictError)) throw err;
-    // Someone saved in the studio meanwhile: the chat's newer answer still lands on top.
-    const detail = await api.getPrism(binding.prismId);
-    const v = await save(detail.prism.latestVersion);
-    return withVersion(binding, v.version, sha);
-  }
+  // A version saved elsewhere meanwhile is not in this answer: a 409 leaves the choice to the person.
+  const base = replaceNewer
+    ? (await api.getPrism(binding.prismId)).prism.latestVersion
+    : binding.latestVersion;
+  const v = await saveVersion(api, binding.prismId, artifact.kind, artifact.body, {
+    expectedBaseVersion: base,
+    language: artifact.language,
+  });
+  return withVersion(binding, v.version, sha);
 }
 
 function withVersion(binding: ArtifactBinding, version: number, sha: string): ArtifactBinding {
@@ -142,6 +133,8 @@ export async function persistArtifact(
   ordinal: number,
   artifact: ParsedArtifact,
   chatId?: string | null,
+  /** The person chose this answer over the versions saved since. */
+  replaceNewer = false,
 ): Promise<PersistResult> {
   const occ = occurrenceKey(messageId, ordinal);
   const key = bindingKey(messageId, artifact);
@@ -164,7 +157,7 @@ export async function persistArtifact(
     version = bound.shas?.[sha] ?? bound.latestVersion;
   } else {
     try {
-      binding = await nextVersion(api, bound, artifact, sha);
+      binding = await nextVersion(api, bound, artifact, sha, replaceNewer);
     } catch (err) {
       if (!isGone(err)) throw err;
       binding = await createArtifactPrism(api, artifact, sha);

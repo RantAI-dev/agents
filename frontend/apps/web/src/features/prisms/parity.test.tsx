@@ -102,9 +102,9 @@ describe("design systems", () => {
 
 describe("ask agent to edit", () => {
   test("pulls the source out of a fenced reply", () => {
-    expect(extractSource("Sure:\n```html\n<h1>Hi</h1>\n```\nDone")).toBe("<h1>Hi</h1>");
-    expect(extractSource("<h1>bare</h1>")).toBe("<h1>bare</h1>");
-    expect(extractSource("  ")).toBeNull();
+    expect(extractSource("html", "Sure:\n```html\n<h1>Hi</h1>\n```\nDone")).toBe("<h1>Hi</h1>");
+    const tagged = '<rantai-artifact id="a" kind="html" title="T"><h1>Hi</h1></rantai-artifact>';
+    expect(extractSource("html", tagged)).toBe("<h1>Hi</h1>");
     expect(editPrompt("html", "<p>x</p>", " darker ")).toContain("Instruction: darker");
   });
 
@@ -124,6 +124,56 @@ describe("ask agent to edit", () => {
     expect(seen[0]?.body).toEqual({ title: "Edit: Q3", isIncognito: true });
     expect(seen[2]?.path).toBe(`/v1/prisms/${ID}/versions`);
     expect(seen[2]?.body).toMatchObject({ bodyContent: "<h1>New</h1>", entryFile: "index.html" });
+  });
+
+  test("a document with its own code blocks comes back whole", () => {
+    const doc = "# Demo\n```js\nrun();\n```\n\nAfter.";
+    const fence = /Reply .* with (`+),/.exec(editPrompt("markdown", doc, "x"))?.[1] ?? "";
+    expect(fence).toBe("````");
+    expect(extractSource("markdown", `${fence}markdown\n${doc}\n${fence}`)).toBe(doc);
+    expect(extractSource("markdown", `\`\`\`markdown\n${doc}\n\`\`\``)).toBe(doc);
+  });
+
+  test("anything but one whole document of the kind is refused", () => {
+    for (const reply of [
+      "  ",
+      "I need more information.",
+      "```html\n<h1>Hel",
+      "```html\n<h1>A</h1>\n```\nor\n```html\n<h1>B</h1>\n```",
+      "```html\nplain words\n```",
+      '<rantai-artifact id="a" kind="html" title="T"><h1>Hel',
+      '<rantai-artifact id="a" kind="svg" title="T"><svg></svg></rantai-artifact>',
+    ]) {
+      expect(extractSource("html", reply)).toBeNull();
+    }
+    expect(extractSource("deck", '```json\n{"slides": 1}\n```')).toBeNull();
+  });
+
+  test("a reply that ended early, was withdrawn or was masked saves nothing", async () => {
+    const whole =
+      'event: delta\ndata: {"kind":"message_delta","text":"```html\\n<h1>New</h1>\\n```"}\n\n';
+    const RETRACT = 'event: retract\ndata: {"reason_code":"policy","slot":0}\n\n';
+    const REDACT = 'event: redact\ndata: {"start":1,"end":2,"label":"PHONE","slot":0}\n\n';
+    const CANCELLED = "event: cancelled\ndata: {}\n\n";
+    const done = 'event: done\ndata: {"kind":"run_completed"}\n\n';
+    const run = async (frames: string[]) => {
+      const { api, seen } = mockApi((req) => {
+        if (req.path === "/v1/chats") return json({ id: "chat-e", title: "t" }, 201);
+        if (req.path.endsWith("/messages"))
+          return sse([
+            'event: delta\ndata: {"kind":"message_delta","text":"(echo)"}\n\n',
+            ...frames,
+          ]);
+        return json({ id: "v3", version: 3, bodyContent: "" }, 201);
+      });
+      const out = await askAgentToEdit(api, { id: ID, title: "Q3" }, "html", "<p/>", "x");
+      return [out.kind, seen.some((r) => r.path.endsWith("/versions"))];
+    };
+    expect(await run([whole, done])).toEqual(["saved", true]);
+    expect(await run([whole])).toEqual(["failed", false]);
+    expect(await run([whole, RETRACT, done])).toEqual(["failed", false]);
+    expect(await run([whole, REDACT, done])).toEqual(["failed", false]);
+    expect(await run([whole, CANCELLED])).toEqual(["failed", false]);
   });
 
   test("a failed chat saves nothing", async () => {

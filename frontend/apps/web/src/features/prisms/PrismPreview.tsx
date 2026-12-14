@@ -13,6 +13,7 @@ import {
   EMPTY_CONSOLE,
   type ViewportId,
   consoleReducer,
+  forgetRenderedHtml,
   loadRenderedHtml,
   parseBridgeMessage,
   peekRenderedHtml,
@@ -53,7 +54,13 @@ export function PrismPreview(props: PrismPreviewProps) {
   if (kind === "svg") return <SvgViewer svg={body} title={title} width={viewportWidth(viewport)} />;
   if (kind === "deck") {
     return (
-      <DeckPlayer body={body} title={title} api={api} {...(live ? { prismId, version } : {})} />
+      <DeckPlayer
+        key={version}
+        body={body}
+        title={title}
+        api={api}
+        {...(live ? { prismId, version } : {})}
+      />
     );
   }
   if (!live) {
@@ -62,6 +69,7 @@ export function PrismPreview(props: PrismPreviewProps) {
   if (kind === "code") {
     return (
       <CodeRunner
+        key={version}
         api={api}
         prismId={prismId}
         version={version}
@@ -139,6 +147,7 @@ export function FramePreview({
   );
   const [failed, setFailed] = useState(false);
   const [reloads, setReloads] = useState(0);
+  const [builds, setBuilds] = useState(0);
   const [log, dispatch] = useReducer(consoleReducer, EMPTY_CONSOLE);
   const frame = useRef<HTMLIFrameElement>(null);
   const onSvgRef = useRef(onSvg);
@@ -159,8 +168,10 @@ export function FramePreview({
     );
   }, [commentMode]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `builds` asks for the page again.
   useEffect(() => {
     if (initialHtml !== undefined) return;
+    dispatch("reset");
     const syncHit = peekRenderedHtml(prismId, version);
     if (syncHit !== null) {
       setHtml(syncHit);
@@ -171,7 +182,6 @@ export function FramePreview({
     let active = true;
     setHtml(null);
     setFailed(false);
-    dispatch("reset");
     loadRenderedHtml(api, prismId, version).then(
       (doc) => {
         if (!active) return;
@@ -183,7 +193,7 @@ export function FramePreview({
     return () => {
       active = false;
     };
-  }, [api, prismId, version, initialHtml]);
+  }, [api, prismId, version, initialHtml, builds]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -217,6 +227,11 @@ export function FramePreview({
   }, []);
 
   const reload = () => {
+    // A page that reported errors may be the server's build report, which a new build replaces.
+    if (failed || log.errors.length > 0) {
+      forgetRenderedHtml(prismId, version);
+      setBuilds((n) => n + 1);
+    }
     dispatch("reset");
     setReloads((n) => n + 1);
   };

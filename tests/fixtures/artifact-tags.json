@@ -1,0 +1,237 @@
+{
+  "about": "What an answer's <rantai-artifact> tags mean. The web app and the server both run these cases.",
+  "cases": [
+    {
+      "name": "one document between prose",
+      "content": "Here.\n\n<rantai-artifact id=\"page\" kind=\"html\" title=\"Page\">\n<h1>Hi</h1>\n</rantai-artifact>\n\nDone.",
+      "artifacts": [
+        {
+          "slug": "page",
+          "kind": "html",
+          "title": "Page",
+          "body": "<h1>Hi</h1>",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "a > inside a quoted title",
+      "content": "<rantai-artifact id=\"x\" kind=\"markdown\" title=\"A > B\">ok</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "x",
+          "kind": "markdown",
+          "title": "A > B",
+          "body": "ok",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "an apostrophe inside a double-quoted title",
+      "content": "<rantai-artifact id=\"x\" kind=\"markdown\" title=\"Rina's menu\">ok</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "x",
+          "kind": "markdown",
+          "title": "Rina's menu",
+          "body": "ok",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "the closing tag as a string in the source",
+      "content": "<rantai-artifact id=\"x\" kind=\"code\" title=\"S\">\nconst end = \"</rantai-artifact>\";\nconsole.log(end);\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "x",
+          "kind": "code",
+          "title": "S",
+          "body": "const end = \"</rantai-artifact>\";\nconsole.log(end);",
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "text whose lower case is longer, before a tag",
+      "content": "İstanbul İzmir <rantai-artifact id=\"x\" kind=\"markdown\" title=\"T\">body</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "x",
+          "kind": "markdown",
+          "title": "T",
+          "body": "body",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "a longer tag name is not ours",
+      "content": "<rantai-artifacts>none</rantai-artifacts>",
+      "artifacts": []
+    },
+    {
+      "name": "a tag shown in a fenced example",
+      "content": "```xml\n<rantai-artifact id=\"demo\" kind=\"html\" title=\"Demo\"><p>x</p></rantai-artifact>\n```\n",
+      "artifacts": []
+    },
+    {
+      "name": "a tag shown in inline code",
+      "content": "Write `<rantai-artifact id=\"demo\" kind=\"html\" title=\"Demo\">x</rantai-artifact>` yourself.",
+      "artifacts": []
+    },
+    {
+      "name": "a real document after a fenced example",
+      "content": "```xml\n<rantai-artifact>\n```\n<rantai-artifact id=\"real\" kind=\"markdown\" title=\"R\">yes</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "real",
+          "kind": "markdown",
+          "title": "R",
+          "body": "yes",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "a document that starts with a code block",
+      "content": "<rantai-artifact id=\"n\" kind=\"markdown\" title=\"N\">\n```js\nrun();\n```\n# Notes\nKeep me.\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "n",
+          "kind": "markdown",
+          "title": "N",
+          "body": "```js\nrun();\n```\n# Notes\nKeep me.",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "a whole document wrapped in a fence, with a block inside",
+      "content": "<rantai-artifact id=\"n\" kind=\"markdown\" title=\"N\">\n```markdown\n# Demo\n```js\nrun();\n```\nAfter.\n```\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "n",
+          "kind": "markdown",
+          "title": "N",
+          "body": "# Demo\n```js\nrun();\n```\nAfter.",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "a JavaScript module is not Python",
+      "content": "<rantai-artifact id=\"j\" kind=\"code\" title=\"J\">\nimport fs from \"node:fs\";\nconsole.log(fs.existsSync(\".\"));\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "j",
+          "kind": "code",
+          "title": "J",
+          "body": "import fs from \"node:fs\";\nconsole.log(fs.existsSync(\".\"));",
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "a named language wins over the source",
+      "content": "<rantai-artifact id=\"t\" kind=\"code\" language=\"typescript\" title=\"T\">console.log(1)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "t",
+          "kind": "code",
+          "title": "T",
+          "body": "console.log(1)",
+          "language": "typescript"
+        }
+      ]
+    },
+    {
+      "name": "an unknown kind is a document, never a script",
+      "content": "<rantai-artifact id=\"s\" kind=\"sheet\" title=\"S\">a,b\n1,2</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "s",
+          "kind": "markdown",
+          "title": "S",
+          "body": "a,b\n1,2",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "a kind named like an object member",
+      "content": "<rantai-artifact id=\"s\" kind=\"constructor\" title=\"S\">text</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "s",
+          "kind": "markdown",
+          "title": "S",
+          "body": "text",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "an unknown kind whose source is plain",
+      "content": "<rantai-artifact id=\"s\" kind=\"graphic\" title=\"S\"><svg></svg></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "s",
+          "kind": "svg",
+          "title": "S",
+          "body": "<svg></svg>",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "cut off before the closing tag",
+      "content": "<rantai-artifact id=\"x\" kind=\"html\" title=\"P\">\n<h1>Hel</rantai-arti",
+      "artifacts": [
+        {
+          "slug": "x",
+          "kind": "html",
+          "title": "P",
+          "body": "<h1>Hel",
+          "language": null,
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "no id",
+      "content": "<rantai-artifact kind=\"svg\" title=\"P\"><svg></svg></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "P",
+          "body": "<svg></svg>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "two documents on adjoining lines",
+      "content": "<rantai-artifact id=\"a\" kind=\"svg\" title=\"A\"><svg></svg></rantai-artifact>\n<rantai-artifact id=\"b\" kind=\"python\" title=\"B\">print(1)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "a",
+          "kind": "svg",
+          "title": "A",
+          "body": "<svg></svg>",
+          "language": null
+        },
+        {
+          "slug": "b",
+          "kind": "code",
+          "title": "B",
+          "body": "print(1)",
+          "language": "python"
+        }
+      ]
+    }
+  ]
+}

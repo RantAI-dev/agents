@@ -27,7 +27,7 @@ const KIND_NAMES: Record<PrismBlockKind, string> = {
 };
 
 /** Saves the block as a new prism, titled after the chat when it has one. */
-export async function createPrismFromBlock(
+async function createPrismFromBlock(
   api: RantaiApi,
   block: PrismBlock,
   chatTitle?: string | null,
@@ -40,4 +40,25 @@ export async function createPrismFromBlock(
     entryFile: entryFileFor(block.kind),
     files: await manifestFor(block.kind, block.body),
   });
+}
+
+/** Blocks saved in this session, per client and so per sign-in. */
+const opened = new WeakMap<RantaiApi, Map<string, Promise<PrismDto>>>();
+
+/** The Prism of a block: made the first time, the same one each time it is opened again. */
+export function openBlock(
+  api: RantaiApi,
+  chatId: string | null,
+  block: PrismBlock,
+  chatTitle?: string | null,
+): Promise<PrismDto> {
+  const known = opened.get(api) ?? new Map<string, Promise<PrismDto>>();
+  opened.set(api, known);
+  const key = `${chatId}\n${block.kind}\n${block.body}`;
+  const hit = known.get(key);
+  if (hit) return hit;
+  const made = createPrismFromBlock(api, block, chatTitle);
+  known.set(key, made);
+  made.catch(() => known.delete(key));
+  return made;
 }

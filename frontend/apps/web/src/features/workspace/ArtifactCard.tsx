@@ -10,6 +10,8 @@ export interface ArtifactCardState {
   version: number | null;
   saving: boolean;
   failed: boolean;
+  /** The Prism got newer versions elsewhere, which this answer does not have. */
+  conflict?: boolean;
   /** Open in the canvas right now. */
   active: boolean;
 }
@@ -26,6 +28,8 @@ export interface ArtifactCardProps {
   state?: ArtifactCardState | undefined;
   /** Opens the artifact in the canvas; without it (Incognito) the card expands its source. */
   onOpen?: (() => void) | undefined;
+  /** Saves this answer on top of the newer versions. */
+  onReplaceNewer?: (() => void) | undefined;
 }
 
 function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: boolean) {
@@ -37,9 +41,13 @@ function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: bo
       </span>
     );
   }
+  if (artifact.incomplete) {
+    return <span className="art-card__meta art-card__meta--warn">Cut off</span>;
+  }
   if (state.saving) return <span className="art-card__meta">Saving…</span>;
   if (state.failed)
     return <span className="art-card__meta art-card__meta--warn">Not saved · Retry</span>;
+  if (state.conflict) return <span className="art-card__meta art-card__meta--warn">Not saved</span>;
   if (state.version !== null) {
     return (
       <span className="art-card__ver rai-mono" title={`Saved as version ${state.version}`}>
@@ -51,7 +59,12 @@ function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: bo
 }
 
 /** A Claude-style inline card standing in for an artifact inside the assistant's answer. */
-export function ArtifactCard({ artifact, state = IDLE_CARD, onOpen }: ArtifactCardProps) {
+export function ArtifactCard({
+  artifact,
+  state = IDLE_CARD,
+  onOpen,
+  onReplaceNewer,
+}: ArtifactCardProps) {
   const [expanded, setExpanded] = useState(false);
   const subtitle = artifactSubtitle(artifact.kind, artifact.language);
   const lines = artifact.body ? artifact.body.split("\n").length : 0;
@@ -89,6 +102,17 @@ export function ArtifactCard({ artifact, state = IDLE_CARD, onOpen }: ArtifactCa
           )}
         </span>
       </button>
+      {state.conflict && !state.saving && onReplaceNewer ? (
+        <p className="art-card__conflict">
+          This Prism was edited after this answer's version.
+          <button type="button" className="art-card__choice" onClick={onReplaceNewer}>
+            Save this one on top
+          </button>
+        </p>
+      ) : null}
+      {artifact.incomplete ? (
+        <p className="art-card__conflict">The answer stopped here. Retry to get the whole one.</p>
+      ) : null}
       {expanded && !onOpen ? (
         <div className="art-card__source">
           <CodeBlock lang={artifact.language ?? artifact.kind} code={artifact.body} />

@@ -12,7 +12,7 @@ export interface MessageActionsProps {
   /** Re-runs the prompt that produced this answer; hidden when absent. */
   onRetry?: (() => void) | undefined;
   /** Saves the answer's first html/svg/mermaid block as a prism; shown only when one exists. */
-  onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
+  onSaveAsPrism?: ((block: PrismBlock) => unknown) | undefined;
   /** Where to look for that block; the answer without its artifact cards. */
   prismSource?: string | undefined;
   score?: Score | undefined;
@@ -30,12 +30,24 @@ export function MessageActions({
   onScore,
 }: MessageActionsProps) {
   const [copied, setCopied] = useState(false);
+  const [opening, setOpening] = useState<"idle" | "busy" | "failed">("idle");
   const block = onSaveAsPrism ? findPrismBlock(prismSource ?? markdown) : null;
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1600);
     return () => clearTimeout(t);
   }, [copied]);
+
+  const openBlock = async () => {
+    if (!block || !onSaveAsPrism) return;
+    setOpening("busy");
+    try {
+      await onSaveAsPrism(block);
+      setOpening("idle");
+    } catch {
+      setOpening("failed");
+    }
+  };
 
   return (
     <div className="msg__actions">
@@ -59,10 +71,13 @@ export function MessageActions({
           type="button"
           className="msg__action"
           aria-label="Open in Prism"
-          onClick={() => onSaveAsPrism(block)}
+          disabled={opening === "busy"}
+          onClick={() => void openBlock()}
         >
-          <Icon name="prism" size={14} />
-          <span>Open in Prism</span>
+          <Icon name={opening === "failed" ? "alert" : "prism"} size={14} />
+          <span>
+            {opening === "failed" ? "Couldn't open in Prism. Try again" : "Open in Prism"}
+          </span>
         </button>
       ) : null}
       {onScore ? <ScoreButtons score={score} onScore={onScore} /> : null}
