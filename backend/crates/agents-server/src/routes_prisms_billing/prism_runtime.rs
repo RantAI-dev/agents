@@ -10,7 +10,8 @@ use agents_kernel::{ApiError, ErrorCode};
 use agents_mcp::jcs::sha256_hex;
 use agents_sandbox::{
     CodeLanguage, DeckDocument, ResolvedDesignPalette, SandboxSessionScope,
-    render_deck_html_with_palette, wrap_html_preview_with_palette,
+    render_deck_html_with_palette, render_markdown_document, resolve_svg_theme,
+    wrap_html_preview_with_palette,
 };
 use axum::Json;
 use axum::extract::{Path, State};
@@ -21,14 +22,14 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::dto::{PrismRunOutputDto, RunPrismCodeRequest, RunPrismCodeResponse};
+use super::dto::{PrismRunOutputDto, RunPrismCodeRequest, RunPrismCodeResponse, SkippedOutputDto};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::internal;
 
 const MAX_BUNDLE_CACHE_ENTRIES: usize = 64;
-const RENDER_CACHE_REVISION: &str = "v4";
+const RENDER_CACHE_REVISION: &str = "v5";
 
 /// Strict zero-egress CSP for isolated interactive Prism previews (`sandbox allow-scripts`
 /// WITHOUT `allow-same-origin`). Forces an opaque origin even on direct browser navigation to
@@ -152,17 +153,28 @@ pub(crate) async fn compile_prism_html(
         }
         "svg" => {
             let build_ok = super::prism_validate::svg_diagnostics(body).is_empty();
+            // The theme travels inside the SVG itself, so it still resolves when the file
+            // is taken out of this page (exported, shared, or shown as an image).
+            let themed = resolve_svg_theme(body, &palette);
             (
                 wrap_html_preview_with_palette(
                     &format!(
                         "<div style=\"min-height:100vh;display:flex;align-items:center;\
-                         justify-content:center;padding:24px;background:var(--ds-bg)\">{body}</div>"
+                         justify-content:center;padding:24px;background:var(--ds-bg)\">{themed}</div>"
                     ),
                     title,
                     &palette,
                 ),
                 build_ok,
                 build_ok,
+            )
+        }
+        "markdown" => {
+            let rendered = render_markdown_document(body, ISOLATED_PREVIEW_CSP);
+            (
+                wrap_html_preview_with_palette(&rendered, title, &palette),
+                true,
+                true,
             )
         }
         "deck" => match serde_json::from_str::<DeckDocument>(body) {
@@ -475,6 +487,8 @@ async fn run_prism_code(
 
         // Persist any generated output files (e.g. PNG charts, CSVs) to S3 + chat_attachments
         // so downloads stay 100% tenant- and user-authorized via `/v1/files/{id}/content`.
+        let is_partial = run.is_partial();
+        let is_incomplete = run.incomplete;
         let mut outputs = Vec::with_capacity(run.outputs.len());
         for out_file in run.outputs {
             let file_id = Uuid::now_v7();
@@ -545,6 +559,16 @@ async fn run_prism_code(
             language: lang.as_str().to_owned(),
             stdout: run.stdout,
             stderr: run.stderr,
+            skipped_outputs: run
+                .skipped_outputs
+                .iter()
+                .map(|s| SkippedOutputDto {
+                    filename: s.filename.clone(),
+                    reason: s.reason.clone(),
+                })
+                .collect(),
+            is_partial,
+            is_incomplete,
             outputs,
             session_reused: Some(run.session_reused),
             backend: Some(run.backend),
@@ -565,7 +589,52 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
 mod tests {
     use axum::http::header;
 
+    use super::super::dto::{RunPrismCodeResponse, SkippedOutputDto};
     use super::isolated_html_response;
+
+    #[test]
+    fn a_partial_run_reports_its_skipped_files_and_incomplete_state() {
+        let response = RunPrismCodeResponse {
+            exit_code: -1,
+            timed_out: false,
+            duration_ms: 12,
+            language: "python".to_owned(),
+            stdout: String::new(),
+            stderr: String::new(),
+            outputs: Vec::new(),
+            session_reused: Some(false),
+            backend: Some("cubesandbox".to_owned()),
+            skipped_outputs: vec![SkippedOutputDto {
+                filename: "big.png".to_owned(),
+                reason: "too_large".to_owned(),
+            }],
+            is_partial: true,
+            is_incomplete: true,
+        };
+        let wire = serde_json::to_value(&response).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            wire.get("isPartial").and_then(|v| v.as_bool()),
+            Some(true),
+            "{wire}"
+        );
+        assert_eq!(
+            wire.get("isIncomplete").and_then(|v| v.as_bool()),
+            Some(true),
+            "{wire}"
+        );
+        assert_eq!(
+            wire.pointer("/skippedOutputs/0/reason")
+                .and_then(|v| v.as_str()),
+            Some("too_large"),
+            "{wire}"
+        );
+        assert_eq!(
+            wire.pointer("/skippedOutputs/0/filename")
+                .and_then(|v| v.as_str()),
+            Some("big.png"),
+            "{wire}"
+        );
+    }
 
     #[test]
     fn a_failed_preview_says_failed_and_is_never_cached() {

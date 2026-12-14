@@ -37,13 +37,100 @@ pub struct DeckSlide {
     pub speaker_notes: Option<String>,
 }
 
-/// A metric bullet renders as a value card plus its label, split on `:` or ` - `.
+/// Splits a metric bullet into value and label the way the web player does: on a spaced
+/// `—`/`–`/`-`/`|`, on `: `, or before the label words following a leading value that
+/// contains a digit. A bullet with none of those is all value and no label.
+#[must_use]
+pub fn split_metric(bullet: &str) -> (String, String) {
+    let bytes: Vec<(usize, char)> = bullet.char_indices().collect();
+    for (pos, (start, ch)) in bytes.iter().enumerate() {
+        // `:\s+`
+        if *ch == ':' {
+            let mut end = pos + 1;
+            let mut saw_space = false;
+            while let Some((_, c)) = bytes.get(end) {
+                if !c.is_whitespace() {
+                    break;
+                }
+                saw_space = true;
+                end += 1;
+            }
+            if saw_space {
+                let label_at = bytes.get(end).map_or(bullet.len(), |(at, _)| *at);
+                return (
+                    bullet[..*start].trim().to_owned(),
+                    bullet[label_at..].trim().to_owned(),
+                );
+            }
+        }
+        // `\s+[—–|-]\s+`
+        if ch.is_whitespace() {
+            let mut sep_at = pos;
+            while let Some((_, c)) = bytes.get(sep_at) {
+                if !c.is_whitespace() {
+                    break;
+                }
+                sep_at += 1;
+            }
+            if let Some((_, sep)) = bytes.get(sep_at)
+                && matches!(sep, '—' | '–' | '-' | '|')
+            {
+                let mut end = sep_at + 1;
+                let mut saw_space = false;
+                while let Some((_, c)) = bytes.get(end) {
+                    if !c.is_whitespace() {
+                        break;
+                    }
+                    saw_space = true;
+                    end += 1;
+                }
+                if saw_space {
+                    let label_at = bytes.get(end).map_or(bullet.len(), |(at, _)| *at);
+                    return (
+                        bullet[..*start].trim().to_owned(),
+                        bullet[label_at..].trim().to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    let trimmed = bullet.trim();
+    if let Some((lead, rest)) = trimmed.split_once(char::is_whitespace)
+        && lead.chars().any(|c| c.is_ascii_digit())
+        && !rest.trim().is_empty()
+    {
+        return (lead.to_owned(), rest.trim().to_owned());
+    }
+    (trimmed.to_owned(), String::new())
+}
+
+/// Splits two-column bullets on an explicit `---`/`||` marker line, otherwise down the
+/// middle (the first column taking the extra line). The marker itself never renders.
+#[must_use]
+pub fn split_columns(bullets: &[String]) -> (&[String], &[String]) {
+    let marker = bullets.iter().position(|b| {
+        let trimmed = b.trim();
+        trimmed == "||" || (trimmed.len() >= 3 && trimmed.bytes().all(|c| c == b'-'))
+    });
+    match marker {
+        Some(at) => (
+            bullets.get(..at).unwrap_or(&[]),
+            bullets.get(at + 1..).unwrap_or(&[]),
+        ),
+        None => {
+            let half = bullets.len().div_ceil(2);
+            (
+                bullets.get(..half).unwrap_or(&[]),
+                bullets.get(half..).unwrap_or(&[]),
+            )
+        }
+    }
+}
+
+/// A metric bullet is valid when it splits into a value and a label.
 fn is_metric_line(line: &str) -> bool {
-    let (value, label) = match line.split_once(':').or_else(|| line.split_once(" - ")) {
-        Some(pair) => pair,
-        None => return false,
-    };
-    !value.trim().is_empty() && !label.trim().is_empty()
+    let (value, label) = split_metric(line);
+    !value.is_empty() && !label.is_empty()
 }
 
 /// Validates the deck before rendering; every problem is returned in one pass.
@@ -315,16 +402,48 @@ mod tests {
 
     #[test]
     fn metric_lines_need_a_value_and_a_label() {
+        // A lone word has no label, exactly as the web player renders it.
         let mut deck = sample_deck();
         if let Some(slide) = deck.slides.get_mut(3) {
-            slide.bullets = vec!["42 percent".to_owned()];
+            slide.bullets = vec!["Profit".to_owned()];
         }
         assert_eq!(validate_fields(&deck), vec!["/slides/3/bullets".to_owned()]);
         let mut deck = sample_deck();
         if let Some(slide) = deck.slides.get_mut(3) {
-            slide.bullets = vec!["42%: growth".to_owned(), "100 - users".to_owned()];
+            slide.bullets = vec![
+                "42%: growth".to_owned(),
+                "100 - users".to_owned(),
+                "42% — Activation".to_owned(),
+                "3x faster".to_owned(),
+            ];
         }
         assert_eq!(validate_deck(&deck), Ok(()));
+    }
+
+    #[test]
+    fn metric_and_column_splitting_match_the_web_player() {
+        let pair = |s: &str| split_metric(s);
+        let owned_pair = |v: &str, l: &str| (v.to_owned(), l.to_owned());
+        assert_eq!(pair("42% — Activation"), owned_pair("42%", "Activation"));
+        assert_eq!(pair("Rp 1.2B: Revenue"), owned_pair("Rp 1.2B", "Revenue"));
+        assert_eq!(pair("3x faster"), owned_pair("3x", "faster"));
+        assert_eq!(pair("Profit"), owned_pair("Profit", ""));
+        assert_eq!(pair("100 - users"), owned_pair("100", "users"));
+        assert_eq!(pair("42%: growth"), owned_pair("42%", "growth"));
+
+        let owned = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let abc = owned(&["a", "b", "c"]);
+        let (left, right) = split_columns(&abc);
+        assert_eq!(left, owned(&["a", "b"]).as_slice());
+        assert_eq!(right, owned(&["c"]).as_slice());
+        let piped = owned(&["a", "||", "b", "c"]);
+        let (left, right) = split_columns(&piped);
+        assert_eq!(left, owned(&["a"]).as_slice());
+        assert_eq!(right, owned(&["b", "c"]).as_slice());
+        let dashed = owned(&["a", " --- ", "b"]);
+        let (left, right) = split_columns(&dashed);
+        assert_eq!(left, owned(&["a"]).as_slice());
+        assert_eq!(right, owned(&["b"]).as_slice());
     }
 
     #[test]

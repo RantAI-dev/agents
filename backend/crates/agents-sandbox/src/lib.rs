@@ -1,14 +1,18 @@
 //! Sandbox backend capability detection (CubeSandbox KVM+XFS vs gVisor `runsc` fallback).
 
+pub(crate) mod connect_frames;
 pub mod cubesandbox;
 pub mod deck;
 pub mod design_tokens;
 pub mod executor;
 pub mod layout_guard;
+pub mod markdown;
+pub mod outputs;
 pub mod policy;
 mod react_build;
 pub mod render;
 pub mod session;
+pub mod svg_theme;
 
 use std::path::Path;
 
@@ -16,13 +20,17 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub use cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
-pub use deck::{DeckDocument, DeckSlide, SlideLayoutKind, validate_deck};
-pub use design_tokens::ResolvedDesignPalette;
+pub use deck::{
+    DeckDocument, DeckSlide, SlideLayoutKind, split_columns, split_metric, validate_deck,
+};
+pub use design_tokens::{ResolvedDesignPalette, unknown_token_paths};
 pub use executor::{
     BuiltPreview, CodeLanguage, CodeRunResult, DockerSandboxExecutor, SandboxBackendMode,
     SandboxExecError, SandboxOutputFile, SandboxRuntimeConfig, SandboxRuntimeStatus,
+    SkippedOutputFile,
 };
 pub use layout_guard::{LayoutAuditReport, LayoutViolation, evaluate_layout_guard};
+pub use markdown::render_markdown_document;
 pub use policy::{
     QuotaPolicy, SandboxError, SandboxQuota, select_driver, validate_quota,
     validate_quota_with_policy,
@@ -32,6 +40,7 @@ pub use render::{
     wrap_html_preview_with_palette,
 };
 pub use session::SandboxSessionScope;
+pub use svg_theme::resolve_svg_theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

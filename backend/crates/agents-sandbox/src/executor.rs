@@ -22,6 +22,8 @@ use crate::cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe}
 use crate::deck::DeckDocument;
 use crate::design_tokens::ResolvedDesignPalette;
 use crate::layout_guard::LayoutAuditReport;
+use crate::outputs::collect_output_files;
+pub use crate::outputs::{CollectedOutputs, SkippedOutputFile};
 use crate::react_build::REACT_BUILD_SCRIPT;
 use crate::render::{
     build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
@@ -167,8 +169,19 @@ pub struct CodeRunResult {
     pub stdout: String,
     pub stderr: String,
     pub outputs: Vec<SandboxOutputFile>,
+    pub skipped_outputs: Vec<SkippedOutputFile>,
+    /// The run's event stream ended without a valid terminal event.
+    pub incomplete: bool,
     pub session_reused: bool,
     pub backend: String,
+}
+
+impl CodeRunResult {
+    /// True when some produced files were not kept, so `outputs` is not the whole result.
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.skipped_outputs.is_empty()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -679,14 +692,16 @@ impl DockerSandboxExecutor {
                     wall_limit: self.config.run_timeout,
                 })
                 .await?;
-            let outputs = collect_output_files(&out_dir).await;
+            let collected = collect_output_files(&out_dir).await;
             Ok(CodeRunResult {
                 exit_code: out.exit_code,
                 timed_out: out.timed_out,
                 duration_ms: out.duration_ms,
                 stdout: out.stdout,
                 stderr: out.stderr,
-                outputs,
+                outputs: collected.files,
+                skipped_outputs: collected.skipped,
+                incomplete: false,
                 session_reused: false,
                 backend: "docker".to_owned(),
             })
@@ -768,72 +783,6 @@ pub(crate) fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
     let mut s = String::from_utf8_lossy(slice).into_owned();
     s.push_str("\n...[output truncated]");
     s
-}
-
-pub(crate) fn detect_output_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    let ext = filename
-        .rsplit('.')
-        .next()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "svg" => Some("image/svg+xml"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        "txt" | "log" | "md" => Some("text/plain"),
-        "html" => Some("text/html"),
-        _ => None,
-    }
-}
-
-async fn collect_output_files(out_dir: &Path) -> Vec<SandboxOutputFile> {
-    let mut files = Vec::new();
-    let Ok(mut entries) = fs::read_dir(out_dir).await else {
-        return files;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if files.len() >= MAX_OUTPUT_FILES {
-            break;
-        }
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path).await else {
-            continue;
-        };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let Ok(size) = usize::try_from(meta.len()) else {
-            continue;
-        };
-        if size == 0 || size > MAX_SINGLE_FILE_BYTES {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if name.starts_with('.') {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&path).await else {
-            continue;
-        };
-        let Some(mime) = detect_output_mime(name, &bytes) else {
-            continue;
-        };
-        files.push(SandboxOutputFile {
-            filename: name.to_owned(),
-            mime_type: mime.to_owned(),
-            bytes,
-        });
-    }
-    files.sort_by(|a, b| a.filename.cmp(&b.filename));
-    files
 }
 
 const DECK_AUDIT_SCRIPT: &str = r#"import { spawn } from "child_process";

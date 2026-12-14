@@ -11,6 +11,10 @@ workspace = true
 
 [dependencies]
 agents-kernel.workspace = true
+# Owner-approved 2026-12-14 (the one exception to no-new-dependency): shared Markdown
+# documents render server-side. Default features off; tables and task lists are runtime
+# options, not features.
+pulldown-cmark = { version = "0.13", default-features = false }
 base64.workspace = true
 reqwest.workspace = true
 serde.workspace = true

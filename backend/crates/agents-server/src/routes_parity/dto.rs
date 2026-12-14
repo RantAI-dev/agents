@@ -14,6 +14,9 @@ pub(super) struct DesignSystemDto {
     pub design_rules_md: String,
     pub created_at: String,
     pub updated_at: String,
+    /// Token paths no renderer reads; the save still succeeds, these just have no effect.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -508,58 +508,94 @@ pub fn render_deck_html_with_palette(
             "<section class=\"slide {kind_class}{active}\" data-slide=\"{}\" aria-label=\"Slide {} of {total}\">",
             slide.slide_number, slide.slide_number
         );
-        let _ = write!(
-            slides_html,
-            "<div class=\"slide__inner\"><header class=\"slide__meta\">\
-             <span>{safe_title}</span><span>{} / {total}</span></header>\
-             <h2 class=\"slide__heading\">{heading}</h2>",
-            slide.slide_number
-        );
-        match slide.layout_kind {
-            SlideLayoutKind::Title => {
-                if let Some(sub) = slide.bullets.first() {
-                    let _ = write!(
-                        slides_html,
-                        "<p class=\"slide__subtitle\">{}</p>",
-                        escape_html_text(sub)
-                    );
-                }
+        slides_html.push_str("<div class=\"slide__inner\">");
+        if slide.layout_kind == SlideLayoutKind::Title {
+            // The title slide carries the deck title as its eyebrow and any bullets past
+            // the subtitle as a metadata line, matching the web player exactly.
+            let _ = write!(
+                slides_html,
+                "<span class=\"slide__eyebrow\">{safe_title}</span>\
+                 <h2 class=\"slide__heading\">{heading}</h2>"
+            );
+            if let Some(sub) = slide.bullets.first() {
+                let _ = write!(
+                    slides_html,
+                    "<p class=\"slide__subtitle\">{}</p>",
+                    escape_html_text(sub)
+                );
             }
-            SlideLayoutKind::Metric => {
-                slides_html.push_str("<div class=\"slide__metrics\">");
-                for b in &slide.bullets {
-                    let (val, label) = b
-                        .split_once(':')
-                        .or_else(|| b.split_once(" - "))
-                        .unwrap_or((b.as_str(), ""));
-                    let _ = write!(
-                        slides_html,
-                        "<div class=\"metric-card\"><div class=\"metric-card__val\">{}</div>\
-                         <div class=\"metric-card__label\">{}</div></div>",
-                        escape_html_text(val.trim()),
-                        escape_html_text(label.trim())
-                    );
-                }
-                slides_html.push_str("</div>");
+            if let Some(rest) = slide.bullets.get(1..)
+                && !rest.is_empty()
+            {
+                let meta = rest
+                    .iter()
+                    .map(|b| escape_html_text(b))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let _ = write!(slides_html, "<p class=\"slide__meta-line\">{meta}</p>");
             }
-            SlideLayoutKind::TwoColumn => {
-                let mid = slide.bullets.len().div_ceil(2);
-                slides_html.push_str("<div class=\"slide__cols\"><ul>");
-                for b in slide.bullets.iter().take(mid) {
-                    let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+        } else {
+            let _ = write!(
+                slides_html,
+                "<header class=\"slide__meta\">\
+                 <span></span><span>{} / {total}</span></header>\
+                 <h2 class=\"slide__heading\">{heading}</h2>",
+                slide.slide_number
+            );
+            match slide.layout_kind {
+                SlideLayoutKind::Metric => {
+                    slides_html.push_str("<div class=\"slide__metrics\">");
+                    for b in &slide.bullets {
+                        let (val, label) = crate::deck::split_metric(b);
+                        slides_html.push_str("<div class=\"metric-card\">");
+                        let _ = write!(
+                            slides_html,
+                            "<div class=\"metric-card__val\">{}</div>",
+                            escape_html_text(&val)
+                        );
+                        if !label.is_empty() {
+                            let _ = write!(
+                                slides_html,
+                                "<div class=\"metric-card__label\">{}</div>",
+                                escape_html_text(&label)
+                            );
+                        }
+                        slides_html.push_str("</div>");
+                    }
+                    slides_html.push_str("</div>");
                 }
-                slides_html.push_str("</ul><ul>");
-                for b in slide.bullets.iter().skip(mid) {
-                    let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                SlideLayoutKind::TwoColumn => {
+                    let (left, right) = crate::deck::split_columns(&slide.bullets);
+                    slides_html.push_str("<div class=\"slide__cols\"><ul>");
+                    for b in left {
+                        let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                    }
+                    slides_html.push_str("</ul><ul>");
+                    for b in right {
+                        let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                    }
+                    slides_html.push_str("</ul></div>");
                 }
-                slides_html.push_str("</ul></div>");
-            }
-            SlideLayoutKind::Bullets | SlideLayoutKind::Diagram => {
-                slides_html.push_str("<ul class=\"slide__list\">");
-                for b in &slide.bullets {
-                    let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                SlideLayoutKind::Diagram => {
+                    slides_html.push_str("<ol class=\"slide__flow\">");
+                    for (step, b) in slide.bullets.iter().enumerate() {
+                        let _ = write!(
+                            slides_html,
+                            "<li class=\"slide__flow-node\">\
+                             <span class=\"slide__flow-step\">{}</span><span>{}</span></li>",
+                            step + 1,
+                            escape_html_text(b)
+                        );
+                    }
+                    slides_html.push_str("</ol>");
                 }
-                slides_html.push_str("</ul>");
+                SlideLayoutKind::Title | SlideLayoutKind::Bullets => {
+                    slides_html.push_str("<ul class=\"slide__list\">");
+                    for b in &slide.bullets {
+                        let _ = write!(slides_html, "<li>{}</li>", escape_html_text(b));
+                    }
+                    slides_html.push_str("</ul>");
+                }
             }
         }
         if include_notes
@@ -598,6 +634,12 @@ pub fn render_deck_html_with_palette(
          .slide--title .slide__inner{{justify-content:center}}\
          .slide--title .slide__heading{{font-size:56px;max-width:860px}}\
          .slide__subtitle{{margin:0;font-size:21px;line-height:1.5;color:var(--ds-muted);max-width:700px}}\
+         .slide__eyebrow{{font-size:13px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--ds-accent)}}\
+         .slide__meta-line{{margin:0;font-size:15px;font-weight:600;letter-spacing:.04em;color:var(--ds-muted)}}\
+         .slide__flow{{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:16px}}\
+         .slide__flow-node{{display:flex;align-items:center;gap:18px;font-size:21px;line-height:1.4;color:var(--ds-text)}}\
+         .slide__flow-step{{flex:none;width:38px;height:38px;border-radius:999px;display:flex;align-items:center;\
+         justify-content:center;background:var(--ds-accent-soft);color:var(--ds-accent);font-size:17px;font-weight:700}}\
          .slide__list,.slide__cols ul{{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:14px;\
          font-size:20px;line-height:1.5;color:var(--ds-text)}}\
          .slide__list li::marker,.slide__cols li::marker{{color:var(--ds-accent)}}\
@@ -630,7 +672,237 @@ pub fn render_deck_html_with_palette(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_react_entry_harness, has_mountable_react_export};
+    use serde_json::Value;
+
+    use crate::deck::DeckDocument;
+
+    use super::{
+        build_react_entry_harness, has_mountable_react_export, render_deck_html_with_palette,
+    };
+    use crate::design_tokens::ResolvedDesignPalette;
+
+    fn section_for(html: &str, slide: u32) -> &str {
+        let needle = format!("data-slide=\"{slide}\"");
+        let start = html.find(&needle).unwrap_or(usize::MAX);
+        assert!(start != usize::MAX, "slide {slide} missing from:\n{html}");
+        let rest = &html[start..];
+        let end = rest.find("<section").unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    fn assert_in_order(section: &str, parts: &[&str], what: &str) {
+        let mut at = 0_usize;
+        for part in parts {
+            let found = section[at..].find(part);
+            assert!(
+                found.is_some(),
+                "{what}: {part:?} missing after offset {at} in:\n{section}"
+            );
+            at += found.unwrap_or(0) + part.len();
+        }
+    }
+
+    #[test]
+    fn deck_html_matches_the_shared_fixture_the_web_player_renders() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/deck-render.json");
+        let raw = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(!raw.is_empty(), "fixture missing at {path:?}");
+        let doc: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let cases = doc
+            .get("cases")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(!cases.is_empty(), "fixture has no cases");
+        for case in &cases {
+            let name = case.get("name").and_then(Value::as_str).unwrap_or("?");
+            let parsed: Result<DeckDocument, _> =
+                serde_json::from_value(case.get("deck").cloned().unwrap_or(Value::Null));
+            assert!(
+                parsed.is_ok(),
+                "{name}: fixture deck does not parse: {:?}",
+                parsed.err()
+            );
+            let Ok(deck) = parsed else { continue };
+            let html =
+                render_deck_html_with_palette(&deck, false, &ResolvedDesignPalette::default());
+            let expected = case
+                .get("slides")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for (i, slide) in expected.iter().enumerate() {
+                let number = u32::try_from(i).unwrap_or(0) + 1;
+                let section = section_for(&html, number);
+                let layout = slide.get("layout").and_then(Value::as_str).unwrap_or("");
+                let heading = slide.get("heading").and_then(Value::as_str).unwrap_or("");
+                assert!(
+                    section.contains(&format!(">{heading}<")),
+                    "{name} slide {number}: heading {heading:?} missing in:\n{section}"
+                );
+                match layout {
+                    "title" => {
+                        let eyebrow = slide.get("eyebrow").and_then(Value::as_str).unwrap_or("");
+                        let subtitle = slide.get("subtitle").and_then(Value::as_str).unwrap_or("");
+                        let meta = slide.get("meta").and_then(Value::as_str).unwrap_or("");
+                        assert!(
+                            section.contains(&format!("slide__eyebrow\">{eyebrow}<")),
+                            "{name} slide {number}: eyebrow missing:\n{section}"
+                        );
+                        if !subtitle.is_empty() {
+                            assert!(
+                                section.contains(&format!("slide__subtitle\">{subtitle}<")),
+                                "{name} slide {number}: subtitle missing:\n{section}"
+                            );
+                        }
+                        if meta.is_empty() {
+                            assert!(
+                                !section.contains("slide__meta-line"),
+                                "{name} slide {number}: unexpected meta line:\n{section}"
+                            );
+                        } else {
+                            assert!(
+                                section.contains(&format!("slide__meta-line\">{meta}<")),
+                                "{name} slide {number}: meta {meta:?} missing:\n{section}"
+                            );
+                        }
+                    }
+                    "bullets" => {
+                        let bullets: Vec<&str> = slide
+                            .get("bullets")
+                            .and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        let parts: Vec<String> =
+                            bullets.iter().map(|b| format!("<li>{b}</li>")).collect();
+                        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+                        assert_in_order(section, &refs, &format!("{name} slide {number} bullets"));
+                    }
+                    "two_column" => {
+                        assert!(
+                            !section.contains("<li>---</li>") && !section.contains("<li>||</li>"),
+                            "{name} slide {number}: column marker rendered as a bullet:\n{section}"
+                        );
+                        let cols_at = section.find("slide__cols").unwrap_or(usize::MAX);
+                        assert!(
+                            cols_at != usize::MAX,
+                            "{name} slide {number}: no columns:\n{section}"
+                        );
+                        let cols = &section[cols_at..];
+                        let second_ul = cols
+                            .match_indices("<ul")
+                            .nth(1)
+                            .map(|(at, _)| at)
+                            .unwrap_or(usize::MAX);
+                        assert!(
+                            second_ul != usize::MAX,
+                            "{name} slide {number}: expected two column lists:\n{section}"
+                        );
+                        let (left_html, right_html) = cols.split_at(second_ul);
+                        for side in ["left", "right"] {
+                            let items: Vec<&str> = slide
+                                .get(side)
+                                .and_then(Value::as_array)
+                                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                                .unwrap_or_default();
+                            let parts: Vec<String> =
+                                items.iter().map(|b| format!("<li>{b}</li>")).collect();
+                            let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+                            assert_in_order(
+                                if side == "left" {
+                                    left_html
+                                } else {
+                                    right_html
+                                },
+                                &refs,
+                                &format!("{name} slide {number} {side} column"),
+                            );
+                        }
+                    }
+                    "metric" => {
+                        let metrics = slide
+                            .get("metrics")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut labelled = 0_usize;
+                        for m in &metrics {
+                            let value = m.get("value").and_then(Value::as_str).unwrap_or("");
+                            let label = m.get("label").and_then(Value::as_str).unwrap_or("");
+                            assert!(
+                                section.contains(&format!("metric-card__val\">{value}<")),
+                                "{name} slide {number}: metric value {value:?} missing:\n{section}"
+                            );
+                            if label.is_empty() {
+                                assert!(
+                                    !section.contains(&format!("metric-card__label\">{value}<")),
+                                    "{name} slide {number}: unlabelled metric shows the value as a label:\n{section}"
+                                );
+                            } else {
+                                labelled += 1;
+                                assert!(
+                                    section.contains(&format!("metric-card__label\">{label}<")),
+                                    "{name} slide {number}: metric label {label:?} missing:\n{section}"
+                                );
+                            }
+                        }
+                        assert_eq!(
+                            section.matches("metric-card__label").count(),
+                            labelled,
+                            "{name} slide {number}: label elements:\n{section}"
+                        );
+                    }
+                    "diagram" => {
+                        assert!(
+                            section.contains("<ol"),
+                            "{name} slide {number}: diagram is not an ordered flow:\n{section}"
+                        );
+                        let steps: Vec<&str> = slide
+                            .get("steps")
+                            .and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        for (i, step) in steps.iter().enumerate() {
+                            let n = i + 1;
+                            assert!(
+                                section.contains(&format!("slide__flow-step\">{n}<")),
+                                "{name} slide {number}: step number {n} missing:\n{section}"
+                            );
+                            assert!(
+                                section.contains(&format!("<span>{step}</span>")),
+                                "{name} slide {number}: step text {step:?} missing:\n{section}"
+                            );
+                        }
+                    }
+                    other => assert!(
+                        matches!(
+                            other,
+                            "title" | "bullets" | "two_column" | "metric" | "diagram"
+                        ),
+                        "{name} slide {number}: unknown layout {other:?} in fixture"
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deck_html_uses_the_version_palette() {
+        let parsed: Result<DeckDocument, _> = serde_json::from_str(
+            r#"{"title":"T","themeId":"x","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"bullets","heading":"H","bullets":["a"],"speakerNotes":null}]}"#,
+        );
+        assert!(parsed.is_ok(), "deck: {:?}", parsed.err());
+        let Ok(deck) = parsed else { return };
+        let palette = ResolvedDesignPalette::from_snapshot(Some(&serde_json::json!({
+            "color": { "primary": "#123abc" }
+        })));
+        let html = render_deck_html_with_palette(&deck, false, &palette);
+        assert!(
+            html.contains("--ds-accent:#123abc"),
+            "snapshot palette missing:\n{html}"
+        );
+    }
 
     #[test]
     fn only_default_or_app_exports_are_mountable() {
