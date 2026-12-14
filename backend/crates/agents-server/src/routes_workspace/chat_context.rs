@@ -184,7 +184,7 @@ impl ChatContext {
         .fetch_all(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let history = rows.into_iter().rev().collect();
+        let mut history: Vec<(String, String)> = rows.into_iter().rev().collect();
         let (project_name, instructions, project_authorized) = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
                 Ok((name, instr)) => (name, instr, true),
@@ -324,6 +324,7 @@ impl ChatContext {
             }
             prism_turn.known.extend(follow_up.known);
         }
+        budget.drop_stale_sources(&mut history);
         let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
