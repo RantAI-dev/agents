@@ -149,6 +149,7 @@ pub(super) async fn store_turn(
             decision_id: None,
             agent_version_id: None,
             stopped: stop_mark.filter(|_| !has_answer),
+            finish_outcome: None,
         },
     )
     .await
@@ -176,6 +177,12 @@ pub(super) async fn store_turn(
                 decision_id: route.decision_id,
                 agent_version_id: scorable_version,
                 stopped: stop_mark,
+                finish_outcome: stored_finish_outcome(
+                    status,
+                    stopped,
+                    answer.retraction_reason().is_some(),
+                    truncated,
+                ),
             },
         )
         .await
@@ -346,4 +353,55 @@ async fn insert_decision_event(
     .await
     .map_err(|_| ())?;
     Ok(())
+}
+
+/// How a stored assistant answer ended. A stopped turn already says so in `stopped`, and a
+/// withdrawn answer has no ending worth reading, so both store nothing.
+fn stored_finish_outcome(
+    status: RunStatus,
+    stopped: bool,
+    retracted: bool,
+    truncated: bool,
+) -> Option<&'static str> {
+    if stopped || retracted {
+        return None;
+    }
+    match status {
+        RunStatus::Failed => Some("failed"),
+        RunStatus::Completed if truncated => Some("truncated"),
+        RunStatus::Completed => Some("completed"),
+        RunStatus::Running | RunStatus::Cancelled => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_finish_outcome;
+    use crate::routes_workspace::run_store::RunStatus;
+
+    #[test]
+    fn how_the_answer_ended_survives_the_store() {
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Completed, false, false, false),
+            Some("completed")
+        );
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Failed, false, false, false),
+            Some("failed")
+        );
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Completed, false, false, true),
+            Some("truncated")
+        );
+        // Stopped dominates (its own column), retracted answers name no ending, and a stop that
+        // won over a truncation is a stop, not a cut-off.
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Cancelled, true, false, true),
+            None
+        );
+        assert_eq!(
+            stored_finish_outcome(RunStatus::Completed, false, true, true),
+            None
+        );
+    }
 }

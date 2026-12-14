@@ -27,6 +27,9 @@ pub(crate) struct ChatMessageInsert<'a> {
     pub agent_version_id: Option<Uuid>,
     /// Set on the last message of a turn the person stopped: `checked` or `unchecked`.
     pub stopped: Option<&'a str>,
+    /// How an assistant answer ended (`completed`, `failed`, `truncated`); `None` on user rows,
+    /// retracted and stopped answers, and legacy rows.
+    pub finish_outcome: Option<&'a str>,
 }
 
 /// # Errors
@@ -40,8 +43,8 @@ pub(crate) async fn insert_chat_message(
         "INSERT INTO chat_messages \
          (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, \
           attachments, status, retraction_reason, routed_agent_id, route_step, decision_id, \
-          stopped, agent_version_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+          stopped, agent_version_id, finish_outcome) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
     )
     .bind(message.id)
     .bind(tx.tenant_id().as_uuid())
@@ -59,6 +62,7 @@ pub(crate) async fn insert_chat_message(
     .bind(message.decision_id)
     .bind(message.stopped)
     .bind(message.agent_version_id)
+    .bind(message.finish_outcome)
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -139,10 +143,10 @@ mod tests {
         async fn stored(
             &self,
             id: Uuid,
-        ) -> Result<Option<(String, String, Option<String>)>, Box<dyn Error>> {
+        ) -> Result<Option<(String, String, Option<String>, Option<String>)>, Box<dyn Error>> {
             let mut tx = self.pool.begin_tenant(self.tenant, Some(self.user)).await?;
             let row = sqlx::query_as(
-                "SELECT content #>> '{}'::text[], status, retraction_reason \
+                "SELECT content #>> '{}'::text[], status, retraction_reason, finish_outcome \
                  FROM chat_messages WHERE id = $1",
             )
             .bind(id)
@@ -169,6 +173,7 @@ mod tests {
                 decision_id: None,
                 agent_version_id: None,
                 stopped: None,
+                finish_outcome: None,
             })
             .await?;
             Ok(id)
@@ -199,13 +204,16 @@ mod tests {
                 decision_id: None,
                 agent_version_id: None,
                 stopped: None,
+                finish_outcome: None,
             })
             .await?;
 
-        let (content, status, reason) = fixture.stored(id).await?.ok_or("message not stored")?;
+        let (content, status, reason, finish) =
+            fixture.stored(id).await?.ok_or("message not stored")?;
         assert_eq!(content, "");
         assert_eq!(status, "retracted");
         assert_eq!(reason.as_deref(), Some("org_policy"));
+        assert_eq!(finish, None, "a tombstone names no finish outcome");
         Ok(())
     }
 
@@ -241,13 +249,55 @@ mod tests {
                 decision_id: None,
                 agent_version_id: None,
                 stopped: None,
+                finish_outcome: Some("completed"),
             })
             .await?;
 
-        let (content, status, reason) = fixture.stored(id).await?.ok_or("message not stored")?;
+        let (content, status, reason, finish) =
+            fixture.stored(id).await?.ok_or("message not stored")?;
+        assert_eq!(finish.as_deref(), Some("completed"));
         assert_eq!(content, "Contact [EMAIL] now");
         assert_eq!(status, "active");
         assert_eq!(reason, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cut_off_and_failed_partials_keep_how_they_ended() -> Result<(), Box<dyn Error>> {
+        let Some(fixture) = Fixture::new().await? else {
+            return Ok(());
+        };
+        fixture.user_message().await?;
+        for (seq, outcome, partial) in [
+            (2_i64, "truncated", "half an answer"),
+            (3_i64, "failed", "a partial answer"),
+        ] {
+            let id = Uuid::now_v7();
+            fixture
+                .insert(ChatMessageInsert {
+                    id,
+                    seq,
+                    role: "assistant",
+                    content: partial.to_owned(),
+                    exclude_from_memory: false,
+                    citations: &[],
+                    attachments: &[],
+                    status: "active",
+                    retraction_reason: None,
+                    routed_agent_id: None,
+                    route_step: None,
+                    decision_id: None,
+                    agent_version_id: None,
+                    stopped: None,
+                    finish_outcome: Some(outcome),
+                })
+                .await?;
+            let (content, status, _reason, finish) =
+                fixture.stored(id).await?.ok_or("message not stored")?;
+            assert_eq!(content, partial, "the partial text is kept");
+            assert_eq!(status, "active");
+            assert_eq!(finish.as_deref(), Some(outcome));
+        }
         Ok(())
     }
 }

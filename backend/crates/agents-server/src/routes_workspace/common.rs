@@ -179,6 +179,12 @@ pub struct ChatMessageDto {
     /// The person stopped the turn this message ends: a partial answer, or a question that got none.
     #[serde(default)]
     pub is_stopped: bool,
+    /// How an assistant answer ended: `completed`, `failed` or `truncated` (cut off at the model
+    /// output limit), so a partial never reads as finished after a reload. `null` on user rows, on
+    /// stopped and retracted answers, and on rows written before this was stored; `null` reads as
+    /// `completed`. A stopped answer is told apart by `is_stopped`.
+    #[serde(default)]
+    pub finish_outcome: Option<String>,
     /// Whether the reader can say if this answer helped.
     #[serde(default)]
     pub can_score: bool,
