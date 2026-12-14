@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   pathForChat,
   pathForKnowledge,
+  pathForPrism,
   pathForProject,
   pathForView,
   routeTargetFromPath,
 } from "./workspaceUrl";
 
-const CLOSED = { chatId: null, projectId: null, kbId: null, docId: null };
+const CLOSED = { chatId: null, projectId: null, kbId: null, docId: null, prismId: null };
 
 describe("workspace URL routing", () => {
   test("maps every workspace destination to a real path and back", () => {
@@ -27,6 +28,12 @@ describe("workspace URL routing", () => {
       ...CLOSED,
       view: "projects",
       projectId: id,
+    });
+    expect(pathForPrism(null)).toBe("/prisms");
+    expect(routeTargetFromPath(pathForPrism(id))).toEqual({
+      ...CLOSED,
+      view: "prisms",
+      prismId: id,
     });
     expect(routeTargetFromPath("/agents/")).toEqual({ ...CLOSED, view: "agents" });
     expect(routeTargetFromPath("/tools/servers")).toEqual({ ...CLOSED, view: "tools" });

@@ -33,6 +33,11 @@ const routeTree = rootRoute.addChildren([
     }),
     createRoute({ getParentRoute: () => workspaceLayout, path: "/agents", component: emptyLeaf }),
     createRoute({ getParentRoute: () => workspaceLayout, path: "/prisms", component: emptyLeaf }),
+    createRoute({
+      getParentRoute: () => workspaceLayout,
+      path: "/prisms/$prismId",
+      component: emptyLeaf,
+    }),
     createRoute({ getParentRoute: () => workspaceLayout, path: "/tools", component: emptyLeaf }),
     createRoute({
       getParentRoute: () => workspaceLayout,
