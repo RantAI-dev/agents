@@ -22,6 +22,15 @@ describe("what a Prism card shows", () => {
     expect(html).not.toContain("Akhir");
   });
 
+  test("a deck with a slide missing its fields is still drawn", () => {
+    const deck = (slides: unknown[]) => JSON.stringify({ title: "Review", slides });
+    for (const layoutKind of ["title", "bullets", "two_column", "metric", "diagram", "other"]) {
+      expect(draw("deck", deck([{ layoutKind, heading: "Hello" }]))).toContain("Hello");
+    }
+    expect(draw("deck", deck([{ layoutKind: "title", bullets: ["Q3", 4] }]))).toContain("Q3");
+    expect(thumbOf({ kind: "deck", source: deck([null]) })).toBeNull();
+  });
+
   test("a drawing is an image, so nothing in it can run", () => {
     const html = draw("svg", '<svg onload="alert(1)"><script>alert(1)</script></svg>');
     expect(html).toStartWith('<img class="pt-image" src="data:image/svg+xml');
