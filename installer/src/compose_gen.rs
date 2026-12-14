@@ -21,6 +21,13 @@ const KEK_LEN_BYTES: usize = 32;
 /// the server stored, and neither may lose them with its container.
 const STORAGE_DIR: &str = "/var/lib/rantai/files";
 
+/// The optional `rantai-kb` service. Without it documents are indexed in PostgreSQL.
+const KNOWLEDGE_SERVICE_ENV: [&str; 3] = [
+    "RANTAI_KB_URL",
+    "RANTAI_KB_API_KEY",
+    "RANTAI_KB_ALLOW_PRIVATE",
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OnPremConfig {
@@ -146,6 +153,11 @@ fn required_env(name: &str) -> String {
     format!("${{{name}:?set {name} in the installer environment file}}")
 }
 
+/// Empty when it is not set, which the services read as not configured.
+fn optional_env(name: &str) -> String {
+    format!("${{{name}:-}}")
+}
+
 fn yaml_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -205,6 +217,13 @@ fn common_app_env(
         yaml_string(&required_env("RANTAI_KEK_BASE64"))
     ));
     lines.push(format!("{indent}RANTAI_STORAGE_DIR: {STORAGE_DIR}"));
+    // The worker deletes and follows what the server stored there, so both need the same service.
+    for name in KNOWLEDGE_SERVICE_ENV {
+        lines.push(format!(
+            "{indent}{name}: {}",
+            yaml_string(&optional_env(name))
+        ));
+    }
     if let Some(endpoint) = config.otlp_endpoint.as_deref() {
         lines.push(format!(
             "{indent}OTEL_EXPORTER_OTLP_ENDPOINT: {}",
@@ -635,6 +654,10 @@ mod tests {
         for block in [server, worker] {
             assert!(block.contains("RANTAI_STORAGE_DIR: /var/lib/rantai/files\n"));
             assert!(block.contains("- files:/var/lib/rantai/files\n"));
+            for name in KNOWLEDGE_SERVICE_ENV {
+                // Optional: a plain `${NAME}` would warn, and `:?` would stop the whole stack.
+                assert!(block.contains(&format!("      {name}: \"${{{name}:-}}\"\n")));
+            }
         }
         assert!(compose.contains("  files:\n"));
         Ok(())
