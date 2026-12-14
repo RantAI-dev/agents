@@ -746,6 +746,25 @@ mod tests {
     }
 
     #[test]
+    fn coordinates_and_decimals_are_not_payment_cards() {
+        // Each digit run passes Luhn, so only its grouping tells it from a card.
+        for source in [
+            r#"<path d="M0 315 C 120 285 220 330 340 304"/>"#,
+            r#"<path d="M0 0 C 110 190 190 248 280 212"/>"#,
+            "const k = 0.5522847498307935;",
+        ] {
+            assert!(labels(source).is_empty(), "{source}");
+        }
+        for card in [
+            "3782 822463 10005",
+            "kartu no.4111111111111111",
+            "41111111 11111111",
+        ] {
+            assert_eq!(labels(card), ["PAYMENT_CARD"], "{card}");
+        }
+    }
+
+    #[test]
     fn a_card_number_near_the_word_kartu_becomes_a_card_not_a_nik() {
         // 4111 1111 1111 1111 also passes the NIK checks; the card's higher score wins the overlap.
         assert_eq!(labels("kartu 4111111111111111 saya"), ["PAYMENT_CARD"]);
@@ -772,6 +791,27 @@ mod tests {
         assert_eq!(labels("server 192.168.1.10"), ["IP_ADDRESS"]);
         assert_eq!(labels("host 2001:db8::1"), ["IP_ADDRESS"]);
         assert!(labels("versi 1.2.3.999").is_empty());
+    }
+
+    #[test]
+    fn double_colons_in_source_code_are_not_ip_addresses() {
+        for source in [
+            "body::before { content: \"\"; }",
+            ".card::after { content: \"\"; }",
+            "a::before",
+            "let sum = Facade::add(1, 2);",
+            "ns::abc::def",
+        ] {
+            assert!(labels(source).is_empty(), "{source}");
+        }
+        for address in [
+            "[::1]:8080",
+            "fe80::1%eth0",
+            "2001:db8::/32",
+            "ip=2001:db8::a1",
+        ] {
+            assert_eq!(labels(address), ["IP_ADDRESS"], "{address}");
+        }
     }
 
     #[test]

@@ -24,8 +24,8 @@ pub(crate) const BANK_ACCOUNT: RecognizerDef = RecognizerDef {
     }],
 };
 
-/// 13–19 digits, grouped with spaces or dashes, and only a candidate that passes Luhn counts. The
-/// Luhn check is what separates a card number from every other 16-digit number.
+/// 13–19 digits, grouped with spaces or dashes, and only a candidate that passes Luhn and is
+/// grouped like a card counts. That separates a card number from other long numbers.
 pub(crate) const PAYMENT_CARD: RecognizerDef = RecognizerDef {
     entity: "PAYMENT_CARD",
     slug: "payment_card",
@@ -42,7 +42,7 @@ pub(crate) const PAYMENT_CARD: RecognizerDef = RecognizerDef {
     patterns: &[PatternDef {
         regex: r"\b\d(?:[ \-]?\d){12,18}\b",
         score: 0.6,
-        check: Check::Luhn,
+        check: Check::PaymentCard,
     }],
 };
 
