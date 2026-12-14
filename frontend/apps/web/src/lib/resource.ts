@@ -2,7 +2,7 @@ import { ApiRequestError, NETWORK_ERROR_MESSAGE } from "@rantai/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Why live data is missing, collapsed to what the UI words differently. */
-export type LoadFailure = "signed-out" | "forbidden" | "offline" | "failed";
+export type LoadFailure = "signed-out" | "forbidden" | "gone" | "offline" | "failed";
 
 export type Resource<T> =
   | { kind: "loading" }
@@ -13,6 +13,7 @@ export function failureOf(err: unknown): { reason: LoadFailure; message: string 
   if (err instanceof ApiRequestError) {
     if (err.isUnauthenticated) return { reason: "signed-out", message: err.message };
     if (err.isForbidden) return { reason: "forbidden", message: err.message };
+    if (err.status === 404) return { reason: "gone", message: err.message };
     if (err.isNetwork) return { reason: "offline", message: err.message };
     return { reason: "failed", message: err.message };
   }
@@ -67,6 +68,8 @@ export function failureCopy(reason: LoadFailure): string {
       return "Sign in to see this.";
     case "forbidden":
       return "You don't have access to this.";
+    case "gone":
+      return "This was deleted, or you don't have access to it.";
     case "offline":
       return "We couldn't reach the server. Try again in a moment.";
     case "failed":

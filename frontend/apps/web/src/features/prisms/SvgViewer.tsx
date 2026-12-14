@@ -46,9 +46,14 @@ export function SvgViewer({
   const [pngFailed, setPngFailed] = useState(false);
   const natural = svgSize(svg);
   const valid = /<svg[\s>]/i.test(svg);
+  // An SVG with only a viewBox has no width of its own, so as an image it would be 0 pixels wide.
+  const ratio = natural.width / natural.height;
   const style =
     zoom === "fit"
-      ? undefined
+      ? {
+          width: `min(${natural.width}px, calc((100vh - 220px) * ${ratio}))`,
+          aspectRatio: `${natural.width} / ${natural.height}`,
+        }
       : { width: `${natural.width * zoom}px`, height: `${natural.height * zoom}px` };
 
   return (

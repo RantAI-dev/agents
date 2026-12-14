@@ -9,14 +9,17 @@ import { createPrismFrom, duplicatePrismFrom, loadPrisms } from "./prismModel";
 
 export interface PrismsViewProps {
   api: RantaiApi;
-  /** Opens straight into a studio (tests, deep links). */
-  initialPrismId?: string;
+  /** The open Prism when the address bar holds it; without a router the view keeps its own. */
+  prismId?: string | null;
+  onOpen?: (prismId: string | null) => void;
   /** Starts a fresh AI chat with the user's Prism brief + optional Design System. */
   onStartPrismBrief?: ((input: PromptBriefInput) => void) | undefined;
 }
 
-export function PrismsView({ api, initialPrismId, onStartPrismBrief }: PrismsViewProps) {
-  const [openId, setOpenId] = useState<string | null>(initialPrismId ?? null);
+export function PrismsView({ api, prismId, onOpen, onStartPrismBrief }: PrismsViewProps) {
+  const [localId, setLocalId] = useState<string | null>(null);
+  const openId = onOpen ? (prismId ?? null) : localId;
+  const setOpenId = onOpen ?? setLocalId;
   const [searchQuery, setSearchQuery] = useState("");
   const [prisms, setPrisms] = useState<Resource<PrismDto[]>>({ kind: "loading" });
   const [designSystemChoices, setDesignSystemChoices] = useState<readonly DesignSystemDto[]>([]);
@@ -29,6 +32,7 @@ export function PrismsView({ api, initialPrismId, onStartPrismBrief }: PrismsVie
   );
 
   useEffect(() => {
+    if (openId) return;
     const timer = setTimeout(
       () => {
         void settle(() => loadPrisms(api, searchQuery)).then(setPrisms);
@@ -36,7 +40,7 @@ export function PrismsView({ api, initialPrismId, onStartPrismBrief }: PrismsVie
       searchQuery ? 180 : 0,
     );
     return () => clearTimeout(timer);
-  }, [api, searchQuery]);
+  }, [api, searchQuery, openId]);
 
   useEffect(() => {
     void api
@@ -45,10 +49,7 @@ export function PrismsView({ api, initialPrismId, onStartPrismBrief }: PrismsVie
       .catch(() => setDesignSystemChoices([]));
   }, [api]);
 
-  const back = () => {
-    reload();
-    setOpenId(null);
-  };
+  const back = () => setOpenId(null);
 
   if (openId) {
     return <PrismStudio key={openId} api={api} prismId={openId} onBack={back} onDeleted={back} />;
@@ -65,12 +66,10 @@ export function PrismsView({ api, initialPrismId, onStartPrismBrief }: PrismsVie
       designSystems={<DesignSystemsPanel api={api} />}
       onCreate={async (input) => {
         const created = await createPrismFrom(api, input);
-        reload();
         setOpenId(created.id);
       }}
       onDuplicate={async (p) => {
         const copy = await duplicatePrismFrom(api, p.id);
-        reload();
         setOpenId(copy.id);
       }}
       onDelete={async (p) => {

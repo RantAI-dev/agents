@@ -39,8 +39,8 @@
 .pc-svg__img--fit {
   max-width: 100%;
   max-height: calc(100vh - 220px);
-  width: auto;
   height: auto;
+  object-fit: contain;
   min-width: min(240px, 100%);
 }
 .pc-surface--checker {
@@ -351,8 +351,7 @@
 .pc-doc__page blockquote {
   margin: 16px 0;
   padding: 12px 16px;
-  border-left: 3px solid var(--rai-accent);
-  border-radius: 0 10px 10px 0;
+  border-radius: 10px;
   background: var(--rai-accent-subtle);
   color: var(--rai-text-primary);
 }

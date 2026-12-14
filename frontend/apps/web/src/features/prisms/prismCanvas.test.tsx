@@ -406,6 +406,8 @@ describe("SVG viewer", () => {
   test("renders inert as an image with zoom, surfaces and exports", () => {
     const html = renderToStaticMarkup(<SvgViewer svg={SVG} title="Logo" initialSurface="dark" />);
     expect(html).toContain('<img class="pc-svg__img pc-svg__img--fit" src="data:image/svg+xml');
+    // Only a viewBox: without a width of its own the image would not show at all.
+    expect(html).toContain("width:min(200px, calc((100vh - 220px) * 2));aspect-ratio:200 / 100");
     expect(html).not.toContain("<script>");
     expect(html).toContain("pc-surface--dark");
     for (const l of ["Zoom out", "Zoom in", "Checkerboard", "Light", "Dark"]) {
