@@ -670,6 +670,20 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut model_refused = false;
 
     'steps: for step in 0..MAX_AGENT_STEPS {
+        if step > 0 {
+            // A step that ended mid-artifact must not swallow this step's text: close the
+            // element through the same guard/watch path as any delta, so the live stream and
+            // the stored reply keep the same bytes.
+            let closing = sanitizer.finish_step();
+            if !closing.is_empty() {
+                let text = guard.push(&closing);
+                if !text.is_empty() {
+                    reply.push_str(&text);
+                    watch.push(&text);
+                    emitter.emit(StreamEventKind::MessageDelta { text }).await;
+                }
+            }
+        }
         let mut step_text = String::new();
         let mut pending: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
         let mut started_indices: Vec<usize> = Vec::new();
