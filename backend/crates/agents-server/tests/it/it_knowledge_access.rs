@@ -12,6 +12,8 @@
 //! | a turn that waits for its files, and the sweep that may take them | `files` |
 //! | what a pipeline made of passages, and the numbers it cites by | `pipelines` |
 //! | a pipeline step that is on its way while access or the run changes | `steps_on_their_way` |
+//! | the file a document was made from | `original_file` |
+//! | a key or a setting of the service that is wrong, and who is told what | `service_key` |
 //! | which part of a stored document is read, and the numbers of its citations | `local_reading` |
 //!
 //! Every refusal stands next to the person who may read, so a route that is simply broken fails here
@@ -29,7 +31,7 @@ use agents_kernel::{TenantId, UserId};
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
 use axum::body::Bytes;
-use axum::http::{Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use base64::Engine as _;
@@ -44,9 +46,11 @@ mod diagnostics;
 mod feeds;
 mod files;
 mod local_reading;
+mod original_file;
 mod pipelines;
 mod replacement;
 mod routes;
+mod service_key;
 mod steps_on_their_way;
 mod sync;
 mod turns;
@@ -311,6 +315,8 @@ struct Upstream {
     go: Arc<Semaphore>,
 }
 
+type RawAnswer = fn() -> Response;
+
 #[derive(Default)]
 struct UpstreamState {
     calls: Vec<String>,
@@ -332,6 +338,10 @@ struct UpstreamState {
     jobs: BTreeMap<String, (String, Option<String>)>,
     /// What reading a document reports besides its text.
     degrades: Option<Value>,
+    /// Who the last call was made for.
+    principals: String,
+    /// The answer to `GET /v1/documents/{id}/raw`.
+    raw: Option<RawAnswer>,
     /// What these calls answer instead, by `METHOD path`.
     answers: BTreeMap<String, Value>,
 }
@@ -341,25 +351,33 @@ impl Upstream {
         let shared = Arc::new(Mutex::new(UpstreamState::default()));
         let (asked, go) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
         let (state, told, wait) = (Arc::clone(&shared), Arc::clone(&asked), Arc::clone(&go));
-        let router = Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
-            let (state, told, wait) = (Arc::clone(&state), Arc::clone(&told), Arc::clone(&wait));
-            async move {
-                let answer = upstream_answer(&state, &method, uri.path(), &body);
-                let call = format!("{method} {}", uri.path());
-                let held = state
-                    .lock()
-                    .is_ok_and(|s| s.hold.as_ref().is_some_and(|start| call.starts_with(start)));
-                if held {
-                    told.add_permits(1);
-                    if let Ok(permit) = wait.acquire().await {
-                        permit.forget();
+        let router = Router::new().fallback(
+            move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+                let (state, told, wait) =
+                    (Arc::clone(&state), Arc::clone(&told), Arc::clone(&wait));
+                async move {
+                    if let (Ok(mut state), Some(who)) =
+                        (state.lock(), headers.get("x-kb-principals"))
+                    {
+                        state.principals = who.to_str().unwrap_or_default().to_owned();
                     }
+                    let answer = upstream_answer(&state, &method, uri.path(), &body);
+                    let call = format!("{method} {}", uri.path());
+                    let held = state.lock().is_ok_and(|s| {
+                        s.hold.as_ref().is_some_and(|start| call.starts_with(start))
+                    });
+                    if held {
+                        told.add_permits(1);
+                        if let Ok(permit) = wait.acquire().await {
+                            permit.forget();
+                        }
+                    }
+                    // Long enough for calls that run at the same time to overlap.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    answer
                 }
-                // Long enough for calls that run at the same time to overlap.
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                answer
-            }
-        });
+            },
+        );
         Ok(Self {
             origin: serve(router).await?,
             shared,
@@ -425,6 +443,9 @@ fn upstream_answer(
     if let Some(answer) = state.answers.get(&call) {
         return axum::Json(answer.clone()).into_response();
     }
+    if let Some(raw) = state.raw.filter(|_| path.ends_with("/raw")) {
+        return raw();
+    }
     let segments: Vec<&str> = path.trim_matches('/').split('/').skip(1).collect();
     let reads = matches!(
         segments.as_slice(),
@@ -438,6 +459,8 @@ fn upstream_answer(
         return (status, axum::Json(json!({ "detail": "no" }))).into_response();
     }
     let body = match segments.as_slice() {
+        ["health"] => json!({ "ok": true, "version": "1.1.0", "tier": "studio" }),
+        ["documents"] if method == Method::GET => json!({ "documents": [] }),
         ["knowledge-bases"] => json!({ "knowledgeBase": {
             "id": format!("rkb_col_{}", Uuid::now_v7().simple()), "name": "kb", "description": ""
         } }),

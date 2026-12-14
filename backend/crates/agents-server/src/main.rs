@@ -185,6 +185,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %bind, "agents-server listening");
 
+    // A key without its scopes looks like an empty knowledge base. The server starts all the same.
+    tokio::spawn(agents_server::check_knowledge_key(state.clone()));
+
     // The eval consumer runs beside the HTTP server (the agent loop and tools live here, not
     // in agents-worker). Shutdown cancels it via the same token the signal handler trips, so
     // in-flight runs stop and record themselves interrupted instead of being killed mid-write.

@@ -1,8 +1,8 @@
 //! Strict camelCase request and response types for Phase 4 routes.
 
 use agents_kb::{
-    RemoteBackendHealth, RemoteConfidenceDto, RemoteJobView, RemoteMultiVersionWarningDto,
-    RemoteTableDto, RemoteTableRefDto,
+    KbConfigProblem, RemoteBackendHealth, RemoteConfidenceDto, RemoteJobView,
+    RemoteMultiVersionWarningDto, RemoteTableDto, RemoteTableRefDto,
 };
 use agents_sandbox::{DeckDocument, LayoutAuditReport, LayoutViolation};
 use chrono::{DateTime, Utc};
@@ -229,7 +229,11 @@ pub(super) struct UploadKbFileRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct KbCapabilitiesDto {
     pub backend: String,
+    /// `false` while there is a `configProblem`, however well the service itself is.
     pub healthy: bool,
+    /// What an operator has to repair. `null` also when the service could not be asked.
+    #[serde(default)]
+    pub config_problem: Option<KbConfigProblem>,
     pub version: String,
     pub tier: String,
     pub extensions: Vec<String>,

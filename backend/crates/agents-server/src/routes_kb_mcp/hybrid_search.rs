@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use agents_auth::sessions::{ActorRef, Principal};
 use agents_kb::{
-    RemoteConfidenceDto, RemoteMultiVersionWarningDto, RemotePageRangeDto, RemoteSearchRequest,
-    RemoteTableRefDto,
+    KnowledgeError, RemoteConfidenceDto, RemoteMultiVersionWarningDto, RemotePageRangeDto,
+    RemoteSearchRequest, RemoteTableRefDto,
 };
 use agents_kernel::ApiError;
 use serde_json::{Value, json};
@@ -48,6 +48,8 @@ pub(crate) struct HybridSearchResult {
     pub multi_version_warning: Vec<RemoteMultiVersionWarningDto>,
     pub tables: Vec<RemoteTableRefDto>,
     pub backend: String,
+    /// The service refused our API key, so nothing was searched there.
+    pub is_refused: bool,
 }
 
 type RemoteDocs = HashMap<String, (Uuid, Uuid, String, String)>;
@@ -248,6 +250,15 @@ pub(crate) async fn hybrid_kb_search(
                     "reason": "upstream_unavailable_fell_back_to_local_fts"
                 }));
                 fallback_local_ids = scope.all_local_ids();
+            }
+            // Not an empty result: nobody can search until the key is repaired. Our stored text does
+            // not stand in here either.
+            Err(KnowledgeError::Forbidden) => {
+                out.is_refused = true;
+                out.degrades.push(json!({
+                    "component": "rantai_kb",
+                    "reason": "upstream_refused_our_key"
+                }));
             }
             // The service answered, and the answer was no. Our stored text must not replace it.
             Err(_) => out.degrades.push(json!({

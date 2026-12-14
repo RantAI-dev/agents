@@ -12,8 +12,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use agents_kb::{
-    CitationHit, InMemoryKnowledgeStub, KnowledgePort, KnowledgeSearchRequest,
-    PGVECTOR_HNSW_ITERATIVE_SCAN_SQL, PGVECTOR_HNSW_MAX_SCAN_TUPLES, RantaiKbClient, rrf_merge,
+    CitationHit, InMemoryKnowledgeStub, KeyCheck, KnowledgeError, KnowledgePort,
+    KnowledgeSearchRequest, PGVECTOR_HNSW_ITERATIVE_SCAN_SQL, PGVECTOR_HNSW_MAX_SCAN_TUPLES,
+    RantaiKbClient, RantaiKbService, rrf_merge,
 };
 use agents_kernel::TenantId;
 use axum::extract::State;
@@ -22,6 +23,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::Value;
 use serde_json::json;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 
 type BoxError = Box<dyn Error + Send + Sync>;
@@ -281,5 +283,39 @@ fn rrf_fuses_probes_boosts_overlap_and_breaks_ties_by_id() -> Result<(), BoxErro
         "SET LOCAL hnsw.iterative_scan = 'relaxed_order'"
     );
     assert_eq!(PGVECTOR_HNSW_MAX_SCAN_TUPLES, 20_000);
+    Ok(())
+}
+
+/// Answers every connection with `answer` and closes it.
+async fn raw_service(answer: &'static str) -> Result<RantaiKbService, BoxError> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    Ok(RantaiKbService::with_pinned_origin(origin, "key")?)
+}
+
+#[tokio::test]
+async fn a_file_whose_end_cannot_be_told_is_refused() -> Result<(), BoxError> {
+    let whole = raw_service("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile").await?;
+    let file = whole.get_document_raw("doc", &[]).await?;
+    assert_eq!(file.bytes().await?.as_ref(), b"file");
+
+    // It may be all of the file, or what came before the connection broke.
+    let open_ended = raw_service("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfile").await?;
+    let refused = open_ended.get_document_raw("doc", &[]).await;
+    assert!(matches!(refused, Err(KnowledgeError::Decode)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_service_that_is_away_says_nothing_about_the_key() -> Result<(), BoxError> {
+    let gone = RantaiKbService::with_pinned_origin("http://127.0.0.1:1", "key")?;
+    assert_eq!(gone.check_key().await, KeyCheck::Unknown);
     Ok(())
 }

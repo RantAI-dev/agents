@@ -46,3 +46,10 @@
 - **Backlog:** `SELECT store_id, count(*), max(attempts), min(created_at) FROM object_deletions GROUP BY store_id;` The current store is `SELECT store_id FROM object_store_identities;`
 - **Keys without a store id:** a database whose store had already been changed before migration `0051` does not know its first store, so rows with an empty `store_id` stay there. Find out which store held those files before you set the id by hand.
 - **Versioned buckets** (section 1) keep the bytes of a deleted object as a noncurrent version. Set a lifecycle rule that expires noncurrent versions, or the bytes never go.
+
+## 6. Knowledge Service (`rantai-kb`)
+What a `rantai-kb` needs before Agents can use it:
+- **API key:** `RANTAI_KB_API_KEY` needs the scopes `kb:read,kb:write,kb:assert-principals`. The last one lets Agents say for whom it reads (`X-KB-Principals`). Without it uploads work while every search and every read is refused. `agents-server` asks at startup and logs an error that names the scopes. `GET /v1/kb/capabilities` shows `configProblem`: `key_rejected` (the service does not know the key) or `key_scope_missing`. The check reads only, so a key that lacks just `kb:write` shows up in the log at the first upload.
+- **`KB_UPLOAD_DEDUPE=off`** on the service. Otherwise it answers `409` to a file it already holds, so reindexing and uploading the same file to a second knowledge base fail with `upstream_failed`, and `agents-server` logs an error that names the setting. Agents compares files itself, where it knows who may read them.
+- **Same settings twice:** `RANTAI_KB_URL`, `RANTAI_KB_API_KEY` and `RANTAI_KB_ALLOW_PRIVATE` must be the same for `agents-server` and `agents-worker` (section 5).
+- **File size:** a document may have up to 16 MiB, whatever the service accepts.

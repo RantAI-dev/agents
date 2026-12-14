@@ -5824,6 +5824,56 @@
         ]
       }
     },
+    "/v1/kb/{id}/documents/{docId}/file": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "operationId": "get_document_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The original file. PDF, PNG, JPEG, GIF and WebP have their own type and are `inline`; everything else is an `application/octet-stream` attachment."
+          },
+          "404": {
+            "description": "No such document, or one of which only the text is kept"
+          },
+          "502": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/v1/kb/{id}/documents/{docId}/intelligence": {
       "get": {
         "tags": [
@@ -16681,6 +16731,17 @@
               }
             ]
           },
+          "configProblem": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KbConfigProblem",
+                "description": "What an operator has to repair. `null` also when the service could not be asked."
+              }
+            ]
+          },
           "extensions": {
             "type": "array",
             "items": {
@@ -16688,7 +16749,8 @@
             }
           },
           "healthy": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`false` while there is a `configProblem`, however well the service itself is."
           },
           "maxFileBytes": {
             "type": "integer",
@@ -16715,6 +16777,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "KbConfigProblem": {
+        "type": "string",
+        "description": "What an operator has to repair before the service can be used.",
+        "enum": [
+          "key_rejected",
+          "key_scope_missing"
+        ]
       },
       "KbConnectorDto": {
         "type": "object",

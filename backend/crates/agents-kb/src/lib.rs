@@ -17,12 +17,13 @@ pub use rrf::{
     DEFAULT_RRF_K, PGVECTOR_HNSW_ITERATIVE_SCAN_SQL, PGVECTOR_HNSW_MAX_SCAN_TUPLES, RankedHit,
     rrf_merge,
 };
-pub use service::RantaiKbService;
+pub use service::{KEY_SCOPES, RantaiKbService};
 pub use types::{
-    ContentSelector, IngestOutcome, KbScope, RemoteBackendHealth, RemoteBackendStatus,
-    RemoteChunkDto, RemoteConfidenceDto, RemoteContentRange, RemoteContentResponse,
-    RemoteFigureDto, RemoteFormatsResponse, RemoteHealthResponse, RemoteIngestResponse,
-    RemoteJobView, RemoteKbView, RemoteMultiVersionWarningDto, RemotePageRangeDto,
-    RemoteSearchRequest, RemoteSearchResponse, RemoteSectionDto, RemoteStructureResponse,
-    RemoteTableDto, RemoteTableQueryResult, RemoteTableRefDto, RemoteUploadOptions,
+    ContentSelector, IngestOutcome, KbConfigProblem, KbScope, KeyCheck, RemoteBackendHealth,
+    RemoteBackendStatus, RemoteChunkDto, RemoteConfidenceDto, RemoteContentRange,
+    RemoteContentResponse, RemoteFigureDto, RemoteFormatsResponse, RemoteHealthResponse,
+    RemoteIngestResponse, RemoteJobView, RemoteKbView, RemoteMultiVersionWarningDto,
+    RemotePageRangeDto, RemoteSearchRequest, RemoteSearchResponse, RemoteSectionDto,
+    RemoteStructureResponse, RemoteTableDto, RemoteTableQueryResult, RemoteTableRefDto,
+    RemoteUploadOptions,
 };

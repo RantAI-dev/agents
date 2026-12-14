@@ -26,6 +26,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Json, Router, middleware};
 use chrono::Utc;
+pub use routes_kb_mcp::kb_key_check::check_knowledge_key;
 use serde::{Deserialize, Serialize};
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
@@ -100,6 +101,8 @@ pub struct AppState {
     /// Optional external `rantai-kb` v1.0.2 service client (`RANTAI_KB_URL` + `RANTAI_KB_API_KEY`).
     /// When `None`, KB endpoints transparently use the built-in PG18 FTS fallback.
     pub rantai_kb: Option<Arc<agents_kb::RantaiKbService>>,
+    /// What the service last said about our API key. In-process, for a minute.
+    pub kb_key_check: Arc<routes_kb_mcp::kb_key_check::KbKeyCheck>,
     /// Hardened ephemeral Docker sandbox executor for React/Mermaid builds, code runs & deck audits.
     pub sandbox: Arc<agents_sandbox::DockerSandboxExecutor>,
     /// Bounded SHA-256 cache of compiled offline Prism preview HTML bundles (max 64 entries).
@@ -143,6 +146,7 @@ impl Default for AppState {
             storage: storage::ObjectStore::default(),
             file_extractor: Arc::default(),
             rantai_kb: None,
+            kb_key_check: Arc::default(),
             sandbox: Arc::new(agents_sandbox::DockerSandboxExecutor::default()),
             prism_bundle_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             ai_policy_cache: Arc::new(std::sync::Mutex::new(
