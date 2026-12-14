@@ -242,7 +242,19 @@ fn find_rid_ranges(
 /// Elements whose content is text, not markup (HTML raw-text and escapable raw-text elements).
 /// `plaintext` never closes, so scanning resumes at the end of the input.
 fn is_raw_text_element(tag: &str) -> bool {
-    matches!(tag, "script" | "style")
+    matches!(
+        tag,
+        "script"
+            | "style"
+            | "textarea"
+            | "title"
+            | "xmp"
+            | "noscript"
+            | "iframe"
+            | "noembed"
+            | "noframes"
+            | "plaintext"
+    )
 }
 
 fn starts_with_at(value: &str, offset: usize, prefix: &str) -> bool {
@@ -590,6 +602,33 @@ mod tests {
             return;
         };
         assert_eq!(patched, "<div data-rid=\"o\">🙂<b data-rid=\"i\">y</b></div>");
+    }
+
+    #[test]
+    fn raw_text_elements_hide_fake_elements_from_the_scanner() {
+        for tag in [
+            "textarea", "title", "xmp", "noscript", "iframe", "noembed", "noframes",
+        ] {
+            let html =
+                format!("<{tag}><b data-rid='i'>fake</b></{tag}><p data-rid=\"real\">old</p>");
+            assert_eq!(
+                apply_data_rid_patches(&html, &[op("i", "new")]),
+                Err(PrismError::RidNotFound("i".to_owned())),
+                "{tag} content must not be scanned as markup"
+            );
+            // A real element after the raw-text element still patches.
+            let Some(patched) = patched_ok(apply_data_rid_patches(&html, &[op("real", "new")]))
+            else {
+                continue;
+            };
+            assert!(patched.ends_with("<p data-rid=\"real\">new</p>"), "{tag}: {patched}");
+        }
+        // `plaintext` never closes: everything after it is text.
+        let html = "<plaintext><b data-rid='i'>fake</b>";
+        assert_eq!(
+            apply_data_rid_patches(html, &[op("i", "new")]),
+            Err(PrismError::RidNotFound("i".to_owned()))
+        );
     }
 
     #[test]
