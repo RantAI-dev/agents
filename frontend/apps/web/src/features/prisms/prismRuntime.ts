@@ -25,10 +25,16 @@ export type BridgeMessage =
       selector: string;
       tagName: string;
       quotedText: string;
+      openTag: string;
+      nth: number | undefined;
+      of: number | undefined;
     };
 
 const MAX_TEXT = 2000;
 const MAX_SVG = 2_000_000;
+
+const count = (v: unknown) =>
+  Number.isInteger(v) && (v as number) > 0 ? (v as number) : undefined;
 
 function text(value: unknown, max = MAX_TEXT): string {
   return typeof value === "string" ? value.slice(0, max) : "";
@@ -63,9 +69,12 @@ export function parseBridgeMessage(data: unknown): BridgeMessage | null {
         type: "pick",
         xPct: Math.max(0, Math.min(100, xPct)),
         yPct: Math.max(0, Math.min(100, yPct)),
-        selector: text(d.selector, 200),
+        selector: text(d.selector, 600),
         tagName: text(d.tagName, 32),
         quotedText: text(d.quotedText, 200),
+        openTag: text(d.openTag, 300),
+        nth: count(d.nth),
+        of: count(d.of),
       };
     }
     default:
