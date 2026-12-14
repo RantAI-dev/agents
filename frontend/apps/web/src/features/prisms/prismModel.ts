@@ -152,14 +152,18 @@ export function ridsIn(body: string): string[] {
   return out;
 }
 
+/** Models leave fields out, so a slide without a heading or bullets is drawn without them. */
 export function parseDeck(body: string): DeckDocument | null {
   try {
-    const value: unknown = JSON.parse(body);
-    if (typeof value !== "object" || value === null) return null;
-    const deck = value as Partial<DeckDocument>;
-    return Array.isArray(deck.slides) && typeof deck.title === "string"
-      ? (deck as DeckDocument)
-      : null;
+    const deck = JSON.parse(body) as Partial<DeckDocument> | null;
+    if (typeof deck?.title !== "string" || !Array.isArray(deck.slides)) return null;
+    if (deck.slides.some((s: unknown) => typeof s !== "object" || s === null)) return null;
+    const slides = deck.slides.map((s) => ({
+      ...s,
+      heading: typeof s.heading === "string" ? s.heading : "",
+      bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : [],
+    }));
+    return { ...deck, slides } as DeckDocument;
   } catch {
     return null;
   }
@@ -308,8 +312,9 @@ export async function validatePrismDeck(
   body: string,
   auditInBrowser = false,
 ): Promise<DeckCheck> {
-  const deck = parseDeck(body);
-  if (!deck) return { kind: "invalid-json" };
+  if (!parseDeck(body)) return { kind: "invalid-json" };
+  // The check gets the deck as saved, so fields `parseDeck` fills in are still reported.
+  const deck = JSON.parse(body) as DeckDocument;
   return {
     kind: "checked",
     result: await api.validateDeck({ deck, ...(auditInBrowser ? { auditInBrowser } : {}) }),
