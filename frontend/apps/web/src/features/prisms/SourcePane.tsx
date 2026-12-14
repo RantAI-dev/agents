@@ -105,10 +105,11 @@ export function SourcePane({
               placeholder="Replacement inner HTML"
             />
           </label>
+          {changed ? <p className="pz-note">Save or discard your source edits first.</p> : null}
           <div className="pz-form__actions">
             <Button
               size="sm"
-              disabled={busy || !rid || !replacement.trim()}
+              disabled={busy || changed || !rid || !replacement.trim()}
               onClick={() =>
                 run(() => patchVersion(api, prismId, body, rid, replacement, nextVersion - 1))
               }

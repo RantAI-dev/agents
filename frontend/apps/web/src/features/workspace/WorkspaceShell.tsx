@@ -18,7 +18,7 @@ import { type FixRequest, fixPrompt } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
-import { applyChatWidth, readPreferences } from "../settings/preferences";
+import { applyPreferences, readPreferences } from "../settings/preferences";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { approveToolRequest, denyToolRequest } from "../tools/tools";
@@ -49,7 +49,7 @@ import {
   startsCollapsed,
   workspaceReducer,
 } from "./incognito";
-import { type PrismBlock, createPrismFromBlock } from "./openInPrism";
+import { type PrismBlock, openBlock } from "./openInPrism";
 import { useRecentEdits } from "./recentEdits";
 import { readsKnowledge, turnTarget } from "./turnTarget";
 import { useAgentModel } from "./useAgentModel";
@@ -310,7 +310,7 @@ export function WorkspaceShell({
   useEffect(() => {
     void api
       .getPersonalization()
-      .then((p) => applyChatWidth(readPreferences(p.preferencesJson).chatWidth))
+      .then((p) => applyPreferences(readPreferences(p.preferencesJson)))
       .catch(() => undefined);
   }, [api]);
 
@@ -344,12 +344,8 @@ export function WorkspaceShell({
 
   /** Saves the fenced block as a Prism and opens it beside the chat; the thread stays put. */
   const openInPrism = async (block: PrismBlock, title: string | null) => {
-    try {
-      const created = await createPrismFromBlock(api, block, title);
-      artifacts.openPrism(created.id, created.latestVersion || 1);
-    } catch {
-      // The answer stays put; the Prisms gallery shows its own errors on the next visit.
-    }
+    const made = await openBlock(api, thread.chatId, block, title);
+    artifacts.openPrism(made.id, made.latestVersion || 1);
   };
 
   const openInStudio = (prismId: string) => {
@@ -509,7 +505,7 @@ export function WorkspaceShell({
             onSwitchAgent={agentSwitch.onSwitchAgent}
             offSwitch={(id) => offSwitchFor(off, id, defaultJustChat?.id)}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}
-            onSaveAsPrism={(block) => void openInPrism(block, chatTitle)}
+            onSaveAsPrism={(block) => openInPrism(block, chatTitle)}
             chatTitle={chatTitle}
             projectName={activeProject?.name ?? null}
             agentName={activeModeName}
@@ -522,6 +518,7 @@ export function WorkspaceShell({
             artifacts={{
               stateFor: artifacts.stateFor,
               onOpen: thread.incognito ? undefined : artifacts.open,
+              onReplaceNewer: thread.incognito ? undefined : artifacts.replaceNewer,
               onCloseCanvas: artifacts.close,
             }}
             canvas={

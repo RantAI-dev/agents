@@ -40,6 +40,8 @@ export function PrismStudio({
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The old version the person chose to start over from; a new one drops what came after it. */
+  const [restoring, setRestoring] = useState<number | null>(null);
 
   const load = useCallback(
     () => void settle(() => api.getPrism(prismId)).then(setDetail),
@@ -74,6 +76,7 @@ export function PrismStudio({
   const latest = latestVersion(detail.data);
   const current = versions.find((v) => v.version === selected) ?? latest;
   const body = current?.bodyContent ?? "";
+  const behind = current && latest && current.version < latest.version ? current.version : null;
   const nextVersion = Math.max(prism.latestVersion, latest?.version ?? 0) + 1;
 
   const run = <T,>(work: Promise<T>, done: (v: T) => void, failure: string) =>
@@ -81,12 +84,17 @@ export function PrismStudio({
 
   const onSaved = (version = nextVersion) => {
     setSelected(null);
+    setRestoring(null);
     setNotice(`Saved v${version}.`);
     load();
   };
 
   /** "Fix with AI" here is a Quick Edit with diagnostics or review comments as the instruction. */
   const fixWithAi = (req: FixRequest) => {
+    if (latest && req.version < latest.version && restoring !== req.version) {
+      setNotice(`Open v${latest.version} to fix it there.`);
+      return;
+    }
     setNotice(
       req.mode === "comments"
         ? `Applying comments to v${req.version} with AI…`
@@ -152,7 +160,21 @@ export function PrismStudio({
             ))}
           </div>
           <div className="pz-work" role="tabpanel">
-            {tab === "ask" ? (
+            {behind !== null && restoring !== behind ? (
+              <div className="pz-behind">
+                <p className="pz-note">
+                  You're viewing v{behind}. An edit from here leaves out every change made after it.
+                </p>
+                <div className="pz-form__actions">
+                  <Button size="sm" variant="ghost" onClick={() => setRestoring(behind)}>
+                    Edit from v{behind}
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={() => setSelected(null)}>
+                    Go to v{latest?.version}
+                  </Button>
+                </div>
+              </div>
+            ) : tab === "ask" ? (
               <AskPane
                 key={current?.id ?? "none"}
                 api={api}

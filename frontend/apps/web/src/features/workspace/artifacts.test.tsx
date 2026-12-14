@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ArtifactCard } from "./ArtifactCard";
+import shared from "../../../../../../tests/fixtures/artifact-tags.json";
+import { DEFAULT_PREFERENCES, applyPreferences } from "../settings/preferences";
+import { ArtifactCard, IDLE_CARD } from "./ArtifactCard";
 import { ChatThreadView } from "./ChatThreadView";
 import {
+  type ParsedArtifact,
   artifactSubtitle,
   artifactsIn,
   fenceArtifactKind,
@@ -102,6 +105,27 @@ describe("rantai-artifact parsing", () => {
   });
 });
 
+describe("the cases shared with the server", () => {
+  for (const c of shared.cases) {
+    test(c.name, () => {
+      expect(artifactsIn(c.content, { fences: false })).toEqual(
+        c.artifacts.map(
+          (a) => ({ ...a, streaming: false, origin: "tag" }) as unknown as ParsedArtifact,
+        ),
+      );
+    });
+  }
+
+  test("no prefix of a live answer shows a raw tag", () => {
+    for (const c of shared.cases.filter((x) => x.artifacts.length > 0)) {
+      for (let n = 0; n <= c.content.length; n++) {
+        const parts = splitArtifacts(c.content.slice(0, n), { live: true, fences: false });
+        if (!c.content.includes("```xml")) expect(proseOf(parts)).not.toMatch(/<rantai-a/i);
+      }
+    }
+  });
+});
+
 describe("raw fence fallback", () => {
   const py = Array.from({ length: 15 }, (_, i) => `x${i} = ${i}`).join("\n");
 
@@ -114,7 +138,12 @@ describe("raw fence fallback", () => {
     expect(fenceArtifactKind("tsx", APP)?.kind).toBe("react");
     expect(fenceArtifactKind("tsx", "const a = <b/>;")).toBeNull();
     expect(fenceArtifactKind("python", py)).toEqual({ kind: "code", language: "python" });
-    expect(fenceArtifactKind("python", "import matplotlib.pyplot as plt")?.kind).toBe("code");
+    expect(fenceArtifactKind("python", "import numpy as np")).toBeNull();
+    expect(fenceArtifactKind("python", "plt.plot([1])\nplt.savefig('a.png')")?.kind).toBe("code");
+    const js = Array.from({ length: 15 }, (_, i) => `console.log(${i});`).join("\n");
+    expect(fenceArtifactKind("js", js)).toEqual({ kind: "code", language: "javascript" });
+    expect(fenceArtifactKind("js", `${js}\ndocument.title = "x";`)).toBeNull();
+    expect(fenceArtifactKind("tsx", "function App() { return <b/> }")).toBeNull();
     expect(fenceArtifactKind("python", "print(1)")).toBeNull();
     expect(fenceArtifactKind("ts", "const a = 1")).toBeNull();
   });
@@ -199,6 +228,20 @@ describe("inline artifact cards", () => {
     expect(html).not.toContain("&lt;rantai-artifact");
   });
 
+  test("with Prisms off a code block stays a code block; a Prism that was asked for stays", () => {
+    const fence = "See:\n\n```mermaid\nflowchart LR\n  A-->B\n```\n";
+    const render = (md: string) =>
+      renderToStaticMarkup(<ChatThreadView thread={thread(md, "done")} />);
+    expect(render(fence)).toContain("art-card");
+    applyPreferences({ ...DEFAULT_PREFERENCES, prisms: false });
+    try {
+      expect(render(fence)).not.toContain("art-card");
+      expect(render(TAGGED)).toContain("art-card");
+    } finally {
+      applyPreferences(DEFAULT_PREFERENCES);
+    }
+  });
+
   test("the canvas replaces the citation viewer in the split", () => {
     const html = renderToStaticMarkup(
       <ChatThreadView thread={thread(TAGGED, "done")} canvas={<aside className="pc-pane" />} />,
@@ -213,5 +256,32 @@ describe("inline artifact cards", () => {
     const html = renderToStaticMarkup(<ArtifactCard artifact={art} />);
     expect(html).toContain("Show source");
     expect(html).toContain("Not saved");
+  });
+});
+
+describe("cards for answers that went wrong", () => {
+  const [art] = artifactsIn('<rantai-artifact id="x" kind="html" title="P"><h1>Hel');
+  const card = (state = IDLE_CARD) =>
+    art
+      ? renderToStaticMarkup(
+          <ArtifactCard
+            artifact={state.conflict ? { ...art, incomplete: undefined as never } : art}
+            state={state}
+            onOpen={() => undefined}
+            onReplaceNewer={() => undefined}
+          />,
+        )
+      : "";
+
+  test("a cut-off document says so instead of writing forever, and is not saved", () => {
+    expect(card()).toContain("Cut off");
+    expect(card()).not.toContain("Writing…");
+    expect(completedArtifacts("m1", '<rantai-artifact id="x" kind="html"><h1>Hel')).toEqual([]);
+  });
+
+  test("a conflict offers the choice", () => {
+    const html = card({ ...IDLE_CARD, conflict: true });
+    expect(html).toContain("This Prism was edited after this answer");
+    expect(html).toContain("Save this one on top");
   });
 });

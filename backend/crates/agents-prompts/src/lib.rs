@@ -154,7 +154,7 @@ const KB_TOOLS: Prompt = Prompt {
 };
 const ARTIFACT_CONTRACT: Prompt = Prompt {
     id: PromptId::ArtifactContract,
-    rev: 1,
+    rev: 2,
     text: include_str!("../prompts/chat/artifact_contract.md"),
 };
 const CANVASES_OFF: Prompt = Prompt {
@@ -169,12 +169,12 @@ const DEFAULT_STYLE: Prompt = Prompt {
 };
 const CANVAS_CRAFT: Prompt = Prompt {
     id: PromptId::CanvasCraft,
-    rev: 1,
+    rev: 2,
     text: include_str!("../prompts/chat/canvas_craft.md"),
 };
 const ART_DIRECTION: Prompt = Prompt {
     id: PromptId::ArtDirection,
-    rev: 2,
+    rev: 3,
     text: include_str!("../prompts/chat/art_direction.md"),
 };
 const CHARTS_OFF: Prompt = Prompt {

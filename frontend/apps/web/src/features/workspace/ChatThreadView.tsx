@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { withhold } from "../knowledge/citations";
+import { usePrismsEnabled } from "../settings/preferences";
 import { ScoreReasons } from "./AnswerScore";
 import { AnsweredBy, type AnsweredByProps } from "./AnsweredBy";
 import { ApprovalRequestCard } from "./ApprovalRequestCard";
@@ -52,7 +53,7 @@ export interface ChatThreadViewProps {
   /** Resends an edited user prompt, with its uploaded files, as a new turn. */
   onEdit?: ((text: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
   /** Saves a fenced html/svg/mermaid block from an answer as a prism. */
-  onSaveAsPrism?: ((block: PrismBlock) => void) | undefined;
+  onSaveAsPrism?: ((block: PrismBlock) => unknown) | undefined;
   /** The docked composer, kept in the conversation pane so the source viewer sits beside both. */
   footer?: ReactNode;
   /** Inline artifact cards: their saved state and what clicking one opens. */
@@ -80,6 +81,10 @@ export interface ChatThreadViewProps {
 export interface ArtifactHandlers {
   stateFor: (messageId: string, ordinal: number, artifact: ParsedArtifact) => ArtifactCardState;
   onOpen?: ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void) | undefined;
+  /** Saves an answer on top of versions made elsewhere since. */
+  onReplaceNewer?:
+    | ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void)
+    | undefined;
   /** Opening a citation closes the canvas so only one side pane shows. */
   onCloseCanvas?: (() => void) | undefined;
 }
@@ -127,6 +132,11 @@ function AssistantBody({
                 onOpen={
                   artifacts?.onOpen
                     ? () => artifacts.onOpen?.(message.id, p.ordinal, p.artifact)
+                    : undefined
+                }
+                onReplaceNewer={
+                  artifacts?.onReplaceNewer
+                    ? () => artifacts.onReplaceNewer?.(message.id, p.ordinal, p.artifact)
                     : undefined
                 }
               />
@@ -203,6 +213,8 @@ export function ChatThreadView({
   onSwitchAgent,
   offSwitch,
 }: ChatThreadViewProps) {
+  // Off still shows tagged ones: the model sends those only to someone who asked for a Prism.
+  const prismsOn = usePrismsEnabled();
   const [open, setOpen] = useState<OpenSource | null>(null);
   /** Documents the server refused since this chat was loaded. */
   const [deniedDocs, setDeniedDocs] = useState<ReadonlySet<string>>(new Set());
@@ -269,7 +281,7 @@ export function ChatThreadView({
               const canRetry = asked !== null && (asked.content !== "" || !!asked.attachments);
               const parts =
                 m.role === "assistant"
-                  ? splitArtifacts(m.content, { live: m.status === "streaming" })
+                  ? splitArtifacts(m.content, { live: m.status === "streaming", fences: prismsOn })
                   : [];
               return (
                 <li
