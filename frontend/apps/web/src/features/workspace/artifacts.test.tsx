@@ -148,6 +148,27 @@ describe("raw fence fallback", () => {
     expect(fenceArtifactKind("ts", "const a = 1")).toBeNull();
   });
 
+  test("a document, a short script that shows output, and file-writing JS are cards", () => {
+    const doc = ["# Launch plan", "", ...Array.from({ length: 14 }, (_, i) => `- step ${i}`)];
+    expect(fenceArtifactKind("markdown", doc.join("\n"))?.kind).toBe("markdown");
+    expect(fenceArtifactKind("md", doc.slice(1).join("\n"))).toBeNull();
+    expect(fenceArtifactKind("md", "# Title\n\nshort")).toBeNull();
+    const shortPy =
+      "nums = [3, 1, 2]\nnums.sort()\ntotal = sum(nums)\nmean = total / 3\nprint(mean)";
+    expect(fenceArtifactKind("python", shortPy)).toEqual({ kind: "code", language: "python" });
+    expect(fenceArtifactKind("python", shortPy.replace("print(mean)", "mean"))).toBeNull();
+    const fileJs = [
+      'const fs = require("fs");',
+      "const rows = [1, 2, 3];",
+      'const csv = rows.join("\\n");',
+      "const out = `${csv}\\n`;",
+      'fs.writeFileSync("out.csv", out);',
+    ].join("\n");
+    expect(fenceArtifactKind("js", fileJs)).toEqual({ kind: "code", language: "javascript" });
+    const md = ["```markdown", ...doc, "```"].join("\n");
+    expect(artifactsIn(md)[0]?.title).toBe("Launch plan");
+  });
+
   test("a qualifying fence splits the answer; others stay in the Markdown", () => {
     const md =
       "Diagram:\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\nSnippet:\n\n```ts\nconst a = 1;\n```";
