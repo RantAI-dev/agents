@@ -4126,7 +4126,7 @@ export interface components {
             ttlSeconds?: number | null;
             /**
              * Format: int32
-             * @description Specific immutable version to share; defaults to `latest_version` when omitted.
+             * @description Specific immutable version to share; defaults to the version the gallery shows.
              */
             version?: number | null;
         };
@@ -6590,6 +6590,11 @@ export interface components {
             /** Format: uuid */
             principalId?: string | null;
             principalKind: string;
+            /**
+             * Format: int32
+             * @description Version shown to an email invitee; omitted uses the version the gallery shows.
+             */
+            version?: number | null;
         };
         UpsertProjectGrantRequest: {
             accessLevel: string;

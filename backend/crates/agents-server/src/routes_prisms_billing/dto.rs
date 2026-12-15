@@ -317,6 +317,9 @@ pub struct UpsertPrismGrantRequest {
     #[serde(default)]
     pub email: Option<String>,
     pub access_level: String,
+    /// Version shown to an email invitee; omitted uses the version the gallery shows.
+    #[serde(default)]
+    pub version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -377,7 +380,7 @@ pub struct UpdatePrismCommentRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreatePublicLinkRequest {
     pub ttl_seconds: Option<i64>,
-    /// Specific immutable version to share; defaults to `latest_version` when omitted.
+    /// Specific immutable version to share; defaults to the version the gallery shows.
     #[serde(default)]
     pub version: Option<i32>,
 }
