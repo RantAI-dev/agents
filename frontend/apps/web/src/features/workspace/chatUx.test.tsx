@@ -30,6 +30,7 @@ import {
 import { contextFields, persistedMessageId, retryExtras, runChatTurn } from "./chatTurn";
 import { grownHeight, isUploadShortcut } from "./composerInput";
 import { findPrismBlock } from "./openInPrism";
+import { completedArtifacts, streamingArtifact, turnPrismIntent } from "./useChatArtifacts";
 import { isNearBottom } from "./useStickToBottom";
 
 const T = "2026-11-27T08:30:00.000Z";
@@ -48,6 +49,15 @@ const prism = (id: string, title: string, kind: string): PrismDto => ({
   latestVersion: 1,
   createdAt: T,
 });
+const mcpTool = (id: string, toolName: string, approvalPolicy: "automatic" | "ask") => ({
+  id,
+  toolName,
+  description: "",
+  approvalPolicy,
+  isDelegatedEnabled: true,
+  pinnedParams: null,
+  schemaSha256: "",
+});
 const CATALOG: ContextCatalog = {
   kbs: [kb("kb1", "Contracts", 12), kb("kb2", "HR policies", 1)],
   designSystems: [
@@ -61,26 +71,7 @@ const CATALOG: ContextCatalog = {
       credentialMode: "shared",
       isEnabled: true,
       createdAt: T,
-      tools: [
-        {
-          id: "t1",
-          toolName: "search_issues",
-          description: "",
-          approvalPolicy: "automatic",
-          isDelegatedEnabled: true,
-          pinnedParams: null,
-          schemaSha256: "",
-        },
-        {
-          id: "t2",
-          toolName: "create_issue",
-          description: "",
-          approvalPolicy: "ask",
-          isDelegatedEnabled: true,
-          pinnedParams: null,
-          schemaSha256: "",
-        },
-      ],
+      tools: [mcpTool("t1", "search_issues", "automatic"), mcpTool("t2", "create_issue", "ask")],
     },
   ] as McpServerDto[],
   prisms: [prism("p1", "Launch page", "html"), prism("p2", "Q3 review", "deck")],
@@ -383,6 +374,14 @@ describe("context forwarding", () => {
   test("A4: turnPrismsEnabled honors per-turn requestContext.prismsEnabled over global default", () => {
     const base = { excludeFromMemory: false, status: "active", createdAt: T };
     const page = `\`\`\`html\n<!doctype html><html><body><h1>Page</h1><p>${"x".repeat(200)}</p></body></html>\n\`\`\``;
+    const uMsg = (id: string, seq: number, content: string, prismsEnabled: boolean) => ({
+      ...base,
+      id,
+      seq,
+      role: "user",
+      content,
+      requestContext: { prismRefs: [], prismsEnabled },
+    });
     const detail = threadFromDetail({
       session: {
         id: "c1",
@@ -393,23 +392,9 @@ describe("context forwarding", () => {
         updatedAt: T,
       },
       messages: [
-        {
-          ...base,
-          id: "u1",
-          seq: 1,
-          role: "user",
-          content: "No prism please",
-          requestContext: { prismRefs: [], prismsEnabled: false },
-        },
+        uMsg("u1", 1, "No prism please", false),
         { ...base, id: "a1", seq: 2, role: "assistant", content: page },
-        {
-          ...base,
-          id: "u2",
-          seq: 3,
-          role: "user",
-          content: "With prism",
-          requestContext: { prismRefs: [], prismsEnabled: true },
-        },
+        uMsg("u2", 3, "With prism", true),
         { ...base, id: "a2", seq: 4, role: "assistant", content: page },
       ],
     });
@@ -449,12 +434,36 @@ describe("context forwarding", () => {
     expect(intentOf(t.messages, "Fix it")).toEqual(prismIntent);
     const asked = t.messages[0] as ThreadMessage;
     expect(asked.storedId).toBe(uid);
-    const retried = retryExtras(t.messages, "Fix it", [], asked.storedId ?? asked.id);
+    const retried = retryExtras(t.messages, "Fix it", [], asked.storedId ?? asked.id, true);
     expect(retried).toMatchObject({ retryOf: uid, prismIntent, prismsEnabled: false });
     const ref = { prismId: "p1", version: 2 };
-    const ctx = { prismIds: ["p1"], prismRefs: [ref], focusPrism: ref, prismsEnabled: true };
-    const local: ThreadMessage = { ...user, id: "u-local-9", ...ctx };
-    expect(retryExtras([local], "hi", [], "u-local-9")).toMatchObject({ retryOf: null, ...ctx });
+    const ctx = { prismIds: ["p1"], prismRefs: [ref], focusPrism: ref };
+    const local: ThreadMessage = { ...user, id: "u-local-9", ...ctx, prismsEnabled: false };
+    // Local-only retry (no persisted UUID) uses current Prisms preference, not stale local false.
+    expect(retryExtras([local], "hi", [], "u-local-9", true)).toMatchObject({
+      retryOf: null,
+      ...ctx,
+      prismsEnabled: true,
+    });
+    expect(retryExtras([local], "hi", [], "u-local-9")).not.toHaveProperty("prismsEnabled");
+  });
+
+  test("explicit fenced creation lifecycle honors turn prismIntent", () => {
+    const openFence = "```html\n<!doctype html><html><body><h1>Draft</h1>";
+    const closedFence = `${openFence}</body></html>\n\`\`\``;
+    expect(streamingArtifact(openFence)).toBeNull();
+    expect(streamingArtifact(openFence, { fences: true })?.kind).toBe("html");
+    expect(completedArtifacts("m1", closedFence)).toHaveLength(0);
+    expect(completedArtifacts("m1", closedFence, { fences: true })).toHaveLength(1);
+    expect(completedArtifacts("m1", `${closedFence}\n${closedFence}`, { fences: true })).toEqual(
+      [],
+    );
+    const intent = { create: { kind: "html" as const } };
+    const msgs: ThreadMessage[] = [
+      { ...user, id: "u-c", prismsEnabled: false, prismIntent: intent },
+      { id: "a-c", role: "assistant", content: closedFence, status: "done" },
+    ];
+    expect(turnPrismIntent(msgs, "a-c")).toEqual(intent);
   });
 
   test("Incognito never sends knowledge or memory; empty lists are omitted", () => {

@@ -5,6 +5,7 @@ import type {
   CodeLanguage,
   PrismIntent,
   PrismKind,
+  PrismRef,
   RantaiApi,
   RunPrismCodeResponse,
 } from "@rantai/api-client";
@@ -163,10 +164,19 @@ export function fixPrompt(req: FixRequest): string {
 
 /**
  * What goes with the prompt. Asking to edit a Prism shared for viewing is refused, so a shared one
- * goes as context.
+ * goes as a versioned context ref so the backend attaches the exact version comments target.
  */
-export function fixContext(req: FixRequest): { prismIds: string[]; prismIntent?: PrismIntent } {
-  if (!req.owned) return { prismIds: [req.prismId] };
+export function fixContext(req: FixRequest): {
+  prismIds: string[];
+  prismRefs?: PrismRef[];
+  prismIntent?: PrismIntent;
+} {
+  if (!req.owned) {
+    return {
+      prismIds: [],
+      prismRefs: [{ prismId: req.prismId, version: req.version }],
+    };
+  }
   return {
     prismIds: [],
     prismIntent: {
@@ -356,7 +366,12 @@ export function svgDataUrl(svg: string): string {
 
 // ---- Render cache ----
 
-const rendered = new Map<string, Promise<string>>();
+export interface RenderedPage {
+  html: string;
+  built: boolean;
+}
+
+const rendered = new Map<string, Promise<RenderedPage>>();
 const renderedSync = new Map<string, string>();
 
 /** Synchronous cache read so remounting a preview never flashes or races an empty `srcDoc=""`. */
@@ -376,17 +391,21 @@ export class BuildFailedError extends Error {
 }
 
 /**
- * Compiled HTML per immutable `prismId:version`. A failed build still returns its diagnostic page
- * to show, but is never cached, so the next look asks the server again.
+ * Compiled HTML per immutable `prismId:version` with build status. A failed build still returns its
+ * diagnostic page to show, but is never cached, so the next look asks the server again.
  */
-export function loadRenderedHtml(api: RantaiApi, prismId: string, version: number) {
+export function loadRenderedPage(
+  api: RantaiApi,
+  prismId: string,
+  version: number,
+): Promise<RenderedPage> {
   const key = `${prismId}:${version}`;
   let hit = rendered.get(key);
   if (!hit) {
-    hit = api.renderPrismPage(prismId, version).then(({ html, built }) => {
-      if (built) renderedSync.set(key, html);
+    hit = api.renderPrismPage(prismId, version).then((page) => {
+      if (page.built) renderedSync.set(key, page.html);
       else rendered.delete(key);
-      return html;
+      return page;
     });
     rendered.set(key, hit);
     hit.catch(() => {
@@ -395,6 +414,14 @@ export function loadRenderedHtml(api: RantaiApi, prismId: string, version: numbe
     });
   }
   return hit;
+}
+
+/**
+ * Compiled HTML per immutable `prismId:version`. A failed build still returns its diagnostic page
+ * to show, but is never cached, so the next look asks the server again.
+ */
+export function loadRenderedHtml(api: RantaiApi, prismId: string, version: number) {
+  return loadRenderedPage(api, prismId, version).then((page) => page.html);
 }
 
 /** The standalone page of a version that built; a diagnostic page is never a deliverable. */

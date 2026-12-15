@@ -1,4 +1,4 @@
-import type { PrismKind, RantaiApi } from "@rantai/api-client";
+import type { CodeLanguage, PrismKind, RantaiApi } from "@rantai/api-client";
 import { Button, Icon } from "@rantai/ui";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { askAgentToEdit } from "./quickEdit";
@@ -19,6 +19,10 @@ export interface AskPaneProps {
   nextVersion: number;
   /** The model that wrote the viewed version, when an AI did. */
   model?: string | null | undefined;
+  /** Stored runtime language for `code` Prisms. */
+  language?: CodeLanguage | null | undefined;
+  /** Stored entry file (e.g. `main.py`) for `code` Prisms. */
+  entryFile?: string | null | undefined;
   /** Called after a new version was saved, with its number. */
   onSaved: (version: number) => void;
 }
@@ -26,7 +30,17 @@ export interface AskPaneProps {
 const SUGGESTIONS = ["Make the headline punchier", "Tighten the copy", "Use a darker theme"];
 
 /** Plain-language edits: the agent rewrites the viewed version and the result is saved as new. */
-export function AskPane({ api, prism, kind, body, nextVersion, model, onSaved }: AskPaneProps) {
+export function AskPane({
+  api,
+  prism,
+  kind,
+  body,
+  nextVersion,
+  model,
+  language,
+  entryFile,
+  onSaved,
+}: AskPaneProps) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<EditEntry[]>([]);
   const [busy, setBusy] = useState(false);
@@ -53,6 +67,8 @@ export function AskPane({ api, prism, kind, body, nextVersion, model, onSaved }:
       controller.signal,
       nextVersion - 1,
       model,
+      language,
+      entryFile,
     ).then((r) => {
       if (r.kind === "saved") {
         finish(`Saved as v${r.version.version}.`);

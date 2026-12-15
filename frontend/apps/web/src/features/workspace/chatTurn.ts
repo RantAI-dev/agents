@@ -96,19 +96,26 @@ export function retryExtras(
   prompt: string,
   attachments: readonly ChatAttachmentDto[] = [],
   retryOf?: string,
+  currentPrismsEnabled?: boolean,
 ) {
   const original =
     (retryOf
       ? messages.find((m) => m.role === "user" && (m.storedId === retryOf || m.id === retryOf))
       : undefined) ?? messages.filter((m) => m.role === "user" && m.content === prompt).at(-1);
   const persisted = persistedMessageId(original?.storedId ?? retryOf);
+  const prismIntent = original?.prismIntent ?? intentOf(messages, prompt);
+  const prismsEnabled = persisted
+    ? original?.prismsEnabled
+    : currentPrismsEnabled !== undefined
+      ? Boolean(prismIntent) || currentPrismsEnabled
+      : undefined;
   return {
     prismIds: persisted ? ([] as string[]) : [...(original?.prismIds ?? [])],
     ...(persisted || !original?.prismRefs?.length ? {} : { prismRefs: [...original.prismRefs] }),
     ...(persisted || original?.focusPrism === undefined ? {} : { focusPrism: original.focusPrism }),
     attachments: [...attachments],
-    prismIntent: original?.prismIntent ?? intentOf(messages, prompt),
-    ...(original?.prismsEnabled !== undefined ? { prismsEnabled: original.prismsEnabled } : {}),
+    prismIntent,
+    ...(prismsEnabled !== undefined ? { prismsEnabled } : {}),
     retryOf: persisted,
   };
 }

@@ -183,7 +183,10 @@ describe("iframe bridge → console → Fix with AI", () => {
     expect(prompt).not.toContain("rantai-artifact");
     const prismIntent = { edit: { prismId: ID, version: 2 } };
     expect(fixContext({ ...req, owned: true })).toEqual({ prismIds: [], prismIntent });
-    expect(fixContext({ ...req, owned: false })).toEqual({ prismIds: [ID] });
+    expect(fixContext({ ...req, owned: false })).toEqual({
+      prismIds: [],
+      prismRefs: [{ prismId: ID, version: 2 }],
+    });
   });
 
   test("fixing an older version asks first, and restoring says so to the server", () => {

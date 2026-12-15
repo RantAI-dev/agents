@@ -8,7 +8,7 @@ import { AskPane } from "./AskPane";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { SourcePane } from "./SourcePane";
 import { asPrismKind, latestVersion } from "./prismModel";
-import { type FixRequest, codeLanguageOf } from "./prismRuntime";
+import type { FixRequest } from "./prismRuntime";
 import { HUMAN_KIND_LABELS } from "./prismTemplates";
 import { askAgentToEdit } from "./quickEdit";
 
@@ -108,10 +108,7 @@ export function PrismStudio({
     const targetVersion = versions.find((v) => v.version === req.version) ?? current;
     const targetBody = targetVersion?.bodyContent ?? body;
     const targetLanguage =
-      kind === "code"
-        ? (normalizeLanguage(targetVersion?.language ?? undefined) ??
-          codeLanguageOf(targetBody, targetVersion?.entryFile))
-        : undefined;
+      kind === "code" ? normalizeLanguage(targetVersion?.language ?? undefined) : undefined;
     void askAgentToEdit(
       api,
       prism,
@@ -122,6 +119,7 @@ export function PrismStudio({
       nextVersion - 1,
       targetVersion?.model,
       targetLanguage,
+      targetVersion?.entryFile,
     ).then((r) => {
       if (r.kind === "saved") onSaved(r.version.version);
       else setNotice(r.kind === "unchanged" ? "The agent found nothing to change." : r.message);
@@ -193,6 +191,10 @@ export function PrismStudio({
                 body={body}
                 nextVersion={nextVersion}
                 model={current?.model}
+                language={
+                  kind === "code" ? normalizeLanguage(current?.language ?? undefined) : undefined
+                }
+                entryFile={current?.entryFile}
                 onSaved={onSaved}
               />
             ) : (
