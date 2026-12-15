@@ -6,13 +6,14 @@ use std::time::Duration;
 use agents_auth::sessions::{ActorRef, Principal};
 use agents_db::ai_policy::{AiPolicyStore, TenantAiPolicy};
 use agents_kernel::{ApiError, ErrorCode, TenantId, UserId};
+use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::prism_repair::attempt_repair;
 use super::prism_validate::{
     CheckInput, OccurrenceKey, PendingPrismCheck, finish_validation, load_check_input,
-    validate_body,
+    parse_diagnostics, validate_body,
 };
 use crate::AppState;
 use crate::routes_workspace::chat_guard::compiled_policy;
@@ -21,6 +22,8 @@ use crate::routes_workspace::chat_guard::compiled_policy;
 const PENDING_GRACE_SECONDS: f64 = 1.0;
 /// A `checking` row older than this belongs to a crashed worker and may be reclaimed.
 const CHECKING_STALE_MINUTES: i32 = 10;
+/// A `repairing` occurrence older than this belongs to a crashed worker and may be reclaimed.
+const REPAIR_STALE_MINUTES: i32 = 15;
 /// The post-commit task checks new versions at once; this loop only recovers what a restart or
 /// crash left behind, and each pass opens a transaction per tenant, so it need not hurry.
 const IDLE_POLL: Duration = Duration::from_secs(2);
@@ -30,8 +33,17 @@ struct ClaimedCheck {
     owner_user_id: UserId,
     prism_id: Uuid,
     version: i32,
+    claimed_at: DateTime<Utc>,
     occurrence: Option<OccurrenceKey>,
     input: CheckInput,
+    policy: TenantAiPolicy,
+}
+
+struct StrandedRepair {
+    tenant_id: TenantId,
+    owner_user_id: UserId,
+    check: PendingPrismCheck,
+    diagnostics: Vec<String>,
     policy: TenantAiPolicy,
 }
 
@@ -55,7 +67,7 @@ async fn claim_next_in_tenant(
         .begin_tenant(tenant_id, None)
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let claimed: Option<(Uuid, i32)> = sqlx::query_as(
+    let claimed: Option<(Uuid, i32, Option<DateTime<Utc>>)> = sqlx::query_as(
         "WITH candidate AS ( \
            SELECT v.prism_id, v.version FROM prism_versions v \
            JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
@@ -74,7 +86,7 @@ async fn claim_next_in_tenant(
          SET validation_status = 'checking', validation_checked_at = now() \
          FROM candidate c \
          WHERE v.tenant_id = $1 AND v.prism_id = c.prism_id AND v.version = c.version \
-         RETURNING v.prism_id, v.version",
+         RETURNING v.prism_id, v.version, v.validation_checked_at",
     )
     .bind(tenant_id.as_uuid())
     .bind(PENDING_GRACE_SECONDS)
@@ -82,7 +94,7 @@ async fn claim_next_in_tenant(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let Some((prism_id, version)) = claimed else {
+    let Some((prism_id, version, Some(claimed_at))) = claimed else {
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -126,6 +138,7 @@ async fn claim_next_in_tenant(
         owner_user_id: UserId::from_uuid(owner_user_id),
         prism_id,
         version,
+        claimed_at,
         occurrence: occurrence.map(|(chat_id, message_id, ordinal)| OccurrenceKey {
             chat_id,
             message_id,
@@ -134,6 +147,117 @@ async fn claim_next_in_tenant(
         input,
         policy,
     }))
+}
+
+/// Finds an eligible `invalid` AI version whose occurrence never had repair claimed (e.g. a
+/// crash right after `finish_validation(invalid)`) or whose repair claim went stale.
+async fn find_stranded_repair_in_tenant(
+    state: &AppState,
+    tenant_uuid: Uuid,
+) -> Result<Option<StrandedRepair>, ApiError> {
+    let Some(pool) = state.db.as_ref() else {
+        return Err(ApiError::new(ErrorCode::Unavailable));
+    };
+    let tenant_id = TenantId::from_uuid(tenant_uuid);
+    let mut tx = pool
+        .begin_tenant(tenant_id, None)
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    type StrandedRow = (Uuid, Uuid, String, i32, Uuid, i32, Option<String>);
+    let candidates: Vec<StrandedRow> = sqlx::query_as(
+        "SELECT p.owner_user_id, o.chat_id, o.message_id, o.ordinal, v.prism_id, v.version, \
+                v.validation_diagnostics \
+         FROM prism_versions v \
+         JOIN prisms p \
+           ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+          AND p.deleted_at IS NULL AND p.latest_version = v.version \
+         JOIN chat_prism_occurrences o \
+           ON o.tenant_id = v.tenant_id AND o.prism_id = v.prism_id \
+          AND o.version = v.version AND o.outcome = 'saved' \
+         WHERE v.tenant_id = $1 \
+           AND v.origin = 'ai' \
+           AND v.validation_status = 'invalid' \
+           AND o.message_id ~ '^[0-9a-fA-F-]{36}$' \
+           AND ( \
+             (o.repair_status IS NULL \
+              AND COALESCE(v.validation_checked_at, v.created_at) \
+                  <= now() - make_interval(secs => $2)) \
+             OR (o.repair_status = 'repairing' \
+                 AND o.repair_claimed_at < now() - make_interval(mins => $3)) \
+           ) \
+         ORDER BY COALESCE(v.validation_checked_at, v.created_at) ASC, v.version ASC \
+         LIMIT 10",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(PENDING_GRACE_SECONDS)
+    .bind(REPAIR_STALE_MINUTES)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let policy = if candidates.is_empty() {
+        None
+    } else {
+        Some(
+            AiPolicyStore::get(&mut tx)
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?,
+        )
+    };
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let Some(policy) = policy else {
+        return Ok(None);
+    };
+    // `chat_sessions` and `chat_messages` are RLS-scoped to `app_user_id()`, so verify message
+    // eligibility under the Prism owner's user scope.
+    for (owner_user_id, chat_id, message_id, ordinal, prism_id, version, diagnostics) in candidates
+    {
+        let owner = UserId::from_uuid(owner_user_id);
+        let mut user_tx = pool
+            .begin_tenant(tenant_id, Some(owner))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+               SELECT 1 FROM chat_sessions s \
+               JOIN chat_messages m \
+                 ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
+               WHERE s.tenant_id = $1 AND s.id = $2 \
+                 AND s.is_incognito = false AND s.deleted_at IS NULL \
+                 AND m.status = 'active' AND m.stopped IS NULL \
+                 AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
+                 AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
+             )",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(chat_id)
+        .bind(&message_id)
+        .bind(ordinal)
+        .fetch_one(user_tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        user_tx
+            .commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        if eligible {
+            return Ok(Some(StrandedRepair {
+                tenant_id,
+                owner_user_id: owner,
+                check: PendingPrismCheck {
+                    chat_id,
+                    message_id,
+                    ordinal,
+                    prism_id,
+                    version,
+                },
+                diagnostics: parse_diagnostics(diagnostics.as_deref()),
+                policy,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiError> {
@@ -146,15 +270,20 @@ async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiE
         claimed.input.design_snapshot.as_ref(),
     )
     .await;
-    finish_validation(
+    let (applied, _) = finish_validation(
         state,
         &principal,
         claimed.prism_id,
         claimed.version,
+        claimed.claimed_at,
         &checked,
         claimed.occurrence.as_ref(),
     )
     .await?;
+    if !applied {
+        // Another worker reclaimed this check while we were running; discard our lost result.
+        return Ok(());
+    }
     if checked.status == "invalid"
         && let Some(occurrence) = claimed.occurrence
     {
@@ -171,6 +300,22 @@ async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiE
         attempt_repair(state, &principal, &check, &checked.diagnostics, &policy).await;
     }
     Ok(())
+}
+
+async fn run_stranded_repair(state: &AppState, stranded: StrandedRepair) {
+    let principal =
+        Principal::background(ActorRef::new(stranded.tenant_id, stranded.owner_user_id));
+    let Ok(policy) = compiled_policy(state, stranded.tenant_id, &stranded.policy) else {
+        return;
+    };
+    attempt_repair(
+        state,
+        &principal,
+        &stranded.check,
+        &stranded.diagnostics,
+        &policy,
+    )
+    .await;
 }
 
 async fn process_next_inner(
@@ -190,6 +335,10 @@ async fn process_next_inner(
     for tenant_uuid in tenant_ids {
         if let Some(claimed) = claim_next_in_tenant(state, tenant_uuid).await? {
             run_claimed(state, claimed).await?;
+            return Ok(true);
+        }
+        if let Some(stranded) = find_stranded_repair_in_tenant(state, tenant_uuid).await? {
+            run_stranded_repair(state, stranded).await;
             return Ok(true);
         }
     }

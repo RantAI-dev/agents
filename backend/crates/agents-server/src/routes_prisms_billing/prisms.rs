@@ -23,30 +23,7 @@ use crate::AppState;
 use crate::http::request_id;
 use crate::routes_kb_mcp::workspace_features::{WorkspaceFeature, require_member_feature};
 
-pub(super) fn prism_kind_str(kind: PrismKind) -> &'static str {
-    match kind {
-        PrismKind::Html => "html",
-        PrismKind::React => "react",
-        PrismKind::Markdown => "markdown",
-        PrismKind::Mermaid => "mermaid",
-        PrismKind::Svg => "svg",
-        PrismKind::Deck => "deck",
-        PrismKind::Code => "code",
-    }
-}
-
-pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
-    match value {
-        "html" => Some(PrismKind::Html),
-        "react" => Some(PrismKind::React),
-        "markdown" => Some(PrismKind::Markdown),
-        "mermaid" => Some(PrismKind::Mermaid),
-        "svg" => Some(PrismKind::Svg),
-        "deck" => Some(PrismKind::Deck),
-        "code" => Some(PrismKind::Code),
-        _ => None,
-    }
-}
+pub(super) use super::prism_save_helpers::{parse_prism_kind, prism_kind_str};
 
 type VersionListRow = (
     Uuid,
@@ -728,12 +705,18 @@ async fn create_prism_version(
     let origin = body
         .origin
         .unwrap_or(super::dto::PrismVersionOrigin::Person);
+    let stored_model = body
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, \
             body_content, design_snapshot_json, entry_file, language, saved_by_person, \
-            validation_status, origin) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13)",
+            validation_status, origin, model) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -748,6 +731,7 @@ async fn create_prism_version(
     .bind(stored_language.map(|l| l.as_str()))
     .bind(origin.saved_by_person())
     .bind(origin.as_str())
+    .bind(stored_model.as_deref())
     .execute(tx.conn())
     .await
     .is_err()
@@ -794,8 +778,7 @@ async fn create_prism_version(
             .map_or_else(Vec::new, |v| v.validation_diagnostics.clone()),
         repair_status: view.and_then(|v| v.repair_status),
         resolved_theme,
-        // A person's save names no model.
-        model: None,
+        model: stored_model,
     })
     .into_response()
 }

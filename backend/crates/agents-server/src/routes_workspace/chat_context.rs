@@ -274,10 +274,13 @@ impl ChatContext {
             Some(ds_id) => load_design_system_block(tx, ds_id).await?,
             None => (None, None),
         };
-        // Prisms are worked out once per turn: the personal setting, or an explicit
-        // intent. Incognito follows the same setting (see `load_user_context_scoped`);
-        // it still saves nothing, which `store_turn` enforces separately.
-        let prisms_enabled = user_ctx.prefs.prisms || body.prism_intent.is_some();
+        // Prisms are worked out once per turn: the personal setting (or stored retry context),
+        // or an explicit intent. Incognito follows the same setting (see
+        // `load_user_context_scoped`); it still saves nothing, which `store_turn` enforces.
+        let prisms_enabled = body
+            .prisms_enabled_override
+            .unwrap_or(user_ctx.prefs.prisms)
+            || body.prism_intent.is_some();
         let mut prism_turn = PrismTurnState {
             enabled: prisms_enabled,
             create_intent: false,
@@ -298,6 +301,7 @@ impl ChatContext {
             prism_turn.known.push(KnownPrismHead {
                 prism_id: target.prism_id,
                 version: target.head_version,
+                shown_version: Some(target.chosen_version),
                 tag_id: target.tag_id.clone(),
                 kind: target.kind.clone(),
             });

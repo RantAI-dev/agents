@@ -1,6 +1,7 @@
 //! Wave 2 Prism endpoints: version-pinned Duplicate/Remix (fresh ownership, zero inherited share
 //! links), durable server-side Chat <-> Prism artifact bindings, and Design System snapshot helper.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use agents_db::TenantTx;
@@ -414,6 +415,31 @@ async fn get_chat_prism_registry(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
 
+        // Require current `prism.view` before returning any Prism metadata or validation
+        // diagnostics in the chat registry; revoked or inaccessible Prisms stay opaque.
+        let mut candidate_prisms: HashSet<Uuid> = HashSet::new();
+        for row in &binding_rows {
+            candidate_prisms.insert(row.1);
+        }
+        for row in &occ_rows {
+            candidate_prisms.insert(row.3);
+        }
+        let mut viewable_prisms: HashSet<Uuid> = HashSet::new();
+        for prism_id in candidate_prisms {
+            let req = AuthzRequest {
+                user_id: principal.user_id,
+                feature_key: "prisms".to_owned(),
+                permission: "prism.view".to_owned(),
+                resource_kind: "prism".to_owned(),
+                resource_id: prism_id,
+                required_level: AccessLevel::View,
+                target_org_unit_id: None,
+            };
+            if authorize(&mut tx, &req, ErrorCode::NotFound).await.is_ok() {
+                viewable_prisms.insert(prism_id);
+            }
+        }
+
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -435,6 +461,9 @@ async fn get_chat_prism_registry(
                         v_at,
                         repair_status,
                     )| {
+                        let allowed = viewable_prisms.contains(&prism_id);
+                        let head_version = allowed.then_some(head_version).flatten();
+                        let current_version = allowed.then_some(current_version).flatten();
                         let status = match head_version {
                             None => "failed",
                             Some(head) if head != latest_version => "conflict",
@@ -450,16 +479,22 @@ async fn get_chat_prism_registry(
                             latest_sha256,
                             status,
                             current_version,
-                            validation_status: super::prism_validate::effective_status(
-                                v_status.as_deref(),
-                                v_at,
-                                Utc::now(),
-                            )
+                            validation_status: if allowed {
+                                super::prism_validate::effective_status(
+                                    v_status.as_deref(),
+                                    v_at,
+                                    Utc::now(),
+                                )
+                            } else {
+                                "unchecked"
+                            }
                             .to_owned(),
-                            validation_diagnostics: super::prism_validate::parse_diagnostics(
-                                v_diag.as_deref(),
-                            ),
-                            repair_status,
+                            validation_diagnostics: if allowed {
+                                super::prism_validate::parse_diagnostics(v_diag.as_deref())
+                            } else {
+                                Vec::new()
+                            },
+                            repair_status: allowed.then_some(repair_status).flatten(),
                         }
                     },
                 )
@@ -482,6 +517,8 @@ async fn get_chat_prism_registry(
                         outcome,
                         base_version,
                     )| {
+                        let allowed = viewable_prisms.contains(&prism_id);
+                        let head_version = allowed.then_some(head_version).flatten();
                         ChatPrismOccurrenceDto {
                             binding_key: slug.clone(),
                             status: if head_version.is_some() {
@@ -497,16 +534,22 @@ async fn get_chat_prism_registry(
                             prism_id,
                             version,
                             content_sha256,
-                            validation_status: super::prism_validate::effective_status(
-                                v_status.as_deref(),
-                                v_at,
-                                Utc::now(),
-                            )
+                            validation_status: if allowed {
+                                super::prism_validate::effective_status(
+                                    v_status.as_deref(),
+                                    v_at,
+                                    Utc::now(),
+                                )
+                            } else {
+                                "unchecked"
+                            }
                             .to_owned(),
-                            validation_diagnostics: super::prism_validate::parse_diagnostics(
-                                v_diag.as_deref(),
-                            ),
-                            repair_status,
+                            validation_diagnostics: if allowed {
+                                super::prism_validate::parse_diagnostics(v_diag.as_deref())
+                            } else {
+                                Vec::new()
+                            },
+                            repair_status: allowed.then_some(repair_status).flatten(),
                         }
                     },
                 )
@@ -698,18 +741,21 @@ async fn save_chat_prism(
             if let Some(PrismIntent::Edit(edit)) = &ctx.prism_intent {
                 known.push(KnownPrism {
                     prism_id: edit.prism_id,
+                    shown_version: Some(edit.version),
                     head_version: None,
                 });
             }
             for reference in &ctx.prism_refs {
                 known.push(KnownPrism {
                     prism_id: reference.prism_id,
+                    shown_version: reference.version,
                     head_version: reference.version,
                 });
             }
             if let Some(focus) = &ctx.focus_prism {
                 known.push(KnownPrism {
                     prism_id: focus.prism_id,
+                    shown_version: focus.version,
                     head_version: focus.version,
                 });
             }

@@ -1,15 +1,42 @@
 //! Design/language helpers shared by Prism creation, versioning and answer saves.
 
+use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::{ApiError, ErrorCode, FieldError};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, PrismKind};
 use agents_sandbox::CodeLanguage;
+use agents_sandbox::artifact_tags::slugify;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::prism_save::{ArtifactSaveBase, content_type_for, language_from_entry};
+use super::prism_save::{ArtifactSaveBase, SavedArtifact, content_type_for, language_from_entry};
 use super::prism_sync::resolve_design_snapshot;
+
+pub(super) fn prism_kind_str(kind: PrismKind) -> &'static str {
+    match kind {
+        PrismKind::Html => "html",
+        PrismKind::React => "react",
+        PrismKind::Markdown => "markdown",
+        PrismKind::Mermaid => "mermaid",
+        PrismKind::Svg => "svg",
+        PrismKind::Deck => "deck",
+        PrismKind::Code => "code",
+    }
+}
+
+pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
+    match value {
+        "html" => Some(PrismKind::Html),
+        "react" => Some(PrismKind::React),
+        "markdown" => Some(PrismKind::Markdown),
+        "mermaid" => Some(PrismKind::Mermaid),
+        "svg" => Some(PrismKind::Svg),
+        "deck" => Some(PrismKind::Deck),
+        "code" => Some(PrismKind::Code),
+        _ => None,
+    }
+}
 
 /// Replaces any caller-supplied metadata for the entry file with the size and digest derived
 /// from the source text that is actually stored.
@@ -115,6 +142,140 @@ pub(super) fn known_head_for(base: &ArtifactSaveBase, prism_id: Uuid) -> Option<
     })
 }
 
+pub(super) fn known_shown_for(base: &ArtifactSaveBase, prism_id: Uuid) -> Option<i32> {
+    base.known_prisms
+        .as_ref()
+        .and_then(|known| known.iter().find(|entry| entry.prism_id == prism_id))
+        .and_then(|entry| entry.shown_version)
+}
+
+/// Builds a message-scoped binding key that is parser-compatible (`^[a-z0-9-]+$`, <= 64 chars)
+/// and invariant under `slugify`, so follow-up turns can round-trip it as a tag `id`.
+pub(crate) fn scoped_binding_key(raw_slug: &str, message_id: Uuid, ordinal: i32) -> String {
+    let digest = sha256_hex(&format!("{message_id}:{ordinal}:{raw_slug}"));
+    let suffix = digest.get(..8).unwrap_or("00000000");
+    let clean: String = slugify(raw_slug)
+        .chars()
+        .map(|ch| if ch == '_' { '-' } else { ch })
+        .collect();
+    let mut normalized = String::with_capacity(clean.len());
+    let mut last_dash = true;
+    for ch in clean.chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            normalized.push(ch);
+            last_dash = false;
+        } else if ch == '-' && !last_dash {
+            normalized.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = normalized.trim_matches('-');
+    let base = if trimmed.is_empty() {
+        "artifact"
+    } else {
+        trimmed
+    };
+    let max_prefix = 64 - 1 - suffix.len();
+    let prefix: String = base
+        .chars()
+        .take(max_prefix)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned();
+    let prefix = if prefix.is_empty() {
+        "artifact".to_owned()
+    } else {
+        prefix
+    };
+    format!("{prefix}-{suffix}")
+}
+
+/// The version a browser saved for this answer before the server did. Those occurrences carry the
+/// browser's own message id, so only the text, kind, ordinal and time tie them to the stored
+/// message; without a unique match, opening an old card must not guess.
+pub(super) async fn saved_by_old_client(
+    tx: &mut TenantTx<'_>,
+    tenant: Uuid,
+    chat: Uuid,
+    message_id: Uuid,
+    ordinal: i32,
+    sha: &str,
+    kind: &str,
+) -> Result<Option<SavedArtifact>, ApiError> {
+    let mut rows: Vec<(String, Uuid, i32, i32, String)> = sqlx::query_as(
+        "SELECT o.slug, o.prism_id, o.version, p.latest_version, p.kind \
+         FROM chat_prism_occurrences o \
+         JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id AND p.deleted_at IS NULL \
+         JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.chat_id AND m.id = $3 \
+         WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.content_sha256 = $4 \
+           AND o.ordinal = $5 AND p.kind = $6 AND o.outcome = 'saved' \
+           AND o.message_id LIKE 'a-%' AND o.created_at >= m.created_at \
+         ORDER BY o.created_at LIMIT 2",
+    )
+    .bind(tenant)
+    .bind(chat)
+    .bind(message_id)
+    .bind(sha)
+    .bind(ordinal)
+    .bind(kind)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if rows.len() != 1 {
+        return Ok(None);
+    }
+    let Some((binding_key, prism_id, version, latest_version, kind)) = rows.pop() else {
+        return Ok(None);
+    };
+    Ok(Some(SavedArtifact {
+        binding_key,
+        prism_id,
+        version,
+        latest_version,
+        kind,
+        sha256: sha.to_owned(),
+        ordinal,
+        base_version: None,
+        created_new: false,
+    }))
+}
+
+/// Binds the old card's slug to the legacy saved Prism when this chat has none yet, without
+/// lowering a newer binding of the same Prism.
+pub(super) async fn reconcile_legacy_binding(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat: Uuid,
+    saved: &SavedArtifact,
+    kind: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO chat_prism_bindings \
+           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+         ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
+           prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
+           latest_version = CASE WHEN chat_prism_bindings.prism_id = EXCLUDED.prism_id \
+             THEN GREATEST(chat_prism_bindings.latest_version, EXCLUDED.latest_version) \
+             ELSE EXCLUDED.latest_version END, \
+           latest_sha256 = CASE WHEN chat_prism_bindings.prism_id = EXCLUDED.prism_id \
+               AND chat_prism_bindings.latest_version > EXCLUDED.latest_version \
+             THEN chat_prism_bindings.latest_sha256 ELSE EXCLUDED.latest_sha256 END, \
+           updated_at = now()",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(chat)
+    .bind(&saved.binding_key)
+    .bind(saved.prism_id)
+    .bind(kind)
+    .bind(saved.version)
+    .bind(&saved.sha256)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(())
+}
+
 /// Serialises one save path with the occurrence or binding it changes.
 pub(super) async fn advisory_lock(tx: &mut TenantTx<'_>, key: &str) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -123,4 +284,34 @@ pub(super) async fn advisory_lock(tx: &mut TenantTx<'_>, key: &str) -> Result<()
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_binding_key_is_slugify_invariant_and_bounded() {
+        let msg = Uuid::now_v7();
+        for (raw, ordinal) in [
+            ("chart", 0),
+            ("my_chart_2", 1),
+            ("", 2),
+            ("Chart: With Spaces!", 0),
+            (&"a".repeat(100), 3),
+        ] {
+            let scoped = scoped_binding_key(raw, msg, ordinal);
+            assert!(scoped.len() <= 64, "too long: {scoped}");
+            assert!(
+                scoped
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-'),
+                "invalid chars: {scoped}"
+            );
+            assert_eq!(slugify(&scoped), scoped, "not slugify-invariant: {scoped}");
+        }
+        let k0 = scoped_binding_key("chart", msg, 0);
+        let k1 = scoped_binding_key("chart", msg, 1);
+        assert_ne!(k0, k1);
+    }
 }

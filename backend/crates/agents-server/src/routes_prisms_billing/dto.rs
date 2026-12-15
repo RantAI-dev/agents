@@ -152,6 +152,9 @@ pub struct CreatePrismVersionRequest {
     /// Who made this version: omitted is `person`; `ai` for Quick Edit and Fix with AI.
     #[serde(default)]
     pub origin: Option<PrismVersionOrigin>,
+    /// The model that wrote this version when made by AI (e.g. Studio Quick Edit / Fix with AI).
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

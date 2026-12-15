@@ -377,6 +377,9 @@ pub struct PostMessageRequest {
     /// Only the first message of an empty session can set it (§3.4).
     #[serde(default)]
     pub routing: Option<String>,
+    /// Internal override restored from `StoredRequestContext.prisms_enabled` on `retryOf`.
+    #[serde(skip)]
+    pub(crate) prisms_enabled_override: Option<bool>,
 }
 
 /// How a run stands after a cancel.
