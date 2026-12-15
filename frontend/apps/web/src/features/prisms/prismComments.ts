@@ -178,6 +178,38 @@ export function needsReview(
   return locate(kind, source, readAnchor(c.anchor), false).type !== "found";
 }
 
+export interface CommentsFixSelection {
+  placeable: CommentThread[];
+  skipped: CommentThread[];
+  payload: string | null;
+}
+
+/**
+ * Re-checks each comment thread against `version`'s `source`, drops any that cannot be placed
+ * unambiguously, and builds the AI fix payload for the remaining ones (or `null` if none fit).
+ */
+export function prepareCommentsFixForVersion(
+  title: string,
+  kind: PrismKind,
+  version: number,
+  source: string,
+  threads: readonly CommentThread[],
+  consoleErrors: readonly string[] = [],
+): CommentsFixSelection {
+  const placeable: CommentThread[] = [];
+  const skipped: CommentThread[] = [];
+  for (const thread of threads) {
+    if (needsReview(thread.root, kind, version, source)) skipped.push(thread);
+    else placeable.push(thread);
+  }
+  if (placeable.length === 0) return { placeable, skipped, payload: null };
+  return {
+    placeable,
+    skipped,
+    payload: buildCommentsFixPayload(title, kind, version, source, placeable, consoleErrors),
+  };
+}
+
 /** Builds structured review/debug instructions for AI from 1 or N comments + console errors. */
 export function buildCommentsFixPayload(
   title: string,

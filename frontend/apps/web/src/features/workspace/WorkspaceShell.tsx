@@ -3,6 +3,7 @@ import type {
   ChatAttachmentDto,
   ChatSessionDto,
   KbDto,
+  PrismRef,
   ProjectDto,
 } from "@rantai/api-client";
 import { useEffect, useReducer, useState } from "react";
@@ -214,7 +215,13 @@ export function WorkspaceShell({
     void runChatTurn(api, input, threadDispatch, answer.watch(), onCreated, answer.session());
   };
 
-  const send = (text: string, extras: SendExtras = { prismIds: [] }) => {
+  const send = (
+    text: string,
+    extras: SendExtras & {
+      prismRefs?: readonly PrismRef[] | undefined;
+      prismsEnabled?: boolean | undefined;
+    } = { prismIds: [] },
+  ) => {
     if (thread.streaming || pendingChat) return;
     startTurn({
       chatId: thread.chatId,
@@ -224,10 +231,11 @@ export function WorkspaceShell({
       projectId: incognito ? null : selectedProjectId,
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
       prismIds: extras.prismIds,
+      ...(extras.prismRefs?.length ? { prismRefs: extras.prismRefs } : {}),
       prismIntent: extras.prismIntent,
       focusPrism: focusPrismFor(artifacts.target, extras),
       retryOf: extras.retryOf,
-      prismsEnabled: prismsEnabled(),
+      prismsEnabled: extras.prismsEnabled ?? (Boolean(extras.prismIntent) || prismsEnabled()),
       attachments: extras.attachments ?? [],
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
@@ -264,6 +272,7 @@ export function WorkspaceShell({
       text: prompt,
       ...targetFields(),
       projectId: project.id,
+      prismsEnabled: prismsEnabled(),
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory,
@@ -287,6 +296,7 @@ export function WorkspaceShell({
       ...targetFields(),
       projectId: null,
       prismIntent: { create: kind ? { kind } : {} },
+      prismsEnabled: true,
       toolIds: chatCtx.toolIds,
       designSystemId,
       useMemory: chatCtx.useMemory,

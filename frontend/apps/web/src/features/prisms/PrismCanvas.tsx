@@ -15,9 +15,9 @@ import { downloadBlob, downloadText, printWithClass, svgToPngBlob } from "./canv
 import { CanvasGlyph } from "./canvasGlyphs";
 import {
   type CommentThread,
-  buildCommentsFixPayload,
   commentedLineCounts,
   needsReview,
+  prepareCommentsFixForVersion,
   previewPinsForVersion,
 } from "./prismComments";
 import { asPrismKind, latestVersion } from "./prismModel";
@@ -106,7 +106,10 @@ export function PrismCanvas({
   const [captured, setCaptured] = useState<{ key: string; svg: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   /** A fix asked for on an older version, waiting for the person to pick which one to fix. */
-  const [oldFix, setOldFix] = useState<FixRequest | null>(null);
+  const [oldFix, setOldFix] = useState<{
+    request: FixRequest;
+    threads?: readonly CommentThread[];
+  } | null>(null);
   const { prism } = detail;
   const [displayTitle, setDisplayTitle] = useState(prism.title);
   useEffect(() => {
@@ -148,10 +151,10 @@ export function PrismCanvas({
 
   const head = latest?.version ?? 0;
   /** An edit of an older version would silently drop what is current; the person decides. */
-  const requestFix = (req: FixRequest): boolean => {
+  const requestFix = (req: FixRequest, threads?: readonly CommentThread[]): boolean => {
     if (!onFix) return false;
     if (needsVersionChoice(req, head)) {
-      setOldFix(req);
+      setOldFix(threads ? { request: req, threads } : { request: req });
       return false;
     }
     onFix(req);
@@ -163,7 +166,7 @@ export function PrismCanvas({
 
   const askAiFixComments = (threads: readonly CommentThread[]) => {
     if (!onFix || threads.length === 0) return;
-    const payload = buildCommentsFixPayload(
+    const prepared = prepareCommentsFixForVersion(
       prism.title,
       kind,
       version,
@@ -171,21 +174,30 @@ export function PrismCanvas({
       threads,
       consoleErrors,
     );
+    if (!prepared.payload) {
+      setNotice(
+        `Couldn't place ${threads.length === 1 ? "that comment" : "those comments"} on v${version}. Re-pin first.`,
+      );
+      return;
+    }
     setCommentMode(false);
-    const sent = requestFix({
-      prismId: prism.id,
-      title: prism.title,
-      kind,
-      version,
-      owned: prism.ownedByMe ?? false,
-      error: payload,
-      mode: "comments",
-    });
+    const sent = requestFix(
+      {
+        prismId: prism.id,
+        title: prism.title,
+        kind,
+        version,
+        owned: prism.ownedByMe ?? false,
+        error: prepared.payload,
+        mode: "comments",
+      },
+      prepared.placeable,
+    );
     if (!sent) return;
     setNotice(
-      threads.length === 1
+      prepared.placeable.length === 1
         ? "Sent comment to AI to fix…"
-        : `Sent ${threads.length} comments to AI to fix…`,
+        : `Sent ${prepared.placeable.length} comments to AI to fix…`,
     );
   };
 
@@ -416,14 +428,41 @@ export function PrismCanvas({
       {current ? <CheckNote prism={prism} version={current} onFix={fix} /> : null}
       {oldFix && onFix ? (
         <OldVersionFix
-          version={oldFix.version}
+          version={oldFix.request.version}
           head={head}
           onFixHead={() => {
-            onFix({ ...oldFix, version: head });
+            if (oldFix.threads) {
+              const prepared = prepareCommentsFixForVersion(
+                prism.title,
+                kind,
+                head,
+                latest?.bodyContent ?? "",
+                oldFix.threads,
+              );
+              setOldFix(null);
+              if (!prepared.payload) {
+                setNotice(
+                  prepared.skipped.length === 1
+                    ? `That comment couldn't be placed on v${head}. Re-pin it on v${head} first.`
+                    : `None of those comments could be placed on v${head}. Re-pin them on v${head} first.`,
+                );
+                return;
+              }
+              onFix({ ...oldFix.request, version: head, error: prepared.payload });
+              setNotice(
+                prepared.skipped.length > 0
+                  ? `Sent ${prepared.placeable.length} comment${prepared.placeable.length === 1 ? "" : "s"} to AI for v${head} (${prepared.skipped.length} couldn't be placed and ${prepared.skipped.length === 1 ? "was" : "were"} skipped).`
+                  : prepared.placeable.length === 1
+                    ? "Sent comment to AI to fix…"
+                    : `Sent ${prepared.placeable.length} comments to AI to fix…`,
+              );
+              return;
+            }
+            onFix({ ...oldFix.request, version: head });
             setOldFix(null);
           }}
           onRestore={() => {
-            onFix({ ...oldFix, restore: true });
+            onFix({ ...oldFix.request, restore: true });
             setOldFix(null);
           }}
           onCancel={() => setOldFix(null)}

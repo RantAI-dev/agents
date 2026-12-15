@@ -3,9 +3,16 @@
 // new source, and that is saved as the next version. Only a finished, unaltered reply with exactly
 // one document of the right kind is saved.
 
-import type { PrismKind, PrismVersionDto, RantaiApi } from "@rantai/api-client";
+import {
+  ApiRequestError,
+  type CodeLanguage,
+  type CreatePrismVersionRequest,
+  type PrismKind,
+  type PrismVersionDto,
+  type RantaiApi,
+} from "@rantai/api-client";
 import { artifactsIn, normalizeLanguage } from "../workspace/artifacts";
-import { PrismConflictError, parseDeck, saveVersion } from "./prismModel";
+import { PrismConflictError, parseDeck } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
   html: "html",
@@ -23,12 +30,18 @@ function fenceFor(body: string): string {
   return "`".repeat(longest + 1);
 }
 
-export function editPrompt(kind: PrismKind, body: string, instruction: string): string {
+export function editPrompt(
+  kind: PrismKind,
+  body: string,
+  instruction: string,
+  language?: CodeLanguage | null,
+): string {
   const fence = fenceFor(body);
+  const lang = kind === "code" && language ? language : FENCE_LANG[kind];
   return [
     `Edit this ${kind} document. Instruction: ${instruction.trim()}`,
     `Reply with the complete updated document in one code block that opens and closes with ${fence}, and nothing else. Change only what the instruction asks for. If you cannot do it, say why in one sentence without a code block.`,
-    `${fence}${FENCE_LANG[kind]}`,
+    `${fence}${lang}`,
     body,
     fence,
   ].join("\n");
@@ -86,6 +99,41 @@ function mermaidHead(source: string): string {
 }
 
 const WHOLE_PAGE = /^\s*(<!doctype html|<html[\s>])/i;
+const PROSE_FENCE_LANGS = new Set(["text", "txt", "plain", "plaintext", "prose"]);
+const JS_ONLY_SYNTAX =
+  /^\s*(?:const|let|var|(?:async\s+)?function|export\s+(?:default|const|let|function|class|type|interface)|interface|type)\s+\w+|\bconsole\.\w+\(|=>\s*\{/m;
+const TS_ONLY_SYNTAX =
+  /:\s*(?:string|number|boolean|unknown|void|never)\b|^\s*(?:export\s+)?(?:interface|type)\s+\w+/m;
+const PY_ONLY_SYNTAX =
+  /^\s*(?:(?:async\s+)?def\s+\w+\s*\(|from\s+[\w.]+\s+import\b|elif\b)|\bprint\(/m;
+const CODE_EVIDENCE =
+  /(?:^\s*(?:import\s|from\s+\S+\s+import\b|export\s|(?:async\s+)?def\s+\w+\s*\(|class\s+\w+|(?:async\s+)?function\s+\w*\s*\(|(?:const|let|var)\s+\w+|interface\s+\w+|type\s+\w+\s*=|if\s*\(|if\s+.+:|for\s*\(|for\s+\w+\s+in\b|while\s*\(|while\s+.+:|try\s*[:{]|return\b|#|\/\/|\/\*)|=>|\b(?:console|Math|JSON|Object|Array|Promise)\.\w+\(|\b\w+\s*\([^)\n]*\)\s*(?:;|$|:)|\b[a-zA-Z_$][\w$]*\s*=\s*[^=\n])/m;
+
+/** Positive runtime detection from existing code; returns null when the source is ambiguous. */
+function detectExistingCodeLanguage(body: string): CodeLanguage | null {
+  const py = PY_ONLY_SYNTAX.test(body);
+  const js = JS_ONLY_SYNTAX.test(body);
+  if (py && !js) return "python";
+  if (TS_ONLY_SYNTAX.test(body)) return "typescript";
+  if (js && !py) return "javascript";
+  return null;
+}
+
+/** Positive evidence that an unlabelled block is runnable script content matching `language`. */
+function looksLikeCode(source: string, language?: CodeLanguage | null): boolean {
+  if (!CODE_EVIDENCE.test(source)) return false;
+  if (language === "python" && JS_ONLY_SYNTAX.test(source) && !PY_ONLY_SYNTAX.test(source)) {
+    return false;
+  }
+  if (
+    (language === "javascript" || language === "typescript") &&
+    PY_ONLY_SYNTAX.test(source) &&
+    !JS_ONLY_SYNTAX.test(source)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 function isKind(kind: PrismKind, source: string): boolean {
   switch (kind) {
@@ -107,26 +155,42 @@ function isKind(kind: PrismKind, source: string): boolean {
   }
 }
 
-/** The fence's language, when it names one, must not name another kind. */
-function langFits(kind: PrismKind, lang: string): boolean {
+/** The fence's language, when it names one, must not name another kind or conflicting code runtime. */
+function langFits(kind: PrismKind, lang: string, language?: CodeLanguage | null): boolean {
+  if (kind === "code") {
+    if (lang === "") return true;
+    if (PROSE_FENCE_LANGS.has(lang)) return false;
+    const named = LANG_KIND[lang];
+    if (named !== undefined) return !language && named === "deck";
+    const codeLang = normalizeLanguage(lang);
+    if (language) return codeLang === language;
+    return true;
+  }
   const named = LANG_KIND[lang];
-  if (named === undefined) return kind === "code" || lang === "" || !normalizeLanguage(lang);
-  // An SVG is often fenced as html, and a deck is JSON that a code Prism may also hold.
-  return (
-    named === kind || (kind === "svg" && named === "html") || (kind === "code" && named === "deck")
-  );
+  if (named === undefined) return lang === "" || !normalizeLanguage(lang);
+  // An SVG is often fenced as html.
+  return named === kind || (kind === "svg" && named === "html");
 }
 
 /** The updated document in a reply, or null when the reply is not exactly one of that kind. */
-export function extractSource(kind: PrismKind, reply: string): string | null {
+export function extractSource(
+  kind: PrismKind,
+  reply: string,
+  language?: CodeLanguage | null,
+): string | null {
   const tags = artifactsIn(reply, { fences: false });
   const [tag] = tags;
-  const block: Block | null = tag
-    ? tags.length === 1 && !tag.incomplete && tag.kind === kind
-      ? { body: tag.body, lang: "" }
-      : null
-    : fencedBlock(reply);
-  if (!block?.body.trim() || !langFits(kind, block.lang)) return null;
+  if (tag) {
+    if (tags.length !== 1 || tag.incomplete || tag.kind !== kind || !tag.body.trim()) return null;
+    if (kind === "code") {
+      if (language && tag.language && tag.language !== language) return null;
+      if (!tag.language && !looksLikeCode(tag.body, language)) return null;
+    }
+    return isKind(kind, tag.body) ? tag.body : null;
+  }
+  const block = fencedBlock(reply);
+  if (!block?.body.trim() || !langFits(kind, block.lang, language)) return null;
+  if (kind === "code" && block.lang === "" && !looksLikeCode(block.body, language)) return null;
   return isKind(kind, block.body) ? block.body : null;
 }
 
@@ -146,7 +210,10 @@ export async function askAgentToEdit(
   expectedBaseVersion?: number,
   /** The model that wrote the version being edited; the edit asks for the same one. */
   model?: string | null,
+  /** Existing runtime language for `code` Prisms, so replies in another runtime are rejected. */
+  language?: CodeLanguage | null,
 ): Promise<QuickEditResult> {
+  const effectiveLanguage = kind === "code" ? (language ?? detectExistingCodeLanguage(body)) : null;
   try {
     const chat = await api.createChat({ title: `Edit: ${prism.title}`, isIncognito: true });
     let reply = "";
@@ -154,7 +221,10 @@ export async function askAgentToEdit(
     let withheld: string | null = null;
     const result = await api.sendChatMessageStream(
       chat.id,
-      { content: editPrompt(kind, body, instruction), ...(model ? { model } : {}) },
+      {
+        content: editPrompt(kind, body, instruction, effectiveLanguage),
+        ...(model ? { model } : {}),
+      },
       (event) => {
         if (event.type === "delta") {
           // The run's first delta is the server's persisted copy of the user turn.
@@ -177,7 +247,7 @@ export async function askAgentToEdit(
         message: "The agent couldn't finish that edit. Nothing was saved.",
       };
     }
-    const source = extractSource(kind, reply);
+    const source = extractSource(kind, reply, effectiveLanguage);
     if (source === null) {
       const said = reply.trim();
       // Often the agent asks something back; that answer is worth more than "no document".
@@ -188,15 +258,18 @@ export async function askAgentToEdit(
       };
     }
     if (source === body) return { kind: "unchanged" };
-    return {
-      kind: "saved",
-      version: await saveVersion(api, prism.id, source, {
-        ...(expectedBaseVersion !== undefined ? { expectedBaseVersion } : {}),
-        byAi: true,
-      }),
+    const versionBody: CreatePrismVersionRequest & { model?: string | null } = {
+      bodyContent: source,
+      ...(expectedBaseVersion !== undefined ? { expectedBaseVersion } : {}),
+      origin: "ai" as const,
+      ...(model ? { model } : {}),
     };
+    return { kind: "saved", version: await api.createPrismVersion(prism.id, versionBody) };
   } catch (err) {
-    if (err instanceof PrismConflictError) {
+    if (
+      err instanceof PrismConflictError ||
+      (err instanceof ApiRequestError && err.status === 409 && expectedBaseVersion !== undefined)
+    ) {
       return { kind: "failed", message: "This Prism changed meanwhile. Reload and try again." };
     }
     return { kind: "failed", message: "Couldn't reach the agent. Try again." };

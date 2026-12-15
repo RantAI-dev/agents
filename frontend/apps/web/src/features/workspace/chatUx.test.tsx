@@ -27,7 +27,7 @@ import {
   threadReducer,
   turnPrismsEnabled,
 } from "./chatThread";
-import { contextFields, persistedMessageId, runChatTurn } from "./chatTurn";
+import { contextFields, persistedMessageId, retryExtras, runChatTurn } from "./chatTurn";
 import { grownHeight, isUploadShortcut } from "./composerInput";
 import { findPrismBlock } from "./openInPrism";
 import { isNearBottom } from "./useStickToBottom";
@@ -382,6 +382,7 @@ describe("context forwarding", () => {
 
   test("A4: turnPrismsEnabled honors per-turn requestContext.prismsEnabled over global default", () => {
     const base = { excludeFromMemory: false, status: "active", createdAt: T };
+    const page = `\`\`\`html\n<!doctype html><html><body><h1>Page</h1><p>${"x".repeat(200)}</p></body></html>\n\`\`\``;
     const detail = threadFromDetail({
       session: {
         id: "c1",
@@ -400,7 +401,7 @@ describe("context forwarding", () => {
           content: "No prism please",
           requestContext: { prismRefs: [], prismsEnabled: false },
         },
-        { ...base, id: "a1", seq: 2, role: "assistant", content: "```html\n<p>hi</p>\n```" },
+        { ...base, id: "a1", seq: 2, role: "assistant", content: page },
         {
           ...base,
           id: "u2",
@@ -409,31 +410,51 @@ describe("context forwarding", () => {
           content: "With prism",
           requestContext: { prismRefs: [], prismsEnabled: true },
         },
-        { ...base, id: "a2", seq: 4, role: "assistant", content: "```html\n<p>ok</p>\n```" },
+        { ...base, id: "a2", seq: 4, role: "assistant", content: page },
       ],
     });
     expect(turnPrismsEnabled(detail.messages, "a1", true)).toBe(false);
     expect(turnPrismsEnabled(detail.messages, "a2", false)).toBe(true);
+    const msgs: ThreadMessage[] = [
+      { ...user, id: "u3", prismsEnabled: false, prismIntent: { create: {} } },
+      { id: "a3", role: "assistant", content: "", status: "done" },
+    ];
+    expect(turnPrismsEnabled(msgs, "a3", false)).toBe(true);
+    const cards = renderToStaticMarkup(<ChatThreadView thread={detail} />).match(
+      /class="art-card"/g,
+    );
+    expect(cards).toHaveLength(1);
   });
 
   test("what a button asked for goes out, and stays on the question for Retry", async () => {
+    const uid = "01950000-0000-7000-8000-000000000042";
     const prismIntent = { edit: { prismId: "p1", version: 3 } };
+    const sseBody = `event: done\ndata: {"user_message_id":"${uid}","assistant_message_id":"a"}\n\n`;
     const { api, seen } = mockApi(
-      () =>
-        new Response('event: done\ndata: {"kind":"run_completed"}\n\n', {
-          headers: { "Content-Type": "text/event-stream" },
-        }),
+      () => new Response(sseBody, { headers: { "Content-Type": "text/event-stream" } }),
     );
-    let thread = { ...emptyThread(false), chatId: "c1" };
-    await runChatTurn(
-      api,
-      { chatId: "c1", incognito: false, text: "Fix it", model: "auto", prismIntent },
-      (action) => {
-        thread = threadReducer(thread, action) as typeof thread;
-      },
-    );
+    let t = { ...emptyThread(false), chatId: "c1" };
+    const turnIn = {
+      chatId: "c1",
+      incognito: false,
+      text: "Fix it",
+      model: "auto",
+      prismIntent,
+      prismsEnabled: false,
+    };
+    await runChatTurn(api, turnIn, (a) => {
+      t = threadReducer(t, a) as typeof t;
+    });
     expect(seen[0]?.body).toMatchObject({ content: "Fix it", prismIntent });
-    expect(intentOf(thread.messages, "Fix it")).toEqual(prismIntent);
+    expect(intentOf(t.messages, "Fix it")).toEqual(prismIntent);
+    const asked = t.messages[0] as ThreadMessage;
+    expect(asked.storedId).toBe(uid);
+    const retried = retryExtras(t.messages, "Fix it", [], asked.storedId ?? asked.id);
+    expect(retried).toMatchObject({ retryOf: uid, prismIntent, prismsEnabled: false });
+    const ref = { prismId: "p1", version: 2 };
+    const ctx = { prismIds: ["p1"], prismRefs: [ref], focusPrism: ref, prismsEnabled: true };
+    const local: ThreadMessage = { ...user, id: "u-local-9", ...ctx };
+    expect(retryExtras([local], "hi", [], "u-local-9")).toMatchObject({ retryOf: null, ...ctx });
   });
 
   test("Incognito never sends knowledge or memory; empty lists are omitted", () => {

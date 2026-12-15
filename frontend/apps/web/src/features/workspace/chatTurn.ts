@@ -65,6 +65,8 @@ export interface TurnInput {
   attachmentIds?: readonly string[];
   /** Prisms attached from the workspace as context for this turn. */
   prismIds?: readonly string[];
+  /** Versioned Prism refs attached as context for this turn. */
+  prismRefs?: readonly PrismRef[];
   /** Set when a control, not the text, asked for a new Prism or a change to one. */
   prismIntent?: PrismIntent | undefined;
   /** The Prism open beside the chat for an ordinary follow-up turn. */
@@ -95,11 +97,19 @@ export function retryExtras(
   attachments: readonly ChatAttachmentDto[] = [],
   retryOf?: string,
 ) {
+  const original =
+    (retryOf
+      ? messages.find((m) => m.role === "user" && (m.storedId === retryOf || m.id === retryOf))
+      : undefined) ?? messages.filter((m) => m.role === "user" && m.content === prompt).at(-1);
+  const persisted = persistedMessageId(original?.storedId ?? retryOf);
   return {
-    prismIds: [] as string[],
+    prismIds: persisted ? ([] as string[]) : [...(original?.prismIds ?? [])],
+    ...(persisted || !original?.prismRefs?.length ? {} : { prismRefs: [...original.prismRefs] }),
+    ...(persisted || original?.focusPrism === undefined ? {} : { focusPrism: original.focusPrism }),
     attachments: [...attachments],
-    prismIntent: intentOf(messages, prompt),
-    retryOf: persistedMessageId(retryOf),
+    prismIntent: original?.prismIntent ?? intentOf(messages, prompt),
+    ...(original?.prismsEnabled !== undefined ? { prismsEnabled: original.prismsEnabled } : {}),
+    retryOf: persisted,
   };
 }
 export function focusPrismFor(
@@ -110,6 +120,7 @@ export function focusPrismFor(
     focusPrism?: PrismRef | null | undefined;
   },
 ): PrismRef | null | undefined {
+  if (extras.focusPrism !== undefined) return extras.focusPrism;
   if (!extras.prismIntent && !extras.retryOf && target?.type === "prism" && "prismId" in target) {
     return { prismId: target.prismId, ...(target.version ? { version: target.version } : {}) };
   }
@@ -121,12 +132,14 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
   const list = (ids: readonly string[] | undefined) => (ids && ids.length > 0 ? [...ids] : null);
   const kbIds = input.incognito ? null : list(input.kbIds);
   const prismIds = list(input.prismIds);
+  const prismRefs = input.prismRefs && input.prismRefs.length > 0 ? [...input.prismRefs] : null;
   const toolIds = list(input.toolIds);
   const attachmentIds = list(input.attachmentIds ?? input.attachments?.map((a) => a.id));
   return {
     ...(attachmentIds ? { attachmentIds } : {}),
     ...(kbIds ? { kbIds } : {}),
     ...(prismIds ? { prismIds } : {}),
+    ...(prismRefs ? { prismRefs } : {}),
     ...(input.prismIntent ? { prismIntent: input.prismIntent } : {}),
     ...(input.focusPrism ? { focusPrism: input.focusPrism } : {}),
     ...(input.retryOf ? { retryOf: input.retryOf } : {}),
@@ -288,8 +301,18 @@ export async function runChatTurn(
   session?: AbortSignal,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
-  const { text, attachments, prismIntent, prismsEnabled } = input;
-  dispatch({ type: "user-sent", turn, text, attachments, prismIntent, prismsEnabled });
+  const { text, attachments, prismIds, prismRefs, focusPrism, prismIntent, prismsEnabled } = input;
+  dispatch({
+    type: "user-sent",
+    turn,
+    text,
+    attachments,
+    prismIds,
+    prismRefs,
+    focusPrism,
+    prismIntent,
+    prismsEnabled,
+  });
   // While the chat is still being created nothing has been asked, so Stop lands at once.
   const onAbort = () => {
     if (!isLeaving(signal)) dispatch({ type: "stopped", turn });

@@ -9,6 +9,7 @@ import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
 import type { PendingAnchor, PreviewPin } from "./prismComments";
 import {
+  type BridgeMessage,
   type ConsoleState,
   EMPTY_CONSOLE,
   type ViewportId,
@@ -121,6 +122,36 @@ interface FramePreviewProps {
   initialHtml?: string;
 }
 
+interface LoadedDoc {
+  prismId: string;
+  version: number;
+  html: string;
+}
+
+interface ScopedConsole {
+  key: string;
+  state: ConsoleState;
+}
+
+function scopedConsoleReducer(
+  current: ScopedConsole,
+  action: { key: string; msg: BridgeMessage | "reset" },
+): ScopedConsole {
+  if (action.msg === "reset") return { key: action.key, state: EMPTY_CONSOLE };
+  const base = current.key === action.key ? current.state : EMPTY_CONSOLE;
+  return { key: action.key, state: consoleReducer(base, action.msg) };
+}
+
+/** A bridge message is accepted only when the mounted iframe holds the exact active `(prismId, version)`. */
+export function acceptFrameMessage(
+  frameDoc: { prismId: string; version: number } | null,
+  target: { prismId: string; version: number },
+): boolean {
+  return (
+    frameDoc !== null && frameDoc.prismId === target.prismId && frameDoc.version === target.version
+  );
+}
+
 /** React, HTML and Mermaid: the server-compiled, zero-egress bundle in a sandboxed iframe. */
 export function FramePreview({
   api,
@@ -140,64 +171,92 @@ export function FramePreview({
   onErrorsChange,
   initialHtml,
 }: FramePreviewProps) {
-  const cachedInitial = initialHtml ?? peekRenderedHtml(prismId, version);
-  const [html, setHtml] = useState<string | null>(cachedInitial);
-  const [lastGood, setLastGood] = useState<{ version: number; html: string } | null>(
-    cachedInitial !== null ? { version, html: cachedInitial } : null,
+  const docKey = `${prismId}:${version}`;
+  const syncHtml = initialHtml ?? peekRenderedHtml(prismId, version);
+  const [loadedDoc, setLoadedDoc] = useState<LoadedDoc | null>(() =>
+    syncHtml !== null ? { prismId, version, html: syncHtml } : null,
   );
-  const [failed, setFailed] = useState(false);
+  const [lastGood, setLastGood] = useState<LoadedDoc | null>(() =>
+    syncHtml !== null ? { prismId, version, html: syncHtml } : null,
+  );
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
   const [builds, setBuilds] = useState(0);
-  const [log, dispatch] = useReducer(consoleReducer, EMPTY_CONSOLE);
+  const [scopedLog, dispatchLog] = useReducer(scopedConsoleReducer, {
+    key: docKey,
+    state: EMPTY_CONSOLE,
+  });
   const frame = useRef<HTMLIFrameElement>(null);
   const onSvgRef = useRef(onSvg);
   onSvgRef.current = onSvg;
   const onPickRef = useRef(onPickAnchor);
   onPickRef.current = onPickAnchor;
   const commentModeRef = useRef(commentMode);
-  /** Which version the mounted frame holds; it can be the last good one while another loads. */
-  const frameVersion = useRef<number | null>(null);
-  const versionRef = useRef(version);
-  versionRef.current = version;
+  /** Exact `(prismId, version)` currently rendered in the mounted iframe, or null when empty. */
+  const frameDocRef = useRef<{ prismId: string; version: number } | null>(null);
+  const targetDocRef = useRef<{ prismId: string; version: number }>({ prismId, version });
+  targetDocRef.current = { prismId, version };
   commentModeRef.current = commentMode;
 
-  useEffect(() => {
-    onErrorsChange?.(log.errors);
-  }, [log.errors, onErrorsChange]);
+  const currentDoc: LoadedDoc | null =
+    loadedDoc && loadedDoc.prismId === prismId && loadedDoc.version === version
+      ? loadedDoc
+      : syncHtml !== null
+        ? { prismId, version, html: syncHtml }
+        : null;
+  const fallbackDoc: LoadedDoc | null = lastGood && lastGood.prismId === prismId ? lastGood : null;
+  const displayedDoc: LoadedDoc | null = currentDoc ?? fallbackDoc;
+  const failed = failedKey === docKey && currentDoc === null;
+  const loading = currentDoc === null && !failed;
+  const updatingOverLastGood = loading && fallbackDoc !== null;
+  const visibleLog = scopedLog.key === docKey ? scopedLog.state : EMPTY_CONSOLE;
+  // Mount a fresh iframe whenever the rendered document transitions from empty or changes version
+  // so Chromium never races mutating `srcDoc=""` -> full HTML on an in-flight `about:srcdoc` frame.
+  const frameKey = `${reloads}:${displayedDoc ? `${displayedDoc.prismId}:${displayedDoc.version}` : "empty"}`;
+  frameDocRef.current = displayedDoc
+    ? { prismId: displayedDoc.prismId, version: displayedDoc.version }
+    : null;
 
   useEffect(() => {
+    onErrorsChange?.(visibleLog.errors);
+  }, [visibleLog.errors, onErrorsChange]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-sync comment mode when the target document settles.
+  useEffect(() => {
+    if (!acceptFrameMessage(frameDocRef.current, targetDocRef.current)) return;
     frame.current?.contentWindow?.postMessage(
       { source: "rantai-prism-host", type: "comment-mode", enabled: commentMode },
       "*",
     );
-  }, [commentMode]);
+  }, [commentMode, docKey, displayedDoc?.version]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `builds` asks for the page again.
   useEffect(() => {
     if (initialHtml !== undefined) return;
-    dispatch("reset");
+    dispatchLog({ key: docKey, msg: "reset" });
     const syncHit = peekRenderedHtml(prismId, version);
     if (syncHit !== null) {
-      setHtml(syncHit);
-      setLastGood({ version, html: syncHit });
-      setFailed(false);
+      const next = { prismId, version, html: syncHit };
+      setLoadedDoc(next);
+      setLastGood(next);
+      setFailedKey((k) => (k === docKey ? null : k));
       return;
     }
     let active = true;
-    setHtml(null);
-    setFailed(false);
+    setFailedKey((k) => (k === docKey ? null : k));
     loadRenderedHtml(api, prismId, version).then(
       (doc) => {
         if (!active) return;
-        setHtml(doc);
-        setLastGood({ version, html: doc });
+        const next = { prismId, version, html: doc };
+        setLoadedDoc(next);
+        setLastGood(next);
       },
-      () => active && setFailed(true),
+      () => active && setFailedKey(docKey),
     );
     return () => {
       active = false;
     };
-  }, [api, prismId, version, initialHtml, builds]);
+  }, [api, prismId, version, docKey, initialHtml, builds]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -205,10 +264,11 @@ export function FramePreview({
       if (!frame.current || event.source !== frame.current.contentWindow) return;
       // The last good page of another version stays on screen while this one loads; what it
       // reports (errors, picks) is not about this version.
-      if (frameVersion.current !== versionRef.current) return;
+      if (!acceptFrameMessage(frameDocRef.current, targetDocRef.current)) return;
       const msg = parseBridgeMessage(event.data);
       if (!msg) return;
-      dispatch(msg);
+      const key = `${targetDocRef.current.prismId}:${targetDocRef.current.version}`;
+      dispatchLog({ key, msg });
       if (msg.type === "svg") onSvgRef.current?.(msg.svg);
       if (msg.type === "ready" && commentModeRef.current) {
         frame.current.contentWindow?.postMessage(
@@ -238,21 +298,14 @@ export function FramePreview({
 
   const reload = () => {
     // A page that reported errors may be the server's build report, which a new build replaces.
-    if (failed || log.errors.length > 0) {
+    if (failed || visibleLog.errors.length > 0) {
       forgetRenderedHtml(prismId, version);
+      setLoadedDoc((d) => (d && d.prismId === prismId && d.version === version ? null : d));
       setBuilds((n) => n + 1);
     }
-    dispatch("reset");
+    dispatchLog({ key: docKey, msg: "reset" });
     setReloads((n) => n + 1);
   };
-  const loading = html === null && !failed;
-  const visibleHtml = html ?? lastGood?.html ?? null;
-  const visibleVersion = html !== null ? version : (lastGood?.version ?? null);
-  const updatingOverLastGood = loading && lastGood !== null;
-  // Mount a fresh iframe whenever the rendered document transitions from empty or changes version
-  // so Chromium never races mutating `srcDoc=""` -> full HTML on an in-flight `about:srcdoc` frame.
-  const frameKey = `${reloads}:${visibleVersion === null ? "empty" : visibleVersion}`;
-  frameVersion.current = visibleVersion;
   return (
     <div className="pc-live">
       <div className={cx("pc-stage", width !== null && "pc-stage--device")}>
@@ -268,7 +321,7 @@ export function FramePreview({
             title={`${title} preview`}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
-            srcDoc={visibleHtml ?? ""}
+            srcDoc={displayedDoc?.html ?? ""}
           />
           {commentMode ? (
             <div className="pc-pick-banner">
@@ -327,7 +380,11 @@ export function FramePreview({
           ) : null}
         </div>
       </div>
-      <ConsoleBar state={log} onReload={html !== null ? () => reload() : undefined} onFix={onFix} />
+      <ConsoleBar
+        state={visibleLog}
+        onReload={currentDoc !== null ? () => reload() : undefined}
+        onFix={onFix}
+      />
     </div>
   );
 }
