@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agents_auth::sessions::Principal;
-use agents_guard::CompiledPolicy;
+use agents_db::ai_policy::AiPolicyStore;
+use agents_guard::{CompiledPolicy, Placeholders};
 use agents_kernel::{ApiError, ErrorCode, PrismId};
 use agents_llm::TokenUsage;
 use agents_llm::client::{Cancel, LlmDelta};
 use agents_mcp::jcs::sha256_hex;
-use agents_prism::{ManifestFileEntry, build_manifest};
+use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use agents_prompts::{PromptId, prompt};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -27,9 +28,13 @@ use super::prism_validate::{
 use super::prisms::parse_prism_kind;
 use super::shared::tenant_tx;
 use crate::AppState;
-use crate::routes_workspace::chat_guard::OutputGuard;
+use crate::routes_workspace::chat_guard::{OutputGuard, pseudonymize_source};
 use crate::routes_workspace::chat_replies::build_llm_request;
+use crate::routes_workspace::output_guard::final_safety_check;
 use crate::routes_workspace::prism_turn::usable_version_model;
+use crate::routes_workspace::safety_guard::{
+    AnswerSafety, answer_safety, read_tenant_endpoint, resolve_guard,
+};
 use crate::routes_workspace::usage::{SideUsage, UsagePurpose, record_side_usage};
 use agents_sandbox::artifact_tags::{parse_answer_artifacts, unwrap_fence};
 
@@ -61,15 +66,22 @@ pub(crate) fn repair_prompt(source: &str, diagnostics: &[String]) -> String {
     )
 }
 
-/// The corrected source from a repair reply: an artifact tag's body when the model wrapped one,
-/// otherwise the reply with any outer fence unwrapped (the stored source was already unwrapped).
-pub(crate) fn extract_candidate(reply: &str) -> Option<String> {
-    let tagged = parse_answer_artifacts(reply)
-        .into_iter()
-        .find(|artifact| !artifact.incomplete && !artifact.body.trim().is_empty());
-    let candidate = match tagged {
-        Some(artifact) => artifact.body,
-        None => unwrap_fence(reply),
+/// The corrected source from a repair reply: exactly one complete artifact tag of the expected kind
+/// when the model wrapped one, otherwise the reply with any outer fence unwrapped (the stored source
+/// was already unwrapped). Two tags, an incomplete tag or a different kind is a failure.
+pub(crate) fn extract_candidate(reply: &str, expected: PrismKind) -> Option<String> {
+    let artifacts = parse_answer_artifacts(reply);
+    let candidate = if artifacts.is_empty() {
+        unwrap_fence(reply)
+    } else {
+        if artifacts.len() != 1 {
+            return None;
+        }
+        let artifact = artifacts.first()?;
+        if artifact.incomplete || artifact.kind != expected || artifact.body.trim().is_empty() {
+            return None;
+        }
+        artifact.body.clone()
     };
     (!candidate.trim().is_empty()).then_some(candidate)
 }
@@ -517,6 +529,18 @@ async fn record_usage(
     }
 }
 
+async fn answer_safety_for_tenant(
+    state: &AppState,
+    principal: &Principal,
+) -> Result<Option<AnswerSafety>, ()> {
+    let mut tx = tenant_tx(state, principal).await.map_err(|_| ())?;
+    let ai_policy = AiPolicyStore::get(&mut tx).await.map_err(|_| ())?;
+    let endpoint = read_tenant_endpoint(&mut tx).await?;
+    tx.commit().await.map_err(|_| ())?;
+    let resolved = resolve_guard(state, principal.tenant_id, endpoint.as_ref());
+    Ok(answer_safety(&resolved, &ai_policy.policy))
+}
+
 async fn attempt_repair(
     state: &AppState,
     principal: &Principal,
@@ -532,7 +556,20 @@ async fn attempt_repair(
         finish_failed(state, principal, check, claimed_at).await;
         return;
     };
-    let prompt = repair_prompt(&ctx.body, diagnostics);
+    let safety = match answer_safety_for_tenant(state, principal).await {
+        Ok(safety) => safety,
+        Err(()) => {
+            finish_failed(state, principal, check, claimed_at).await;
+            return;
+        }
+    };
+    let mut placeholders = Placeholders::default();
+    let masked_body = pseudonymize_source(policy, &mut placeholders, &ctx.body);
+    let mut masked_diagnostics = Vec::with_capacity(diagnostics.len());
+    for diagnostic in diagnostics {
+        masked_diagnostics.push(pseudonymize_source(policy, &mut placeholders, diagnostic));
+    }
+    let prompt = repair_prompt(&masked_body, &masked_diagnostics);
     let Some((client, request, provider_family)) = build_llm_request(
         state,
         &prompt,
@@ -574,15 +611,27 @@ async fn attempt_repair(
     }
     // The same output guard as a turn: a withdrawn reply repairs nothing.
     let (masked, answer, _) = OutputGuard::whole(policy, &text);
-    let candidate = if answer.retraction_reason().is_none() {
-        extract_candidate(&masked)
-    } else {
-        None
-    };
-    let Some(candidate) = candidate else {
+    if answer.retraction_reason().is_some() {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    }
+    if let Some(safety) = &safety {
+        let (verdict, _, _) =
+            final_safety_check(state, principal, false, safety, &prompt, &masked).await;
+        if verdict.reason_code().is_some() {
+            finish_failed(state, principal, check, claimed_at).await;
+            return;
+        }
+    }
+    let Some(expected_kind) = parse_prism_kind(&ctx.kind) else {
         finish_failed(state, principal, check, claimed_at).await;
         return;
     };
+    let Some(candidate) = extract_candidate(&masked, expected_kind) else {
+        finish_failed(state, principal, check, claimed_at).await;
+        return;
+    };
+    let candidate = placeholders.restore(&candidate);
     let checked = validate_body(
         state,
         &ctx.kind,
@@ -591,7 +640,7 @@ async fn attempt_repair(
         ctx.design_snapshot.as_ref(),
     )
     .await;
-    if checked.status == "invalid" {
+    if checked.status != "ok" {
         finish_failed(state, principal, check, claimed_at).await;
         return;
     }
@@ -617,14 +666,26 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_comes_from_a_tag_or_a_bare_reply() {
+    fn a_candidate_comes_from_one_expected_tag_or_a_bare_reply() {
         let tagged = extract_candidate(
             "Here you go <rantai-artifact id=\"x\" kind=\"svg\"><svg></svg></rantai-artifact>",
+            PrismKind::Svg,
         );
         assert_eq!(tagged.as_deref(), Some("<svg></svg>"));
-        let bare = extract_candidate("```svg\n<svg></svg>\n```");
+        let bare = extract_candidate("```svg\n<svg></svg>\n```", PrismKind::Svg);
         assert_eq!(bare.as_deref(), Some("<svg></svg>"));
-        assert_eq!(extract_candidate("   "), None);
+        assert_eq!(extract_candidate("   ", PrismKind::Svg), None);
+
+        let two = format!(
+            "{}{}",
+            "<rantai-artifact id=\"a\" kind=\"svg\"><svg/></rantai-artifact>",
+            "<rantai-artifact id=\"b\" kind=\"svg\"><svg/></rantai-artifact>",
+        );
+        assert_eq!(extract_candidate(&two, PrismKind::Svg), None);
+        let wrong = "<rantai-artifact id=\"a\" kind=\"html\"><p>x</p></rantai-artifact>";
+        assert_eq!(extract_candidate(wrong, PrismKind::Svg), None);
+        let incomplete = "<rantai-artifact id=\"a\" kind=\"svg\"><svg/>";
+        assert_eq!(extract_candidate(incomplete, PrismKind::Svg), None);
     }
 
     #[test]

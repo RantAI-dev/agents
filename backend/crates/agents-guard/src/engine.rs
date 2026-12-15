@@ -139,6 +139,15 @@ impl CompiledPolicy {
         })
     }
 
+    /// Entity labels of the recognizers this policy compiled (for detecting their placeholders).
+    #[must_use]
+    pub fn entity_names(&self) -> Vec<String> {
+        self.recognizers
+            .iter()
+            .map(|recognizer| recognizer.entity.clone())
+            .collect()
+    }
+
     /// Every finding in `text`, sorted by position and never overlapping.
     ///
     /// A built-in whose action is `allow` is skipped entirely: it has no effect by definition, and
@@ -746,6 +755,32 @@ mod tests {
     }
 
     #[test]
+    fn card_shapes_and_a_card_after_kartu_or_card_are_found() {
+        for card in [
+            "4111 1111 1111 1111",
+            "4111-1111-1111-1111",
+            "378282246310005",
+            "3782 822463 10005",
+            "kartu 4111111111111111",
+            "card 378282246310005",
+        ] {
+            assert_eq!(labels(card), ["PAYMENT_CARD"], "{card}");
+        }
+    }
+
+    #[test]
+    fn svg_numeric_attributes_are_not_payment_cards() {
+        for source in [
+            r#"<svg viewBox="1000 1000 2000 2008"><rect/></svg>"#,
+            r#"<svg viewBox="0 0 10 10"><path d="M0 315 C 120 285 220 330 340 304"/></svg>"#,
+            r#"<polygon points="1200 1080 1200 1080"/>"#,
+            r#"<g transform="translate(1200 1080)"/>"#,
+        ] {
+            assert!(labels(source).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
     fn coordinates_and_decimals_are_not_payment_cards() {
         // Each digit run passes Luhn, so only its grouping tells it from a card.
         for source in [
@@ -805,12 +840,40 @@ mod tests {
     }
 
     #[test]
+    fn ip_addresses_are_found_in_every_spelling_and_at_sentence_end() -> Result<(), String> {
+        for (source, expected) in [
+            ("fdab::beef", "fdab::beef"),
+            ("2001:db8::1:2", "2001:db8::1:2"),
+            ("2001:db8::7.", "2001:db8::7"),
+            ("192.168.1.10.", "192.168.1.10"),
+            ("(192.168.1.10)", "192.168.1.10"),
+            ("\"2001:db8::1:2\"", "2001:db8::1:2"),
+            ("(fdab::beef)", "fdab::beef"),
+            ("\"192.168.1.10\"", "192.168.1.10"),
+        ] {
+            let findings = scan(source);
+            let ip = findings
+                .iter()
+                .find(|finding| finding.entity == "IP_ADDRESS")
+                .ok_or_else(|| format!("{source}: {findings:?}"))?;
+            assert_eq!(
+                source.get(ip.start..ip.end),
+                Some(expected),
+                "{source}: {findings:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn double_colons_in_source_code_are_not_ip_addresses() {
         for source in [
             "body::before { content: \"\"; }",
             ".card::after { content: \"\"; }",
             "a::before",
             "let sum = Facade::add(1, 2);",
+            "std::fmt",
+            "a1::add",
             "ns::abc::def",
         ] {
             assert!(labels(source).is_empty(), "{source}");

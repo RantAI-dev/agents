@@ -117,13 +117,27 @@ async fn save_artifact(
         base.known_prism_id = Some(known.prism_id);
         base.expected_head = Some(known.version);
     }
+    // The transcript keeps the placeholders; only the Prism body gets this turn's originals back.
+    let restored = ParsedArtifact {
+        slug: artifact.slug.clone(),
+        named_slug: artifact.named_slug.clone(),
+        kind: artifact.kind,
+        title: artifact.title.clone(),
+        body: chat.prism_turn.placeholders.restore(&artifact.body),
+        language: artifact.language,
+        language_named: artifact.language_named,
+        incomplete: artifact.incomplete,
+        unnamed: artifact.unnamed,
+        ordinal: artifact.ordinal,
+        from_fence: artifact.from_fence,
+    };
     let saved = save_answer_artifact(
         tx,
         principal,
         chat_id,
         message_id.as_uuid(),
         ordinal,
-        artifact,
+        &restored,
         &base,
     )
     .await;

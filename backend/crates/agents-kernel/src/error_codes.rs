@@ -30,6 +30,7 @@ pub enum ErrorCode {
     PrismConflict,
     PrismDraftNotSaved,
     PrismAnswerTruncated,
+    PrismPlaceholderUnrestored,
 }
 
 #[rustfmt::skip]
@@ -61,6 +62,7 @@ impl ErrorCode {
         ErrorCode::PrismConflict,
         ErrorCode::PrismDraftNotSaved,
         ErrorCode::PrismAnswerTruncated,
+        ErrorCode::PrismPlaceholderUnrestored,
     ];
 
     /// The string sent to clients.
@@ -92,6 +94,7 @@ impl ErrorCode {
             Self::PrismConflict => "prism_conflict",
             Self::PrismDraftNotSaved => "prism_draft_not_saved",
             Self::PrismAnswerTruncated => "prism_answer_truncated",
+            Self::PrismPlaceholderUnrestored => "prism_placeholder_unrestored",
         }
     }
 
@@ -125,6 +128,7 @@ impl ErrorCode {
             Self::PrismConflict => 409,
             Self::PrismDraftNotSaved => 409,
             Self::PrismAnswerTruncated => 409,
+            Self::PrismPlaceholderUnrestored => 400,
         }
     }
 
@@ -158,6 +162,7 @@ impl ErrorCode {
             Self::PrismConflict => "A newer version of this Prism exists. Confirm the version to replace before saving.",
             Self::PrismDraftNotSaved => "This artifact is an unfinished draft and cannot be saved as a Prism.",
             Self::PrismAnswerTruncated => "This answer was cut off at the output limit. Save the incomplete part to keep it.",
+            Self::PrismPlaceholderUnrestored => "This Prism contains a placeholder whose original value is no longer available.",
         }
     }
 }

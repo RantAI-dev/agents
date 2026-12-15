@@ -287,6 +287,7 @@ impl ChatContext {
             enabled: prisms_enabled,
             known: Vec::new(),
             edit_target: None,
+            placeholders: agents_guard::Placeholders::default(),
         };
         let mut budget = SourceBudget::new(model.as_deref());
         let mut prism_sections: Vec<String> = Vec::new();
@@ -304,21 +305,42 @@ impl ChatContext {
                 tag_id: target.tag_id.clone(),
                 kind: target.kind.clone(),
             });
-            prism_sections.push(edit_intent_block(&target, &mut budget));
+            prism_sections.push(edit_intent_block(
+                &target,
+                &mut budget,
+                rules,
+                &mut prism_turn.placeholders,
+            ));
             prism_turn.edit_target = Some(target);
         } else if let Some(PrismIntent::Create(intent)) = &body.prism_intent {
             prism_sections.push(create_intent_block(intent));
         }
         let attached_ids: Vec<Uuid> = body.prism_ids.clone().unwrap_or_default();
         if !attached_ids.is_empty() {
-            let (block, known) =
-                load_attached_prisms_block(tx, user, id, &attached_ids, &mut budget).await?;
+            let (block, known) = load_attached_prisms_block(
+                tx,
+                user,
+                id,
+                &attached_ids,
+                &mut budget,
+                rules,
+                &mut prism_turn.placeholders,
+            )
+            .await?;
             prism_sections.extend(block);
             prism_turn.known.extend(known);
         }
         if body.prism_intent.is_none() && prisms_enabled {
-            let follow_up =
-                load_bound_follow_up_block(tx, user, id, &attached_ids, &mut budget).await?;
+            let follow_up = load_bound_follow_up_block(
+                tx,
+                user,
+                id,
+                &attached_ids,
+                &mut budget,
+                rules,
+                &mut prism_turn.placeholders,
+            )
+            .await?;
             if let Some(block) = follow_up.block {
                 prism_sections.push(block);
             }

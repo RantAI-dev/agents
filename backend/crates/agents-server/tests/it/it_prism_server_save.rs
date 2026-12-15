@@ -1341,3 +1341,50 @@ async fn a_failed_render_reports_failed_and_is_not_cached() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_save_refuses_turn_placeholders_while_normal_saves_work() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let placeholder = fx
+        .message(
+            chat,
+            &tag("doc", "html", "Doc", "<p>mail [EMAIL_1]</p>"),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, value) = fx
+        .save(&fx.tok_owner, chat, placeholder, 0, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_placeholder_unrestored")
+    );
+    assert!(fx.registry(chat).await?.occurrences.is_empty());
+
+    // A normal save still works, and saving the same occurrence again is a replay.
+    let normal = fx
+        .message(
+            chat,
+            &tag("doc", "html", "Doc", "<p>plain source</p>"),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, first) = fx.save(&fx.tok_owner, chat, normal, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first: SaveChatPrismResponse = serde_json::from_value(first)?;
+    assert_eq!(first.latest_version, 1);
+    let (status, replay) = fx.save(&fx.tok_owner, chat, normal, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    let replay: SaveChatPrismResponse = serde_json::from_value(replay)?;
+    assert_eq!(replay.latest_version, 1);
+    assert_eq!(replay.prism_id, first.prism_id);
+    Ok(())
+}
