@@ -24,6 +24,10 @@ export const ERROR_CODES = {
   guard_unavailable: { status: 502, message: "The safety model could not be reached." },
   eval_run_active: { status: 409, message: "An eval run is already active for this agent." },
   routing_run_active: { status: 409, message: "A routing test run is already active for this tenant." },
+  prism_edit_not_current: { status: 409, message: "This Prism has a newer version. Open the current version or confirm restoring the older one." },
+  prism_conflict: { status: 409, message: "A newer version of this Prism exists. Confirm the version to replace before saving." },
+  prism_draft_not_saved: { status: 409, message: "This artifact is an unfinished draft and cannot be saved as a Prism." },
+  prism_answer_truncated: { status: 409, message: "This answer was cut off at the output limit. Save the incomplete part to keep it." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

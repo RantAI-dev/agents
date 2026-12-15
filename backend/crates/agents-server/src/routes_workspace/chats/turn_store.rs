@@ -16,6 +16,7 @@ use super::super::memory_stage::StagedMemory;
 use super::super::run_store::{RunEnd, RunKey, RunStatus, finish, lock};
 use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
+use crate::routes_prisms_billing::prism_occurrence::record_conflict;
 use crate::routes_prisms_billing::prism_save::{
     ArtifactSaveBase, SaveOutcome, save_answer_artifact,
 };
@@ -43,6 +44,8 @@ pub(super) struct TurnRecord<'a> {
     /// The model stopped at its output limit; the stored partial is kept but counts for nothing
     /// that needs a finished answer (scoring, memory).
     pub truncated: bool,
+    /// Artifact ordinals the tool loop closed synthetically between steps: drafts, never saved.
+    pub prism_draft_ordinals: &'a [i32],
     pub record_usage: bool,
     pub input_blocked: bool,
     pub prompt_revs: Option<&'a str>,
@@ -139,6 +142,34 @@ async fn save_artifact(
             prism_id: saved.prism_id,
             version: saved.version,
         }),
+        Ok(SaveOutcome::Conflict {
+            binding_key,
+            prism_id,
+            latest_version,
+            base_version,
+            ..
+        }) => {
+            if record_conflict(
+                tx,
+                principal,
+                chat_id,
+                message_id.as_uuid(),
+                artifact,
+                binding_key,
+                *prism_id,
+                *latest_version,
+                *base_version,
+            )
+            .await
+            .is_err()
+            {
+                tracing::warn!(ordinal, %chat_id, "answer artifact conflict not recorded");
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT prism_save")
+                    .execute(tx.conn())
+                    .await;
+            }
+            None
+        }
         Ok(_) => None,
     };
     let _ = sqlx::query("RELEASE SAVEPOINT prism_save")
@@ -228,6 +259,7 @@ pub(super) async fn store_turn(
     let prism_eligible = has_answer
         && status == RunStatus::Completed
         && !stopped
+        && !truncated
         && answer.retraction_reason().is_none()
         && !chat.is_incognito
         // Prisms off for this turn (setting and no intent) saves nothing: the
@@ -237,7 +269,7 @@ pub(super) async fn store_turn(
     let prism_artifacts = if prism_eligible {
         parse_answer_artifacts(&assistant_content)
             .into_iter()
-            .filter(|a| !a.incomplete)
+            .filter(|a| !a.incomplete && !turn.prism_draft_ordinals.contains(&a.ordinal))
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -265,6 +297,7 @@ pub(super) async fn store_turn(
             agent_version_id: None,
             stopped: stop_mark.filter(|_| !has_answer),
             finish_outcome: None,
+            prism_draft_ordinals: &[],
         },
     )
     .await
@@ -298,6 +331,7 @@ pub(super) async fn store_turn(
                     answer.retraction_reason().is_some(),
                     truncated,
                 ),
+                prism_draft_ordinals: turn.prism_draft_ordinals,
             },
         )
         .await

@@ -183,16 +183,18 @@ async fn claim_repair(
         Option<String>,
         Option<DateTime<Utc>>,
         Option<String>,
+        Vec<i32>,
     );
     let row: Option<ClaimRow> = sqlx::query_as(
         "SELECT p.kind, p.title, COALESCE(v.body_content, ''), v.model, v.entry_file, \
                 v.language, v.design_snapshot_json, p.latest_version, s.is_incognito, \
                 COALESCE(m.status, ''), m.stopped, m.finish_outcome, o.repair_claimed_at, \
-                o.repair_status \
+                o.repair_status, COALESCE(m.prism_draft_ordinals, '{}') \
          FROM prism_versions v \
          JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
          JOIN chat_prism_occurrences o ON o.tenant_id = v.tenant_id AND o.prism_id = v.prism_id \
            AND o.version = v.version AND o.chat_id = $4 AND o.message_id = $5 AND o.ordinal = $6 \
+           AND o.outcome = 'saved' \
          JOIN chat_sessions s ON s.tenant_id = o.tenant_id AND s.id = o.chat_id \
          LEFT JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.chat_id \
            AND m.id = $7::uuid \
@@ -223,6 +225,7 @@ async fn claim_repair(
         finish_outcome,
         claimed_at,
         repair_status,
+        draft_ordinals,
     )) = row
     else {
         tx.commit()
@@ -234,7 +237,8 @@ async fn claim_repair(
         && latest_version == check.version
         && message_status == "active"
         && stopped.is_none()
-        && finish_outcome.as_deref() != Some("failed")
+        && !matches!(finish_outcome.as_deref(), Some("failed" | "truncated"))
+        && !draft_ordinals.contains(&check.ordinal)
         && repair_claimable(repair_status.as_deref(), claimed_at, Utc::now());
     if !eligible {
         tx.commit()

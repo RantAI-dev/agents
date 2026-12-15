@@ -194,6 +194,12 @@ pub struct ChatPrismOccurrenceDto {
     pub content_sha256: String,
     /// `saved` for a stored occurrence on a live Prism, `failed` when its Prism is gone.
     pub status: String,
+    /// `saved` when this occurrence stored a version, `conflict` when a turn lost to a newer head.
+    #[serde(default)]
+    pub outcome: String,
+    /// The Prism head the answer was built on, when the server knew it.
+    #[serde(default)]
+    pub base_version: Option<i32>,
     /// Build-check state of the version this occurrence points at.
     #[serde(default)]
     pub validation_status: String,
@@ -229,6 +235,12 @@ pub struct SaveChatPrismRequest {
     /// Save on top of versions made elsewhere since this chat last knew the Prism.
     #[serde(default)]
     pub replace_newer: bool,
+    /// With `replaceNewer`, the exact current Prism head a recorded conflict may overwrite.
+    #[serde(default)]
+    pub expected_version: Option<i32>,
+    /// Save a cut-off answer that the turn deliberately left unsaved.
+    #[serde(default)]
+    pub keep_incomplete: bool,
     /// A code block the person opened as a Prism. Without it the server parses the stored
     /// message itself and never trusts a body from the client.
     #[serde(default)]

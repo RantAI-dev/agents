@@ -3811,6 +3811,8 @@ export interface components {
             id: string;
             /** @description The person stopped the turn this message ends: a partial answer, or a question that got none. */
             isStopped?: boolean;
+            /** @description Artifact ordinals a tool loop closed synthetically between steps (drafts, not deliverables). */
+            prismDraftOrdinals?: number[];
             role: string;
             /** @description Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`. */
             routeStep?: string | null;
@@ -3859,12 +3861,19 @@ export interface components {
             validationStatus?: string;
         };
         ChatPrismOccurrenceDto: {
+            /**
+             * Format: int32
+             * @description The Prism head the answer was built on, when the server knew it.
+             */
+            baseVersion?: number | null;
             /** @description The binding key that produced this occurrence (same value as `slug` today). */
             bindingKey: string;
             contentSha256: string;
             messageId: string;
             /** Format: int32 */
             ordinal: number;
+            /** @description `saved` when this occurrence stored a version, `conflict` when a turn lost to a newer head. */
+            outcome?: string;
             /** Format: uuid */
             prismId: string;
             /** @description Repair outcome for this occurrence (`repairing`, `first_pass`, `repaired`, `failed`). */
@@ -5499,6 +5508,8 @@ export interface components {
         PrismEditIntent: {
             /** Format: uuid */
             prismId: string;
+            /** @description The person chose to restore an older version over the current head. */
+            restore?: boolean;
             /** Format: int32 */
             version: number;
         };
@@ -6193,7 +6204,14 @@ export interface components {
             webImageReady: boolean;
         };
         SaveChatPrismRequest: {
+            /**
+             * Format: int32
+             * @description With `replaceNewer`, the exact current Prism head a recorded conflict may overwrite.
+             */
+            expectedVersion?: number | null;
             fence?: null | components["schemas"]["FenceArtifactRequest"];
+            /** @description Save a cut-off answer that the turn deliberately left unsaved. */
+            keepIncomplete?: boolean;
             /** Format: uuid */
             messageId: string;
             /** Format: int32 */

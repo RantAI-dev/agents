@@ -185,6 +185,9 @@ pub struct ChatMessageDto {
     /// `completed`. A stopped answer is told apart by `is_stopped`.
     #[serde(default)]
     pub finish_outcome: Option<String>,
+    /// Artifact ordinals a tool loop closed synthetically between steps (drafts, not deliverables).
+    #[serde(default)]
+    pub prism_draft_ordinals: Vec<i32>,
     /// Whether the reader can say if this answer helped.
     #[serde(default)]
     pub can_score: bool,
@@ -254,6 +257,9 @@ pub struct PrismCreateIntent {
 pub struct PrismEditIntent {
     pub prism_id: Uuid,
     pub version: i32,
+    /// The person chose to restore an older version over the current head.
+    #[serde(default)]
+    pub restore: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

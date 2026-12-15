@@ -26,6 +26,10 @@ pub enum ErrorCode {
     GuardUnavailable,
     EvalRunActive,
     RoutingRunActive,
+    PrismEditNotCurrent,
+    PrismConflict,
+    PrismDraftNotSaved,
+    PrismAnswerTruncated,
 }
 
 #[rustfmt::skip]
@@ -53,6 +57,10 @@ impl ErrorCode {
         ErrorCode::GuardUnavailable,
         ErrorCode::EvalRunActive,
         ErrorCode::RoutingRunActive,
+        ErrorCode::PrismEditNotCurrent,
+        ErrorCode::PrismConflict,
+        ErrorCode::PrismDraftNotSaved,
+        ErrorCode::PrismAnswerTruncated,
     ];
 
     /// The string sent to clients.
@@ -80,6 +88,10 @@ impl ErrorCode {
             Self::GuardUnavailable => "guard_unavailable",
             Self::EvalRunActive => "eval_run_active",
             Self::RoutingRunActive => "routing_run_active",
+            Self::PrismEditNotCurrent => "prism_edit_not_current",
+            Self::PrismConflict => "prism_conflict",
+            Self::PrismDraftNotSaved => "prism_draft_not_saved",
+            Self::PrismAnswerTruncated => "prism_answer_truncated",
         }
     }
 
@@ -109,6 +121,10 @@ impl ErrorCode {
             Self::GuardUnavailable => 502,
             Self::EvalRunActive => 409,
             Self::RoutingRunActive => 409,
+            Self::PrismEditNotCurrent => 409,
+            Self::PrismConflict => 409,
+            Self::PrismDraftNotSaved => 409,
+            Self::PrismAnswerTruncated => 409,
         }
     }
 
@@ -138,6 +154,10 @@ impl ErrorCode {
             Self::GuardUnavailable => "The safety model could not be reached.",
             Self::EvalRunActive => "An eval run is already active for this agent.",
             Self::RoutingRunActive => "A routing test run is already active for this tenant.",
+            Self::PrismEditNotCurrent => "This Prism has a newer version. Open the current version or confirm restoring the older one.",
+            Self::PrismConflict => "A newer version of this Prism exists. Confirm the version to replace before saving.",
+            Self::PrismDraftNotSaved => "This artifact is an unfinished draft and cannot be saved as a Prism.",
+            Self::PrismAnswerTruncated => "This answer was cut off at the output limit. Save the incomplete part to keep it.",
         }
     }
 }

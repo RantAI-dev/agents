@@ -16,6 +16,7 @@ use chrono::Utc;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::prism_occurrence::write_occurrence;
 use super::prism_sync::resolve_design_snapshot;
 use super::shared::authorize;
 use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug};
@@ -27,6 +28,8 @@ pub struct ArtifactSaveBase {
     pub design_system_id: Option<Uuid>,
     pub design_snapshot: Option<Value>,
     pub replace_newer: bool,
+    /// The exact Prism head a deliberate overwrite chose when replacing a recorded conflict.
+    pub expected_version: Option<i32>,
     /// The model this turn runs, recorded on every version the save writes.
     pub model: Option<String>,
     /// The Prism whose head the prompt carried, and that head's version: a save
@@ -87,6 +90,8 @@ pub struct SavedArtifact {
     pub kind: String,
     pub sha256: String,
     pub ordinal: i32,
+    /// The head the answer was built on, when the server knew it.
+    pub base_version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +112,7 @@ pub enum SaveOutcome {
         prism_id: Uuid,
         latest_version: i32,
         kind: String,
+        base_version: Option<i32>,
     },
     NotSaved {
         reason: NotSavedReason,
@@ -172,6 +178,7 @@ type EligibilityRow = (
     Option<String>,
     Option<bool>,
     Option<String>,
+    Vec<i32>,
 );
 type HeadVersionRow = (String, Option<String>, Option<String>, Option<Value>);
 
@@ -372,9 +379,15 @@ pub async fn save_answer_artifact(
     let occ_key = format!("{tenant}:{chat}:{message_id}:{ordinal}");
     advisory_lock(tx, &occ_key).await?;
 
-    // Replay first: whoever saved this occurrence already decided its Prism and version.
-    let stored: Option<(Uuid, i32, String, String)> = sqlx::query_as(
-        "SELECT prism_id, version, slug, content_sha256 FROM chat_prism_occurrences \
+    let mut forced_target: Option<(Uuid, i32)> = None;
+    let mut conflict_slug: Option<String> = None;
+    let mut conflict_base_version: Option<Option<i32>> = None;
+
+    // Replay first: whoever saved this occurrence already decided its Prism and version. A
+    // recorded conflict stays one until the caller deliberately names the current head to replace.
+    let stored: Option<(Uuid, i32, String, String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT prism_id, version, slug, content_sha256, outcome, base_version \
+         FROM chat_prism_occurrences \
          WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
     )
     .bind(tenant)
@@ -384,7 +397,7 @@ pub async fn save_answer_artifact(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?;
-    if let Some((prism_id, version, slug, sha)) = stored {
+    if let Some((prism_id, version, slug, sha, outcome, base_version)) = stored {
         let prism_now: Option<(i32, String)> = sqlx::query_as(
             "SELECT latest_version, kind FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
@@ -394,47 +407,64 @@ pub async fn save_answer_artifact(
         .await
         .map_err(|_| internal())?;
         if let Some((latest_version, kind)) = prism_now {
-            return Ok(SaveOutcome::Saved(SavedArtifact {
-                binding_key: slug,
-                prism_id,
-                version,
-                latest_version,
-                kind,
-                sha256: sha,
-                ordinal,
-            }));
+            if outcome == "conflict" {
+                if !base.replace_newer || base.expected_version != Some(latest_version) {
+                    return Ok(SaveOutcome::Conflict {
+                        binding_key: slug,
+                        prism_id,
+                        latest_version,
+                        kind,
+                        base_version,
+                    });
+                }
+                forced_target = Some((prism_id, latest_version));
+                conflict_slug = Some(slug);
+                conflict_base_version = Some(base_version);
+            } else {
+                return Ok(SaveOutcome::Saved(SavedArtifact {
+                    binding_key: slug,
+                    prism_id,
+                    version,
+                    latest_version,
+                    kind,
+                    sha256: sha,
+                    ordinal,
+                    base_version,
+                }));
+            }
+        } else {
+            // Its Prism was deleted, so this card has nothing to open: the save below makes a new one.
+            sqlx::query(
+                "DELETE FROM chat_prism_occurrences \
+                 WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
+            )
+            .bind(tenant)
+            .bind(chat)
+            .bind(message_id.to_string())
+            .bind(ordinal)
+            .execute(tx.conn())
+            .await
+            .map_err(|_| internal())?;
         }
-        // Its Prism was deleted, so this card has nothing to open: the save below makes a new one.
-        sqlx::query(
-            "DELETE FROM chat_prism_occurrences \
-             WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
-        )
-        .bind(tenant)
-        .bind(chat)
-        .bind(message_id.to_string())
-        .bind(ordinal)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?;
     }
 
     // The stored message decides eligibility, never the caller's copy of it.
-    let eligibility: Option<EligibilityRow> =
-        sqlx::query_as(
-            "SELECT s.is_incognito, m.role, m.status, (m.stopped IS NOT NULL) AS stopped, m.finish_outcome \
+    let eligibility: Option<EligibilityRow> = sqlx::query_as(
+        "SELECT s.is_incognito, m.role, m.status, (m.stopped IS NOT NULL) AS stopped, \
+                    m.finish_outcome, COALESCE(m.prism_draft_ordinals, '{}') \
              FROM chat_sessions s \
              LEFT JOIN chat_messages m \
                ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $4 \
              WHERE s.tenant_id = $1 AND s.id = $2 AND s.user_id = $3 AND s.deleted_at IS NULL",
-        )
-        .bind(tenant)
-        .bind(chat)
-        .bind(principal.user_id.as_uuid())
-        .bind(message_id)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-    let Some((is_incognito, role, status, stopped, finish)) = eligibility else {
+    )
+    .bind(tenant)
+    .bind(chat)
+    .bind(principal.user_id.as_uuid())
+    .bind(message_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let Some((is_incognito, role, status, stopped, finish, draft_ordinals)) = eligibility else {
         return Ok(SaveOutcome::NotSaved {
             reason: NotSavedReason::NotFound,
             binding_key: early_key,
@@ -458,6 +488,7 @@ pub async fn save_answer_artifact(
     if status.as_deref() == Some("retracted")
         || stopped.unwrap_or(false)
         || finish.as_deref() == Some("failed")
+        || draft_ordinals.contains(&ordinal)
     {
         return Ok(SaveOutcome::NotSaved {
             reason: NotSavedReason::IneligibleMessage,
@@ -466,11 +497,21 @@ pub async fn save_answer_artifact(
         });
     }
 
+    let overwrite_conflict = forced_target.is_some();
+    let effective_base = overwrite_conflict.then(|| {
+        let mut base = base.clone();
+        base.replace_newer = false;
+        base.expected_head = forced_target.map(|(_, head)| head);
+        base
+    });
+    let base = effective_base.as_ref().unwrap_or(base);
+
     let sha = sha256_hex(&artifact.body);
-    if let Some(saved) = saved_by_old_client(tx, tenant, chat, message_id, ordinal, &sha).await? {
-        let key = saved.binding_key.clone();
-        return insert_occurrence(tx, principal, chat, message_id, ordinal, &key, &sha, saved)
-            .await;
+    if !overwrite_conflict
+        && let Some(saved) =
+            saved_by_old_client(tx, tenant, chat, message_id, ordinal, &sha).await?
+    {
+        return write_occurrence(tx, principal, chat, message_id, ordinal, false, saved).await;
     }
 
     // A second artifact with the same id in one answer belongs to its own message only.
@@ -486,7 +527,9 @@ pub async fn save_answer_artifact(
     .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
-    let binding_key = if artifact.unnamed || artifact.from_fence || duplicate_same_id {
+    let binding_key = if let Some(slug) = conflict_slug {
+        slug
+    } else if artifact.unnamed || artifact.from_fence || duplicate_same_id {
         scoped_key
     } else {
         raw_slug
@@ -497,16 +540,18 @@ pub async fn save_answer_artifact(
     // An explicit edit intent names the Prism itself: a single same-kind artifact
     // belongs to it even under another tag id, as the next version after the head
     // the prompt was built with (conflicting only if that head moved meanwhile).
-    let explicit_target = match (
-        base.explicit_prism_id,
-        base.expected_head,
-        base.explicit_kind.as_deref(),
-    ) {
-        (Some(target), Some(expected), Some(target_kind)) if target_kind == kind => {
-            Some((target, expected))
+    let explicit_target = forced_target.or_else(|| {
+        match (
+            base.explicit_prism_id,
+            base.expected_head,
+            base.explicit_kind.as_deref(),
+        ) {
+            (Some(target), Some(expected), Some(target_kind)) if target_kind == kind => {
+                Some((target, expected))
+            }
+            _ => None,
         }
-        _ => None,
-    };
+    });
     if let Some((target, expected)) = explicit_target {
         return match existing_version(
             tx,
@@ -522,15 +567,17 @@ pub async fn save_answer_artifact(
         )
         .await?
         {
-            ExistingOutcome::Saved(saved) => {
-                insert_occurrence(
+            ExistingOutcome::Saved(mut saved) => {
+                if let Some(original) = conflict_base_version {
+                    saved.base_version = original;
+                }
+                write_occurrence(
                     tx,
                     principal,
                     chat,
                     message_id,
                     ordinal,
-                    &binding_key,
-                    &sha,
+                    overwrite_conflict,
                     saved,
                 )
                 .await
@@ -577,14 +624,13 @@ pub async fn save_answer_artifact(
             .await?
             {
                 ExistingOutcome::Saved(a) => {
-                    return insert_occurrence(
+                    return write_occurrence(
                         tx,
                         principal,
                         chat,
                         message_id,
                         ordinal,
-                        &binding_key,
-                        &sha,
+                        overwrite_conflict,
                         a,
                     )
                     .await;
@@ -621,15 +667,15 @@ pub async fn save_answer_artifact(
         kind: kind.clone(),
         sha256: sha.clone(),
         ordinal,
+        base_version: None,
     };
-    insert_occurrence(
+    write_occurrence(
         tx,
         principal,
         chat,
         message_id,
         ordinal,
-        &binding_key,
-        &sha,
+        overwrite_conflict,
         saved,
     )
     .await
@@ -671,8 +717,16 @@ async fn saved_by_old_client(
             kind,
             sha256: sha.to_owned(),
             ordinal,
+            base_version: None,
         },
     ))
+}
+
+/// The head the prompt showed for the Prism this save is versioning, when the turn knew it.
+fn shown_base_version(base: &ArtifactSaveBase, prism_id: Uuid) -> Option<i32> {
+    (base.known_prism_id == Some(prism_id) || base.explicit_prism_id == Some(prism_id))
+        .then_some(base.expected_head)
+        .flatten()
 }
 
 enum ExistingOutcome {
@@ -742,6 +796,7 @@ async fn existing_version(
             prism_id: bound_prism,
             latest_version: head_version,
             kind: kind.to_owned(),
+            base_version: Some(expected_head),
         }));
     }
     let head_row: Option<HeadVersionRow> = sqlx::query_as(
@@ -777,6 +832,7 @@ async fn existing_version(
             kind: kind.to_owned(),
             sha256: sha.to_owned(),
             ordinal: artifact.ordinal,
+            base_version: shown_base_version(base, bound_prism),
         }));
     }
 
@@ -872,66 +928,6 @@ async fn existing_version(
         kind: kind.to_owned(),
         sha256: sha.to_owned(),
         ordinal: artifact.ordinal,
+        base_version: shown_base_version(base, bound_prism),
     }))
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one argument per stored occurrence column"
-)]
-async fn insert_occurrence(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    chat: Uuid,
-    message_id: Uuid,
-    ordinal: i32,
-    binding_key: &str,
-    sha: &str,
-    saved: SavedArtifact,
-) -> Result<SaveOutcome, ApiError> {
-    let inserted = sqlx::query(
-        "INSERT INTO chat_prism_occurrences \
-           (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-         ON CONFLICT (tenant_id, chat_id, message_id, ordinal) DO NOTHING",
-    )
-    .bind(principal.tenant_id.as_uuid())
-    .bind(chat)
-    .bind(message_id.to_string())
-    .bind(ordinal)
-    .bind(binding_key)
-    .bind(saved.prism_id)
-    .bind(saved.version)
-    .bind(sha)
-    .execute(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    if inserted.rows_affected() == 0 {
-        // Someone committed this occurrence between the replay check and here (the advisory
-        // lock makes that a same-transaction race only): theirs is the stored answer.
-        let stored: Option<(Uuid, i32, String, String)> = sqlx::query_as(
-            "SELECT prism_id, version, slug, content_sha256 FROM chat_prism_occurrences \
-             WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(chat)
-        .bind(message_id.to_string())
-        .bind(ordinal)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        if let Some((prism_id, version, slug, stored_sha)) = stored {
-            return Ok(SaveOutcome::Saved(SavedArtifact {
-                binding_key: slug,
-                prism_id,
-                version,
-                latest_version: version,
-                kind: saved.kind.clone(),
-                sha256: stored_sha,
-                ordinal,
-            }));
-        }
-        return Err(internal());
-    }
-    Ok(SaveOutcome::Saved(saved))
 }

@@ -12,6 +12,7 @@ use agents_guard::CompiledPolicy;
 use agents_kb::{ContentSelector, KnowledgeError, RemoteContentResponse, RemotePageRangeDto};
 use agents_llm::client::{LlmClient, LlmDelta, LlmError, LlmRequest};
 use agents_memory::{MemoryPolicyDecision, StreamingImageSanitizer};
+use agents_sandbox::artifact_tags::parse_answer_artifacts;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -668,6 +669,7 @@ pub(crate) async fn run_agentic_llm_loop(
     let mut truncated = false;
     // A provider refusal withdraws the answer; it is not a run failure.
     let mut model_refused = false;
+    let mut prism_draft_ordinals: Vec<i32> = Vec::new();
 
     'steps: for step in 0..MAX_AGENT_STEPS {
         if step > 0 {
@@ -681,6 +683,9 @@ pub(crate) async fn run_agentic_llm_loop(
                     reply.push_str(&text);
                     watch.push(&text);
                     emitter.emit(StreamEventKind::MessageDelta { text }).await;
+                    if let Some(last) = parse_answer_artifacts(&reply).last() {
+                        prism_draft_ordinals.push(last.ordinal);
+                    }
                 }
             }
         }
@@ -910,6 +915,7 @@ pub(crate) async fn run_agentic_llm_loop(
         output_tokens: total_output_tokens,
         failed,
         truncated,
+        prism_draft_ordinals,
         answer,
         pii_output,
         memory,

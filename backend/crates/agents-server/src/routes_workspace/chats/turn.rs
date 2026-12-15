@@ -18,8 +18,11 @@ use super::super::chat_context::{ChatContext, append_sources_to_prompt};
 use super::super::chat_grounding::fetch_attachment_vision_parts;
 use super::super::chat_guard::{compiled_policy, scan_input};
 use super::super::chat_replies::resolve_model_for_turn;
-use super::super::common::{PostMessageRequest, internal, memory_scope, sse_stream_response};
+use super::super::common::{
+    PostMessageRequest, PrismIntent, internal, memory_scope, sse_stream_response,
+};
 use super::super::decision::{MODE_AUTO, route_turn, unrouted_turn};
+use super::super::prism_turn::preflight_edit_intent;
 use super::super::run_control::RunControl;
 use super::super::run_log::{LiveReceiver, RunOutput};
 use super::super::run_store::{RunKey, RunStatus, abandon, claim};
@@ -124,6 +127,13 @@ async fn prepare(
         body,
     } = turn;
     let stop = control.stop.clone();
+    // An edit of an older version than the head is refused before any model call, including
+    // routing's decision call.
+    if let Some(PrismIntent::Edit(intent)) = &body.prism_intent {
+        let mut tx = tenant_tx(&state, &principal).await?;
+        preflight_edit_intent(&mut tx, principal.user_id, intent).await?;
+        tx.commit().await.map_err(|_| internal())?;
+    }
     // Routing and the L1 verdict come first, in a committed read transaction of their own, so
     // the decision call never runs while a Postgres connection is held (§5).
     let routed = if stop.is_cancelled() {

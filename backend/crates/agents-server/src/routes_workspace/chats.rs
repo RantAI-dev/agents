@@ -52,6 +52,7 @@ struct MessageRow {
     helpful: Option<bool>,
     score_reason: Option<String>,
     finish_outcome: Option<String>,
+    prism_draft_ordinals: Vec<i32>,
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -250,7 +251,8 @@ async fn get_chat(
                      WHERE a.id = m.routed_agent_id) AS routed_agent_name, \
                     m.stopped IS NOT NULL AS is_stopped, ({SCORABLE}) AS can_score, \
                     score.helpful AS helpful, score.reason AS score_reason, \
-                    m.finish_outcome AS finish_outcome \
+                    m.finish_outcome AS finish_outcome, \
+                    m.prism_draft_ordinals AS prism_draft_ordinals \
              FROM chat_messages m \
              JOIN chat_sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
              LEFT JOIN answer_scores score \
@@ -278,6 +280,7 @@ async fn get_chat(
                 route_step: row.route_step,
                 is_stopped: row.is_stopped,
                 finish_outcome: row.finish_outcome,
+                prism_draft_ordinals: row.prism_draft_ordinals,
                 can_score: row.can_score,
                 score: row.helpful.map(|helpful| AnswerScoreDto {
                     helpful,

@@ -468,6 +468,44 @@ async fn load_head_source(
     }))
 }
 
+fn refuse_old_edit(intent: &PrismEditIntent, head_version: i32) -> Result<(), ApiError> {
+    if intent.version < head_version && !intent.restore {
+        return Err(ApiError::new(ErrorCode::PrismEditNotCurrent)
+            .details(serde_json::json!({ "headVersion": head_version })));
+    }
+    Ok(())
+}
+
+/// Refuses an edit of an older version before routing can call any model.
+pub(crate) async fn preflight_edit_intent(
+    tx: &mut TenantTx<'_>,
+    user: UserId,
+    intent: &PrismEditIntent,
+) -> Result<(), ApiError> {
+    let req = resource_request(
+        user,
+        "prisms",
+        "prism",
+        intent.prism_id,
+        "edit",
+        AccessLevel::Edit,
+    );
+    authorize(tx, &req, ErrorCode::NotFound).await?;
+    let head: Option<i32> = sqlx::query_scalar(
+        "SELECT p.latest_version FROM prisms p \
+         JOIN prism_versions v \
+           ON v.tenant_id = p.tenant_id AND v.prism_id = p.id AND v.version = $2 \
+         WHERE p.id = $1 AND p.deleted_at IS NULL",
+    )
+    .bind(intent.prism_id)
+    .bind(intent.version)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    let head_version = head.ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    refuse_old_edit(intent, head_version)
+}
+
 /// Loads the exact version an edit intent names. `prism.edit` is required; without
 /// it (or without that version) the Prism does not exist for this caller: 404.
 pub(crate) async fn load_edit_target(
@@ -489,6 +527,7 @@ pub(crate) async fn load_edit_target(
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
     let (title, kind, head_version, language, version_model, body) = row;
+    refuse_old_edit(intent, head_version)?;
     let tag_id = tag_id_for(tx, chat_id, intent.prism_id).await?;
     Ok(PrismEditTarget {
         prism_id: intent.prism_id,

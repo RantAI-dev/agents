@@ -14331,6 +14331,14 @@
             "type": "boolean",
             "description": "The person stopped the turn this message ends: a partial answer, or a question that got none."
           },
+          "prismDraftOrdinals": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Artifact ordinals a tool loop closed synthetically between steps (drafts, not deliverables)."
+          },
           "role": {
             "type": "string"
           },
@@ -14478,6 +14486,14 @@
           "status"
         ],
         "properties": {
+          "baseVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The Prism head the answer was built on, when the server knew it."
+          },
           "bindingKey": {
             "type": "string",
             "description": "The binding key that produced this occurrence (same value as `slug` today)."
@@ -14491,6 +14507,10 @@
           "ordinal": {
             "type": "integer",
             "format": "int32"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`saved` when this occurrence stored a version, `conflict` when a turn lost to a newer head."
           },
           "prismId": {
             "type": "string",
@@ -20633,6 +20653,10 @@
             "type": "string",
             "format": "uuid"
           },
+          "restore": {
+            "type": "boolean",
+            "description": "The person chose to restore an older version over the current head."
+          },
           "version": {
             "type": "integer",
             "format": "int32"
@@ -23035,6 +23059,14 @@
           "ordinal"
         ],
         "properties": {
+          "expectedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "With `replaceNewer`, the exact current Prism head a recorded conflict may overwrite."
+          },
           "fence": {
             "oneOf": [
               {
@@ -23045,6 +23077,10 @@
                 "description": "A code block the person opened as a Prism. Without it the server parses the stored\nmessage itself and never trusts a body from the client."
               }
             ]
+          },
+          "keepIncomplete": {
+            "type": "boolean",
+            "description": "Save a cut-off answer that the turn deliberately left unsaved."
           },
           "messageId": {
             "type": "string",
