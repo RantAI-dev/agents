@@ -15,12 +15,14 @@ import { grantRequest } from "./prismAccess";
 import { buildCommentsFixPayload, groupCommentThreads } from "./prismComments";
 import { sharePrism } from "./prismModel";
 import {
+  BuildFailedError,
   EMPTY_CONSOLE,
   type ViewportId,
   codeLanguageOf,
   consoleReducer,
   fixContext,
   fixPrompt,
+  loadExportableHtml,
   loadRenderedHtml,
   needsVersionChoice,
   parseBridgeMessage,
@@ -524,6 +526,40 @@ describe("SVG viewer", () => {
     expect(zoomStep(4, 1)).toBe(4);
     expect(svgSize('<svg width="64" height="32">')).toEqual({ width: 64, height: 32 });
     expect(svgSize('<svg width="100%" viewBox="0 0 10 20">')).toEqual({ width: 10, height: 20 });
+  });
+});
+
+describe("a build that failed", () => {
+  test("is shown but never cached, and is never exported", async () => {
+    const pid = "0193b5c2-0000-7000-8000-0000000000fa";
+    let calls = 0;
+    const { api } = mockApi(() => {
+      calls += 1;
+      return calls === 1
+        ? new Response("<p>React build failed</p>", {
+            status: 200,
+            headers: { "x-prism-build-status": "failed" },
+          })
+        : new Response("<h1>Built</h1>", {
+            status: 200,
+            headers: { "x-prism-build-status": "ok" },
+          });
+    });
+    expect(await loadRenderedHtml(api, pid, 1)).toContain("build failed");
+    expect(peekRenderedHtml(pid, 1)).toBeNull();
+    expect(await loadRenderedHtml(api, pid, 1)).toBe("<h1>Built</h1>");
+    expect(calls).toBe(2);
+    expect(peekRenderedHtml(pid, 1)).toBe("<h1>Built</h1>");
+  });
+
+  test("refuses the standalone download, and a built page downloads", async () => {
+    const pid = "0193b5c2-0000-7000-8000-0000000000fb";
+    const failed = mockApi(
+      () => new Response("x", { status: 200, headers: { "x-prism-build-status": "failed" } }),
+    );
+    await expect(loadExportableHtml(failed.api, pid, 1)).rejects.toBeInstanceOf(BuildFailedError);
+    const ok = mockApi(() => new Response("<h1>ok</h1>", { status: 200 }));
+    expect(await loadExportableHtml(ok.api, pid, 1)).toBe("<h1>ok</h1>");
   });
 });
 

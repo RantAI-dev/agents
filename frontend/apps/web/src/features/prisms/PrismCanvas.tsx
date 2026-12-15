@@ -21,6 +21,7 @@ import {
 } from "./prismComments";
 import { asPrismKind, latestVersion } from "./prismModel";
 import {
+  BuildFailedError,
   type FixRequest,
   VIEWPORTS,
   type ViewportId,
@@ -28,7 +29,7 @@ import {
   downloadName,
   hasViewports,
   isFrameKind,
-  loadRenderedHtml,
+  loadExportableHtml,
   needsVersionChoice,
   sourceExtension,
   themedSvg,
@@ -227,9 +228,14 @@ export function PrismCanvas({
       label: "Standalone HTML",
       hint: ".html",
       run: () =>
-        loadRenderedHtml(api, prism.id, version).then(
+        loadExportableHtml(api, prism.id, version).then(
           (html) => downloadText(downloadName(prism.title, version, "html"), html, "text/html"),
-          () => setNotice("Couldn't build the standalone HTML."),
+          (err: unknown) =>
+            setNotice(
+              err instanceof BuildFailedError
+                ? `v${version} doesn't build, so there is no page to download. Fix it first.`
+                : "Couldn't build the standalone HTML.",
+            ),
         ),
     });
   }
