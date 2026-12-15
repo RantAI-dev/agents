@@ -155,6 +155,10 @@ export function FramePreview({
   const onPickRef = useRef(onPickAnchor);
   onPickRef.current = onPickAnchor;
   const commentModeRef = useRef(commentMode);
+  /** Which version the mounted frame holds; it can be the last good one while another loads. */
+  const frameVersion = useRef<number | null>(null);
+  const versionRef = useRef(version);
+  versionRef.current = version;
   commentModeRef.current = commentMode;
 
   useEffect(() => {
@@ -199,6 +203,9 @@ export function FramePreview({
     const onMessage = (event: MessageEvent) => {
       // Only our own frame: a sandboxed document posts from an opaque origin, so match the window.
       if (!frame.current || event.source !== frame.current.contentWindow) return;
+      // The last good page of another version stays on screen while this one loads; what it
+      // reports (errors, picks) is not about this version.
+      if (frameVersion.current !== versionRef.current) return;
       const msg = parseBridgeMessage(event.data);
       if (!msg) return;
       dispatch(msg);
@@ -245,6 +252,7 @@ export function FramePreview({
   // Mount a fresh iframe whenever the rendered document transitions from empty or changes version
   // so Chromium never races mutating `srcDoc=""` -> full HTML on an in-flight `about:srcdoc` frame.
   const frameKey = `${reloads}:${visibleVersion === null ? "empty" : visibleVersion}`;
+  frameVersion.current = visibleVersion;
   return (
     <div className="pc-live">
       <div className={cx("pc-stage", width !== null && "pc-stage--device")}>
