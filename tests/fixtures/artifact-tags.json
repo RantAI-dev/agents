@@ -232,6 +232,68 @@
           "language": "python"
         }
       ]
+    },
+    {
+      "name": "a tag in a blockquote is an example",
+      "content": "Like this:\n\n> <rantai-artifact id=\"q\" kind=\"html\" title=\"Q\"><p>x</p></rantai-artifact>\n\nDone.",
+      "artifacts": []
+    },
+    {
+      "name": "a tag in an indented code block is an example",
+      "content": "Like this:\n\n    <rantai-artifact id=\"i\" kind=\"html\" title=\"I\"><p>x</p></rantai-artifact>\n\nDone.",
+      "artifacts": []
+    },
+    {
+      "name": "a close tag inside a JavaScript string is source",
+      "content": "<rantai-artifact id=\"s\" kind=\"code\" title=\"S\" language=\"javascript\">\nconst end = \"</rantai-artifact>\";\nconsole.log(end);\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "s",
+          "kind": "code",
+          "title": "S",
+          "body": "const end = \"</rantai-artifact>\";\nconsole.log(end);",
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "a close tag inside an HTML comment is source",
+      "content": "<rantai-artifact id=\"p\" kind=\"html\" title=\"P\">\n<!-- </rantai-artifact> -->\n<p>ok</p>\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "p",
+          "kind": "html",
+          "title": "P",
+          "body": "<!-- </rantai-artifact> -->\n<p>ok</p>",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "an unbalanced backtick does not hide the real close",
+      "content": "<rantai-artifact id=\"r\" kind=\"react\" title=\"R\">\nexport default function App() {\n  return <p>Press ` to open</p>;\n}\n</rantai-artifact>\nDone.",
+      "artifacts": [
+        {
+          "slug": "r",
+          "kind": "react",
+          "title": "R",
+          "body": "export default function App() {\n  return <p>Press ` to open</p>;\n}",
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "an opening fence that never closes is kept as source",
+      "content": "<rantai-artifact id=\"m\" kind=\"markdown\" title=\"M\">\n```js\nconst x = 1;\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "m",
+          "kind": "markdown",
+          "title": "M",
+          "body": "```js\nconst x = 1;",
+          "language": null
+        }
+      ]
     }
   ]
 }

@@ -1,6 +1,8 @@
 // Finds `<rantai-artifact …>…</rantai-artifact>` in an answer. The server reads the same tags, so
 // both run the cases in `tests/fixtures/artifact-tags.json`.
 
+import { findClose } from "./artifactClose";
+
 export interface TagSpan {
   /** Where the tag starts, and where the prose goes on after it. */
   start: number;
@@ -15,9 +17,10 @@ const NAME = "<rantai-artifact";
 const CLOSE = "</rantai-artifact>";
 /** At the very end the name may still grow into another one; live answers hide it as unfinished. */
 const OPEN_TAG = /<rantai-artifact(?=[\s/>])/gi;
-const CLOSE_TAG = /<\/rantai-artifact\s*>/gi;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const CODE_SPAN = /(`+)(?!`).*?[^`]\1(?!`)/g;
+const BLOCKQUOTE = /^ {0,3}>/;
+const INDENTED = /^(\t| {4})/;
 
 /** Length of the longest suffix of `text` that is a proper prefix of `token`. */
 export function partialSuffix(text: string, token: string): number {
@@ -32,29 +35,48 @@ export function unfinishedTag(text: string): number {
   return partialSuffix(text, `${NAME} `);
 }
 
-/** The opening tag at or after `from` that is meant, not quoted: code shows tags as examples. */
+/** Whether the line before the one starting at `lineStart` is blank (or there is none). */
+function previousLineBlank(content: string, lineStart: number): boolean {
+  if (lineStart === 0) return true;
+  const before = content.slice(0, lineStart - 1);
+  return before.slice(before.lastIndexOf("\n") + 1).trim() === "";
+}
+
+/**
+ * The opening tag at or after `from` that is meant, not quoted: code shows tags as examples, and
+ * so do blockquotes and Markdown indented code blocks.
+ */
 function findOpen(content: string, from: number): number {
   let fence: string | null = null;
+  let indentedCode = false;
+  let prevBlank = previousLineBlank(content, from);
   let at = from;
   while (at < content.length) {
     const nl = content.indexOf("\n", at);
     const stop = nl < 0 ? content.length : nl;
     const line = content.slice(at, stop);
     // A tag can end mid-line; what follows it on that line never opens a fence.
-    const mark =
-      at === from && from > 0 && content[from - 1] !== "\n" ? null : FENCE_LINE.exec(line);
+    const lineStart = at === 0 || content[at - 1] === "\n";
+    const mark = lineStart ? FENCE_LINE.exec(line) : null;
     const run = mark?.[1] ?? "";
     if (fence !== null) {
       if (run.startsWith(fence) && mark?.[2]?.trim() === "") fence = null;
     } else if (run) {
       fence = run;
+      indentedCode = false;
+    } else if (lineStart && BLOCKQUOTE.test(line)) {
+      indentedCode = false;
+    } else if (lineStart && INDENTED.test(line) && (prevBlank || indentedCode)) {
+      indentedCode = true;
     } else {
+      if (lineStart && line.trim() !== "") indentedCode = false;
       const spans = [...line.matchAll(CODE_SPAN)].map((m) => [m.index, m.index + m[0].length]);
       // With its line break, so that a name alone on its line counts.
       for (const m of content.slice(at, stop + 1).matchAll(OPEN_TAG)) {
         if (!spans.some(([a = 0, b = 0]) => m.index > a && m.index < b)) return at + m.index;
       }
     }
+    prevBlank = line.trim() === "";
     at = stop + 1;
   }
   return -1;
@@ -76,16 +98,6 @@ function openTagEnd(content: string, from: number): number {
   return -1;
 }
 
-/** The closing tag; one written as a string inside the source is followed by its quote. */
-function findClose(content: string, from: number): RegExpMatchArray | null {
-  const all = [...content.slice(from).matchAll(CLOSE_TAG)];
-  const meant = all.find((m) => {
-    const next = content[from + m.index + m[0].length];
-    return next === undefined || !"\"'`\\".includes(next);
-  });
-  return meant ?? all[0] ?? null;
-}
-
 /** The next artifact at or after `from`, or null when only prose is left. */
 export function nextTag(content: string, from: number): TagSpan | null {
   const start = findOpen(content, from);
@@ -97,18 +109,17 @@ export function nextTag(content: string, from: number): TagSpan | null {
   }
   const attrs = content.slice(head, tagEnd);
   if (attrs.endsWith("/")) return { start, end: tagEnd + 1, attrs, body: "", closed: true };
-  const close = findClose(content, tagEnd + 1);
+  const close = findClose(content, attrs, tagEnd + 1);
   if (!close) {
     const rest = content.slice(tagEnd + 1);
     const body = rest.slice(0, rest.length - partialSuffix(rest, CLOSE));
     return { start, end: content.length, attrs, body, closed: false };
   }
-  const bodyEnd = tagEnd + 1 + (close.index ?? 0);
   return {
     start,
-    end: bodyEnd + close[0].length,
+    end: close.end,
     attrs,
-    body: content.slice(tagEnd + 1, bodyEnd),
+    body: content.slice(tagEnd + 1, close.start),
     closed: true,
   };
 }

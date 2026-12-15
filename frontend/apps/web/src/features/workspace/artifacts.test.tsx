@@ -85,7 +85,16 @@ describe("rantai-artifact parsing", () => {
     );
     expect(a?.body).toBe("const x: number = 1;");
     expect(a?.language).toBe("typescript");
-    expect(unwrapFence("\n```py\nprint(1)\n")).toBe("print(1)");
+    // An opening fence that never closes is source, as on the server.
+    expect(unwrapFence("\n```py\nprint(1)\n")).toBe("```py\nprint(1)");
+  });
+
+  test("an empty tag shows no card but keeps its place in the count", () => {
+    const md =
+      '<rantai-artifact id="e" kind="html" title="E">  \n</rantai-artifact>\n<rantai-artifact kind="html" title="R"><p>r</p></rantai-artifact>';
+    const parts = splitArtifacts(md);
+    const cards = parts.flatMap((p) => (p.type === "artifact" ? [p] : []));
+    expect(cards.map((c) => [c.ordinal, c.artifact.slug])).toEqual([[1, "html-2"]]);
   });
 
   test("missing id and title fall back to stable defaults", () => {
