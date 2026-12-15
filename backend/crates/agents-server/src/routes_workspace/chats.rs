@@ -23,7 +23,7 @@ use super::citation_access::settle_citations;
 use super::common::{
     ApiResult, ChatAttachmentDto, ChatCitationDto, ChatDetailDto, ChatListQuery, ChatMessageDto,
     ChatPage, ChatRow, ChatSessionDto, CreateChatRequest, INCOGNITO_TTL, PostMessageRequest,
-    UpdateChatRequest, chat_dto, next_cursor, page_limit,
+    StoredRequestContext, UpdateChatRequest, chat_dto, next_cursor, page_limit,
 };
 use super::decision::{MODE_AUTO, MODE_FIXED};
 use super::project_access::require_project_access;
@@ -53,6 +53,7 @@ struct MessageRow {
     score_reason: Option<String>,
     finish_outcome: Option<String>,
     prism_draft_ordinals: Vec<i32>,
+    request_context: Option<Jsonb<StoredRequestContext>>,
 }
 
 pub(super) fn router() -> OpenApiRouter<AppState> {
@@ -252,7 +253,8 @@ async fn get_chat(
                     m.stopped IS NOT NULL AS is_stopped, ({SCORABLE}) AS can_score, \
                     score.helpful AS helpful, score.reason AS score_reason, \
                     m.finish_outcome AS finish_outcome, \
-                    m.prism_draft_ordinals AS prism_draft_ordinals \
+                    m.prism_draft_ordinals AS prism_draft_ordinals, \
+                    CASE WHEN m.role = 'user' THEN m.request_context ELSE NULL END AS request_context \
              FROM chat_messages m \
              JOIN chat_sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
              LEFT JOIN answer_scores score \
@@ -265,7 +267,9 @@ async fn get_chat(
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         let mut messages: Vec<ChatMessageDto> = rows
             .into_iter()
-            .map(|row| ChatMessageDto {
+            .map(|row| {
+                let is_user = row.role == "user";
+                ChatMessageDto {
                 id: row.id,
                 seq: row.seq,
                 role: row.role,
@@ -286,6 +290,10 @@ async fn get_chat(
                     helpful,
                     reason: row.score_reason.as_deref().and_then(ScoreReason::parse),
                 }),
+                request_context: is_user
+                    .then(|| row.request_context.map(|ctx| ctx.0.public()))
+                    .flatten(),
+            }
             })
             .collect();
         let mut citations: Vec<&mut ChatCitationDto> = messages
@@ -493,6 +501,41 @@ async fn post_chat_message(
     let req_id = request_id::current();
     let result: ApiResult = async {
         let principal = authenticate(&state, &method, &uri, &headers).await?;
+        let mut body = body;
+        if let Some(retry_of) = body.retry_of {
+            let mut tx = tenant_tx(&state, &principal).await?;
+            let stored: Option<(Jsonb<String>, Option<Jsonb<StoredRequestContext>>)> =
+                sqlx::query_as(
+                    "SELECT m.content, m.request_context \
+                     FROM chat_messages m \
+                     JOIN chat_sessions s \
+                       ON s.tenant_id = m.tenant_id AND s.id = m.session_id \
+                     WHERE m.tenant_id = $1 AND m.session_id = $2 AND m.id = $3 \
+                       AND m.role = 'user' AND s.user_id = $4 AND s.deleted_at IS NULL \
+                       AND (s.expires_at IS NULL OR s.expires_at > now())",
+                )
+                .bind(principal.tenant_id.as_uuid())
+                .bind(id)
+                .bind(retry_of)
+                .bind(principal.user_id.as_uuid())
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            let Some((content, request_context)) = stored else {
+                return Err(ApiError::new(ErrorCode::NotFound));
+            };
+            tx.commit()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            let ctx = request_context.map(|value| value.0).unwrap_or_default();
+            body.content = content.0;
+            body.prism_intent = ctx.prism_intent;
+            body.prism_ids = None;
+            body.prism_refs = Some(ctx.prism_refs);
+            body.design_system_id = ctx.design_system_id;
+            body.focus_prism = ctx.focus_prism;
+            body.refresh_design = false;
+        }
         let has_attachment_ids = body
             .attachment_ids
             .as_deref()

@@ -194,7 +194,64 @@ pub struct ChatMessageDto {
     /// What the reader said about it.
     #[serde(default)]
     pub score: Option<super::answer_scores::AnswerScoreDto>,
+    /// What a user turn asked for, so a reload or retry uses the same Prisms, design system and
+    /// focused Prism. `null` on assistant rows and on rows written before it was stored.
+    #[serde(default)]
+    pub request_context: Option<RequestContextDto>,
     pub created_at: String,
+}
+
+/// One Prism named by a turn: attached for reference, or open beside the chat.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismRef {
+    pub prism_id: Uuid,
+    #[serde(default)]
+    pub version: Option<i32>,
+}
+
+/// The public shape of a user turn's stored request context. The database row also keeps the
+/// resolved design snapshot internally so a later manual save of a fence carries it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequestContextDto {
+    #[serde(default)]
+    pub prism_intent: Option<PrismIntent>,
+    #[serde(default)]
+    pub prism_refs: Vec<PrismRef>,
+    #[serde(default)]
+    pub design_system_id: Option<Uuid>,
+    #[serde(default)]
+    pub focus_prism: Option<PrismRef>,
+}
+
+/// The stored JSONB shape of a user turn's request context, including the design snapshot the
+/// turn pinned (not exposed on the wire).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredRequestContext {
+    #[serde(default)]
+    pub prism_intent: Option<PrismIntent>,
+    #[serde(default)]
+    pub prism_refs: Vec<PrismRef>,
+    #[serde(default)]
+    pub design_system_id: Option<Uuid>,
+    #[serde(default)]
+    pub focus_prism: Option<PrismRef>,
+    #[serde(default)]
+    pub design_snapshot: Option<serde_json::Value>,
+}
+
+impl StoredRequestContext {
+    #[must_use]
+    pub fn public(&self) -> RequestContextDto {
+        RequestContextDto {
+            prism_intent: self.prism_intent.clone(),
+            prism_refs: self.prism_refs.clone(),
+            design_system_id: self.design_system_id,
+            focus_prism: self.focus_prism.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -265,6 +322,7 @@ pub struct PrismEditIntent {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostMessageRequest {
+    #[serde(default)]
     pub content: String,
     /// A UUID v7 the client makes, so it can stop or rejoin this run before the first byte of the
     /// answer arrives. It names one attempt: repeating it in the same chat is answered with 409 and
@@ -282,8 +340,23 @@ pub struct PostMessageRequest {
     pub kb_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub design_system_id: Option<Uuid>,
+    /// Re-pin the design system snapshot on the next saved version even when the same design
+    /// system id is repeated.
+    #[serde(default)]
+    pub refresh_design: bool,
     #[serde(default)]
     pub prism_ids: Option<Vec<Uuid>>,
+    /// The attached Prisms, optionally at a chosen version; a superset of `prismIds`.
+    #[serde(default)]
+    pub prism_refs: Option<Vec<PrismRef>>,
+    /// The Prism open beside the chat: an ordinary follow-up uses it instead of the most recently
+    /// touched bound Prism.
+    #[serde(default)]
+    pub focus_prism: Option<PrismRef>,
+    /// Retry this earlier user message: use its stored content and request context instead of
+    /// anything else in the body, except the model and run id.
+    #[serde(default)]
+    pub retry_of: Option<Uuid>,
     /// An explicit creation or edit intent for this turn (B2b). Absent, the turn follows
     /// the chat's bound Prisms and the person's Prism setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]

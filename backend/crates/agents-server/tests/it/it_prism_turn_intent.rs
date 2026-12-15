@@ -7,6 +7,7 @@ use crate::common::*;
 mod history_refresh;
 mod published_head;
 mod repair_guards;
+mod request_context;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -620,18 +621,21 @@ async fn edit_of_old_version_sends_that_version_and_saves_as_the_next_version() 
     fx.studio_version(prism, "<h1>HEADTOKEN</h1>", 2).await?;
     // The chat knows this Prism as `doc` (bound by an earlier answer).
     let chat = fx.chat(&fx.tok_owner, false).await?;
-    let (status, value) = fx
-        .call(
-            Method::PUT,
-            &format!("/v1/chats/{chat}/prisms/occurrences"),
-            &fx.tok_owner,
-            Some(json!({
-                "messageId": "m-old", "ordinal": 0, "slug": "doc", "prismId": prism,
-                "kind": "html", "version": 3, "contentSha256": sha256_hex("<h1>HEADTOKEN</h1>")
-            })),
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "INSERT INTO chat_prism_bindings \
+               (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256) \
+             VALUES ($1, $2, 'doc', $3, 'html', 3, $4)",
         )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(chat)
+        .bind(prism)
+        .bind(sha256_hex("<h1>HEADTOKEN</h1>"))
+        .execute(tx.conn())
         .await?;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+        tx.commit().await?;
+    }
 
     fx.stub
         .enqueue(&Fx::tag("doc", "<h1>EDITEDOLDTOKEN</h1>"))?;

@@ -18,7 +18,8 @@ use super::chat_grounding::{
     refuse_incognito_files,
 };
 use super::common::{
-    ChatAttachmentDto, ChatCitationDto, PostMessageRequest, PrismIntent, internal,
+    ChatAttachmentDto, ChatCitationDto, PostMessageRequest, PrismIntent, PrismRef,
+    StoredRequestContext, internal,
 };
 use super::kb_tools::kb_tool_definitions;
 use super::mcp_dispatch::{
@@ -30,6 +31,7 @@ use super::prism_history::{load_replay_history, refresh_older_sources};
 use super::prism_turn::{
     KnownPrismHead, PrismTurnState, SourceBudget, create_intent_block, edit_intent_block,
     edit_turn_model, load_attached_prisms_block, load_bound_follow_up_block, load_edit_target,
+    refuse_too_many_prism_ids,
 };
 use super::project_access::require_project_access;
 use super::project_grounding::{ProjectGrounding, load_project_grounding};
@@ -148,6 +150,10 @@ pub(super) struct ChatContext {
     /// How this turn resolved Prisms (B2b): whether they are on, the head the prompt
     /// carried, and any explicit edit target, for the save that follows the answer.
     pub prism_turn: PrismTurnState,
+    /// What the user turn asked for, stored on the user row and reused by a retry.
+    pub request_context: StoredRequestContext,
+    /// Re-pin the design snapshot on the next saved version even for the same design system.
+    pub refresh_design: bool,
 }
 
 impl ChatContext {
@@ -306,20 +312,41 @@ impl ChatContext {
             prism_turn.create_intent = true;
             prism_sections.push(create_intent_block(intent));
         }
-        let attached_ids: Vec<Uuid> = body.prism_ids.clone().unwrap_or_default();
+        let mut requested_refs: Vec<PrismRef> = body.prism_refs.clone().unwrap_or_default();
+        if let Some(ids) = &body.prism_ids {
+            for &prism_id in ids {
+                if !requested_refs.iter().any(|r| r.prism_id == prism_id) {
+                    requested_refs.push(PrismRef {
+                        prism_id,
+                        version: None,
+                    });
+                }
+            }
+        }
+        let attached_ids: Vec<Uuid> = requested_refs.iter().map(|r| r.prism_id).collect();
         if !attached_ids.is_empty() {
-            let (block, known) = load_attached_prisms_block(
+            let field = if body.prism_refs.is_some() {
+                "/prismRefs"
+            } else {
+                "/prismIds"
+            };
+            refuse_too_many_prism_ids(&attached_ids, field)?;
+        }
+        let mut shown_refs: Vec<PrismRef> = Vec::new();
+        if !requested_refs.is_empty() {
+            let attached = load_attached_prisms_block(
                 tx,
                 user,
                 id,
-                &attached_ids,
+                &requested_refs,
                 &mut budget,
                 rules,
                 &mut prism_turn.placeholders,
             )
             .await?;
-            prism_sections.extend(block);
-            prism_turn.known.extend(known);
+            prism_sections.extend(attached.block);
+            prism_turn.known.extend(attached.known);
+            shown_refs = attached.shown;
         }
         if body.prism_intent.is_none() && prisms_enabled {
             let follow_up = load_bound_follow_up_block(
@@ -327,6 +354,7 @@ impl ChatContext {
                 user,
                 id,
                 &attached_ids,
+                body.focus_prism.as_ref(),
                 &mut budget,
                 rules,
                 &mut prism_turn.placeholders,
@@ -438,6 +466,14 @@ impl ChatContext {
         });
         let system_prompt = built.text;
         let prompt_revs = Some(built.prompt_revs);
+        let design_system_id = body.design_system_id.filter(|_| design_snapshot.is_some());
+        let request_context = StoredRequestContext {
+            prism_intent: body.prism_intent.clone(),
+            prism_refs: shown_refs,
+            design_system_id,
+            focus_prism: body.focus_prism.clone(),
+            design_snapshot: design_snapshot.clone(),
+        };
         Ok(Self {
             project_id,
             agent_id: agent.as_ref().map(|a| a.agent_id),
@@ -457,9 +493,11 @@ impl ChatContext {
             tools,
             history: history.turns,
             prompt_revs,
-            design_system_id: body.design_system_id.filter(|_| design_snapshot.is_some()),
+            design_system_id,
             design_snapshot,
             prism_turn,
+            request_context,
+            refresh_design: body.refresh_design,
         })
     }
 }

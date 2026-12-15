@@ -10,24 +10,30 @@ use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use serde_json::{Value, json};
+use sqlx::types::Json as Jsonb;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::dto::{
     ChatPrismBindingDto, ChatPrismOccurrenceDto, ChatPrismRegistryDto, DuplicatePrismRequest,
-    PrismDto, SaveChatPrismRequest, SaveChatPrismResponse, UpsertChatPrismOccurrenceRequest,
+    PrismDto, SaveChatPrismRequest, SaveChatPrismResponse,
 };
-use super::prism_save::{ArtifactSaveBase, NotSavedReason, SaveOutcome, save_answer_artifact};
+use super::prism_save::{
+    ArtifactSaveBase, KnownPrism, NotSavedReason, SaveOutcome, save_answer_artifact,
+};
 use super::prisms::{parse_prism_kind, prism_kind_str};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
-use agents_sandbox::artifact_tags::{default_title, fence_artifact, parse_answer_artifacts};
+use crate::routes_workspace::common::{PrismIntent, StoredRequestContext};
+use agents_sandbox::artifact_tags::{
+    default_title, fence_artifact, parse_answer_artifacts,
+};
 
 type BindingRow = (
     String,
@@ -65,6 +71,7 @@ type SaveMessageRow = (
     String,
     Vec<i32>,
     Option<String>,
+    i64,
 );
 type DuplicateVersionRow = (
     String,
@@ -514,123 +521,6 @@ async fn get_chat_prism_registry(
 }
 
 #[utoipa::path(
-    put,
-    path = "/v1/chats/{id}/prisms/occurrences",
-    tag = "prisms",
-    security(("cookieAuth" = []), ("bearerAuth" = [])),
-    params(("id" = Uuid, Path, description = "Chat session UUID v7")),
-    request_body = UpsertChatPrismOccurrenceRequest,
-    responses(
-        (status = 204, description = "Occurrence and slug binding persisted idempotently"),
-        (status = 404, description = "Missing or unauthorized chat/prism")
-    )
-)]
-async fn upsert_chat_prism_occurrence(
-    State(state): State<AppState>,
-    Path(chat_id): Path<Uuid>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(body): Json<UpsertChatPrismOccurrenceRequest>,
-) -> Response {
-    let req_id = request_id::current();
-    let result: Result<Response, ApiError> = async {
-        let principal = authenticate(&state, &method, &uri, &headers).await?;
-        let slug = body.slug.trim();
-        let msg_id = body.message_id.trim();
-        if slug.is_empty()
-            || slug.len() > 128
-            || msg_id.is_empty()
-            || msg_id.len() > 128
-            || body.ordinal < 0
-            || body.version < 1
-        {
-            return Err(ApiError::new(ErrorCode::InvalidRequest));
-        }
-
-        let mut tx = tenant_tx(&state, &principal).await?;
-        let owns_chat: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM chat_sessions \
-             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL AND is_incognito = false)",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(chat_id)
-        .bind(principal.user_id.as_uuid())
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if !owns_chat {
-            return Err(ApiError::new(ErrorCode::NotFound));
-        }
-        authorize(
-            &mut tx,
-            &AuthzRequest {
-                user_id: principal.user_id,
-                feature_key: "prisms".to_owned(),
-                permission: "prism.view".to_owned(),
-                resource_kind: "prism".to_owned(),
-                resource_id: body.prism_id,
-                required_level: AccessLevel::View,
-                target_org_unit_id: None,
-            },
-            ErrorCode::NotFound,
-        )
-        .await?;
-
-        sqlx::query(
-            "INSERT INTO chat_prism_bindings \
-               (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
-             ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
-               prism_id = EXCLUDED.prism_id, \
-               kind = EXCLUDED.kind, \
-               latest_version = CASE WHEN chat_prism_bindings.prism_id <> EXCLUDED.prism_id THEN EXCLUDED.latest_version \
-                                     WHEN EXCLUDED.latest_version >= chat_prism_bindings.latest_version THEN EXCLUDED.latest_version \
-                                     ELSE chat_prism_bindings.latest_version END, \
-               latest_sha256 = CASE WHEN chat_prism_bindings.prism_id <> EXCLUDED.prism_id THEN EXCLUDED.latest_sha256 \
-                                     WHEN EXCLUDED.latest_version >= chat_prism_bindings.latest_version THEN EXCLUDED.latest_sha256 \
-                                     ELSE chat_prism_bindings.latest_sha256 END, \
-               updated_at = now()",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(chat_id)
-        .bind(slug)
-        .bind(body.prism_id)
-        .bind(prism_kind_str(body.kind))
-        .bind(body.version)
-        .bind(&body.content_sha256)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        sqlx::query(
-            "INSERT INTO chat_prism_occurrences \
-               (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-             ON CONFLICT (tenant_id, chat_id, message_id, ordinal) DO NOTHING",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(chat_id)
-        .bind(msg_id)
-        .bind(body.ordinal)
-        .bind(slug)
-        .bind(body.prism_id)
-        .bind(body.version)
-        .bind(&body.content_sha256)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        Ok(StatusCode::NO_CONTENT.into_response())
-    }
-    .await;
-    result.unwrap_or_else(|err| err.into_response(&req_id))
-}
-
-#[utoipa::path(
     post,
     path = "/v1/chats/{id}/prisms/save",
     tag = "prisms",
@@ -678,7 +568,7 @@ async fn save_chat_prism(
         }
         let message_row: Option<SaveMessageRow> = sqlx::query_as(
             "SELECT role, status, (stopped IS NOT NULL) AS stopped, finish_outcome, \
-                    content #>> '{}'::text[] AS content, prism_draft_ordinals, model \
+                    content #>> '{}'::text[] AS content, prism_draft_ordinals, model, seq \
              FROM chat_messages \
              WHERE tenant_id = $1 AND session_id = $2 AND id = $3",
         )
@@ -688,7 +578,16 @@ async fn save_chat_prism(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let Some((role, status, stopped, finish, content, draft_ordinals, generation_model)) =
+        let Some((
+            role,
+            status,
+            stopped,
+            finish,
+            content,
+            draft_ordinals,
+            generation_model,
+            message_seq,
+        )) =
             message_row
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
@@ -769,6 +668,57 @@ async fn save_chat_prism(
             repair_policy = Some(rules);
         }
 
+        let origin_context: Option<Option<Jsonb<StoredRequestContext>>> = sqlx::query_scalar(
+            "SELECT request_context FROM chat_messages \
+             WHERE tenant_id = $1 AND session_id = $2 AND seq < $3 AND role = 'user' \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(chat_id)
+        .bind(message_seq)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let origin_context = origin_context.flatten().map(|value| value.0);
+        let mut base = ArtifactSaveBase {
+            replace_newer: body.replace_newer,
+            expected_version: body.expected_version,
+            design_system_id: body.design_system_id,
+            refresh_design: body.refresh_design,
+            model: generation_model
+                .or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
+            ..ArtifactSaveBase::default()
+        };
+        if let Some(ctx) = &origin_context {
+            if base.design_system_id.is_none()
+                || (base.design_system_id == ctx.design_system_id && !base.refresh_design)
+            {
+                if base.design_system_id.is_none() {
+                    base.design_system_id = ctx.design_system_id;
+                }
+                base.design_snapshot = ctx.design_snapshot.clone();
+            }
+            let mut known: Vec<KnownPrism> = Vec::new();
+            if let Some(PrismIntent::Edit(edit)) = &ctx.prism_intent {
+                known.push(KnownPrism {
+                    prism_id: edit.prism_id,
+                    head_version: None,
+                });
+            }
+            for reference in &ctx.prism_refs {
+                known.push(KnownPrism {
+                    prism_id: reference.prism_id,
+                    head_version: reference.version,
+                });
+            }
+            if let Some(focus) = &ctx.focus_prism {
+                known.push(KnownPrism {
+                    prism_id: focus.prism_id,
+                    head_version: focus.version,
+                });
+            }
+            base.known_prisms = Some(known);
+        }
         let outcome = save_answer_artifact(
             &mut tx,
             &principal,
@@ -776,13 +726,7 @@ async fn save_chat_prism(
             body.message_id,
             body.ordinal,
             &artifact,
-            &ArtifactSaveBase {
-                replace_newer: body.replace_newer,
-                expected_version: body.expected_version,
-                model: generation_model
-                    .or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
-                ..ArtifactSaveBase::default()
-            },
+            &base,
         )
         .await?;
         match outcome {
@@ -894,5 +838,4 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(duplicate_prism))
         .routes(routes!(get_chat_prism_registry))
         .routes(routes!(save_chat_prism))
-        .routes(routes!(upsert_chat_prism_occurrence))
 }

@@ -17,9 +17,19 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::prism_occurrence::write_occurrence;
-use super::prism_sync::resolve_design_snapshot;
+use super::prism_save_helpers::{
+    advisory_lock, design_for_base, effective_design_for_version, is_known_prism, known_head_for,
+};
+pub(crate) use super::prism_save_helpers::{check_language_conflict, set_entry_file_metadata};
 use super::shared::authorize;
 use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug};
+
+/// One Prism this turn's prompt showed, and the head it showed (when known).
+#[derive(Debug, Clone)]
+pub struct KnownPrism {
+    pub prism_id: Uuid,
+    pub head_version: Option<i32>,
+}
 
 /// What the run already knows when it asks for a save: the design system its prompt was built
 /// with, and whether the person chose this answer over versions saved elsewhere since.
@@ -27,6 +37,8 @@ use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug};
 pub struct ArtifactSaveBase {
     pub design_system_id: Option<Uuid>,
     pub design_snapshot: Option<Value>,
+    /// Resolve the design system again even when the request repeats the Prism's design system.
+    pub refresh_design: bool,
     pub replace_newer: bool,
     /// The exact Prism head a deliberate overwrite chose when replacing a recorded conflict.
     pub expected_version: Option<i32>,
@@ -36,6 +48,9 @@ pub struct ArtifactSaveBase {
     /// conflicts only when the head has moved past it since the prompt was built.
     pub known_prism_id: Option<Uuid>,
     pub expected_head: Option<i32>,
+    /// The Prisms this turn's prompt showed (`None` on a manual save without stored turn
+    /// context; `Some(vec![])` means the turn showed none).
+    pub known_prisms: Option<Vec<KnownPrism>>,
     /// An explicit edit intent the caller resolved for this answer: the Prism it
     /// named, with the head it had when the prompt was built. Applies only when
     /// the caller asserts it (a single same-kind artifact in the answer).
@@ -186,31 +201,6 @@ type HeadVersionRow = (String, Option<String>, Option<String>, Option<Value>);
 
 fn internal() -> ApiError {
     ApiError::new(ErrorCode::Internal)
-}
-
-async fn advisory_lock(tx: &mut TenantTx<'_>, key: &str) -> Result<(), ApiError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(key)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-    Ok(())
-}
-
-async fn design_for_base(
-    tx: &mut TenantTx<'_>,
-    base: &ArtifactSaveBase,
-) -> Result<(Option<Uuid>, Option<Value>), ApiError> {
-    match base.design_system_id {
-        None => Ok((None, None)),
-        Some(id) => {
-            if let Some(snapshot) = &base.design_snapshot {
-                Ok((Some(id), Some(snapshot.clone())))
-            } else {
-                resolve_design_snapshot(tx, Some(id)).await
-            }
-        }
-    }
 }
 
 struct CreatedPrism {
@@ -512,8 +502,9 @@ pub async fn save_answer_artifact(
     let sha = sha256_hex(&artifact.body);
     if !overwrite_conflict
         && let Some(saved) =
-            saved_by_old_client(tx, tenant, chat, message_id, ordinal, &sha).await?
+            saved_by_old_client(tx, tenant, chat, message_id, ordinal, &sha, &kind).await?
     {
+        reconcile_legacy_binding(tx, principal, chat, &saved, &kind).await?;
         return write_occurrence(tx, principal, chat, message_id, ordinal, false, saved).await;
     }
 
@@ -530,15 +521,6 @@ pub async fn save_answer_artifact(
     .fetch_one(tx.conn())
     .await
     .map_err(|_| internal())?;
-    let binding_key = if let Some(slug) = conflict_slug {
-        slug
-    } else if artifact.unnamed || artifact.from_fence || duplicate_same_id {
-        scoped_key
-    } else {
-        raw_slug
-    };
-    let binding_lock_key = format!("{tenant}:{chat}:binding:{binding_key}");
-    advisory_lock(tx, &binding_lock_key).await?;
 
     // An explicit edit intent names the Prism itself: a single same-kind artifact
     // belongs to it even under another tag id, as the next version after the head
@@ -555,6 +537,36 @@ pub async fn save_answer_artifact(
             _ => None,
         }
     });
+
+    let mut binding_key = if let Some(slug) = conflict_slug {
+        slug
+    } else if artifact.unnamed || artifact.from_fence || duplicate_same_id {
+        scoped_key.clone()
+    } else {
+        raw_slug.clone()
+    };
+    // A reused slug versions an existing Prism only when this turn's prompt showed it; otherwise
+    // it is a new thing under a scoped key, as unnamed and duplicate tags already are.
+    if explicit_target.is_none() && binding_key == raw_slug {
+        let existing_binding: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT prism_id, kind FROM chat_prism_bindings \
+             WHERE tenant_id = $1 AND chat_id = $2 AND slug = $3",
+        )
+        .bind(tenant)
+        .bind(chat)
+        .bind(&binding_key)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(|_| internal())?;
+        if let Some((bound_prism, bound_kind)) = existing_binding
+            && bound_kind == kind
+            && !is_known_prism(base, bound_prism)
+        {
+            binding_key = scoped_key;
+        }
+    }
+    let binding_lock_key = format!("{tenant}:{chat}:binding:{binding_key}");
+    advisory_lock(tx, &binding_lock_key).await?;
     if let Some((target, expected)) = explicit_target {
         return match existing_version(
             tx,
@@ -607,11 +619,7 @@ pub async fn save_answer_artifact(
 
     let (prism_id, version, latest_version) = match binding {
         Some((bound_prism, bound_kind, bound_version)) if bound_kind == kind => {
-            let expected_head = if base.known_prism_id == Some(bound_prism) {
-                base.expected_head.unwrap_or(bound_version)
-            } else {
-                bound_version
-            };
+            let expected_head = known_head_for(base, bound_prism).unwrap_or(bound_version);
             match existing_version(
                 tx,
                 principal,
@@ -686,8 +694,8 @@ pub async fn save_answer_artifact(
 }
 
 /// The version a browser saved for this answer before the server did. Those occurrences carry the
-/// browser's own message id, so only the text and the time tie them to the stored message; without
-/// this, opening an old card would save its old text as the newest version.
+/// browser's own message id, so only the text, kind, ordinal and time tie them to the stored
+/// message; without a unique match, opening an old card must not guess.
 async fn saved_by_old_client(
     tx: &mut TenantTx<'_>,
     tenant: Uuid,
@@ -695,43 +703,90 @@ async fn saved_by_old_client(
     message_id: Uuid,
     ordinal: i32,
     sha: &str,
+    kind: &str,
 ) -> Result<Option<SavedArtifact>, ApiError> {
-    let row: Option<(String, Uuid, i32, i32, String)> = sqlx::query_as(
+    let mut rows: Vec<(String, Uuid, i32, i32, String)> = sqlx::query_as(
         "SELECT o.slug, o.prism_id, o.version, p.latest_version, p.kind \
          FROM chat_prism_occurrences o \
          JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id AND p.deleted_at IS NULL \
          JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.chat_id AND m.id = $3 \
          WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.content_sha256 = $4 \
+           AND o.ordinal = $5 AND p.kind = $6 AND o.outcome = 'saved' \
            AND o.message_id LIKE 'a-%' AND o.created_at >= m.created_at \
-         ORDER BY o.created_at LIMIT 1",
+         ORDER BY o.created_at LIMIT 2",
     )
     .bind(tenant)
     .bind(chat)
     .bind(message_id)
     .bind(sha)
-    .fetch_optional(tx.conn())
+    .bind(ordinal)
+    .bind(kind)
+    .fetch_all(tx.conn())
     .await
     .map_err(|_| internal())?;
-    Ok(row.map(
-        |(binding_key, prism_id, version, latest_version, kind)| SavedArtifact {
-            binding_key,
-            prism_id,
-            version,
-            latest_version,
-            kind,
-            sha256: sha.to_owned(),
-            ordinal,
-            base_version: None,
-            created_new: false,
-        },
-    ))
+    if rows.len() != 1 {
+        return Ok(None);
+    }
+    let Some((binding_key, prism_id, version, latest_version, kind)) = rows.pop() else {
+        return Ok(None);
+    };
+    Ok(Some(SavedArtifact {
+        binding_key,
+        prism_id,
+        version,
+        latest_version,
+        kind,
+        sha256: sha.to_owned(),
+        ordinal,
+        base_version: None,
+        created_new: false,
+    }))
+}
+
+/// Binds the old card's slug to the legacy saved Prism when this chat has none yet, without
+/// lowering a newer binding of the same Prism.
+async fn reconcile_legacy_binding(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat: Uuid,
+    saved: &SavedArtifact,
+    kind: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO chat_prism_bindings \
+           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+         ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
+           prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
+           latest_version = CASE WHEN chat_prism_bindings.prism_id = EXCLUDED.prism_id \
+             THEN GREATEST(chat_prism_bindings.latest_version, EXCLUDED.latest_version) \
+             ELSE EXCLUDED.latest_version END, \
+           latest_sha256 = CASE WHEN chat_prism_bindings.prism_id = EXCLUDED.prism_id \
+               AND chat_prism_bindings.latest_version > EXCLUDED.latest_version \
+             THEN chat_prism_bindings.latest_sha256 ELSE EXCLUDED.latest_sha256 END, \
+           updated_at = now()",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(chat)
+    .bind(&saved.binding_key)
+    .bind(saved.prism_id)
+    .bind(kind)
+    .bind(saved.version)
+    .bind(&saved.sha256)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| internal())?;
+    Ok(())
+>>>>>>> 9652eb9 (fix(prisms): honor save identity and turn request context)
 }
 
 /// The head the prompt showed for the Prism this save is versioning, when the turn knew it.
 fn shown_base_version(base: &ArtifactSaveBase, prism_id: Uuid) -> Option<i32> {
-    (base.known_prism_id == Some(prism_id) || base.explicit_prism_id == Some(prism_id))
-        .then_some(base.expected_head)
-        .flatten()
+    known_head_for(base, prism_id).or_else(|| {
+        (base.explicit_prism_id == Some(prism_id))
+            .then_some(base.expected_head)
+            .flatten()
+    })
 }
 
 enum ExistingOutcome {
@@ -761,8 +816,8 @@ async fn existing_version(
     kind: &str,
 ) -> Result<ExistingOutcome, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
-    let head: Option<i32> = sqlx::query_scalar(
-        "SELECT latest_version FROM prisms \
+    let head: Option<(i32, Option<Uuid>)> = sqlx::query_as(
+        "SELECT latest_version, design_system_id FROM prisms \
          WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(tenant)
@@ -770,7 +825,7 @@ async fn existing_version(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?;
-    let Some(head_version) = head else {
+    let Some((head_version, prism_design_system_id)) = head else {
         return Ok(ExistingOutcome::CreateNew);
     };
     if authorize(
@@ -817,7 +872,32 @@ async fn existing_version(
     let Some((head_body, head_entry, head_language, head_snapshot)) = head_row else {
         return Err(internal());
     };
-    if head_body == artifact.body {
+    let head_lang = parse_stored_language(head_language.as_deref());
+    let inherits = artifact.kind == PrismKind::Code && !artifact.language_named;
+    let language = if artifact.kind != PrismKind::Code {
+        None
+    } else if artifact.language_named {
+        artifact.language
+    } else if head_lang.is_some() {
+        head_lang
+    } else {
+        artifact.language
+    };
+    let entry_file = if inherits && head_entry.is_some() {
+        head_entry.clone().unwrap_or_default()
+    } else {
+        entry_file_for(artifact.kind, language)
+    };
+    let (design_system_id_update, design_snapshot) =
+        effective_design_for_version(tx, base, prism_design_system_id, head_snapshot.clone())
+            .await?;
+    // A version is a duplicate only when body, language, entry file and design snapshot all
+    // match the head; a theme- or language-only edit is a new version.
+    if head_body == artifact.body
+        && head_lang == language
+        && head_entry.as_deref() == Some(entry_file.as_str())
+        && head_snapshot == design_snapshot
+    {
         upsert_binding(
             tx,
             principal,
@@ -841,30 +921,6 @@ async fn existing_version(
             created_new: false,
         }));
     }
-
-    let head_lang = parse_stored_language(head_language.as_deref());
-    let inherits = artifact.kind == PrismKind::Code && !artifact.language_named;
-    let language = if artifact.kind != PrismKind::Code {
-        None
-    } else if artifact.language_named {
-        artifact.language
-    } else if head_lang.is_some() {
-        head_lang
-    } else {
-        artifact.language
-    };
-    let entry_file = if inherits && head_entry.is_some() {
-        head_entry.clone().unwrap_or_default()
-    } else {
-        entry_file_for(artifact.kind, language)
-    };
-    let (_, design_snapshot) = if base.design_system_id.is_some() {
-        design_for_base(tx, base).await?
-    } else {
-        // No explicit design system on this save: pin the base version's snapshot, never
-        // today's tokens.
-        (base.design_system_id, head_snapshot)
-    };
 
     let new_version = head_version.checked_add(1).ok_or_else(internal)?;
     let manifest = build_manifest(
@@ -911,7 +967,7 @@ async fn existing_version(
     .bind(new_version)
     .bind(tenant)
     .bind(bound_prism)
-    .bind(base.design_system_id)
+    .bind(design_system_id_update)
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;

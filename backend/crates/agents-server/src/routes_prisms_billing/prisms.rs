@@ -2,9 +2,8 @@
 
 use agents_db::rbac::{AccessLevel, AuthzRequest, OrgUnitStore, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId, format_iso_utc};
-use agents_mcp::jcs::sha256_hex;
 use agents_prism::patching::apply_data_rid_patches;
-use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
+use agents_prism::{PrismKind, build_manifest};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -235,14 +234,34 @@ async fn create_prism(
     if body.title.trim().is_empty() || body.title.chars().count() > 200 {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     }
+    let stored_body = body.body_content.clone().unwrap_or_default();
+    if body.kind == PrismKind::Code
+        && let Err(err) =
+            super::prism_save::check_language_conflict(&body.entry_file, body.language)
+    {
+        return err.into_response(&req_id);
+    }
+    let stored_language = if body.kind == PrismKind::Code {
+        body.language
+            .or_else(|| super::prism_save::language_from_entry(&body.entry_file))
+    } else {
+        None
+    };
     let prism_uuid = Uuid::now_v7();
+    let mut files = body.files.clone();
+    super::prism_save::set_entry_file_metadata(
+        body.kind,
+        &body.entry_file,
+        &stored_body,
+        &mut files,
+    );
     let manifest = match build_manifest(
         PrismId::from_uuid(prism_uuid),
         principal.tenant_id,
         1,
         body.kind,
-        body.entry_file,
-        body.files,
+        body.entry_file.clone(),
+        files,
     ) {
         Ok(value) => value,
         Err(err) => return ApiError::from(err).into_response(&req_id),
@@ -286,11 +305,6 @@ async fn create_prism(
     if inserted.is_none() {
         return ApiError::new(ErrorCode::Internal).into_response(&req_id);
     }
-    let stored_language = if body.kind == PrismKind::Code {
-        super::prism_save::language_from_entry(&manifest.entry_file)
-    } else {
-        None
-    };
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
@@ -302,7 +316,7 @@ async fn create_prism(
     .bind(prism_uuid)
     .bind(manifest.s3_object_key())
     .bind(&manifest.content_sha256)
-    .bind(body.body_content.unwrap_or_default())
+    .bind(&stored_body)
     .bind(design_snapshot)
     .bind(&manifest.entry_file)
     .bind(stored_language.map(|l| l.as_str()))
@@ -549,7 +563,7 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
-    let Some((kind, latest_version, _current_ds_id)) = row else {
+    let Some((kind, latest_version, current_ds_id)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
     if authorize(
@@ -594,38 +608,56 @@ async fn create_prism_version(
         Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
     };
     let (head_body, head_entry, head_language, head_snapshot) = head_row.unwrap_or_default();
-    let entry_file = body
-        .entry_file
-        .clone()
-        .or(head_entry)
-        .unwrap_or_else(|| match kind {
+    let head_lang = super::prism_save::parse_stored_language(head_language.as_deref());
+    let entry_file = if let Some(entry) = body.entry_file.clone() {
+        entry
+    } else if kind == PrismKind::Code {
+        match head_entry.clone() {
+            Some(entry) => match (
+                body.language,
+                super::prism_save::language_from_entry(&entry),
+            ) {
+                (Some(named), Some(by_entry)) if named != by_entry => {
+                    super::prism_save::entry_file_for(kind, Some(named))
+                }
+                _ => entry,
+            },
+            None => {
+                let code_lang = body.language.unwrap_or_else(|| {
+                    agents_sandbox::artifact_tags::infer_language(
+                        body.body_content.as_deref().unwrap_or(&head_body),
+                    )
+                });
+                super::prism_save::entry_file_for(kind, Some(code_lang))
+            }
+        }
+    } else {
+        head_entry.unwrap_or_else(|| match kind {
             PrismKind::Html => "index.html".to_owned(),
             PrismKind::React => "App.tsx".to_owned(),
             PrismKind::Svg => "graphic.svg".to_owned(),
             PrismKind::Mermaid => "diagram.mmd".to_owned(),
             PrismKind::Deck => "deck.json".to_owned(),
             PrismKind::Markdown => "document.md".to_owned(),
-            // A version from before the language was stored: its source is all there is to go by.
-            PrismKind::Code => super::prism_save::entry_file_for(
-                kind,
-                Some(agents_sandbox::artifact_tags::infer_language(
-                    body.body_content.as_deref().unwrap_or(&head_body),
-                )),
-            ),
-        });
-    let head_lang = super::prism_save::parse_stored_language(head_language.as_deref());
+            PrismKind::Code => super::prism_save::entry_file_for(kind, None),
+        })
+    };
+    if kind == PrismKind::Code
+        && let Err(err) = super::prism_save::check_language_conflict(&entry_file, body.language)
+    {
+        return err.into_response(&req_id);
+    }
     let stored_language = if kind != PrismKind::Code {
         None
     } else {
         body.language
-            .or_else(|| {
-                if body.entry_file.is_some() {
-                    super::prism_save::language_from_entry(&entry_file).or(head_lang)
-                } else {
-                    head_lang
-                }
-            })
             .or_else(|| super::prism_save::language_from_entry(&entry_file))
+            .or(head_lang)
+            .or_else(|| {
+                Some(agents_sandbox::artifact_tags::infer_language(
+                    body.body_content.as_deref().unwrap_or(&head_body),
+                ))
+            })
     };
     let mut files = body.files.unwrap_or_default();
     let stored_body: Option<String> = body.patch.is_some().then_some(head_body);
@@ -646,22 +678,7 @@ async fn create_prism_version(
     // The entry file's size and hash are computed here from the text that will be stored, never
     // trusted from a caller-supplied file entry describing the same path.
     if let Some(content) = body_content.as_deref() {
-        let content_type = match kind {
-            PrismKind::Html => "text/html",
-            PrismKind::React => "text/tsx",
-            PrismKind::Svg => "image/svg+xml",
-            PrismKind::Mermaid => "text/plain",
-            PrismKind::Deck => "application/json",
-            PrismKind::Markdown => "text/markdown",
-            PrismKind::Code => "text/plain",
-        };
-        files.retain(|entry| entry.path != entry_file);
-        files.push(ManifestFileEntry {
-            path: entry_file.clone(),
-            content_type: content_type.to_owned(),
-            size_bytes: u64::try_from(content.len()).unwrap_or_default(),
-            sha256_hex: sha256_hex(content),
-        });
+        super::prism_save::set_entry_file_metadata(kind, &entry_file, content, &mut files);
     }
     if files.is_empty() {
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
@@ -683,15 +700,24 @@ async fn create_prism_version(
         Ok(value) => value,
         Err(err) => return ApiError::from(err).into_response(&req_id),
     };
-    // An explicit design system resolves fresh; without one the new version pins the base
-    // version's snapshot, never today's tokens for the Prism's design system.
-    let design_snapshot = if body.design_system_id.is_some() {
-        match resolve_design_snapshot(&mut tx, body.design_system_id).await {
-            Ok((_, snapshot)) => snapshot,
-            Err(err) => return err.into_response(&req_id),
+    // A text-only edit keeps the pinned snapshot; only a different design system or an explicit
+    // refresh resolves new tokens.
+    let design_snapshot = match body.design_system_id {
+        Some(ds_id) if body.refresh_design || current_ds_id != Some(ds_id) => {
+            match resolve_design_snapshot(&mut tx, Some(ds_id)).await {
+                Ok((_, snapshot)) => snapshot,
+                Err(err) => return err.into_response(&req_id),
+            }
         }
-    } else {
-        head_snapshot
+        Some(_) => head_snapshot,
+        None if body.refresh_design => match current_ds_id {
+            Some(ds_id) => match resolve_design_snapshot(&mut tx, Some(ds_id)).await {
+                Ok((_, snapshot)) => snapshot,
+                Err(err) => return err.into_response(&req_id),
+            },
+            None => head_snapshot,
+        },
+        None => head_snapshot,
     };
     let body_content = body_content.unwrap_or_default();
     let resolved_theme =
@@ -729,12 +755,14 @@ async fn create_prism_version(
         return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
     }
     if sqlx::query(
-        "UPDATE prisms SET latest_version = $1, updated_at = now() \
+        "UPDATE prisms SET latest_version = $1, updated_at = now(), \
+           design_system_id = COALESCE($4, design_system_id) \
          WHERE tenant_id = $2 AND id = $3 AND latest_version < $1",
     )
     .bind(version)
     .bind(principal.tenant_id.as_uuid())
     .bind(id)
+    .bind(body.design_system_id)
     .execute(tx.conn())
     .await
     .is_err()

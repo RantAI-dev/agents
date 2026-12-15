@@ -18,7 +18,7 @@ use super::message_store::{ChatMessageInsert, insert_chat_message};
 use crate::AppState;
 use crate::routes_prisms_billing::prism_occurrence::record_conflict;
 use crate::routes_prisms_billing::prism_save::{
-    ArtifactSaveBase, SaveOutcome, save_answer_artifact,
+    ArtifactSaveBase, KnownPrism, SaveOutcome, save_answer_artifact,
 };
 use crate::routes_prisms_billing::prism_validate::PendingPrismCheck;
 use crate::routes_prisms_billing::shared::tenant_tx;
@@ -92,8 +92,19 @@ async fn save_artifact(
     let mut base = ArtifactSaveBase {
         design_system_id: chat.design_system_id,
         design_snapshot: chat.design_snapshot.clone(),
+        refresh_design: chat.refresh_design,
         replace_newer: false,
         model: Some(model.to_owned()),
+        known_prisms: Some(
+            chat.prism_turn
+                .known
+                .iter()
+                .map(|known| KnownPrism {
+                    prism_id: known.prism_id,
+                    head_version: Some(known.version),
+                })
+                .collect(),
+        ),
         ..ArtifactSaveBase::default()
     };
     // The version the prompt carried is the known one, so only a head that moved since conflicts.
@@ -327,6 +338,7 @@ pub(super) async fn store_turn(
             finish_outcome: None,
             prism_draft_ordinals: &[],
             model: None,
+            request_context: Some(&chat.request_context),
         },
     )
     .await
@@ -362,6 +374,7 @@ pub(super) async fn store_turn(
                 ),
                 prism_draft_ordinals: turn.prism_draft_ordinals,
                 model: Some(turn.model),
+                request_context: None,
             },
         )
         .await

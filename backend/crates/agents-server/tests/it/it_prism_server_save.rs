@@ -3,6 +3,8 @@
 //! `POST /v1/chats/{id}/prisms/save`, with design-system and script-language pinning.
 use crate::common::*;
 
+mod identity;
+
 use std::error::Error;
 use std::sync::Arc;
 
@@ -318,24 +320,84 @@ impl Fx {
         Ok(serde_json::from_value(value)?)
     }
 
-    async fn put_occurrence(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per stored legacy occurrence column"
+    )]
+    async fn legacy_occurrence(
         &self,
         chat: Uuid,
         prism: Uuid,
+        message_id: &str,
+        ordinal: i32,
+        slug: &str,
         version: i32,
-    ) -> Result<(StatusCode, Value), Box<dyn Error>> {
-        self.call(
-            Method::PUT,
-            &format!("/v1/chats/{chat}/prisms/occurrences"),
-            &self.tok_owner,
-            Some(json!({
-                "messageId": "m-1", "ordinal": 0, "slug": "doc", "prismId": prism,
-                "kind": "html",
-                "version": version,
-                "contentSha256": sha256_hex("<h1>x</h1>")
-            })),
+        sha: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant_a, Some(self.owner))
+            .await?;
+        sqlx::query(
+            "INSERT INTO chat_prism_occurrences \
+               (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (tenant_id, chat_id, message_id, ordinal) DO NOTHING",
         )
-        .await
+        .bind(self.tenant_a.as_uuid())
+        .bind(chat)
+        .bind(message_id)
+        .bind(ordinal)
+        .bind(slug)
+        .bind(prism)
+        .bind(version)
+        .bind(sha)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn legacy_binding(
+        &self,
+        chat: Uuid,
+        prism: Uuid,
+        slug: &str,
+        kind: &str,
+        version: i32,
+        sha: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        let mut tx = self
+            .pool
+            .begin_tenant(self.tenant_a, Some(self.owner))
+            .await?;
+        sqlx::query(
+            "INSERT INTO chat_prism_bindings \
+               (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+             ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
+               prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
+               latest_version = CASE WHEN chat_prism_bindings.prism_id <> EXCLUDED.prism_id \
+                 THEN EXCLUDED.latest_version \
+                 WHEN EXCLUDED.latest_version >= chat_prism_bindings.latest_version \
+                 THEN EXCLUDED.latest_version ELSE chat_prism_bindings.latest_version END, \
+               latest_sha256 = CASE WHEN chat_prism_bindings.prism_id <> EXCLUDED.prism_id \
+                 THEN EXCLUDED.latest_sha256 \
+                 WHEN EXCLUDED.latest_version >= chat_prism_bindings.latest_version \
+                 THEN EXCLUDED.latest_sha256 ELSE chat_prism_bindings.latest_sha256 END, \
+               updated_at = now()",
+        )
+        .bind(self.tenant_a.as_uuid())
+        .bind(chat)
+        .bind(slug)
+        .bind(prism)
+        .bind(kind)
+        .bind(version)
+        .bind(sha)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn count(&self, sql: &str, prism: Uuid) -> Result<i64, Box<dyn Error>> {
@@ -978,41 +1040,152 @@ async fn an_answer_nobody_watches_is_saved_when_it_finishes() -> TestResult {
 }
 
 #[tokio::test]
-async fn old_occurrence_endpoint_no_longer_mixes_two_prisms_versions() -> TestResult {
+async fn concurrent_legacy_and_canonical_saves_give_one_consistent_binding_and_occurrence()
+-> TestResult {
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
     let chat = fx.chat(false).await?;
-    let first_prism = fx.make_prism("First").await?;
-    // Push the first Prism to v3 so a GREATEST upsert would keep 3 for a v1 of another Prism.
-    for version in [1_i64, 2] {
-        let (status, value) = fx
-            .call(
-                Method::POST,
-                &format!("/v1/prisms/{}/versions", first_prism.id),
-                &fx.tok_owner,
-                Some(json!({ "bodyContent": format!("<h1>v{version}</h1>"), "expectedBaseVersion": version })),
-            )
-            .await?;
-        assert_eq!(status, StatusCode::OK, "{value}");
-    }
-    let (status, value) = fx.put_occurrence(chat, first_prism.id, 3).await?;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
-    let second_prism = fx.make_prism("Second").await?;
-    let (status, value) = fx.put_occurrence(chat, second_prism.id, 1).await?;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
-
+    let content = tag("doc", "html", "Doc", "<h1>Legacy or canonical</h1>");
+    let message = fx
+        .message(chat, &content, "active", None, Some("completed"))
+        .await?;
+    let legacy_prism = fx.make_prism("Legacy").await?;
+    let sha = sha256_hex("<h1>Legacy or canonical</h1>");
+    let legacy_id = format!("a-{}", Uuid::now_v7());
+    // Both writes of the one answer start together: the old browser's occurrence row and the
+    // canonical server save. Either may land first.
+    let (legacy_res, save_res) = tokio::join!(
+        fx.legacy_occurrence(chat, legacy_prism.id, &legacy_id, 0, "doc", 1, &sha,),
+        fx.save(&fx.tok_owner, chat, message, 0, json!({})),
+    );
+    legacy_res?;
+    let (status, value) = save_res?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
     let reg = fx.registry(chat).await?;
+    let canonical = reg
+        .occurrences
+        .iter()
+        .find(|o| o.message_id == message.to_string())
+        .ok_or("canonical occurrence missing")?;
+    assert_eq!(canonical.prism_id, saved.prism_id);
+    assert_eq!(canonical.version, saved.latest_version);
     let binding = reg
         .bindings
         .iter()
-        .find(|b| b.slug == "doc")
-        .ok_or("binding")?;
-    assert_eq!(binding.prism_id, second_prism.id);
+        .find(|b| b.binding_key == saved.binding_key)
+        .ok_or("binding missing")?;
     assert_eq!(
-        binding.latest_version, 1,
-        "the binding must not keep the first Prism's version"
+        (binding.prism_id, binding.latest_version),
+        (canonical.prism_id, canonical.version),
+        "the binding and canonical occurrence must name the same version"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn identical_source_in_two_prism_kinds_does_not_cross_match() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let body = "<svg><rect width=\"4\" height=\"4\"/></svg>";
+    let (status, value) = fx
+        .call(
+            Method::POST,
+            "/v1/prisms",
+            &fx.tok_owner,
+            Some(json!({
+                "kind": "html", "title": "Not SVG", "entryFile": "index.html",
+                "bodyContent": body,
+                "files": [{ "path": "index.html", "contentType": "text/html",
+                             "sizeBytes": body.len(), "sha256Hex": sha256_hex(body) }]
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let html: PrismDto = serde_json::from_value(value)?;
+    fx.legacy_binding(chat, html.id, "art", "html", 1, &sha256_hex(body))
+        .await?;
+    fx.legacy_occurrence(
+        chat,
+        html.id,
+        &format!("a-{}", Uuid::now_v7()),
+        0,
+        "art",
+        1,
+        &sha256_hex(body),
+    )
+    .await?;
+    let message = fx
+        .message(
+            chat,
+            &tag("art", "svg", "Art", body),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_ne!(saved.prism_id, html.id, "must not reuse the html Prism");
+    assert_eq!(saved.kind, "svg");
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_reconciliation_needs_a_unique_match() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let body = "<h1>Twice saved by old browsers</h1>";
+    let content = tag("doc", "html", "Doc", body);
+    let message = fx
+        .message(chat, &content, "active", None, Some("completed"))
+        .await?;
+    let replica = fx.make_prism("Replica").await?;
+    let sha = sha256_hex(body);
+    // Two legacy rows match the same digest, kind and ordinal: ambiguous, so nothing is reconciled.
+    for n in 0..2 {
+        fx.legacy_occurrence(
+            chat,
+            replica.id,
+            &format!("a-{n}-{}", Uuid::now_v7()),
+            0,
+            "doc",
+            1,
+            &sha,
+        )
+        .await?;
+    }
+    let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_ne!(saved.prism_id, replica.id);
+    // The legitimate unique case still reconciles.
+    let unique_chat = fx.chat(false).await?;
+    let unique_message = fx
+        .message(unique_chat, &content, "active", None, Some("completed"))
+        .await?;
+    fx.legacy_occurrence(
+        unique_chat,
+        replica.id,
+        &format!("a-{}", Uuid::now_v7()),
+        0,
+        "doc",
+        1,
+        &sha,
+    )
+    .await?;
+    let (status, value) = fx
+        .save(&fx.tok_owner, unique_chat, unique_message, 0, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let reconciled: SaveChatPrismResponse = serde_json::from_value(value)?;
+    assert_eq!(reconciled.prism_id, replica.id);
     Ok(())
 }
 
@@ -1127,19 +1300,18 @@ async fn an_old_card_the_browser_saved_opens_its_own_version() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK, "{value}");
     for (version, body) in [(1, "<h1>One</h1>"), (2, "<h1>Two</h1>")] {
-        let (status, value) = fx
-            .call(
-                Method::PUT,
-                &format!("/v1/chats/{chat}/prisms/occurrences"),
-                &fx.tok_owner,
-                Some(json!({
-                    "messageId": format!("a-{}-{version}", Uuid::now_v7()), "ordinal": 0,
-                    "slug": "doc", "prismId": prism.id, "kind": "html", "version": version,
-                    "contentSha256": sha256_hex(body)
-                })),
-            )
+        fx.legacy_binding(chat, prism.id, "doc", "html", version, &sha256_hex(body))
             .await?;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{value}");
+        fx.legacy_occurrence(
+            chat,
+            prism.id,
+            &format!("a-{}-{version}", Uuid::now_v7()),
+            0,
+            "doc",
+            version,
+            &sha256_hex(body),
+        )
+        .await?;
     }
 
     let first = *messages.first().ok_or("first message")?;

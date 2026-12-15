@@ -31,6 +31,7 @@ pub(crate) mod prism_occurrence;
 pub mod prism_repair;
 pub(crate) mod prism_runtime;
 pub(crate) mod prism_save;
+mod prism_save_helpers;
 mod prism_sync;
 pub mod prism_validate;
 mod prisms;
