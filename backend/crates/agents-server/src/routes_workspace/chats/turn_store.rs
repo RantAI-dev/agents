@@ -168,7 +168,7 @@ async fn save_artifact(
                 principal,
                 chat_id,
                 message_id.as_uuid(),
-                artifact,
+                &restored,
                 binding_key,
                 *prism_id,
                 *latest_version,

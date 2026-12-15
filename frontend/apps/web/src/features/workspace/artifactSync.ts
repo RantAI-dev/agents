@@ -41,13 +41,13 @@ export class NewerVersionError extends Error {
 }
 
 /** Why the server keeps an answer's artifact out of the Prism, unless the person insists. */
-export type UnsavedReason = "draft" | "cut-off";
+export type UnsavedReason = "draft" | "cut-off" | "placeholder";
 
 export class NotSavedError extends Error {
   override name = "NotSavedError";
   readonly reason: UnsavedReason;
   constructor(reason: UnsavedReason) {
-    super(reason === "draft" ? "A draft is never saved." : "The answer was cut off.");
+    super(`Not saved: ${reason}.`);
     this.reason = reason;
   }
 }
@@ -101,7 +101,10 @@ export async function saveArtifact(
     const { [key]: _resolved, ...conflicts } = registry.conflicts;
     return { occurrence, registry: { seen: { ...registry.seen, [key]: occurrence }, conflicts } };
   } catch (err) {
-    if (!(err instanceof ApiRequestError) || err.status !== 409) throw err;
+    if (!(err instanceof ApiRequestError)) throw err;
+    // The answer still holds a turn's placeholder for hidden data, and the original is gone.
+    if (err.code === "prism_placeholder_unrestored") throw new NotSavedError("placeholder");
+    if (err.status !== 409) throw err;
     if (err.code === "prism_draft_not_saved") throw new NotSavedError("draft");
     if (err.code === "prism_answer_truncated") throw new NotSavedError("cut-off");
     const latest = err.details.latestVersion;

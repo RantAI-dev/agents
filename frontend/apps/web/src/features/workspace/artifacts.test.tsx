@@ -311,6 +311,19 @@ describe("an artifact in an answer that hit its length limit", () => {
     expect(html).toContain("Save anyway");
   });
 
+  test("an artifact holding a hidden-data placeholder says why it can't be saved", () => {
+    if (!art) throw new Error("no artifact");
+    const html = renderToStaticMarkup(
+      <ArtifactCard
+        artifact={art}
+        state={{ ...IDLE_CARD, unsaved: "placeholder" }}
+        onOpen={() => undefined}
+      />,
+    );
+    expect(html).toContain("Not saved");
+    expect(html).toContain("placeholder for hidden personal data");
+  });
+
   test("a draft says why it was not saved and offers no save", () => {
     if (!art) throw new Error("no artifact");
     const html = renderToStaticMarkup(

@@ -1388,3 +1388,57 @@ async fn a_new_save_refuses_turn_placeholders_while_normal_saves_work() -> TestR
     assert_eq!(replay.prism_id, first.prism_id);
     Ok(())
 }
+
+#[tokio::test]
+async fn replacing_a_recorded_conflict_never_writes_turn_placeholders() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(false).await?;
+    let prism = fx.make_prism("Doc").await?;
+    let message = fx
+        .message(
+            chat,
+            &tag("doc", "html", "Doc", "<p>mail [EMAIL_1]</p>"),
+            "active",
+            None,
+            Some("completed"),
+        )
+        .await?;
+    // What a turn records when its save lost to a newer head: the text still has placeholders.
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query(
+        "INSERT INTO chat_prism_occurrences \
+           (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256, \
+            outcome, base_version) \
+         VALUES ($1, $2, $3, 0, 'doc', $4, 1, 'x', 'conflict', 0)",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(chat)
+    .bind(message.to_string())
+    .bind(prism.id)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+
+    let (status, value) = fx
+        .save(
+            &fx.tok_owner,
+            chat,
+            message,
+            0,
+            json!({ "replaceNewer": true, "expectedVersion": 1 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_placeholder_unrestored")
+    );
+    assert_eq!(
+        fx.prism(prism.id).await?.versions.len(),
+        1,
+        "no version written"
+    );
+    Ok(())
+}
