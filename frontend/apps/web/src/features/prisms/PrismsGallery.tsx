@@ -22,6 +22,8 @@ import {
 export interface PromptBriefInput {
   prompt: string;
   designSystemId: string | null;
+  /** The template's kind, as a suggestion; a format the brief names wins on the server. */
+  kind?: PrismKind | undefined;
 }
 
 export interface PrismsGalleryProps {
@@ -77,6 +79,7 @@ export function PrismsGallery({
   const [creating, setCreating] = useState(initialCreateOpen);
   const [prefillBrief, setPrefillBrief] = useState("");
   const [prefillTitle, setPrefillTitle] = useState("");
+  const [prefillKind, setPrefillKind] = useState<PrismKind | undefined>(undefined);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [sharingPrism, setSharingPrism] = useState<PrismDto | null>(null);
   const [deletingPrism, setDeletingPrism] = useState<PrismDto | null>(null);
@@ -95,6 +98,7 @@ export function PrismsGallery({
   const openComposer = (template?: PrismTemplate) => {
     setPrefillBrief(template?.brief ?? "");
     setPrefillTitle(template?.title ?? "");
+    setPrefillKind(template?.coverKind);
     setCreating(true);
   };
 
@@ -314,6 +318,7 @@ export function PrismsGallery({
         open={creating}
         initialBrief={prefillBrief}
         initialTitle={prefillTitle}
+        initialKind={prefillKind}
         designSystemChoices={designSystemChoices}
         onClose={() => setCreating(false)}
         onCreate={onCreate}
@@ -392,10 +397,20 @@ const BLANK_FORMATS: readonly { kind: PrismKind; label: string }[] = [
   { kind: "html", label: "Static Web Page" },
 ];
 
+/** What a brief from the composer asks the chat for; a template keeps its kind as a hint. */
+export function promptBrief(
+  prompt: string,
+  designSystemId: string,
+  kind: PrismKind | undefined,
+): PromptBriefInput {
+  return { prompt, designSystemId: designSystemId || null, ...(kind ? { kind } : {}) };
+}
+
 function NewPrismModal({
   open,
   initialBrief,
   initialTitle,
+  initialKind,
   designSystemChoices,
   onClose,
   onCreate,
@@ -403,6 +418,8 @@ function NewPrismModal({
 }: {
   open: boolean;
   initialBrief: string;
+  /** The kind of the template the brief came from, if any. */
+  initialKind?: PrismKind | undefined;
   initialTitle: string;
   designSystemChoices: readonly DesignSystemDto[];
   onClose: () => void;
@@ -435,10 +452,7 @@ function NewPrismModal({
     const cleaned = brief.trim();
     if (!cleaned || !onCreateWithPrompt) return;
     onClose();
-    onCreateWithPrompt({
-      prompt: cleaned,
-      designSystemId: designSystemId || null,
-    });
+    onCreateWithPrompt(promptBrief(cleaned, designSystemId, initialKind));
   };
 
   const submitBlank = (e: FormEvent) => {

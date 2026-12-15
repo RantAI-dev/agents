@@ -488,6 +488,17 @@ export function createRantaiApi(config: ApiClientConfig) {
           ...(signal ? { signal } : {}),
         },
       ),
+    /** The isolated preview page and whether it built; a failed build is a diagnostic page. */
+    renderPrismPage: async (id: string, version: number, signal?: AbortSignal) => {
+      const res = await rawResponse(
+        `/v1/prisms/${encodeURIComponent(id)}/versions/${encodeURIComponent(String(version))}/render`,
+        { headers: { Accept: "text/html" }, ...(signal ? { signal } : {}) },
+      );
+      return {
+        html: await res.text(),
+        built: res.headers.get("x-prism-build-status") !== "failed",
+      };
+    },
     runPrismCode: (id: string, body: PrismTypes.RunPrismCodeRequest) =>
       unwrap(client.POST("/v1/prisms/{id}/run", { params: { path: { id } }, body })),
     createPrismPreviewUrl: (id: string, body: PrismTypes.PreviewUrlRequest) =>

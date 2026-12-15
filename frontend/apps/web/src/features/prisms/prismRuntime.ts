@@ -370,14 +370,23 @@ export function forgetRenderedHtml(prismId: string, version: number): void {
   renderedSync.delete(`${prismId}:${version}`);
 }
 
-/** Compiled HTML per immutable `prismId:version`; a failed compile is retried next time. */
+/** The build failed: the page the server sent explains why and is not the Prism. */
+export class BuildFailedError extends Error {
+  override name = "BuildFailedError";
+}
+
+/**
+ * Compiled HTML per immutable `prismId:version`. A failed build still returns its diagnostic page
+ * to show, but is never cached, so the next look asks the server again.
+ */
 export function loadRenderedHtml(api: RantaiApi, prismId: string, version: number) {
   const key = `${prismId}:${version}`;
   let hit = rendered.get(key);
   if (!hit) {
-    hit = api.renderPrismHtml(prismId, version).then((doc) => {
-      renderedSync.set(key, doc);
-      return doc;
+    hit = api.renderPrismPage(prismId, version).then(({ html, built }) => {
+      if (built) renderedSync.set(key, html);
+      else rendered.delete(key);
+      return html;
     });
     rendered.set(key, hit);
     hit.catch(() => {
@@ -386,4 +395,15 @@ export function loadRenderedHtml(api: RantaiApi, prismId: string, version: numbe
     });
   }
   return hit;
+}
+
+/** The standalone page of a version that built; a diagnostic page is never a deliverable. */
+export async function loadExportableHtml(
+  api: RantaiApi,
+  prismId: string,
+  version: number,
+): Promise<string> {
+  const { html, built } = await api.renderPrismPage(prismId, version);
+  if (!built) throw new BuildFailedError("This version did not build.");
+  return html;
 }

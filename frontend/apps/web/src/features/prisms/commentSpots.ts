@@ -49,7 +49,9 @@ function tagNeedle(kind: PrismKind, openTag: string | undefined): string {
 
 /**
  * `sameVersion` is false for a comment on another version: then its position among equal elements
- * says nothing, and only a place that exists once counts.
+ * says nothing, and only a place that exists once counts. Even that is not trusted when the
+ * element had look-alikes (one may have been removed, leaving the wrong one unique) or when only
+ * its bare tag matched.
  */
 export function locate(
   kind: PrismKind,
@@ -64,18 +66,21 @@ export function locate(
   });
   let unclear: number[] = [];
   const tag = tagNeedle(kind, anchor.openTag);
-  for (const hits of [
+  const hadTwins = (anchor.of ?? 1) > 1;
+  const tiers = [
     hitsOf(source, anchor.codeSnippet),
     hitsOf(source, anchor.openTag, anchor.quotedText),
     hitsOf(source, anchor.quotedText),
     hitsOf(source, tag),
-  ]) {
+  ];
+  for (const [tier, hits] of tiers.entries()) {
     const [only] = hits;
-    if (hits.length === 1 && only !== undefined) return found(only);
+    const weak = !sameVersion && (hadTwins || tier === tiers.length - 1);
+    if (hits.length === 1 && only !== undefined && !weak) return found(only);
     const nth = anchor.nth ?? 0;
     const same = hits[nth - 1];
     if (sameVersion && same !== undefined && hits.length === anchor.of) return found(same);
-    if (hits.length > 1 && (unclear.length === 0 || hits.length < unclear.length)) unclear = hits;
+    if (hits.length > 0 && (unclear.length === 0 || hits.length < unclear.length)) unclear = hits;
   }
   if (unclear.length === 0) return { type: "missing" };
   const lines = [...new Set(unclear.map((offset) => lineAt(source, offset)))];

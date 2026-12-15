@@ -149,6 +149,23 @@ describe("ask agent to edit", () => {
     expect(extractSource("deck", '```json\n{"slides": 1}\n```')).toBeNull();
   });
 
+  test("a reply of another kind is refused even when it is one whole block", () => {
+    const app = "export default function App() {\n  return <p>Hi</p>;\n}";
+    expect(extractSource("react", `\`\`\`tsx\n${app}\n\`\`\``)).toBe(app);
+    expect(extractSource("react", "```tsx\nconst a = <p/>;\n```")).toBeNull();
+    expect(extractSource("react", `\`\`\`html\n${app}\n\`\`\``)).toBeNull();
+    const flow = "%%{init: {}}%%\nflowchart LR\n  A-->B";
+    expect(extractSource("mermaid", `\`\`\`mermaid\n${flow}\n\`\`\``)).toBe(flow);
+    expect(extractSource("mermaid", "```\nA then B\n```")).toBeNull();
+    expect(extractSource("markdown", "```html\n<!doctype html><html></html>\n```")).toBeNull();
+    expect(extractSource("markdown", "```\n<!doctype html><html></html>\n```")).toBeNull();
+    expect(extractSource("code", "```python\nprint(1)\n```")).toBe("print(1)");
+    expect(extractSource("code", "```html\n<h1>x</h1>\n```")).toBeNull();
+    expect(extractSource("html", "```python\n<h1>x</h1>\n```")).toBeNull();
+    expect(extractSource("html", "```html\na < b and c > d\n```")).toBeNull();
+    expect(extractSource("svg", "```html\n<svg viewBox='0 0 1 1'></svg>\n```")).not.toBeNull();
+  });
+
   test("a reply that ended early, was withdrawn or was masked saves nothing", async () => {
     const whole =
       'event: delta\ndata: {"kind":"message_delta","text":"```html\\n<h1>New</h1>\\n```"}\n\n';

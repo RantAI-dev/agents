@@ -15,12 +15,14 @@ import { grantRequest } from "./prismAccess";
 import { buildCommentsFixPayload, groupCommentThreads } from "./prismComments";
 import { sharePrism } from "./prismModel";
 import {
+  BuildFailedError,
   EMPTY_CONSOLE,
   type ViewportId,
   codeLanguageOf,
   consoleReducer,
   fixContext,
   fixPrompt,
+  loadExportableHtml,
   loadRenderedHtml,
   needsVersionChoice,
   parseBridgeMessage,
@@ -527,6 +529,40 @@ describe("SVG viewer", () => {
   });
 });
 
+describe("a build that failed", () => {
+  test("is shown but never cached, and is never exported", async () => {
+    const pid = "0193b5c2-0000-7000-8000-0000000000fa";
+    let calls = 0;
+    const { api } = mockApi(() => {
+      calls += 1;
+      return calls === 1
+        ? new Response("<p>React build failed</p>", {
+            status: 200,
+            headers: { "x-prism-build-status": "failed" },
+          })
+        : new Response("<h1>Built</h1>", {
+            status: 200,
+            headers: { "x-prism-build-status": "ok" },
+          });
+    });
+    expect(await loadRenderedHtml(api, pid, 1)).toContain("build failed");
+    expect(peekRenderedHtml(pid, 1)).toBeNull();
+    expect(await loadRenderedHtml(api, pid, 1)).toBe("<h1>Built</h1>");
+    expect(calls).toBe(2);
+    expect(peekRenderedHtml(pid, 1)).toBe("<h1>Built</h1>");
+  });
+
+  test("refuses the standalone download, and a built page downloads", async () => {
+    const pid = "0193b5c2-0000-7000-8000-0000000000fb";
+    const failed = mockApi(
+      () => new Response("x", { status: 200, headers: { "x-prism-build-status": "failed" } }),
+    );
+    await expect(loadExportableHtml(failed.api, pid, 1)).rejects.toBeInstanceOf(BuildFailedError);
+    const ok = mockApi(() => new Response("<h1>ok</h1>", { status: 200 }));
+    expect(await loadExportableHtml(ok.api, pid, 1)).toBe("<h1>ok</h1>");
+  });
+});
+
 describe("tab-switch blank-preview prevention", () => {
   test("peekRenderedHtml hydrates FramePreview synchronously on remount without srcDoc='' race", async () => {
     const pid = "0193b5c2-0000-7000-8000-0000000000f9";
@@ -634,6 +670,7 @@ describe("Prism comments & AI-fix loop", () => {
         version={2}
         canResolve
         canFixWithAi
+        needsReview={new Set()}
         currentUserId="u1"
         activeCommentId="c1"
         pendingAnchor={null}
@@ -662,6 +699,7 @@ describe("Prism comments & AI-fix loop", () => {
         version={2}
         canResolve={false}
         canFixWithAi
+        needsReview={new Set()}
         currentUserId="u2"
         activeCommentId={null}
         pendingAnchor={null}
@@ -681,6 +719,36 @@ describe("Prism comments & AI-fix loop", () => {
     expect(viewerHtml).toContain("Increase contrast on mobile");
     expect(viewerHtml).not.toContain("Ask AI to fix");
     expect(viewerHtml).not.toContain("Fix all");
+  });
+
+  test("a comment whose place is unsure waits for a new pin; a pin keeps its version", () => {
+    const html = renderToStaticMarkup(
+      <PrismCommentDrawer
+        comments={sampleComments}
+        version={3}
+        canResolve
+        canFixWithAi
+        needsReview={new Set(["c1"])}
+        currentUserId="u1"
+        activeCommentId={null}
+        pendingAnchor={{ kind: "element", anchor: { quotedText: "Buy" }, version: 2 }}
+        commentMode={false}
+        canPinPreview
+        busy={false}
+        onSelectComment={() => undefined}
+        onClearAnchor={() => undefined}
+        onTogglePinMode={() => undefined}
+        onCreate={async () => true}
+        onSetStatus={async () => undefined}
+        onDelete={async () => undefined}
+        onAskAiFix={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(html).toContain("Its place in v3 isn&#x27;t certain");
+    expect(html).not.toContain("Ask AI to fix");
+    expect(html).not.toContain("Fix all");
+    expect(html).toContain("Pinned on v2");
   });
 });
 

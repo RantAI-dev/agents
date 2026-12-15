@@ -17,10 +17,12 @@ import {
   type CommentThread,
   buildCommentsFixPayload,
   commentedLineCounts,
+  needsReview,
   previewPinsForVersion,
 } from "./prismComments";
 import { asPrismKind, latestVersion } from "./prismModel";
 import {
+  BuildFailedError,
   type FixRequest,
   VIEWPORTS,
   type ViewportId,
@@ -28,7 +30,7 @@ import {
   downloadName,
   hasViewports,
   isFrameKind,
-  loadRenderedHtml,
+  loadExportableHtml,
   needsVersionChoice,
   sourceExtension,
   themedSvg,
@@ -140,6 +142,9 @@ export function PrismCanvas({
   const canPinPreview = isFrameKind(kind);
   const previewPins = previewPinsForVersion(cmt.comments, version);
   const codeLineCounts = commentedLineCounts(cmt.comments);
+  const unplaced = new Set(
+    cmt.comments.filter((c) => needsReview(c, kind, version, body)).map((c) => c.id),
+  );
 
   const head = latest?.version ?? 0;
   /** An edit of an older version would silently drop what is current; the person decides. */
@@ -227,9 +232,14 @@ export function PrismCanvas({
       label: "Standalone HTML",
       hint: ".html",
       run: () =>
-        loadRenderedHtml(api, prism.id, version).then(
+        loadExportableHtml(api, prism.id, version).then(
           (html) => downloadText(downloadName(prism.title, version, "html"), html, "text/html"),
-          () => setNotice("Couldn't build the standalone HTML."),
+          (err: unknown) =>
+            setNotice(
+              err instanceof BuildFailedError
+                ? `v${version} doesn't build, so there is no page to download. Fix it first.`
+                : "Couldn't build the standalone HTML.",
+            ),
         ),
     });
   }
@@ -517,6 +527,7 @@ export function PrismCanvas({
                 onCreate={cmt.create}
                 onSetStatus={cmt.setStatus}
                 onDelete={cmt.remove}
+                needsReview={unplaced}
                 onAskAiFix={askAiFixComments}
                 onClose={() => {
                   setCommentsOpen(false);

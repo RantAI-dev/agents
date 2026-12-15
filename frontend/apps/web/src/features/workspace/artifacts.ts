@@ -252,6 +252,9 @@ export function splitArtifacts(content: string, options: SplitOptions = {}): Mes
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([\w+-]*)[^\n]*$/;
 const SCRIPT_LINES = 15;
 const MAKES_PLOT = /\b(savefig|plt\.show)\(/;
+const SHORT_SCRIPT_LINES = 5;
+const PY_OUTPUT = /\bprint\(|\.to_csv\(|\bopen\([^)]*["'][wa]["']/;
+const JS_OUTPUT = /\bconsole\.\w+\(|\bwriteFile(Sync)?\(/;
 /** Page code shown for someone's own site; the sandbox has no DOM to run it against. */
 const BROWSER_CODE = /\b(document|window)\./;
 
@@ -274,12 +277,21 @@ export function fenceArtifactKind(
     return { kind: "react", language: null };
   }
   if (l === "json" && parseDeck(text)?.slides.length) return { kind: "deck", language: null };
-  const language = normalizeLanguage(l);
-  const substantial = text.split("\n").length >= SCRIPT_LINES;
-  if (language === "python" && (substantial || MAKES_PLOT.test(text))) {
-    return { kind: "code", language };
+  const lines = text.split("\n").length;
+  if (["markdown", "md"].includes(l)) {
+    return lines >= SCRIPT_LINES && /^#{1,3} \S/m.test(text)
+      ? { kind: "markdown", language: null }
+      : null;
   }
-  if (language && language !== "python" && substantial && /console\.\w+\(/.test(text)) {
+  const language = normalizeLanguage(l);
+  const substantial = lines >= SCRIPT_LINES;
+  // A short script still earns a card when running it shows something.
+  const shortScript = lines >= SHORT_SCRIPT_LINES;
+  if (language === "python") {
+    const shows = MAKES_PLOT.test(text) || (shortScript && PY_OUTPUT.test(text));
+    return substantial || shows ? { kind: "code", language } : null;
+  }
+  if (language && (substantial || shortScript) && JS_OUTPUT.test(text)) {
     return BROWSER_CODE.test(text) ? null : { kind: "code", language };
   }
   return null;
@@ -287,6 +299,10 @@ export function fenceArtifactKind(
 
 function fenceTitle(kind: PrismKind, language: CodeLanguage | null, body: string): string {
   const htmlTitle = /<title>([^<]{1,80})<\/title>/i.exec(body)?.[1]?.trim();
+  if (kind === "markdown") {
+    const heading = /^#{1,3} (.{1,80})$/m.exec(body)?.[1]?.trim();
+    if (heading) return heading;
+  }
   return htmlTitle || (language ? `${LANGUAGE_NAMES[language]} Script` : DEFAULT_TITLES[kind]);
 }
 

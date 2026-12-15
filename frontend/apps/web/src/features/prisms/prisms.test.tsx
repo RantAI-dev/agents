@@ -6,7 +6,7 @@ import { apiWithFetch } from "../../lib/api";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { MarkdownView, PrismPreview } from "./PrismPreview";
 import { PrismStudio } from "./PrismStudio";
-import { PrismsGallery } from "./PrismsGallery";
+import { PrismsGallery, promptBrief } from "./PrismsGallery";
 import {
   createPrismFrom,
   filterPrisms,
@@ -88,6 +88,18 @@ describe("prism gallery", () => {
     for (const raw of ["HTML", "React", "Markdown", "Mermaid", "SVG"]) {
       expect(html).not.toContain(`>${raw}</button>`);
     }
+  });
+
+  test("a brief from a template keeps the template's kind as a hint", () => {
+    expect(promptBrief("A pitch deck", "", "deck")).toEqual({
+      prompt: "A pitch deck",
+      designSystemId: null,
+      kind: "deck",
+    });
+    expect(promptBrief("Anything", "ds-1", undefined)).toEqual({
+      prompt: "Anything",
+      designSystemId: "ds-1",
+    });
   });
 
   test("Templates section renders curated specimens with Remix actions", () => {

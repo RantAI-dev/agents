@@ -5,6 +5,7 @@ import { CanvasGlyph } from "./canvasGlyphs";
 import { initialFrom } from "./prismAccess";
 import {
   type CommentThread,
+  FIX_BATCH,
   type PendingAnchor,
   anchorSummary,
   groupCommentThreads,
@@ -18,6 +19,8 @@ export interface PrismCommentDrawerProps {
   version: number;
   canResolve: boolean;
   canFixWithAi: boolean;
+  /** Comments from another version whose place this one may not have; the AI skips them. */
+  needsReview: ReadonlySet<string>;
   currentUserId: string | null;
   activeCommentId: string | null;
   pendingAnchor: PendingAnchor | null;
@@ -39,6 +42,8 @@ export function PrismCommentDrawer({
   comments,
   canResolve,
   canFixWithAi,
+  needsReview,
+  version,
   currentUserId,
   activeCommentId,
   pendingAnchor,
@@ -62,6 +67,8 @@ export function PrismCommentDrawer({
   const allThreads = groupCommentThreads(comments);
   const openThreads = allThreads.filter((t) => t.root.status === "open");
   const resolvedThreads = allThreads.filter((t) => t.root.status === "resolved");
+  const ready = openThreads.filter((t) => !needsReview.has(t.root.id));
+  const unplaced = openThreads.length - ready.length;
   const visible =
     filter === "open" ? openThreads : filter === "resolved" ? resolvedThreads : allThreads;
 
@@ -87,6 +94,10 @@ export function PrismCommentDrawer({
     }
   };
 
+  const pendingOn =
+    pendingAnchor?.version !== undefined && pendingAnchor.version !== version
+      ? ` on v${pendingAnchor.version}`
+      : "";
   const pendingLabel = pendingAnchor
     ? anchorSummary(pendingAnchor.kind, pendingAnchor.anchor)
     : null;
@@ -133,20 +144,21 @@ export function PrismCommentDrawer({
         </button>
       </fieldset>
 
-      {canFixWithAi && canResolve && openThreads.length > 0 ? (
+      {canFixWithAi && canResolve && ready.length > 0 ? (
         <div className="pc-cmt__batch">
           <span className="pc-cmt__batch-copy">
-            {openThreads.length === 1
-              ? "1 open comment ready for AI"
-              : `${openThreads.length} open comments ready for AI`}
+            {ready.length === 1
+              ? "1 comment ready for AI"
+              : `${ready.length} comments ready for AI`}
+            {unplaced > 0 ? `, ${unplaced} to re-pin` : ""}
           </span>
           <Button
             size="sm"
             variant="primary"
             icon={<Icon name="sparkle" size={12} />}
-            onClick={() => onAskAiFix(openThreads)}
+            onClick={() => onAskAiFix(ready.slice(0, FIX_BATCH))}
           >
-            Fix all
+            {ready.length > FIX_BATCH ? `Fix ${FIX_BATCH}` : "Fix all"}
           </Button>
         </div>
       ) : null}
@@ -165,6 +177,7 @@ export function PrismCommentDrawer({
             const isActive = activeCommentId === c.id;
             const isResolved = c.status === "resolved";
             const isGuest = !c.authorUserId;
+            const unsure = !isResolved && needsReview.has(c.id);
             const canDelete =
               canResolve || (currentUserId !== null && c.authorUserId === currentUserId);
             return (
@@ -200,9 +213,15 @@ export function PrismCommentDrawer({
                 ) : null}
 
                 <p className="pc-cmt__body">{c.body}</p>
+                {unsure ? (
+                  <p className="pc-cmt__note">
+                    <Icon name="alert" size={12} />
+                    <span>Its place in v{version} isn't certain. Pin it again or resolve it.</span>
+                  </p>
+                ) : null}
 
                 <div className="pc-cmt__acts">
-                  {canFixWithAi && canResolve && !isResolved ? (
+                  {canFixWithAi && canResolve && !isResolved && !unsure ? (
                     <button
                       type="button"
                       className="pc-cmt__act pc-cmt__act--ai"
@@ -296,7 +315,9 @@ export function PrismCommentDrawer({
       <form className="pc-cmt__compose" onSubmit={(e) => void submitNew(e)}>
         {pendingLabel ? (
           <div className="pc-cmt__pending">
-            <span>Pinned: {pendingLabel}</span>
+            <span>
+              Pinned{pendingOn}: {pendingLabel}
+            </span>
             <button
               type="button"
               className="pc-pick-banner__cancel"

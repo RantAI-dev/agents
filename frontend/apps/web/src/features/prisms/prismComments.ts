@@ -25,7 +25,12 @@ export interface CommentAnchor {
 export interface PendingAnchor {
   kind: CommentAnchorKind;
   anchor: CommentAnchor;
+  /** The version it was picked on; the comment is posted on that one, whatever is shown later. */
+  version?: number;
 }
+
+/** At most this many comments go to the AI at once, so each still gets its attention. */
+export const FIX_BATCH = 8;
 
 export interface CommentThread {
   root: PrismCommentDto;
@@ -133,9 +138,11 @@ export function previewPinsForVersion(
 
 /** Where a comment points, as the AI can find it in the source it is about to edit. */
 function targetOf(c: PrismCommentDto, kind: PrismKind, version: number, source: string): string {
-  if (c.anchorKind === "general") return "the whole document";
-  const a = readAnchor(c.anchor);
   const sameVersion = c.version === version;
+  if (c.anchorKind === "general") {
+    return sameVersion ? "the whole document" : `the whole document | made on v${c.version}`;
+  }
+  const a = readAnchor(c.anchor);
   const parts: string[] = [];
   const line = c.anchorKind === "code_line" ? a.lineStart : undefined;
   if (line !== undefined && sameVersion) {
@@ -155,6 +162,20 @@ function targetOf(c: PrismCommentDto, kind: PrismKind, version: number, source: 
   if (spot.type === "missing" && !sameVersion) parts.push("not found in this version");
   if (!sameVersion) parts.push(`made on v${c.version}`);
   return parts.join(" | ");
+}
+
+/**
+ * A comment made on another version whose place cannot be found for sure in this one. The AI would
+ * be guessing, so it waits for a person to pin it again or resolve it.
+ */
+export function needsReview(
+  c: PrismCommentDto,
+  kind: PrismKind,
+  version: number,
+  source: string,
+): boolean {
+  if (c.anchorKind === "general" || c.version === version) return false;
+  return locate(kind, source, readAnchor(c.anchor), false).type !== "found";
 }
 
 /** Builds structured review/debug instructions for AI from 1 or N comments + console errors. */
@@ -181,7 +202,7 @@ export function buildCommentsFixPayload(
   }
   lines.push(
     "",
-    "Change only the place each comment points to, not others that look like it. If several places fit, change the one that fits the comment best and only that one. If its place is gone, leave that comment out.",
+    "Change only the place each comment points to, not others that look like it. If several places fit and nothing above tells them apart, change none of them and say which places fit. If its place is gone, leave that comment out.",
   );
   return lines.join("\n");
 }
