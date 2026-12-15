@@ -278,7 +278,7 @@ export function WorkspaceShell({
   };
 
   /** Prompt-first creation from Prisms gallery/templates: starts a fresh chat and streams into the split canvas. */
-  const startPrismBrief = ({ prompt, designSystemId }: PromptBriefInput) => {
+  const startPrismBrief = ({ prompt, designSystemId, kind }: PromptBriefInput) => {
     go({ type: "new-chat" });
     const input = {
       chatId: null,
@@ -286,7 +286,7 @@ export function WorkspaceShell({
       text: prompt,
       ...targetFields(),
       projectId: null,
-      prismIntent: { create: {} },
+      prismIntent: { create: kind ? { kind } : {} },
       toolIds: chatCtx.toolIds,
       designSystemId,
       useMemory: chatCtx.useMemory,
