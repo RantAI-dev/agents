@@ -14,7 +14,9 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use super::dto::{CreatePublicLinkRequest, PublicLinkResponse};
-use super::shared::{authenticate, authorize, tenant_tx};
+use super::shared::{
+    authenticate, authorize, prism_current_version, prism_version_exists, tenant_tx,
+};
 use crate::http::request_id;
 use crate::{AppState, Edition};
 
@@ -71,36 +73,26 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        let shown: Option<i32> = match sqlx::query_scalar(
-            "SELECT prism_current_version(tenant_id, id) FROM prisms \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await
-        {
-            Ok(value) => value,
-            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
-        };
         // A link with no version named shows the version the gallery shows.
-        let Some(latest_version) = shown else {
+        let shown = match prism_current_version(&mut tx, principal.tenant_id.as_uuid(), id).await {
+            Ok(value) => value,
+            Err(err) => return err.into_response(&req_id),
+        };
+        let Some(default_version) = shown else {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         };
         let version = match body.version {
             Some(requested) if requested >= 1 => {
-                let exists: bool = match sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM prism_versions \
-                     WHERE tenant_id = $1 AND prism_id = $2 AND version = $3)",
+                let exists = match prism_version_exists(
+                    &mut tx,
+                    principal.tenant_id.as_uuid(),
+                    id,
+                    requested,
                 )
-                .bind(principal.tenant_id.as_uuid())
-                .bind(id)
-                .bind(requested)
-                .fetch_one(tx.conn())
                 .await
                 {
                     Ok(v) => v,
-                    Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
+                    Err(err) => return err.into_response(&req_id),
                 };
                 if !exists {
                     return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
@@ -108,7 +100,7 @@ async fn create_public_link(
                 requested
             }
             Some(_) => return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id),
-            None => latest_version,
+            None => default_version,
         };
         // M6: Public internet publishing requires Admin level on the prism + audit trail.
         if authorize(

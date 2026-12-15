@@ -124,6 +124,42 @@ pub(crate) async fn authorize_agent_view(
     }
 }
 
+/// The version the gallery and share surfaces show: newest not-invalid (or saved by a person),
+/// falling back to the newest overall. `None` when the Prism is gone or has no versions.
+pub(crate) async fn prism_current_version(
+    tx: &mut TenantTx<'_>,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+) -> Result<Option<i32>, ApiError> {
+    sqlx::query_scalar(
+        "SELECT prism_current_version(tenant_id, id) FROM prisms \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))
+}
+
+pub(crate) async fn prism_version_exists(
+    tx: &mut TenantTx<'_>,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    version: i32,
+) -> Result<bool, ApiError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3)",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))
+}
+
 /// Decodes lowercase or uppercase hex into raw bytes for `BYTEA` bind parameters.
 pub(crate) fn hex_to_bytes(value: &str) -> Vec<u8> {
     let src = value.as_bytes();

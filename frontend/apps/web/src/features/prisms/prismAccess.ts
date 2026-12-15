@@ -72,6 +72,18 @@ export async function loadPrismAccess(api: RantaiApi, prismId: string): Promise<
   };
 }
 
+export interface GrantBody {
+  principalKind: GrantPrincipalKind;
+  principalId?: string;
+  email?: string;
+  accessLevel: GrantRole;
+}
+
+/** An email invitee sees exactly the version on screen, never a newer draft. */
+export function grantRequest(body: GrantBody, version: number) {
+  return { ...body, version };
+}
+
 export function initialFrom(label: string): string {
   return (label.trim().charAt(0) || "?").toUpperCase();
 }

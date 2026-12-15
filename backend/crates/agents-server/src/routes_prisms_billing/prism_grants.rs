@@ -19,10 +19,12 @@ use super::dto::{
     UpsertPrismGrantRequest,
 };
 use super::prism_links::resolve_public_link_base;
-use super::shared::{authenticate, authorize, tenant_tx};
+use super::shared::{
+    authenticate, authorize, prism_current_version, prism_version_exists, tenant_tx,
+};
 use crate::AppState;
 use crate::http::request_id;
-use crate::routes_workspace::common::{ApiResult, internal};
+use crate::routes_workspace::common::{ApiResult, internal, invalid_field};
 use crate::routes_workspace::grant_principals::describe_principal;
 
 fn parse_level(value: &str) -> Option<AccessLevel> {
@@ -153,6 +155,30 @@ pub(crate) async fn claim_pending_prism_invites(
         }
     }
     let _ = tx.commit().await;
+}
+
+/// Chooses the immutable version an email invite shows: the requested one when this Prism has it,
+/// otherwise the same default public links use.
+async fn resolve_email_invite_version(
+    tx: &mut agents_db::TenantTx<'_>,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+    requested: Option<i32>,
+) -> Result<i32, ApiError> {
+    if let Some(version) = requested {
+        let exists = version >= 1 && prism_version_exists(tx, tenant_id, prism_id, version).await?;
+        if !exists {
+            return Err(invalid_field(
+                "/version",
+                "not_found",
+                "This Prism has no such version.",
+            ));
+        }
+        return Ok(version);
+    }
+    prism_current_version(tx, tenant_id, prism_id)
+        .await?
+        .ok_or_else(internal)
 }
 
 async fn resolve_principal_info(
@@ -370,8 +396,8 @@ async fn upsert_prism_grant(
             ErrorCode::NotFound,
         )
         .await?;
-        let prism_row: Option<(Uuid, String, i32)> = sqlx::query_as(
-            "SELECT owner_user_id, title, latest_version FROM prisms \
+        let prism_row: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT owner_user_id, title FROM prisms \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(principal.tenant_id.as_uuid())
@@ -379,24 +405,28 @@ async fn upsert_prism_grant(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| internal())?;
-        let Some((owner_user_id, prism_title, latest_version)) = prism_row else {
+        let Some((owner_user_id, prism_title)) = prism_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         let tenant_uuid = principal.tenant_id.as_uuid();
 
-        // Update role on an existing pending email invite.
+        // Update role and version on an existing pending email invite.
         if body.principal_kind == "email_invite" {
             let Some(invite_id) = body.principal_id else {
                 return Err(ApiError::new(ErrorCode::InvalidRequest));
             };
+            let invite_version =
+                resolve_email_invite_version(&mut tx, tenant_uuid, id, body.version).await?;
             let email: Option<String> = sqlx::query_scalar(
-                "UPDATE prism_email_invites SET access_level = $3, updated_at = now() \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND id = $4 AND status = 'pending' \
+                "UPDATE prism_email_invites \
+                 SET access_level = $3, version = $4, updated_at = now() \
+                 WHERE tenant_id = $1 AND prism_id = $2 AND id = $5 AND status = 'pending' \
                  RETURNING email",
             )
             .bind(tenant_uuid)
             .bind(id)
             .bind(&body.access_level)
+            .bind(invite_version)
             .bind(invite_id)
             .fetch_optional(tx.conn())
             .await
@@ -445,6 +475,8 @@ async fn upsert_prism_grant(
             .map_err(|_| internal())?;
 
             if existing_member.is_none() {
+                let invite_version =
+                    resolve_email_invite_version(&mut tx, tenant_uuid, id, body.version).await?;
                 let (token, hash) = generate_public_share_token();
                 let expires_at = Utc::now() + Duration::days(14);
                 let existing_inv: Option<Uuid> = sqlx::query_scalar(
@@ -468,7 +500,7 @@ async fn upsert_prism_grant(
                     .bind(eid)
                     .bind(&body.access_level)
                     .bind(hash.as_slice())
-                    .bind(latest_version)
+                    .bind(invite_version)
                     .bind(expires_at)
                     .execute(tx.conn())
                     .await
@@ -488,7 +520,7 @@ async fn upsert_prism_grant(
                     .bind(&body.access_level)
                     .bind(principal.user_id.as_uuid())
                     .bind(hash.as_slice())
-                    .bind(latest_version)
+                    .bind(invite_version)
                     .bind(expires_at)
                     .execute(tx.conn())
                     .await

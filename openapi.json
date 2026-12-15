@@ -15593,7 +15593,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Specific immutable version to share; defaults to `latest_version` when omitted."
+            "description": "Specific immutable version to share; defaults to the version the gallery shows."
           }
         },
         "additionalProperties": false
@@ -24733,6 +24733,14 @@
           },
           "principalKind": {
             "type": "string"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Version shown to an email invitee; omitted uses the version the gallery shows."
           }
         },
         "additionalProperties": false
