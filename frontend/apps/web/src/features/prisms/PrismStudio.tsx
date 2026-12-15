@@ -182,6 +182,7 @@ export function PrismStudio({
                 kind={kind}
                 body={body}
                 nextVersion={nextVersion}
+                model={current?.model}
                 onSaved={onSaved}
               />
             ) : (

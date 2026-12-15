@@ -144,6 +144,8 @@ export async function askAgentToEdit(
   signal?: AbortSignal,
   /** The latest version the editor saw; a newer save meanwhile fails the edit with 409. */
   expectedBaseVersion?: number,
+  /** The model that wrote the version being edited; the edit asks for the same one. */
+  model?: string | null,
 ): Promise<QuickEditResult> {
   try {
     const chat = await api.createChat({ title: `Edit: ${prism.title}`, isIncognito: true });
@@ -152,7 +154,7 @@ export async function askAgentToEdit(
     let withheld: string | null = null;
     const result = await api.sendChatMessageStream(
       chat.id,
-      { content: editPrompt(kind, body, instruction) },
+      { content: editPrompt(kind, body, instruction), ...(model ? { model } : {}) },
       (event) => {
         if (event.type === "delta") {
           // The run's first delta is the server's persisted copy of the user turn.
@@ -190,6 +192,7 @@ export async function askAgentToEdit(
       kind: "saved",
       version: await saveVersion(api, prism.id, source, {
         ...(expectedBaseVersion !== undefined ? { expectedBaseVersion } : {}),
+        byAi: true,
       }),
     };
   } catch (err) {

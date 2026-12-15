@@ -21,7 +21,9 @@ use crate::routes_workspace::chat_guard::compiled_policy;
 const PENDING_GRACE_SECONDS: f64 = 1.0;
 /// A `checking` row older than this belongs to a crashed worker and may be reclaimed.
 const CHECKING_STALE_MINUTES: i32 = 10;
-const IDLE_POLL: Duration = Duration::from_millis(500);
+/// The post-commit task checks new versions at once; this loop only recovers what a restart or
+/// crash left behind, and each pass opens a transaction per tenant, so it need not hurry.
+const IDLE_POLL: Duration = Duration::from_secs(2);
 
 struct ClaimedCheck {
     tenant_id: TenantId,

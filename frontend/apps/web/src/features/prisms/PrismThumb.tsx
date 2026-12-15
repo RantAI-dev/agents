@@ -51,7 +51,7 @@ const sources = new WeakMap<RantaiApi, Map<string, string>>();
 async function loadSource(api: RantaiApi, prism: PrismDto): Promise<string> {
   const known = sources.get(api) ?? new Map<string, string>();
   sources.set(api, known);
-  const version = shownVersion(prism);
+  const version = shownVersion(prism) ?? 0;
   const key = `${prism.id}:${version}`;
   const hit = known.get(key);
   if (hit !== undefined) return hit;
@@ -151,7 +151,8 @@ export function PrismThumb({ api, prism }: { api?: RantaiApi | undefined; prism:
   const near = useNear(ref);
   const kind = asPrismKind(prism.kind);
   const { id } = prism;
-  const version = shownVersion(prism);
+  // Nothing published yet: the card shows its kind, not a draft that may not work.
+  const version = shownVersion(prism) ?? 0;
   const [loaded, setLoaded] = useState<{ version: number; source: string } | null>(() => {
     const source = isFrameKind(kind) ? peekRenderedHtml(id, version) : null;
     return source === null ? null : { version, source };

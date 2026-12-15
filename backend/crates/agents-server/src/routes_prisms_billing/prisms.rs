@@ -63,6 +63,7 @@ type VersionListRow = (
     Option<DateTime<Utc>>,
     Option<String>,
     Option<serde_json::Value>,
+    Option<String>,
 );
 type HeadVersionRow = (
     String,
@@ -419,7 +420,7 @@ async fn get_prism(
     let version_rows: Vec<VersionListRow> = match sqlx::query_as(
         "SELECT id, version, manifest_object_key, content_sha256, created_at, body_content, \
                 entry_file, language, validation_status, validation_diagnostics, \
-                validation_checked_at, repair_status, design_snapshot_json \
+                validation_checked_at, repair_status, design_snapshot_json, model \
          FROM prism_versions WHERE tenant_id = $1 AND prism_id = $2 ORDER BY version DESC",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -447,6 +448,7 @@ async fn get_prism(
                 validation_checked_at,
                 repair_status,
                 design_snapshot,
+                model,
             )| PrismVersionDto {
                 id: vid,
                 version,
@@ -470,6 +472,7 @@ async fn get_prism(
                     design_snapshot.as_ref(),
                 )
                 .to_var_map(),
+                model,
             },
         )
         .collect();
@@ -763,6 +766,8 @@ async fn create_prism_version(
             .map_or_else(Vec::new, |v| v.validation_diagnostics.clone()),
         repair_status: view.and_then(|v| v.repair_status),
         resolved_theme,
+        // A person's save names no model.
+        model: None,
     })
     .into_response()
 }

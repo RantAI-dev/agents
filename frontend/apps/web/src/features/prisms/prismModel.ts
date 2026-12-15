@@ -137,9 +137,14 @@ export function filterPrisms(
   );
 }
 
-/** The version its card and a new link show: the newest one that works. */
-export function shownVersion(prism: PrismDto): number {
-  return prism.currentVersion ?? prism.latestVersion;
+/**
+ * The published version: the one its card, a new link and a copy show. `null` while no version
+ * has passed its check; the newest is still there to open and fix.
+ */
+export function shownVersion(prism: PrismDto): number | null {
+  // A server from before the published head sends only `currentVersion`.
+  if (prism.publishedVersion === undefined) return prism.currentVersion ?? prism.latestVersion;
+  return prism.publishedVersion;
 }
 
 export function latestVersion(detail: PrismDetailDto): PrismVersionDto | null {
@@ -228,6 +233,8 @@ export class PrismConflictError extends Error {
 export interface SaveOptions {
   /** Optimistic lock: the server answers 409 when the Prism is no longer at this version. */
   expectedBaseVersion?: number | null;
+  /** An AI wrote it: it is published only once it passes its check. */
+  byAi?: boolean;
 }
 
 export async function saveVersion(
@@ -236,12 +243,13 @@ export async function saveVersion(
   bodyContent: string,
   options: SaveOptions = {},
 ): Promise<PrismVersionDto> {
-  const { expectedBaseVersion = null } = options;
+  const { expectedBaseVersion = null, byAi = false } = options;
   try {
     return await api.createPrismVersion(id, {
       // No entry file: the version keeps the one before it, and with it a script's language.
       bodyContent,
       ...(expectedBaseVersion !== null ? { expectedBaseVersion } : {}),
+      ...(byAi ? { origin: "ai" as const } : {}),
     });
   } catch (err) {
     if (err instanceof ApiRequestError && err.status === 409 && expectedBaseVersion !== null) {

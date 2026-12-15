@@ -94,6 +94,9 @@ pub struct PrismVersionDto {
     /// app (the web SVG viewer) can paint `var(--ds-*)` references with the pinned palette.
     #[serde(default)]
     pub resolved_theme: std::collections::BTreeMap<String, String>,
+    /// The model that wrote this version, when an AI did; an AI edit of it asks for the same one.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

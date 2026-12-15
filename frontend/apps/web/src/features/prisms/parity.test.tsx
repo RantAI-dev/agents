@@ -123,7 +123,24 @@ describe("ask agent to edit", () => {
     expect(out.kind).toBe("saved");
     expect(seen[0]?.body).toEqual({ title: "Edit: Q3", isIncognito: true });
     expect(seen[2]?.path).toBe(`/v1/prisms/${ID}/versions`);
-    expect(seen[2]?.body).toMatchObject({ bodyContent: "<h1>New</h1>" });
+    expect(seen[2]?.body).toMatchObject({ bodyContent: "<h1>New</h1>", origin: "ai" });
+    expect(seen[1]?.body).not.toHaveProperty("model");
+  });
+
+  test("an edit asks for the model that wrote the version", async () => {
+    const { api, seen } = mockApi((req) => {
+      if (req.path === "/v1/chats") return json({ id: "chat-m", title: "t" }, 201);
+      if (req.path.endsWith("/messages"))
+        return sse([
+          'event: delta\ndata: {"kind":"message_delta","text":"(echo)"}\n\n',
+          'event: delta\ndata: {"kind":"message_delta","text":"```html\\n<h1>New</h1>\\n```"}\n\n',
+          'event: done\ndata: {"kind":"run_completed"}\n\n',
+        ]);
+      return json({ id: "v3", version: 3, bodyContent: "<h1>New</h1>" }, 201);
+    });
+    const prism = { id: ID, title: "Q3" };
+    await askAgentToEdit(api, prism, "html", "<h1>Old</h1>", "new", undefined, 2, "hy4");
+    expect(seen[1]?.body).toMatchObject({ model: "hy4" });
   });
 
   test("a document with its own code blocks comes back whole", () => {

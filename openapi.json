@@ -20864,6 +20864,13 @@
           "manifestObjectKey": {
             "type": "string"
           },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that wrote this version, when an AI did; an AI edit of it asks for the same one."
+          },
           "repairStatus": {
             "type": [
               "string",

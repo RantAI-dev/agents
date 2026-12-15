@@ -22,7 +22,11 @@ export function CheckNote({ prism, version, onFix }: CheckNoteProps) {
       <div className="pc-check__text">
         <p className="pc-check__title">
           v{version.version} has errors.
-          {shown < version.version ? ` The gallery keeps showing v${shown}.` : null}
+          {shown === null
+            ? " Nothing is published until a version passes."
+            : shown < version.version
+              ? ` The gallery keeps showing v${shown}.`
+              : null}
         </p>
         {found.length > 0 ? (
           <ul className="pc-check__list">
