@@ -609,6 +609,13 @@ impl Fx {
     fn tag(id: &str, body: &str) -> String {
         format!("<rantai-artifact id=\"{id}\" kind=\"html\" title=\"Doc\">{body}</rantai-artifact>")
     }
+
+    /// SVG validates synchronously without a headless browser, so AI v1 is published immediately.
+    fn svg_tag(id: &str, label: &str) -> String {
+        format!(
+            "<rantai-artifact id=\"{id}\" kind=\"svg\" title=\"Doc\"><svg><text>{label}</text></svg></rantai-artifact>"
+        )
+    }
 }
 
 #[tokio::test]
@@ -840,7 +847,7 @@ async fn a_head_that_moves_during_the_answer_still_conflicts() -> TestResult {
         return Ok(());
     };
     let chat = fx.chat(&fx.tok_owner, false).await?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>CHATV1</h1>"))?;
+    fx.stub.enqueue(&Fx::svg_tag("doc", "CHATV1"))?;
     fx.turn(chat, json!({ "content": "make a page" })).await?;
     let reg = fx.registry(chat).await?;
     let prism: Uuid = serde_json::from_value(
@@ -851,7 +858,7 @@ async fn a_head_that_moves_during_the_answer_still_conflicts() -> TestResult {
 
     // The second answer takes its time; a Studio edit lands while it is being written.
     fx.stub.set_delay_ms(1_500)?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>LATECHAT</h1>"))?;
+    fx.stub.enqueue(&Fx::svg_tag("doc", "LATECHAT"))?;
     let app = fx.app.clone();
     let token = fx.tok_owner.clone();
     let (status_box, text_box) = tokio::join!(
@@ -880,7 +887,8 @@ async fn a_head_that_moves_during_the_answer_still_conflicts() -> TestResult {
         },
         async {
             fx.stub.wait_captured(2).await?;
-            fx.studio_version(prism, "<h1>DURINGTOKEN</h1>", 1).await
+            fx.studio_version(prism, "<svg><text>DURINGTOKEN</text></svg>", 1)
+                .await
         }
     );
     let (status, text) = status_box;
@@ -895,7 +903,7 @@ async fn a_head_that_moves_during_the_answer_still_conflicts() -> TestResult {
     );
     assert_eq!(
         versions.first().map(|(_, body)| body.as_str()),
-        Some("<h1>DURINGTOKEN</h1>")
+        Some("<svg><text>DURINGTOKEN</text></svg>")
     );
     let reg = fx.registry(chat).await?;
     let occurrences = reg

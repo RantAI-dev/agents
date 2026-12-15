@@ -54,10 +54,10 @@ async fn a_reused_slug_for_a_prism_this_turn_never_saw_creates_a_new_prism() -> 
 
     // Paired control: a follow-up about the bound Prism still versions it.
     let control = fx.chat(&fx.tok_owner, false).await?;
-    fx.stub.enqueue(&Fx::tag("chart", "<h1>V1CHART</h1>"))?;
+    fx.stub.enqueue(&Fx::svg_tag("chart", "V1CHART"))?;
     fx.turn(
         control,
-        json!({ "content": "make it", "prismIntent": { "create": { "kind": "html" } } }),
+        json!({ "content": "make it", "prismIntent": { "create": { "kind": "svg" } } }),
     )
     .await?;
     let control_reg = fx.registry(control).await?;
@@ -67,14 +67,14 @@ async fn a_reused_slug_for_a_prism_this_turn_never_saw_creates_a_new_prism() -> 
             .cloned()
             .ok_or("control prism")?,
     )?;
-    fx.stub.enqueue(&Fx::tag("chart", "<h1>V2CHART</h1>"))?;
+    fx.stub.enqueue(&Fx::svg_tag("chart", "V2CHART"))?;
     fx.turn(control, json!({ "content": "change the heading" }))
         .await?;
     let control_versions = fx.versions(control_id).await?;
     assert_eq!(control_versions.len(), 2, "{control_versions:?}");
     assert_eq!(
         control_versions.first().map(|(_, body)| body.as_str()),
-        Some("<h1>V2CHART</h1>")
+        Some("<svg><text>V2CHART</text></svg>")
     );
     Ok(())
 }

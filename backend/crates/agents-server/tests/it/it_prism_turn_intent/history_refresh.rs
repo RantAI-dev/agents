@@ -11,9 +11,9 @@ async fn only_the_latest_answer_shows_the_current_source_and_restore_keeps_histo
         return Ok(());
     };
     let chat = fx.chat(&fx.tok_owner, false).await?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>FIRSTTOKEN</h1>"))?;
+    fx.stub.enqueue(&Fx::svg_tag("doc", "FIRSTTOKEN"))?;
     fx.turn(chat, json!({ "content": "make a page" })).await?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>SECONDTOKEN</h1>"))?;
+    fx.stub.enqueue(&Fx::svg_tag("doc", "SECONDTOKEN"))?;
     fx.turn(chat, json!({ "content": "change the heading" }))
         .await?;
     let reg = fx.registry(chat).await?;
@@ -22,7 +22,8 @@ async fn only_the_latest_answer_shows_the_current_source_and_restore_keeps_histo
             .cloned()
             .ok_or("binding prism")?,
     )?;
-    fx.studio_version(prism, "<h1>STUDIOTOKEN</h1>", 2).await?;
+    fx.studio_version(prism, "<svg><text>STUDIOTOKEN</text></svg>", 2)
+        .await?;
 
     fx.stub.enqueue("plain follow-up answer")?;
     fx.turn(chat, json!({ "content": "what does it say now?" }))
