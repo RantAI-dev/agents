@@ -19,7 +19,7 @@ use super::chat_grounding::{
 };
 use super::common::{
     ChatAttachmentDto, ChatCitationDto, PostMessageRequest, PrismIntent, PrismRef,
-    StoredRequestContext, internal,
+    StoredKnownPrism, StoredRequestContext, internal,
 };
 use super::kb_tools::kb_tool_definitions;
 use super::mcp_dispatch::{
@@ -471,6 +471,15 @@ impl ChatContext {
         let system_prompt = built.text;
         let prompt_revs = Some(built.prompt_revs);
         let design_system_id = body.design_system_id.filter(|_| design_snapshot.is_some());
+        let known_prisms: Vec<StoredKnownPrism> = prism_turn
+            .known
+            .iter()
+            .map(|entry| StoredKnownPrism {
+                prism_id: entry.prism_id,
+                shown_version: entry.shown_version,
+                head_version: Some(entry.version),
+            })
+            .collect();
         let request_context = StoredRequestContext {
             prism_intent: body.prism_intent.clone(),
             prism_refs: shown_refs,
@@ -478,6 +487,7 @@ impl ChatContext {
             focus_prism: body.focus_prism.clone(),
             design_snapshot: design_snapshot.clone(),
             prisms_enabled: Some(prisms_enabled),
+            known_prisms: Some(known_prisms),
         };
         Ok(Self {
             project_id,

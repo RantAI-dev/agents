@@ -47,7 +47,7 @@ export type ChatStreamEvent =
   /** A guardrail masked `[start, end)` (UTF-16 offsets into the answer text) as `[label]`. */
   | { type: "redact"; id: string | null; start: number; end: number; label: string; slot: number }
   /** The ids are those of the stored messages; agent previews store none. */
-  | ({ type: "done"; id: string | null } & StoredTurnIds)
+  | ({ type: "done"; id: string | null; model?: string } & StoredTurnIds)
   /** The model reached its output limit; the text so far is kept as a partial answer. */
   | ({ type: "truncated"; id: string | null } & StoredTurnIds)
   /** The person stopped the run, here or on another device. */
@@ -194,8 +194,11 @@ export function decodeChatFrame(frame: SseFrame): ChatStreamEvent | null {
       }
       return { type: "redact", id, start, end, label: str(data.label), slot: slotOf(data.slot) };
     }
-    case "done":
-      return { type: "done", id, ...storedIds(data) };
+    case "done": {
+      const model =
+        typeof data.model === "string" && data.model.length > 0 ? data.model : undefined;
+      return { type: "done", id, ...storedIds(data), ...(model ? { model } : {}) };
+    }
     case "truncated":
       return { type: "truncated", id, ...storedIds(data) };
     case "cancelled":

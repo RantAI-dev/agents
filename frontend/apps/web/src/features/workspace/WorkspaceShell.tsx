@@ -329,7 +329,7 @@ export function WorkspaceShell({
   };
 
   const retry = (prompt: string, attachments?: readonly ChatAttachmentDto[], retryOf?: string) =>
-    send(prompt, retryExtras(thread.messages, prompt, attachments, retryOf));
+    send(prompt, retryExtras(thread.messages, prompt, attachments, retryOf, prismsEnabled()));
   const editPrompt = (prompt: string, attachments: readonly ChatAttachmentDto[] = []) =>
     send(prompt, { prismIds: [], attachments: [...attachments] });
   const agentSwitch = useAgentSwitch({

@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { DesignSystemDto, PrismDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
+import { seenMatchesArtifact } from "../workspace/useChatArtifacts";
 import { exportDeckHtml } from "./DeckPlayer";
 import { DesignSystemsPanel } from "./DesignSystemsPanel";
-import { acceptFrameMessage } from "./PrismPreview";
+import { acceptFrameMessage, nextLastGood } from "./PrismPreview";
 import { PrismsGallery } from "./PrismsGallery";
 import { SharePanel } from "./StudioPanels";
 import {
@@ -14,6 +15,7 @@ import {
   removeDesignSystem,
   tokenSwatches,
 } from "./designSystems";
+import { forgetRenderedHtml, loadRenderedPage } from "./prismRuntime";
 import { askAgentToEdit, editPrompt, extractSource } from "./quickEdit";
 
 const ID = "0193b5c2-0000-7000-8000-0000000000a1";
@@ -146,6 +148,102 @@ describe("ask agent to edit", () => {
     expect(seen[2]?.body).toMatchObject({ model: "hy4", origin: "ai" });
   });
 
+  test("default-routed Quick Edit captures resolved model from the stream and persists it", async () => {
+    const { api, seen } = mockApi((req) => {
+      if (req.path === "/v1/chats") return json({ id: "chat-def", title: "t" }, 201);
+      return json({ id: "v3", version: 3, bodyContent: "<h1>New</h1>" }, 201);
+    });
+    const streamApi = {
+      ...api,
+      sendChatMessageStream: async (
+        _chatId: string,
+        body: Record<string, unknown>,
+        onEvent: (event: Record<string, unknown>) => void,
+      ) => {
+        seen.push({
+          method: "POST",
+          path: "/v1/chats/chat-def/messages",
+          body,
+          headers: new Headers(),
+        });
+        onEvent({ type: "delta", id: null, text: "(echo)" });
+        onEvent({ type: "delta", id: null, text: "```html\n<h1>New</h1>\n```" });
+        onEvent({
+          type: "done",
+          id: null,
+          userMessageId: null,
+          assistantMessageId: null,
+          model: "hy4-flash",
+        });
+        return { runId: null, lastEventId: null, outcome: "done" as const };
+      },
+    } as typeof api;
+    const out = await askAgentToEdit(
+      streamApi,
+      { id: ID, title: "Q3" },
+      "html",
+      "<h1>Old</h1>",
+      "new",
+      undefined,
+      2,
+      null,
+    );
+    expect(out.kind).toBe("saved");
+    expect(seen[1]?.body).not.toHaveProperty("model");
+    expect(seen[2]?.body).toMatchObject({ model: "hy4-flash", origin: "ai" });
+  });
+
+  test("code Prisms reject conflicting runtime fences, tagged prose, and ambiguous-body swaps", async () => {
+    expect(
+      extractSource(
+        "code",
+        '<rantai-artifact kind="code">Sorry, I cannot edit that.</rantai-artifact>',
+        "python",
+      ),
+    ).toBeNull();
+    expect(
+      extractSource(
+        "code",
+        '<rantai-artifact kind="code">Sorry, I cannot edit that.</rantai-artifact>',
+      ),
+    ).toBeNull();
+    expect(
+      extractSource(
+        "code",
+        '<rantai-artifact kind="code" language="python">Sorry, I cannot edit that.</rantai-artifact>',
+        "python",
+      ),
+    ).toBeNull();
+    expect(
+      extractSource("code", "```python\nSorry, I cannot edit that.\n```", "python"),
+    ).toBeNull();
+    // Ambiguous Python Prism (`x = 1`) must reject a JS fence when stored language/entryFile is Python.
+    const { api, seen } = mockApi((req) => {
+      if (req.path === "/v1/chats") return json({ id: "chat-py", title: "t" }, 201);
+      if (req.path.endsWith("/messages"))
+        return sse([
+          'event: delta\ndata: {"kind":"message_delta","text":"(echo)"}\n\n',
+          'event: delta\ndata: {"kind":"message_delta","text":"```js\\nconsole.log(1)\\n```"}\n\n',
+          'event: done\ndata: {"kind":"run_completed"}\n\n',
+        ]);
+      return json({ id: "v2", version: 2, bodyContent: "console.log(1)" }, 201);
+    });
+    const out = await askAgentToEdit(
+      api,
+      { id: ID, title: "Py" },
+      "code",
+      "x = 1",
+      "print 1",
+      undefined,
+      1,
+      null,
+      null,
+      "main.py",
+    );
+    expect(out.kind).toBe("failed");
+    expect(seen.some((r) => r.path.endsWith("/versions"))).toBe(false);
+  });
+
   test("code Prisms reject conflicting runtime fences and unlabelled prose replies", () => {
     expect(extractSource("code", "```python\nprint(1)\n```", "python")).toBe("print(1)");
     expect(extractSource("code", "```py\nprint(1)\n```", "python")).toBe("print(1)");
@@ -266,7 +364,7 @@ describe("share popover", () => {
 });
 
 describe("preview transition & deck export guards", () => {
-  test("acceptFrameMessage rejects empty, stale-version, and stale-prism frames", () => {
+  test("acceptFrameMessage rejects empty, stale-version, stale-prism, and superseded-buildGen frames", async () => {
     expect(acceptFrameMessage(null, { prismId: ID, version: 2 })).toBe(false);
     expect(acceptFrameMessage({ prismId: ID, version: 1 }, { prismId: ID, version: 2 })).toBe(
       false,
@@ -275,6 +373,42 @@ describe("preview transition & deck export guards", () => {
       false,
     );
     expect(acceptFrameMessage({ prismId: ID, version: 2 }, { prismId: ID, version: 2 })).toBe(true);
+    expect(
+      acceptFrameMessage(
+        { prismId: ID, version: 2, buildGen: 0 },
+        { prismId: ID, version: 2, buildGen: 1 },
+      ),
+    ).toBe(false);
+    expect(
+      acceptFrameMessage(
+        { prismId: ID, version: 2, buildGen: 1 },
+        { prismId: ID, version: 2, buildGen: 1 },
+      ),
+    ).toBe(true);
+    const prevGood = { prismId: ID, version: 1, buildGen: 0, html: "<h1>Good</h1>" };
+    const diag = { prismId: ID, version: 2, buildGen: 0, html: "<h1>Build error</h1>" };
+    expect(nextLastGood(prevGood, diag, false)).toBe(prevGood);
+    expect(nextLastGood(null, diag, false)).toBeNull();
+    expect(nextLastGood(prevGood, diag, true)).toBe(diag);
+
+    // Failed build returns built:false and is not cached, so reloading fetches the recovered build.
+    const pid = "0193b5c2-0000-7000-8000-0000000000f1";
+    forgetRenderedHtml(pid, 1);
+    let calls = 0;
+    const { api } = mockApi(() => {
+      calls += 1;
+      return calls === 1
+        ? new Response("<h1>Diagnostic</h1>", {
+            headers: { "Content-Type": "text/html", "x-prism-build-status": "failed" },
+          })
+        : new Response("<h1>Built</h1>", { headers: { "Content-Type": "text/html" } });
+    });
+    expect(await loadRenderedPage(api, pid, 1)).toEqual({
+      html: "<h1>Diagnostic</h1>",
+      built: false,
+    });
+    expect(await loadRenderedPage(api, pid, 1)).toEqual({ html: "<h1>Built</h1>", built: true });
+    forgetRenderedHtml(pid, 1);
   });
 
   test("exportDeckHtml downloads built HTML and refuses failed builds with a notice", async () => {
@@ -301,5 +435,16 @@ describe("preview transition & deck export guards", () => {
     );
     expect(notice).toContain("v2 doesn't build");
     expect(downloads).toHaveLength(1);
+  });
+
+  test("seenMatchesArtifact rejects mismatched kind, tag identity, or fence-vs-tag registry hits", () => {
+    const htmlArt = { kind: "html" as const, slug: "dash", origin: "tag" as const };
+    expect(seenMatchesArtifact({ kind: "html", slug: "dash" }, htmlArt)).toBe(true);
+    expect(seenMatchesArtifact({ kind: "svg", slug: "dash" }, htmlArt)).toBe(false);
+    expect(seenMatchesArtifact({ kind: "html", slug: "other" }, htmlArt)).toBe(false);
+    expect(seenMatchesArtifact({ kind: "html", slug: "prism:p1" }, htmlArt)).toBe(true);
+    const fenceArt = { kind: "html" as const, slug: "fence-html-1", origin: "fence" as const };
+    expect(seenMatchesArtifact({ kind: "html", slug: "dash" }, fenceArt)).toBe(false);
+    expect(seenMatchesArtifact({ kind: "html", slug: "fence-html-1" }, fenceArt)).toBe(true);
   });
 });

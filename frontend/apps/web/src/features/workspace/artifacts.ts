@@ -3,7 +3,6 @@
 // split into Markdown runs and artifact parts so each artifact renders as one inline card.
 
 import type { CodeLanguage, PrismKind } from "@rantai/api-client";
-import { parseDeck } from "../prisms/prismModel";
 import { nextTag, unfinishedTag } from "./artifactTags";
 
 export interface ParsedArtifact {
@@ -130,12 +129,26 @@ export function inferLanguage(body: string): CodeLanguage {
 const MERMAID =
   /^\s*(?:%%.*\n\s*)*(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|mindmap|timeline|journey)\b/;
 
+/** Matches the server's `is_deck` / `deck_with_slides`: slide entries must be plain JSON objects. */
+function isDeckJson(body: string, requireSlides: boolean): boolean {
+  try {
+    const deck = JSON.parse(body) as unknown;
+    if (typeof deck !== "object" || deck === null || Array.isArray(deck)) return false;
+    const record = deck as Record<string, unknown>;
+    if (typeof record.title !== "string" || !Array.isArray(record.slides)) return false;
+    if (requireSlides && record.slides.length === 0) return false;
+    return record.slides.every((s) => typeof s === "object" && s !== null && !Array.isArray(s));
+  } catch {
+    return false;
+  }
+}
+
 /** The kind the tag names or, when it names none we have, the one its source plainly is. */
 function kindOf(named: string, body: string, language: string | undefined): PrismKind {
   if (Object.hasOwn(KIND_ALIASES, named)) return KIND_ALIASES[named] as PrismKind;
   if (/^\s*<svg[\s>]/i.test(body)) return "svg";
   if (/^\s*(<!doctype html|<html[\s>])/i.test(body)) return "html";
-  if (parseDeck(body)) return "deck";
+  if (isDeckJson(body, false)) return "deck";
   if (MERMAID.test(body)) return "mermaid";
   if (/^\s*export\s+default\b/m.test(body)) return "react";
   // Never guessed to be a script: a document can be read, and nothing offers to run it.
@@ -280,7 +293,7 @@ export function fenceArtifactKind(
   if (["tsx", "jsx", "react"].includes(l) && /export\s+default\b/.test(text)) {
     return { kind: "react", language: null };
   }
-  if (l === "json" && parseDeck(text)?.slides.length) return { kind: "deck", language: null };
+  if (l === "json" && isDeckJson(text, true)) return { kind: "deck", language: null };
   const lines = text.split("\n").length;
   if (["markdown", "md"].includes(l)) {
     return lines >= SCRIPT_LINES && /^#{1,3} \S/m.test(text)

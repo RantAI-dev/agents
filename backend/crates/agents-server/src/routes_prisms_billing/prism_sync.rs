@@ -407,7 +407,7 @@ async fn get_chat_prism_registry(
              LEFT JOIN prism_versions v ON v.tenant_id = o.tenant_id AND v.prism_id = o.prism_id \
                AND v.version = o.version \
              WHERE o.tenant_id = $1 AND o.chat_id = $2 \
-             ORDER BY o.created_at ASC",
+             ORDER BY o.created_at ASC, o.ordinal ASC",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(chat_id)
@@ -737,29 +737,45 @@ async fn save_chat_prism(
                 }
                 base.design_snapshot = ctx.design_snapshot.clone();
             }
-            let mut known: Vec<KnownPrism> = Vec::new();
-            if let Some(PrismIntent::Edit(edit)) = &ctx.prism_intent {
-                known.push(KnownPrism {
-                    prism_id: edit.prism_id,
-                    shown_version: Some(edit.version),
-                    head_version: None,
-                });
+            if matches!(&ctx.prism_intent, Some(PrismIntent::Edit(edit)) if edit.restore) {
+                base.explicit_restore = true;
             }
-            for reference in &ctx.prism_refs {
-                known.push(KnownPrism {
-                    prism_id: reference.prism_id,
-                    shown_version: reference.version,
-                    head_version: reference.version,
-                });
+            if let Some(stored_known) = &ctx.known_prisms {
+                base.known_prisms = Some(
+                    stored_known
+                        .iter()
+                        .map(|entry| KnownPrism {
+                            prism_id: entry.prism_id,
+                            shown_version: entry.shown_version,
+                            head_version: entry.head_version,
+                        })
+                        .collect(),
+                );
+            } else {
+                let mut known: Vec<KnownPrism> = Vec::new();
+                if let Some(PrismIntent::Edit(edit)) = &ctx.prism_intent {
+                    known.push(KnownPrism {
+                        prism_id: edit.prism_id,
+                        shown_version: Some(edit.version),
+                        head_version: None,
+                    });
+                }
+                for reference in &ctx.prism_refs {
+                    known.push(KnownPrism {
+                        prism_id: reference.prism_id,
+                        shown_version: reference.version,
+                        head_version: reference.version,
+                    });
+                }
+                if let Some(focus) = &ctx.focus_prism {
+                    known.push(KnownPrism {
+                        prism_id: focus.prism_id,
+                        shown_version: focus.version,
+                        head_version: focus.version,
+                    });
+                }
+                base.known_prisms = Some(known);
             }
-            if let Some(focus) = &ctx.focus_prism {
-                known.push(KnownPrism {
-                    prism_id: focus.prism_id,
-                    shown_version: focus.version,
-                    head_version: focus.version,
-                });
-            }
-            base.known_prisms = Some(known);
         }
         let outcome = save_answer_artifact(
             &mut tx,

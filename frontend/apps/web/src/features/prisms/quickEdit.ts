@@ -11,7 +11,7 @@ import {
   type PrismVersionDto,
   type RantaiApi,
 } from "@rantai/api-client";
-import { artifactsIn, normalizeLanguage } from "../workspace/artifacts";
+import { artifactsIn, normalizeLanguage, parseAttributes } from "../workspace/artifacts";
 import { PrismConflictError, parseDeck } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
@@ -172,6 +172,33 @@ function langFits(kind: PrismKind, lang: string, language?: CodeLanguage | null)
   return named === kind || (kind === "svg" && named === "html");
 }
 
+const LANG_FROM_EXT: Record<string, CodeLanguage> = {
+  py: "python",
+  js: "javascript",
+  mjs: "javascript",
+  ts: "typescript",
+};
+
+function languageFromEntryFile(entryFile?: string | null): CodeLanguage | null {
+  const ext = (entryFile ?? "").split(".").pop()?.toLowerCase() ?? "";
+  return LANG_FROM_EXT[ext] ?? null;
+}
+
+/** Explicit language declared on `<rantai-artifact ...>`, never inferred from body text. */
+function declaredTagLanguage(reply: string): CodeLanguage | null {
+  const open = /<rantai-artifact\b([^>]*)>/i.exec(reply);
+  if (!open) return null;
+  const attrs = parseAttributes(open[1] ?? "");
+  const named = (attrs.kind ?? attrs.type ?? "").trim().toLowerCase();
+  return normalizeLanguage(attrs.language) ?? normalizeLanguage(named);
+}
+
+function modelOf(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || !("model" in value)) return null;
+  const m = (value as { model?: unknown }).model;
+  return typeof m === "string" && m.trim() ? m.trim() : null;
+}
+
 /** The updated document in a reply, or null when the reply is not exactly one of that kind. */
 export function extractSource(
   kind: PrismKind,
@@ -183,14 +210,16 @@ export function extractSource(
   if (tag) {
     if (tags.length !== 1 || tag.incomplete || tag.kind !== kind || !tag.body.trim()) return null;
     if (kind === "code") {
-      if (language && tag.language && tag.language !== language) return null;
-      if (!tag.language && !looksLikeCode(tag.body, language)) return null;
+      const declared = declaredTagLanguage(reply);
+      if (language && declared && declared !== language) return null;
+      if (!looksLikeCode(tag.body, language ?? declared)) return null;
     }
     return isKind(kind, tag.body) ? tag.body : null;
   }
   const block = fencedBlock(reply);
   if (!block?.body.trim() || !langFits(kind, block.lang, language)) return null;
-  if (kind === "code" && block.lang === "" && !looksLikeCode(block.body, language)) return null;
+  const fenceLang = block.lang ? normalizeLanguage(block.lang) : null;
+  if (kind === "code" && !looksLikeCode(block.body, language ?? fenceLang)) return null;
   return isKind(kind, block.body) ? block.body : null;
 }
 
@@ -212,13 +241,19 @@ export async function askAgentToEdit(
   model?: string | null,
   /** Existing runtime language for `code` Prisms, so replies in another runtime are rejected. */
   language?: CodeLanguage | null,
+  /** Stored entry file (e.g. `main.py`) used when `language` is absent. */
+  entryFile?: string | null,
 ): Promise<QuickEditResult> {
-  const effectiveLanguage = kind === "code" ? (language ?? detectExistingCodeLanguage(body)) : null;
+  const effectiveLanguage =
+    kind === "code"
+      ? (language ?? languageFromEntryFile(entryFile) ?? detectExistingCodeLanguage(body))
+      : null;
   try {
     const chat = await api.createChat({ title: `Edit: ${prism.title}`, isIncognito: true });
     let reply = "";
     let echoed = false;
     let withheld: string | null = null;
+    let resolvedModel: string | null = null;
     const result = await api.sendChatMessageStream(
       chat.id,
       {
@@ -226,6 +261,8 @@ export async function askAgentToEdit(
         ...(model ? { model } : {}),
       },
       (event) => {
+        const eventModel = modelOf(event);
+        if (eventModel) resolvedModel = eventModel;
         if (event.type === "delta") {
           // The run's first delta is the server's persisted copy of the user turn.
           if (!echoed) {
@@ -240,6 +277,7 @@ export async function askAgentToEdit(
       },
       signal,
     );
+    resolvedModel ??= modelOf(result);
     if (withheld) return { kind: "failed", message: `${withheld} Nothing was saved.` };
     if (result.outcome !== "done") {
       return {
@@ -258,11 +296,12 @@ export async function askAgentToEdit(
       };
     }
     if (source === body) return { kind: "unchanged" };
+    const savedModel = resolvedModel ?? (model?.trim() || null);
     const versionBody: CreatePrismVersionRequest & { model?: string | null } = {
       bodyContent: source,
       ...(expectedBaseVersion !== undefined ? { expectedBaseVersion } : {}),
       origin: "ai" as const,
-      ...(model ? { model } : {}),
+      ...(savedModel ? { model: savedModel } : {}),
     };
     return { kind: "saved", version: await api.createPrismVersion(prism.id, versionBody) };
   } catch (err) {

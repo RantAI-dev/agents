@@ -320,6 +320,33 @@
           "language": null
         }
       ]
+    },
+    {
+      "name": "incomplete HTML artifact with close tag inside script string stays incomplete",
+      "content": "<rantai-artifact id=\"hi\" kind=\"html\" title=\"HI\">\n<script>const x=\"</rantai-artifact>\";</script>",
+      "artifacts": [
+        {
+          "slug": "hi",
+          "kind": "html",
+          "title": "HI",
+          "body": "<script>const x=\"</rantai-artifact>\";</script>",
+          "language": null,
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "HTML script with same-line // comment closing tag captures full document",
+      "content": "<rantai-artifact id=\"hc\" kind=\"html\" title=\"HC\">\n<script>// </rantai-artifact></script><p>ok</p>\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "hc",
+          "kind": "html",
+          "title": "HC",
+          "body": "<script>// </rantai-artifact></script><p>ok</p>",
+          "language": null
+        }
+      ]
     }
   ],
   "fence_cases": [
@@ -381,6 +408,27 @@
           "ordinal": 1
         }
       ]
+    },
+    {
+      "name": "BOM-prefixed markdown document followed by SVG keeps identical ordinals",
+      "content": "```markdown\n\uFEFF# Plan\n\n- step 1\n- step 2\n- step 3\n- step 4\n- step 5\n- step 6\n- step 7\n- step 8\n- step 9\n- step 10\n- step 11\n- step 12\n- step 13\n```\n\n```svg\n<svg viewBox=\"0 0 10 10\"></svg>\n```",
+      "artifacts": [
+        {
+          "kind": "markdown",
+          "language": null,
+          "ordinal": 0
+        },
+        {
+          "kind": "svg",
+          "language": null,
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "name": "JSON deck with non-object slide arrays is rejected",
+      "content": "```json\n{\"slides\":[[]]}\n```\n\n```json\n{\"title\":\"Deck\",\"slides\":[[]]}\n```",
+      "artifacts": []
     }
   ]
 }

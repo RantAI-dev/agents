@@ -179,6 +179,11 @@ describe("raw fence fallback", () => {
     expect(fenceArtifactKind("tsx", "function App() { return <b/> }")).toBeNull();
     expect(fenceArtifactKind("python", "print(1)")).toBeNull();
     expect(fenceArtifactKind("ts", "const a = 1")).toBeNull();
+    expect(fenceArtifactKind("json", '{"title":"Deck","slides":[{"heading":"Intro"}]}')).toEqual({
+      kind: "deck",
+      language: null,
+    });
+    expect(fenceArtifactKind("json", '{"title":"Deck","slides":[[]]}')).toBeNull();
   });
 
   test("a document, a short script that shows output, and file-writing JS are cards", () => {

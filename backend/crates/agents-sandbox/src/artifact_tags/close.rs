@@ -78,9 +78,9 @@ fn close_at(content: &str, at: usize) -> Option<usize> {
     (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
 }
 
-/// Advances past a JS string, template literal, or comment starting at `from`, or returns `None`
-/// if `from` does not begin one.
-fn skip_js_token(bytes: &[u8], from: usize) -> Option<usize> {
+/// Advances past a JS string, template literal, or comment starting at `from`, returning
+/// `(next_pos, closed)` or `None` if `from` does not begin one.
+fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     let len = bytes.len();
     let b = bytes.get(from).copied()?;
     match b {
@@ -98,10 +98,11 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<usize> {
                     break;
                 }
             }
-            Some(i)
+            Some((i, true))
         }
         b'`' => {
             let mut i = from.saturating_add(1);
+            let mut closed = false;
             while i < len {
                 let c = bytes.get(i).copied().unwrap_or(0);
                 if c == b'\\' {
@@ -110,30 +111,33 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<usize> {
                 }
                 i = i.saturating_add(1);
                 if c == b'`' {
+                    closed = true;
                     break;
                 }
             }
-            Some(i)
+            Some((i, closed))
         }
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'/') => {
             let mut i = from.saturating_add(2);
             while i < len && byte_at(bytes, i) != Some(b'\n') {
                 i += 1;
             }
-            Some(i)
+            Some((i, true))
         }
         b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'*') => {
             let mut i = from.saturating_add(2);
+            let mut closed = false;
             while i < len {
                 if byte_at(bytes, i) == Some(b'*')
                     && byte_at(bytes, i.saturating_add(1)) == Some(b'/')
                 {
                     i = i.saturating_add(2);
+                    closed = true;
                     break;
                 }
                 i += 1;
             }
-            Some(i)
+            Some((i, closed))
         }
         _ => None,
     }
@@ -147,7 +151,7 @@ fn find_close_js(content: &str, from: usize) -> Option<(usize, usize)> {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if let Some(next) = skip_js_token(bytes, i) {
+        if let Some((next, _)) = skip_js_token(bytes, i) {
             i = next;
         } else {
             i += 1;
@@ -235,14 +239,38 @@ fn script_close_at(bytes: &[u8], at: usize) -> Option<usize> {
     (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
 }
 
-fn skip_script_body(bytes: &[u8], from: usize) -> usize {
+fn in_protected(pos: usize, protected: &[(usize, usize)]) -> bool {
+    protected
+        .iter()
+        .any(|&(start, end)| pos >= start && pos < end)
+}
+
+fn skip_script_body(bytes: &[u8], from: usize, protected: &mut Vec<(usize, usize)>) -> usize {
     let len = bytes.len();
     let mut i = from;
     while i < len {
         if let Some(end) = script_close_at(bytes, i) {
+            protected.push((from, end));
             return end;
         }
-        if let Some(next) = skip_js_token(bytes, i) {
+        if byte_at(bytes, i) == Some(b'/') && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
+            // Inside `<script>`, `</script>` ends the element even inside a `//` line comment.
+            let start = i;
+            i = i.saturating_add(2);
+            while i < len && byte_at(bytes, i) != Some(b'\n') {
+                if let Some(end) = script_close_at(bytes, i) {
+                    protected.push((from, end));
+                    return end;
+                }
+                i += 1;
+            }
+            protected.push((start, i));
+            continue;
+        }
+        if let Some((next, closed)) = skip_js_token(bytes, i) {
+            if closed {
+                protected.push((i, next));
+            }
             i = next;
         } else {
             i += 1;
@@ -251,7 +279,11 @@ fn skip_script_body(bytes: &[u8], from: usize) -> usize {
     len
 }
 
-fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
+fn find_close_html(
+    content: &str,
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
@@ -281,7 +313,7 @@ fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
                 prev_tag_byte = 0;
                 i += 1;
                 if enter_script {
-                    i = skip_script_body(bytes, i);
+                    i = skip_script_body(bytes, i, protected);
                 }
             } else {
                 if !b.is_ascii_whitespace() {
@@ -292,10 +324,12 @@ fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
             continue;
         }
         if b == b'<' && bytes.get(i..i.saturating_add(4)) == Some(b"<!--") {
+            let start = i;
             i = i.saturating_add(4);
             while i < len {
                 if bytes.get(i..i.saturating_add(3)) == Some(b"-->") {
                     i = i.saturating_add(3);
+                    protected.push((start, i));
                     break;
                 }
                 i += 1;
@@ -319,7 +353,11 @@ fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn find_close_heuristic(content: &str, from: usize) -> Option<(usize, usize)> {
+fn find_close_heuristic(
+    content: &str,
+    from: usize,
+    protected: &[(usize, usize)],
+) -> Option<(usize, usize)> {
     let mut first: Option<(usize, usize)> = None;
     let mut search = from;
     let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
@@ -331,6 +369,10 @@ fn find_close_heuristic(content: &str, from: usize) -> Option<(usize, usize)> {
             search = start + 1;
             continue;
         };
+        if in_protected(start, protected) {
+            search = end;
+            continue;
+        }
         if first.is_none() {
             first = Some((start, end));
         }
@@ -347,11 +389,12 @@ fn find_close_heuristic(content: &str, from: usize) -> Option<(usize, usize)> {
 /// A language scan that finds nothing (an unbalanced quote or comment swallowed the real close)
 /// falls back to the heuristic, so a closed tag is never read as cut off.
 pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<(usize, usize)> {
+    let mut protected = Vec::new();
     let scanned = match scan {
         CloseScan::Js => find_close_js(content, from),
         CloseScan::Python => find_close_python(content, from),
-        CloseScan::Html => find_close_html(content, from),
+        CloseScan::Html => find_close_html(content, from, &mut protected),
         CloseScan::Heuristic => None,
     };
-    scanned.or_else(|| find_close_heuristic(content, from))
+    scanned.or_else(|| find_close_heuristic(content, from, &protected))
 }

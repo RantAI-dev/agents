@@ -1,9 +1,11 @@
+import type { ChatPrismOccurrenceDto, PrismIntent } from "@rantai/api-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RantaiApi } from "../../lib/api";
 import type { CanvasTarget } from "../prisms/PrismCanvasPane";
 import { prismsEnabled } from "../settings/preferences";
 import { type ArtifactCardState, IDLE_CARD } from "./ArtifactCard";
 import {
+  type ArtifactOccurrence,
   type ArtifactRegistry,
   EMPTY_REGISTRY,
   NewerVersionError,
@@ -11,7 +13,6 @@ import {
   type SaveChoice,
   type UnsavedReason,
   changedChecks,
-  loadRegistry,
   occurrenceKey,
   saveArtifact,
 } from "./artifactSync";
@@ -59,9 +60,105 @@ function withKey<V>(map: ReadonlyMap<string, V>, key: string, value: V): Readonl
   return new Map(map).set(key, value);
 }
 
-/** The tag artifacts of an answer that finished, in order, ready to save. */
-export function completedArtifacts(messageId: string, content: string): Pending[] {
-  return splitArtifacts(content, { fences: false }).flatMap((p) =>
+export interface SeenIdentity {
+  kind?: string | null | undefined;
+  slug?: string | null | undefined;
+  tagId?: string | null | undefined;
+}
+
+interface RegistryState {
+  registry: ArtifactRegistry;
+  identities: Record<string, SeenIdentity>;
+}
+
+const EMPTY_STATE: RegistryState = { registry: EMPTY_REGISTRY, identities: {} };
+
+/**
+ * Verifies a cached `registry.seen` entry matches the clicked artifact before opening it directly.
+ * When kind or explicit tag identity disagrees, callers fall through to the save endpoint.
+ */
+export function seenMatchesArtifact(
+  seen: SeenIdentity | undefined,
+  artifact: Pick<ParsedArtifact, "kind" | "slug" | "unnamed" | "origin">,
+): boolean {
+  if (!seen) return true;
+  if (seen.kind && seen.kind !== artifact.kind) return false;
+  const recordedId =
+    seen.tagId ?? (seen.slug && !seen.slug.startsWith("prism:") ? seen.slug : null);
+  if (
+    artifact.origin === "tag" &&
+    !artifact.unnamed &&
+    recordedId &&
+    recordedId !== artifact.slug
+  ) {
+    return false;
+  }
+  if (
+    artifact.origin === "fence" &&
+    recordedId &&
+    !recordedId.startsWith("fence-") &&
+    recordedId !== artifact.slug
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function occurrenceOf(o: ChatPrismOccurrenceDto): ArtifactOccurrence {
+  const { prismId, version, validationStatus, repairStatus } = o;
+  if (repairStatus === "repairing") return { prismId, version, check: "fixing" };
+  if (validationStatus === "checking" || validationStatus === "pending") {
+    return { prismId, version, check: "checking" };
+  }
+  if (validationStatus === "unavailable") return { prismId, version, check: "unchecked" };
+  if (validationStatus !== "invalid") return { prismId, version };
+  return { prismId, version, check: "broken", ...(repairStatus ? {} : { unrepaired: true }) };
+}
+
+async function fetchRegistryState(api: RantaiApi, chatId: string): Promise<RegistryState> {
+  const { bindings = [], occurrences } = await api.getChatPrismRegistry(chatId);
+  const kindByPrism = new Map<string, string>();
+  for (const b of bindings) kindByPrism.set(b.prismId, b.kind);
+  const registry: ArtifactRegistry = { seen: {}, conflicts: {} };
+  const identities: Record<string, SeenIdentity> = {};
+  for (const o of occurrences) {
+    if (o.status === "failed") continue;
+    const key = occurrenceKey(o.messageId, o.ordinal);
+    if (o.outcome === "conflict") registry.conflicts[key] = o.version;
+    else {
+      registry.seen[key] = occurrenceOf(o);
+      identities[key] = { kind: kindByPrism.get(o.prismId), slug: o.slug };
+    }
+  }
+  return { registry, identities };
+}
+
+export interface ArtifactLifecycleOptions {
+  /** Allow a single qualifying raw fence when the turn has an explicit `prismIntent`. */
+  fences?: boolean | undefined;
+}
+
+/** The explicit `prismIntent` of the user turn that asked for `assistantId`, if any. */
+export function turnPrismIntent(
+  messages: ChatThread["messages"],
+  assistantId: string,
+): PrismIntent | undefined {
+  const idx = messages.findIndex((m) => m.id === assistantId);
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "user") return m.prismIntent;
+  }
+  return undefined;
+}
+
+/** The artifacts of an answer that finished, in order, ready to save. */
+export function completedArtifacts(
+  messageId: string,
+  content: string,
+  options: ArtifactLifecycleOptions = {},
+): Pending[] {
+  const fences = Boolean(options.fences);
+  const items = splitArtifacts(content, { fences }).flatMap((p) =>
     p.type === "artifact" &&
     !p.artifact.streaming &&
     !p.artifact.incomplete &&
@@ -69,16 +166,22 @@ export function completedArtifacts(messageId: string, content: string): Pending[
       ? [{ messageId, ordinal: p.ordinal, artifact: p.artifact }]
       : [],
   );
+  // Fence fallback only reconciles a single qualifying creation fence.
+  if (items.length > 1 && items[0]?.artifact.origin === "fence") return [];
+  return items;
 }
 
 /** The artifact being written right now in a streaming answer, if any. */
-export function streamingArtifact(content: string): ParsedArtifact | null {
-  const parts = splitArtifacts(content, { live: true, fences: false });
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const p = parts[i];
-    if (p?.type === "artifact") return p.artifact.streaming ? p.artifact : null;
-  }
-  return null;
+export function streamingArtifact(
+  content: string,
+  options: ArtifactLifecycleOptions = {},
+): ParsedArtifact | null {
+  const fences = Boolean(options.fences);
+  const parts = splitArtifacts(content, { live: true, fences });
+  const artifacts = parts.flatMap((p) => (p.type === "artifact" ? [p.artifact] : []));
+  if (artifacts.length > 1 && artifacts[0]?.origin === "fence") return null;
+  const last = artifacts.at(-1);
+  return last?.streaming ? last : null;
 }
 
 /**
@@ -87,7 +190,8 @@ export function streamingArtifact(content: string): ParsedArtifact | null {
  * that version.
  */
 export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifacts {
-  const [registry, setRegistry] = useState<ArtifactRegistry>(EMPTY_REGISTRY);
+  const [regState, setRegState] = useState<RegistryState>(EMPTY_STATE);
+  const { registry, identities } = regState;
   const [target, setTarget] = useState<CanvasTarget | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
@@ -99,7 +203,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   /** Saves the server refused outright, unless the person insists (a cut-off answer). */
   const [unsaved, setUnsaved] = useState<ReadonlyMap<string, UnsavedReason>>(new Map());
   /** Per chat, because a save can end after the person went on to another one. */
-  const registries = useRef(new Map<string, ArtifactRegistry>());
+  const registries = useRef(new Map<string, RegistryState>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const live = useRef(new Set<string>());
   const dismissed = useRef(new Set<string>());
@@ -107,9 +211,9 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const loadedFor = useRef<string | null | undefined>(undefined);
   const { chatId, incognito, messages, streaming } = thread;
 
-  const keep = useCallback((id: string, next: ArtifactRegistry) => {
+  const keep = useCallback((id: string, next: RegistryState) => {
     registries.current.set(id, next);
-    if (chatRef.current === id) setRegistry(next);
+    if (chatRef.current === id) setRegState(next);
   }, []);
 
   /** In the queue, so that no save starts from a list the server is about to correct. */
@@ -117,11 +221,11 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     (id: string) => {
       queue.current = queue.current.then(async () => {
         // Without the list the cards still work: opening one asks the server for its version.
-        const next = await loadRegistry(api, id).catch(() => null);
+        const next = await fetchRegistryState(api, id).catch(() => null);
         if (!next) return;
-        const before = registries.current.get(id) ?? EMPTY_REGISTRY;
+        const before = registries.current.get(id)?.registry ?? EMPTY_REGISTRY;
         keep(id, next);
-        const changed = changedChecks(before, next);
+        const changed = changedChecks(before, next.registry);
         if (chatRef.current !== id || changed.length === 0) return;
         setReloadKey((n) => n + 1);
         setTarget((t) => {
@@ -146,8 +250,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     if (loadedFor.current === chatId) return;
     loadedFor.current = chatId;
     const next =
-      chatId && !incognito ? (registries.current.get(chatId) ?? EMPTY_REGISTRY) : EMPTY_REGISTRY;
-    setRegistry(next);
+      chatId && !incognito ? (registries.current.get(chatId) ?? EMPTY_STATE) : EMPTY_STATE;
+    setRegState(next);
     setAsked(0);
     if (!chatId) {
       live.current.clear();
@@ -181,16 +285,23 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
         for (const item of items) {
           const key = occurrenceKey(item.messageId, item.ordinal);
           try {
+            const prev = registries.current.get(id) ?? EMPTY_STATE;
             const r = await saveArtifact(
               api,
-              registries.current.get(id) ?? EMPTY_REGISTRY,
+              prev.registry,
               id,
               item.messageId,
               item.ordinal,
               item.artifact,
               choice,
             );
-            keep(id, r.registry);
+            keep(id, {
+              registry: r.registry,
+              identities: {
+                ...prev.identities,
+                [key]: { kind: item.artifact.kind, slug: item.artifact.slug },
+              },
+            });
             last = r.occurrence;
             setFailed((s) => without(s, key));
             setConflicts((m) => dropKey(m, key));
@@ -223,8 +334,14 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       refresh(id);
       queue.current = queue.current.then(() => {
         if (chatRef.current !== id) return;
-        const { seen } = registries.current.get(id) ?? EMPTY_REGISTRY;
-        const last = items.flatMap((i) => seen[occurrenceKey(i.messageId, i.ordinal)] ?? []).at(-1);
+        const state = registries.current.get(id) ?? EMPTY_STATE;
+        const last = items
+          .flatMap((i) => {
+            const key = occurrenceKey(i.messageId, i.ordinal);
+            const hit = state.registry.seen[key];
+            return hit && seenMatchesArtifact(state.identities[key], i.artifact) ? [hit] : [];
+          })
+          .at(-1);
         setReloadKey((n) => n + 1);
         if (last && openLast) setTarget({ type: "prism", ...last });
         else setTarget((t) => (t?.type === "draft" ? null : t));
@@ -236,10 +353,11 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   useEffect(() => {
     for (const m of messages) {
       if (m.role !== "assistant") continue;
+      const fences = Boolean(turnPrismIntent(messages, m.id));
       const on = turnPrismsEnabled(messages, m.id, prismsEnabled());
       if (m.status === "streaming") {
         live.current.add(m.id);
-        const draft = incognito || !on ? null : streamingArtifact(m.content);
+        const draft = incognito || !on ? null : streamingArtifact(m.content, { fences });
         if (draft && !dismissed.current.has(m.id)) {
           setTarget((t) =>
             t === null || t.type === "draft" ? { type: "draft", artifact: draft } : t,
@@ -254,7 +372,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
         continue;
       }
       // A cut-off answer is saved only when the person asks; its cards say so.
-      const done = m.cutOff ? [] : completedArtifacts(m.storedId ?? m.id, m.content);
+      const done = m.cutOff ? [] : completedArtifacts(m.storedId ?? m.id, m.content, { fences });
       if (done.length === 0) setTarget((t) => (t?.type === "draft" ? null : t));
       else (on ? persist : showSaved)(done, !dismissed.current.has(m.id));
     }
@@ -284,7 +402,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
 
   const stateFor = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
     const { key, conflict, newer, reason } = heldBack(messageId, ordinal);
-    const seen = registry.seen[key];
+    const rawSeen = registry.seen[key];
+    const seen = rawSeen && seenMatchesArtifact(identities[key], artifact) ? rawSeen : undefined;
     const active =
       target?.type === "prism"
         ? seen !== undefined && target.prismId === seen.prismId && target.version === seen.version
@@ -306,7 +425,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
 
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
     const { key, conflict, reason } = heldBack(messageId, ordinal);
-    const seen = registry.seen[key];
+    const rawSeen = registry.seen[key];
+    const seen = rawSeen && seenMatchesArtifact(identities[key], artifact) ? rawSeen : undefined;
     if (seen) {
       setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
       return;

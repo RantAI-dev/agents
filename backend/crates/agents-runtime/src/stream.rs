@@ -94,6 +94,8 @@ pub enum StreamEventKind {
         user_message_id: Option<MessageId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assistant_message_id: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// The person stopped the run, and what they had is stored. `assistant_message_id` is `null`
     /// when no answer text existed yet, so only the question was kept.
@@ -122,6 +124,7 @@ impl StreamEventKind {
         Self::RunCompleted {
             user_message_id: None,
             assistant_message_id: None,
+            model: None,
         }
     }
 
@@ -412,11 +415,13 @@ mod tests {
             wire(StreamEventKind::RunCompleted {
                 user_message_id: Some(user),
                 assistant_message_id: Some(assistant),
+                model: Some("hy4-flash".to_owned()),
             }),
             serde_json::json!({
                 "kind": "run_completed",
                 "user_message_id": user.to_string(),
                 "assistant_message_id": assistant.to_string(),
+                "model": "hy4-flash",
             })
         );
         assert_eq!(

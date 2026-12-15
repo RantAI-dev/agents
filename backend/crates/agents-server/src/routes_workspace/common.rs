@@ -228,6 +228,19 @@ pub struct RequestContextDto {
     pub prisms_enabled: Option<bool>,
 }
 
+/// One Prism shown to the model on a turn, with both the shown version and the physical head
+/// observed when the prompt was built. Stored inside `chat_messages.request_context` (not exposed
+/// on the wire) so manual saves retain the turn's exact conflict baseline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredKnownPrism {
+    pub prism_id: Uuid,
+    #[serde(default)]
+    pub shown_version: Option<i32>,
+    #[serde(default)]
+    pub head_version: Option<i32>,
+}
+
 /// The stored JSONB shape of a user turn's request context, including the design snapshot the
 /// turn pinned (not exposed on the wire).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -245,6 +258,8 @@ pub struct StoredRequestContext {
     pub design_snapshot: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prisms_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_prisms: Option<Vec<StoredKnownPrism>>,
 }
 
 impl StoredRequestContext {

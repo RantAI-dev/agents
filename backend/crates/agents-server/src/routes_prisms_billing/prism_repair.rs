@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use agents_auth::sessions::Principal;
 use agents_db::ai_policy::AiPolicyStore;
+use agents_db::rbac::AccessLevel;
 use agents_guard::{CompiledPolicy, Placeholders};
 use agents_kernel::{ApiError, ErrorCode, PrismId};
 use agents_llm::TokenUsage;
@@ -26,7 +27,7 @@ use super::prism_validate::{
     validate_body,
 };
 use super::prisms::parse_prism_kind;
-use super::shared::tenant_tx;
+use super::shared::{authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::routes_workspace::chat_guard::{OutputGuard, pseudonymize_source};
 use crate::routes_workspace::chat_replies::build_llm_request;
@@ -181,6 +182,23 @@ async fn claim_repair(
 ) -> Result<Option<RepairContext>, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
     let mut tx = tenant_tx(state, principal).await?;
+    let edit_req = resource_request(
+        principal.user_id,
+        "prisms",
+        "prism",
+        check.prism_id,
+        "edit",
+        AccessLevel::Edit,
+    );
+    if authorize(&mut tx, &edit_req, ErrorCode::NotFound)
+        .await
+        .is_err()
+    {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        return Ok(None);
+    }
     type ClaimRow = (
         String,
         String,
@@ -325,7 +343,7 @@ async fn finish_failed(
     let Ok(mut tx) = tenant_tx(state, principal).await else {
         return;
     };
-    let _ = sqlx::query(
+    let updated = sqlx::query(
         "UPDATE chat_prism_occurrences SET repair_status = 'failed' \
          WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
            AND repair_status = 'repairing' AND repair_claimed_at = $5",
@@ -337,6 +355,10 @@ async fn finish_failed(
     .bind(claimed_at)
     .execute(tx.conn())
     .await;
+    if !updated.is_ok_and(|result| result.rows_affected() == 1) {
+        let _ = tx.rollback().await;
+        return;
+    }
     let _ = sqlx::query(
         "UPDATE prism_versions SET repair_status = 'failed' \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
@@ -348,6 +370,32 @@ async fn finish_failed(
     .execute(tx.conn())
     .await;
     let _ = tx.commit().await;
+}
+
+/// Test hook for exercising stale-claim `finish_failed` races deterministically.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring PendingPrismCheck fields"
+)]
+pub async fn finish_failed_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    claimed_at: DateTime<Utc>,
+) {
+    let check = PendingPrismCheck {
+        chat_id,
+        message_id,
+        ordinal,
+        prism_id,
+        version,
+    };
+    finish_failed(state, principal, &check, claimed_at).await;
 }
 
 async fn store_repaired(
@@ -441,7 +489,7 @@ async fn store_repaired(
     let sha = sha256_hex(candidate);
     let moved = sqlx::query(
         "UPDATE chat_prism_occurrences SET version = $5, content_sha256 = $6, \
-            repair_status = 'repaired' \
+            repair_status = 'repaired', repaired_from_version = $8 \
          WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
            AND repair_status = 'repairing' AND repair_claimed_at = $7",
     )
@@ -452,6 +500,7 @@ async fn store_repaired(
     .bind(new_version)
     .bind(&sha)
     .bind(claimed_at)
+    .bind(check.version)
     .execute(tx.conn())
     .await;
     let moved = moved.is_ok_and(|result| result.rows_affected() == 1);

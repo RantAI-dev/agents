@@ -7,6 +7,7 @@ import {
   needsReview,
   prepareCommentsFixForVersion,
 } from "./prismComments";
+import { fixContext } from "./prismRuntime";
 
 const SHOP = `<main>
   <button class="buy">Buy</button>
@@ -147,5 +148,21 @@ describe("what the AI is told", () => {
     expect(onGone.placeable).toHaveLength(0);
     expect(onGone.skipped).toHaveLength(2);
     expect(onGone.payload).toBeNull();
+  });
+
+  test("shared-Prism fixes send versioned prismRefs so backend attaches the exact relocated version", () => {
+    const ctx = fixContext({
+      prismId: "p-shared",
+      title: "Shared",
+      kind: "html",
+      version: 2,
+      owned: false,
+      error: "Fix comment on v2",
+      mode: "comments",
+    });
+    expect(ctx).toEqual({
+      prismIds: [],
+      prismRefs: [{ prismId: "p-shared", version: 2 }],
+    });
   });
 });
