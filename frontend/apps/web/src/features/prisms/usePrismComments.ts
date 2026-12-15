@@ -29,7 +29,10 @@ export function usePrismComments(
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(null);
+  const [pendingAnchor, setPending] = useState<PendingAnchor | null>(null);
+  /** An anchor belongs to the version it was picked on, even if another is shown before posting. */
+  const setPendingAnchor = (anchor: PendingAnchor | null) =>
+    setPending(anchor && { ...anchor, version: anchor.version ?? version });
 
   useEffect(() => {
     let active = true;
@@ -58,7 +61,7 @@ export function usePrismComments(
     try {
       const saved = await api.createPrismComment(prismId, {
         body: text,
-        version,
+        version: anchor?.version ?? version,
         ...(parentId ? { parentId } : {}),
         anchorKind: anchor?.kind ?? "general",
         anchor: (anchor?.anchor ?? {}) as Record<string, unknown>,

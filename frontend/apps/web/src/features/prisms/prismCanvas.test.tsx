@@ -670,6 +670,7 @@ describe("Prism comments & AI-fix loop", () => {
         version={2}
         canResolve
         canFixWithAi
+        needsReview={new Set()}
         currentUserId="u1"
         activeCommentId="c1"
         pendingAnchor={null}
@@ -698,6 +699,7 @@ describe("Prism comments & AI-fix loop", () => {
         version={2}
         canResolve={false}
         canFixWithAi
+        needsReview={new Set()}
         currentUserId="u2"
         activeCommentId={null}
         pendingAnchor={null}
@@ -717,6 +719,36 @@ describe("Prism comments & AI-fix loop", () => {
     expect(viewerHtml).toContain("Increase contrast on mobile");
     expect(viewerHtml).not.toContain("Ask AI to fix");
     expect(viewerHtml).not.toContain("Fix all");
+  });
+
+  test("a comment whose place is unsure waits for a new pin; a pin keeps its version", () => {
+    const html = renderToStaticMarkup(
+      <PrismCommentDrawer
+        comments={sampleComments}
+        version={3}
+        canResolve
+        canFixWithAi
+        needsReview={new Set(["c1"])}
+        currentUserId="u1"
+        activeCommentId={null}
+        pendingAnchor={{ kind: "element", anchor: { quotedText: "Buy" }, version: 2 }}
+        commentMode={false}
+        canPinPreview
+        busy={false}
+        onSelectComment={() => undefined}
+        onClearAnchor={() => undefined}
+        onTogglePinMode={() => undefined}
+        onCreate={async () => true}
+        onSetStatus={async () => undefined}
+        onDelete={async () => undefined}
+        onAskAiFix={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(html).toContain("Its place in v3 isn&#x27;t certain");
+    expect(html).not.toContain("Ask AI to fix");
+    expect(html).not.toContain("Fix all");
+    expect(html).toContain("Pinned on v2");
   });
 });
 

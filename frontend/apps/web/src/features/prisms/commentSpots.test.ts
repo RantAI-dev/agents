@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PrismCommentDto } from "@rantai/api-client";
 import { locate } from "./commentSpots";
-import { buildCommentsFixPayload, groupCommentThreads } from "./prismComments";
+import { buildCommentsFixPayload, groupCommentThreads, needsReview } from "./prismComments";
 
 const SHOP = `<main>
   <button class="buy">Buy</button>
@@ -26,6 +26,14 @@ describe("finding a comment's place in the source", () => {
     const unclear = { type: "unclear" as const, lines: [2, 4] };
     expect(locate("html", SHOP, pick, true)).toEqual(unclear);
     expect(locate("html", SHOP, { ...pick, of: 2 }, false)).toEqual(unclear);
+  });
+
+  test("a twin that is gone leaves the other twin unsure, not found (N14)", () => {
+    const v2 = SHOP.replace('\n  <button class="buy">Buy</button>\n  <p', "\n  <p");
+    const second = { quotedText: "Buy", openTag: '<button class="buy">', nth: 2, of: 2 };
+    expect(locate("html", v2, second, false)).toEqual({ type: "unclear", lines: [2] });
+    expect(locate("html", v2, { openTag: '<button class="buy">' }, false).type).toBe("unclear");
+    expect(locate("html", v2, { quotedText: "Ships in two days" }, false).type).toBe("found");
   });
 
   test("text over two lines, an element without text, and a place that is gone", () => {
@@ -72,6 +80,16 @@ describe("what the AI is told", () => {
     expect(payload).toContain("number 2 of 2 that look the same");
     expect(payload).toContain('source line 4: `<button class="buy">Buy</button>`');
     expect(payload).toContain("Change only the place each comment points to");
+  });
+
+  test("an older comment that cannot be placed for sure needs a person, not the AI", () => {
+    const v4 = SHOP.replace('\n  <button class="buy">Buy</button>\n  <p', "\n  <p");
+    expect(needsReview(comment({ version: 3 }), "html", 4, v4)).toBe(true);
+    expect(needsReview(comment({ version: 4 }), "html", 4, v4)).toBe(false);
+    const general = comment({ version: 1, anchorKind: "general", anchor: {} });
+    expect(needsReview(general, "html", 4, v4)).toBe(false);
+    expect(told(general)).toContain("the whole document | made on v1");
+    expect(told(comment({}))).toContain("change none of them");
   });
 
   test("a line comment from an older version is found again by its code", () => {

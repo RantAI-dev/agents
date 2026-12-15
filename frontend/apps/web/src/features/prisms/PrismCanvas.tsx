@@ -17,6 +17,7 @@ import {
   type CommentThread,
   buildCommentsFixPayload,
   commentedLineCounts,
+  needsReview,
   previewPinsForVersion,
 } from "./prismComments";
 import { asPrismKind, latestVersion } from "./prismModel";
@@ -141,6 +142,9 @@ export function PrismCanvas({
   const canPinPreview = isFrameKind(kind);
   const previewPins = previewPinsForVersion(cmt.comments, version);
   const codeLineCounts = commentedLineCounts(cmt.comments);
+  const unplaced = new Set(
+    cmt.comments.filter((c) => needsReview(c, kind, version, body)).map((c) => c.id),
+  );
 
   const head = latest?.version ?? 0;
   /** An edit of an older version would silently drop what is current; the person decides. */
@@ -523,6 +527,7 @@ export function PrismCanvas({
                 onCreate={cmt.create}
                 onSetStatus={cmt.setStatus}
                 onDelete={cmt.remove}
+                needsReview={unplaced}
                 onAskAiFix={askAiFixComments}
                 onClose={() => {
                   setCommentsOpen(false);
