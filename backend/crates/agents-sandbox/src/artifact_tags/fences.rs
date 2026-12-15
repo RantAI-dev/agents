@@ -11,12 +11,30 @@ use crate::CodeLanguage;
 const SCRIPT_LINES: usize = 15;
 const SHORT_SCRIPT_LINES: usize = 5;
 
+/// JavaScript `String.prototype.trim()` and `\s` strip `U+FEFF` (BOM) in addition to Unicode
+/// `White_Space`, whereas Rust's `char::is_whitespace()` does not.
+fn is_js_whitespace(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
+fn trim_js(s: &str) -> &str {
+    s.trim_matches(is_js_whitespace)
+}
+
+fn trim_start_js(s: &str) -> &str {
+    s.trim_start_matches(is_js_whitespace)
+}
+
+fn trim_end_js(s: &str) -> &str {
+    s.trim_end_matches(is_js_whitespace)
+}
+
 fn contains_open_tag(lower: &str, tag: &str) -> bool {
     let mut from = 0;
     while let Some(rel) = lower.get(from..).and_then(|s| s.find(tag)) {
         let at = from + rel;
         let after = lower.get(at + tag.len()..).and_then(|s| s.chars().next());
-        if after.is_some_and(|c| c.is_whitespace() || c == '>') {
+        if after.is_some_and(|c| is_js_whitespace(c) || c == '>') {
             return true;
         }
         from = at + tag.len();
@@ -31,7 +49,7 @@ fn starts_with_svg(text: &str) -> bool {
     };
     rest.chars()
         .next()
-        .is_some_and(|c| c.is_whitespace() || c == '>')
+        .is_some_and(|c| is_js_whitespace(c) || c == '>')
 }
 
 fn has_html_marker(text: &str) -> bool {
@@ -106,7 +124,7 @@ fn has_markdown_heading(text: &str) -> bool {
             .or_else(|| line.strip_prefix("## "))
             .or_else(|| line.strip_prefix("# "));
         rest.and_then(|s| s.chars().next())
-            .is_some_and(|c| !c.is_whitespace())
+            .is_some_and(|c| !is_js_whitespace(c))
     })
 }
 
@@ -172,8 +190,8 @@ fn deck_with_slides(body: &str) -> bool {
 /// `fenceArtifactKind` in `artifacts.ts`.
 #[must_use]
 pub fn fence_artifact_kind(lang: &str, body: &str) -> Option<(PrismKind, Option<CodeLanguage>)> {
-    let l = lang.trim().to_ascii_lowercase();
-    let text = body.trim();
+    let l = trim_js(lang).to_ascii_lowercase();
+    let text = trim_js(body);
     if text.is_empty() {
         return None;
     }
@@ -236,12 +254,12 @@ pub fn fence_artifact(
         slug: format!("fence-{}-{}", kind_slug(kind), ordinal + 1),
         named_slug: None,
         kind,
-        title: title.trim().to_owned(),
+        title: trim_js(title).to_owned(),
         body: body.to_owned(),
         language,
         language_named,
         incomplete: false,
-        saveable: !body.trim().is_empty(),
+        saveable: !trim_js(body).is_empty(),
         unnamed: true,
         ordinal,
         from_fence: true,
@@ -290,7 +308,7 @@ fn html_title(body: &str) -> Option<String> {
     if raw.is_empty() || raw.contains('<') || raw.chars().count() > 80 {
         return None;
     }
-    let title = raw.trim();
+    let title = trim_js(raw);
     (!title.is_empty()).then(|| title.to_owned())
 }
 
@@ -307,7 +325,7 @@ fn markdown_heading_title(body: &str) -> Option<String> {
         if rest.is_empty() || rest.chars().count() > 80 {
             continue;
         }
-        let title = rest.trim();
+        let title = trim_js(rest);
         return (!title.is_empty()).then(|| title.to_owned());
     }
     None
@@ -347,18 +365,14 @@ pub fn fenced_artifacts(content: &str) -> Vec<ParsedArtifact> {
         let mut body: Vec<&str> = Vec::new();
         let mut j = i + 1;
         while j < lines.len()
-            && !lines
-                .get(j)
-                .copied()
-                .unwrap_or_default()
-                .trim_start()
+            && !trim_start_js(lines.get(j).copied().unwrap_or_default())
                 .starts_with(marker.as_str())
         {
             body.push(lines.get(j).copied().unwrap_or_default());
             j += 1;
         }
         let closed = j < lines.len();
-        let source = body.join("\n").trim_end().to_owned();
+        let source = trim_end_js(&body.join("\n")).to_owned();
         if closed && let Some((kind, language)) = fence_artifact_kind(&lang, &source) {
             let title = fence_title(kind, language, &source);
             out.push(fence_artifact(kind, language, &title, &source, ordinal));

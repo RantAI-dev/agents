@@ -94,10 +94,16 @@ function skipLineString(content: string, from: number, quote: string): number {
   return i;
 }
 
-/** Advances past a JS string, template literal, or comment at `from`, or returns -1. */
-function skipJsToken(content: string, from: number): number {
+type Span = readonly [start: number, end: number];
+
+function inProtected(pos: number, spans: readonly Span[]): boolean {
+  return spans.some(([start, end]) => pos >= start && pos < end);
+}
+
+/** Advances past a JS string, template literal, or comment at `from`, or returns null. */
+function skipJsToken(content: string, from: number): { next: number; closed: boolean } | null {
   const c = content[from];
-  if (c === '"' || c === "'") return skipLineString(content, from, c);
+  if (c === '"' || c === "'") return { next: skipLineString(content, from, c), closed: true };
   if (c === "`") {
     let i = from + 1;
     while (i < content.length) {
@@ -107,20 +113,20 @@ function skipJsToken(content: string, from: number): number {
         continue;
       }
       i++;
-      if (d === "`") break;
+      if (d === "`") return { next: i, closed: true };
     }
-    return i;
+    return { next: i, closed: false };
   }
   if (c === "/" && content[from + 1] === "/") {
     let i = from + 2;
     while (i < content.length && content[i] !== "\n") i++;
-    return i;
+    return { next: i, closed: true };
   }
   if (c === "/" && content[from + 1] === "*") {
     const stop = content.indexOf("*/", from + 2);
-    return stop < 0 ? content.length : stop + 2;
+    return stop < 0 ? { next: content.length, closed: false } : { next: stop + 2, closed: true };
   }
-  return -1;
+  return null;
 }
 
 function closeInJs(content: string, from: number): Close | null {
@@ -128,8 +134,8 @@ function closeInJs(content: string, from: number): Close | null {
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
-    const next = skipJsToken(content, i);
-    i = next >= 0 ? next : i + 1;
+    const token = skipJsToken(content, i);
+    i = token ? token.next : i + 1;
   }
   return null;
 }
@@ -175,18 +181,41 @@ function scriptCloseAt(content: string, at: number): number {
   return content[k] === ">" ? k + 1 : -1;
 }
 
-function skipScriptBody(content: string, from: number): number {
+function skipScriptBody(content: string, from: number, protectedSpans: Span[]): number {
   let i = from;
   while (i < content.length) {
     const end = scriptCloseAt(content, i);
-    if (end >= 0) return end;
-    const next = skipJsToken(content, i);
-    i = next >= 0 ? next : i + 1;
+    if (end >= 0) {
+      protectedSpans.push([from, end]);
+      return end;
+    }
+    if (content[i] === "/" && content[i + 1] === "/") {
+      // Inside `<script>`, `</script>` ends the element even inside a `//` line comment.
+      const start = i;
+      i += 2;
+      while (i < content.length && content[i] !== "\n") {
+        const scriptEnd = scriptCloseAt(content, i);
+        if (scriptEnd >= 0) {
+          protectedSpans.push([from, scriptEnd]);
+          return scriptEnd;
+        }
+        i++;
+      }
+      protectedSpans.push([start, i]);
+      continue;
+    }
+    const token = skipJsToken(content, i);
+    if (token) {
+      if (token.closed) protectedSpans.push([i, token.next]);
+      i = token.next;
+    } else {
+      i++;
+    }
   }
   return content.length;
 }
 
-function closeInHtml(content: string, from: number): Close | null {
+function closeInHtml(content: string, from: number, protectedSpans: Span[]): Close | null {
   let i = from;
   let inTag = false;
   let openingScript = false;
@@ -211,7 +240,7 @@ function closeInHtml(content: string, from: number): Close | null {
         openingScript = false;
         prevTagChar = "";
         i++;
-        if (enterScript) i = skipScriptBody(content, i);
+        if (enterScript) i = skipScriptBody(content, i, protectedSpans);
       } else {
         if (!" \t\n\r\f".includes(c)) prevTagChar = c;
         i++;
@@ -220,7 +249,12 @@ function closeInHtml(content: string, from: number): Close | null {
     }
     if (content.startsWith("<!--", i)) {
       const stop = content.indexOf("-->", i + 4);
-      i = stop < 0 ? content.length : stop + 3;
+      if (stop < 0) {
+        i = content.length;
+      } else {
+        protectedSpans.push([i, stop + 3]);
+        i = stop + 3;
+      }
       continue;
     }
     const end = closeAt(content, i);
@@ -235,7 +269,11 @@ function closeInHtml(content: string, from: number): Close | null {
   return null;
 }
 
-function closeByHeuristic(content: string, from: number): Close | null {
+function closeByHeuristic(
+  content: string,
+  from: number,
+  protectedSpans: readonly Span[],
+): Close | null {
   const lower = content.toLowerCase();
   let first: Close | null = null;
   let search = from;
@@ -245,6 +283,10 @@ function closeByHeuristic(content: string, from: number): Close | null {
     const end = closeAt(content, start);
     if (end < 0) {
       search = start + 1;
+      continue;
+    }
+    if (inProtected(start, protectedSpans)) {
+      search = end;
       continue;
     }
     first ??= { start, end };
@@ -257,13 +299,14 @@ function closeByHeuristic(content: string, from: number): Close | null {
 /** The closing tag of the artifact whose opening tag carries `attrs` and whose body starts at `from`. */
 export function findClose(content: string, attrs: string, from: number): Close | null {
   const scan = scanFor(attrs, content, from);
+  const protectedSpans: Span[] = [];
   const scanned =
     scan === "js"
       ? closeInJs(content, from)
       : scan === "python"
         ? closeInPython(content, from)
         : scan === "html"
-          ? closeInHtml(content, from)
+          ? closeInHtml(content, from, protectedSpans)
           : null;
-  return scanned ?? closeByHeuristic(content, from);
+  return scanned ?? closeByHeuristic(content, from, protectedSpans);
 }
