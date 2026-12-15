@@ -4,6 +4,7 @@ import { PrismConflictError, saveVersion } from "../prisms/prismModel";
 import {
   EMPTY_REGISTRY,
   NewerVersionError,
+  type NotSavedError,
   changedChecks,
   loadRegistry,
   saveArtifact,
@@ -55,7 +56,7 @@ describe("the server's saved artifacts", () => {
     const r = await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 0, artifact("v2 body"));
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ method: "POST", path: SAVE });
-    expect(seen[0]?.body).toEqual({ messageId: ANSWER, ordinal: 0, replaceNewer: false });
+    expect(seen[0]?.body).toEqual({ messageId: ANSWER, ordinal: 0 });
     expect(r.occurrence).toEqual({ prismId: PRISM, version: 2 });
     expect(r.registry.seen[`${ANSWER}#0`]).toEqual(r.occurrence);
   });
@@ -74,16 +75,46 @@ describe("the server's saved artifacts", () => {
     });
   });
 
-  test("newer versions are replaced only when the person asks", async () => {
-    const { api, seen } = mockApi((req) =>
-      (req.body as { replaceNewer: boolean }).replaceNewer
+  test("newer versions are replaced only when the person names the head they saw", async () => {
+    const { api, seen } = mockApi((req) => {
+      const body = req.body as { replaceNewer?: boolean; expectedVersion?: number };
+      return body.replaceNewer && body.expectedVersion === 3
         ? savedAs(4)
-        : errorEnvelope(409, "conflict", "newer"),
-    );
+        : errorEnvelope(409, "prism_conflict", "newer", { prismId: PRISM, latestVersion: 3 });
+    });
     const card = [EMPTY_REGISTRY, CHAT, ANSWER, 0, artifact("x")] as const;
-    await expect(saveArtifact(api, ...card)).rejects.toBeInstanceOf(NewerVersionError);
-    expect((await saveArtifact(api, ...card, true)).occurrence.version).toBe(4);
-    expect(seen).toHaveLength(2);
+    const refused = await saveArtifact(api, ...card).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(NewerVersionError);
+    expect((refused as NewerVersionError).latestVersion).toBe(3);
+    const saved = await saveArtifact(api, ...card, { replace: 3 });
+    expect(saved.occurrence.version).toBe(4);
+    expect(seen[1]?.body).toMatchObject({ replaceNewer: true, expectedVersion: 3 });
+  });
+
+  test("a recorded conflict clears once the replace saves", async () => {
+    const { api } = mockApi(() => savedAs(4));
+    const registry = { seen: {}, conflicts: { [`${ANSWER}#0`]: 3 } };
+    const r = await saveArtifact(api, registry, CHAT, ANSWER, 0, artifact("x"), { replace: 3 });
+    expect(r.registry.conflicts).toEqual({});
+  });
+
+  test("a draft is refused and a cut-off answer saves only when kept", async () => {
+    const { api, seen } = mockApi((req) => {
+      const body = req.body as { ordinal: number; keepIncomplete?: boolean };
+      if (body.ordinal === 0) return errorEnvelope(409, "prism_draft_not_saved", "draft");
+      return body.keepIncomplete ? savedAs(1) : errorEnvelope(409, "prism_answer_truncated", "cut");
+    });
+    const reason = (ordinal: number) =>
+      saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, ordinal, artifact("x")).catch(
+        (e: unknown) => (e as NotSavedError).reason,
+      );
+    expect(await reason(0)).toBe("draft");
+    expect(await reason(1)).toBe("cut-off");
+    const kept = await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 1, artifact("x"), {
+      keepIncomplete: true,
+    });
+    expect(kept.occurrence.version).toBe(1);
+    expect(seen.at(-1)?.body).toMatchObject({ keepIncomplete: true });
   });
 
   test("a chat's list leaves out deleted Prisms, so their cards save anew", async () => {
@@ -114,6 +145,31 @@ describe("the server's saved artifacts", () => {
     );
     expect(await loadRegistry(api, CHAT)).toEqual({
       seen: { "m1#0": { prismId: PRISM, version: 3 } },
+      conflicts: {},
+    });
+  });
+
+  test("a conflict row names the head it lost to and is not a saved version", async () => {
+    const { api } = mockApi(() =>
+      json({
+        bindings: [],
+        occurrences: [
+          { messageId: "m1", ordinal: 0, prismId: PRISM, version: 5, status: "saved" },
+          {
+            messageId: "m2",
+            ordinal: 0,
+            prismId: PRISM,
+            version: 5,
+            status: "saved",
+            outcome: "conflict",
+            baseVersion: 4,
+          },
+        ],
+      }),
+    );
+    expect(await loadRegistry(api, CHAT)).toEqual({
+      seen: { "m1#0": { prismId: PRISM, version: 5 } },
+      conflicts: { "m2#0": 5 },
     });
   });
 });

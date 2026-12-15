@@ -96,6 +96,7 @@ pub(super) async fn run(request: RunRequest) {
     let mut provider_family = "local";
     let mut failed = false;
     let mut truncated = false;
+    let mut prism_draft_ordinals: Vec<i32> = Vec::new();
     let mut record_usage = true;
     let mut output_tally = PiiTally::default();
     let mut memory = StagedMemory::default();
@@ -179,6 +180,7 @@ pub(super) async fn run(request: RunRequest) {
                 output_tokens = turn.output_tokens;
                 failed = turn.failed;
                 truncated = turn.truncated;
+                prism_draft_ordinals = turn.prism_draft_ordinals;
                 output_tally = turn.pii_output;
                 answer = turn.answer;
                 memory = turn.memory;
@@ -289,6 +291,7 @@ pub(super) async fn run(request: RunRequest) {
             output_tokens,
             failed,
             truncated,
+            prism_draft_ordinals: &prism_draft_ordinals,
             record_usage,
             input_blocked,
             prompt_revs: prompt_revs.as_deref(),

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { CanvasGlyph, KIND_GLYPHS } from "../prisms/canvasGlyphs";
 import "./artifactCard.css";
 import { CodeBlock } from "./MarkdownBody";
-import type { ArtifactCheck } from "./artifactSync";
+import type { ArtifactCheck, UnsavedReason } from "./artifactSync";
 import { type ParsedArtifact, artifactSubtitle } from "./artifacts";
 
 export interface ArtifactCardState {
@@ -13,6 +13,10 @@ export interface ArtifactCardState {
   failed: boolean;
   /** The Prism got newer versions elsewhere, which this answer does not have. */
   conflict?: boolean;
+  /** The head that conflict lost to, which a deliberate replace names. */
+  newerVersion?: number | undefined;
+  /** Why the server kept this artifact out of the Prism. */
+  unsaved?: UnsavedReason | undefined;
   /** How the server's check of that version stands, when there is something to say. */
   check?: ArtifactCheck | undefined;
   /** Open in the canvas right now. */
@@ -33,6 +37,8 @@ export interface ArtifactCardProps {
   onOpen?: (() => void) | undefined;
   /** Saves this answer on top of the newer versions. */
   onReplaceNewer?: (() => void) | undefined;
+  /** Saves the artifact of a cut-off answer as it stands. */
+  onKeepIncomplete?: (() => void) | undefined;
 }
 
 function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: boolean) {
@@ -51,6 +57,9 @@ function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: bo
   if (state.failed)
     return <span className="art-card__meta art-card__meta--warn">Not saved · Retry</span>;
   if (state.conflict) return <span className="art-card__meta art-card__meta--warn">Not saved</span>;
+  if (state.unsaved === "draft") return <span className="art-card__meta">Draft</span>;
+  if (state.unsaved === "cut-off")
+    return <span className="art-card__meta art-card__meta--warn">Not saved</span>;
   if (state.check === "checking") return <span className="art-card__meta">Checking…</span>;
   if (state.check === "fixing") return <span className="art-card__meta">Fixing an error…</span>;
   if (state.check === "broken")
@@ -71,6 +80,7 @@ export function ArtifactCard({
   state = IDLE_CARD,
   onOpen,
   onReplaceNewer,
+  onKeepIncomplete,
 }: ArtifactCardProps) {
   const [expanded, setExpanded] = useState(false);
   const subtitle = artifactSubtitle(artifact.kind, artifact.language);
@@ -111,10 +121,27 @@ export function ArtifactCard({
       </button>
       {state.conflict && !state.saving && onReplaceNewer ? (
         <p className="art-card__conflict">
-          This Prism was edited after this answer's version.
+          {state.newerVersion !== undefined
+            ? `v${state.newerVersion} was saved after this answer started.`
+            : "This Prism was edited after this answer's version."}
           <button type="button" className="art-card__choice" onClick={onReplaceNewer}>
-            Save this one on top
+            {state.newerVersion !== undefined
+              ? `Replace v${state.newerVersion}`
+              : "Save this one on top"}
           </button>
+        </p>
+      ) : null}
+      {state.unsaved === "draft" ? (
+        <p className="art-card__conflict">Written before a tool step, so it was not saved.</p>
+      ) : null}
+      {state.unsaved === "cut-off" && !artifact.incomplete && !state.saving ? (
+        <p className="art-card__conflict">
+          The answer hit its length limit, so this may be unfinished.
+          {onKeepIncomplete ? (
+            <button type="button" className="art-card__choice" onClick={onKeepIncomplete}>
+              Save anyway
+            </button>
+          ) : null}
         </p>
       ) : null}
       {artifact.incomplete ? (

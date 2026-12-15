@@ -514,6 +514,7 @@ export function WorkspaceShell({
               stateFor: artifacts.stateFor,
               onOpen: thread.incognito ? undefined : artifacts.open,
               onReplaceNewer: thread.incognito ? undefined : artifacts.replaceNewer,
+              onKeepIncomplete: thread.incognito ? undefined : artifacts.keepIncomplete,
               onCloseCanvas: artifacts.close,
             }}
             canvas={

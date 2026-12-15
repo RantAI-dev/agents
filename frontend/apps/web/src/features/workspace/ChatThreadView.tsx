@@ -85,6 +85,10 @@ export interface ArtifactHandlers {
   onReplaceNewer?:
     | ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void)
     | undefined;
+  /** Saves the artifact of a cut-off answer as it stands. */
+  onKeepIncomplete?:
+    | ((messageId: string, ordinal: number, artifact: ParsedArtifact) => void)
+    | undefined;
   /** Opening a citation closes the canvas so only one side pane shows. */
   onCloseCanvas?: (() => void) | undefined;
 }
@@ -137,6 +141,11 @@ function AssistantBody({
                 onReplaceNewer={
                   artifacts?.onReplaceNewer
                     ? () => artifacts.onReplaceNewer?.(message.id, p.ordinal, p.artifact)
+                    : undefined
+                }
+                onKeepIncomplete={
+                  artifacts?.onKeepIncomplete
+                    ? () => artifacts.onKeepIncomplete?.(message.id, p.ordinal, p.artifact)
                     : undefined
                 }
               />

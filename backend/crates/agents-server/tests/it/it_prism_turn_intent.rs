@@ -19,6 +19,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 use uuid::Uuid;
 
 fn sse_text(text: &str) -> String {
@@ -27,11 +28,51 @@ fn sse_text(text: &str) -> String {
     format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
 }
 
+/// A raw SSE stream from arbitrary deltas, optionally cut short at the output limit.
+fn sse_deltas(deltas: &[Value], finish_reason: Option<&str>) -> String {
+    let mut out = String::new();
+    for delta in deltas {
+        let chunk = json!({"choices": [{"delta": delta}]});
+        out.push_str(&format!("data: {chunk}\n\n"));
+    }
+    if let Some(reason) = finish_reason {
+        let chunk = json!({"choices": [{"delta": {}, "finish_reason": reason}]});
+        out.push_str(&format!("data: {chunk}\n\n"));
+    }
+    out.push_str("data: [DONE]\n\n");
+    out
+}
+
+fn deck(heading: &str) -> String {
+    format!(
+        "{{\"title\":\"Review\",\"themeId\":\"corporate\",\"aspectRatio\":\"16:9\",\
+         \"slides\":[{{\"slideNumber\":1,\"layoutKind\":\"bullets\",\"heading\":\"{heading}\",\
+         \"bullets\":[\"One\"],\"speakerNotes\":null}}]}}"
+    )
+}
+
+#[derive(Clone)]
+struct QueuedReply {
+    payload: String,
+    raw: bool,
+    gate: Option<Arc<Barrier>>,
+}
+
+impl QueuedReply {
+    fn text(payload: &str) -> Self {
+        Self {
+            payload: payload.to_owned(),
+            raw: false,
+            gate: None,
+        }
+    }
+}
+
 /// Answers every model call with the next queued reply and keeps each request body, so a
 /// test can read the system prompt and the model the turn actually sent.
 struct Stub {
     base_url: String,
-    replies: Arc<Mutex<VecDeque<String>>>,
+    replies: Arc<Mutex<VecDeque<QueuedReply>>>,
     captured: Arc<Mutex<Vec<String>>>,
     delay_ms: Arc<Mutex<u64>>,
 }
@@ -40,7 +81,7 @@ impl Stub {
     async fn spawn() -> TestResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let replies: Arc<Mutex<VecDeque<QueuedReply>>> = Arc::new(Mutex::new(VecDeque::new()));
         let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let delay_ms = Arc::new(Mutex::new(0_u64));
         let (r, c, d) = (
@@ -87,14 +128,21 @@ impl Stub {
                         .lock()
                         .ok()
                         .and_then(|mut q| q.pop_front())
-                        .unwrap_or_else(|| "stub answer".to_owned());
+                        .unwrap_or_else(|| QueuedReply::text("stub answer"));
                     if let Ok(mut seen) = c.lock() {
                         seen.push(body);
+                    }
+                    if let Some(gate) = &reply.gate {
+                        gate.wait().await;
                     }
                     if delay > 0 {
                         tokio::time::sleep(Duration::from_millis(delay)).await;
                     }
-                    let frame = sse_text(&reply);
+                    let frame = if reply.raw {
+                        reply.payload
+                    } else {
+                        sse_text(&reply.payload)
+                    };
                     let response = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                         frame.len(),
@@ -115,7 +163,27 @@ impl Stub {
 
     fn enqueue(&self, reply: &str) -> TestResult<()> {
         let mut queue = self.replies.lock().map_err(|_| "reply queue lock")?;
-        queue.push_back(reply.to_owned());
+        queue.push_back(QueuedReply::text(reply));
+        Ok(())
+    }
+
+    fn enqueue_raw(&self, body: &str) -> TestResult<()> {
+        let mut queue = self.replies.lock().map_err(|_| "reply queue lock")?;
+        queue.push_back(QueuedReply {
+            payload: body.to_owned(),
+            raw: true,
+            gate: None,
+        });
+        Ok(())
+    }
+
+    fn enqueue_gated(&self, reply: &str, gate: Arc<Barrier>) -> TestResult<()> {
+        let mut queue = self.replies.lock().map_err(|_| "reply queue lock")?;
+        queue.push_back(QueuedReply {
+            payload: reply.to_owned(),
+            raw: false,
+            gate: Some(gate),
+        });
         Ok(())
     }
 
@@ -427,6 +495,60 @@ impl Fx {
         Ok(value)
     }
 
+    async fn save_artifact(
+        &self,
+        chat: Uuid,
+        message_id: &str,
+        ordinal: i64,
+        extra: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        let mut body = json!({ "messageId": message_id, "ordinal": ordinal });
+        if let Value::Object(map) = extra {
+            body.as_object_mut()
+                .ok_or("save body is not an object")?
+                .extend(map);
+        }
+        self.call(
+            Method::POST,
+            &format!("/v1/chats/{chat}/prisms/save"),
+            &self.tok_owner,
+            Some(body),
+        )
+        .await
+    }
+
+    async fn chat_messages(&self, chat: Uuid) -> TestResult<Vec<Value>> {
+        let (status, value) = self
+            .call(
+                Method::GET,
+                &format!("/v1/chats/{chat}"),
+                &self.tok_owner,
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        Ok(value
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn assistant_message_id(messages: &[Value], needle: &str) -> TestResult<String> {
+        let found = messages
+            .iter()
+            .find(|m| {
+                m.get("role").and_then(Value::as_str) == Some("assistant")
+                    && m.get("content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| text.contains(needle))
+            })
+            .and_then(|m| m.get("id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("no assistant message containing {needle}"))?;
+        Ok(found.to_owned())
+    }
+
     async fn set_prisms_pref(&self, on: bool) -> TestResult<()> {
         let (status, value) = self
             .call(
@@ -474,7 +596,7 @@ async fn edit_of_old_version_sends_that_version_and_saves_as_the_next_version() 
         chat,
         json!({
             "content": "change only the heading",
-            "prismIntent": { "edit": { "prismId": prism, "version": 1 } }
+            "prismIntent": { "edit": { "prismId": prism, "version": 1, "restore": true } }
         }),
     )
     .await?;
@@ -729,13 +851,18 @@ async fn a_head_that_moves_during_the_answer_still_conflicts() -> TestResult {
         Some("<h1>DURINGTOKEN</h1>")
     );
     let reg = fx.registry(chat).await?;
-    assert_eq!(
-        reg.get("occurrences")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(1),
-        "only the first answer saved: {reg}"
-    );
+    let occurrences = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(occurrences.len(), 2, "the lost answer is recorded: {reg}");
+    let conflict = occurrences
+        .iter()
+        .find(|o| o.get("outcome").and_then(Value::as_str) == Some("conflict"))
+        .ok_or("conflict occurrence missing")?;
+    assert_eq!(conflict.get("version").and_then(Value::as_i64), Some(2));
+    assert_eq!(conflict.get("baseVersion").and_then(Value::as_i64), Some(1));
     Ok(())
 }
 
@@ -1146,5 +1273,562 @@ async fn a_repair_that_is_still_invalid_stores_nothing_but_is_paid_for() -> Test
     .fetch_one(tx.conn())
     .await?;
     assert_eq!(paid, 1, "the repair call used tokens");
+    Ok(())
+}
+
+#[tokio::test]
+async fn editing_an_old_version_requires_restore() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism = fx.make_prism("Doc", "<h1>V1</h1>").await?;
+    fx.studio_version(prism, "<h1>V2</h1>", 1).await?;
+    fx.studio_version(prism, "<h1>V3</h1>", 2).await?;
+    fx.studio_version(prism, "<h1>V4</h1>", 3).await?;
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+
+    // v1 is not the head: without restore the turn is refused before any model call.
+    let (status, text) = fx
+        .post_message(
+            &fx.tok_owner,
+            chat,
+            json!({
+                "content": "fix the heading",
+                "prismIntent": { "edit": { "prismId": prism, "version": 1 } }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    let value: Value = serde_json::from_str(&text)?;
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_edit_not_current"),
+        "{value}"
+    );
+    assert_eq!(
+        value
+            .pointer("/error/details/headVersion")
+            .and_then(Value::as_i64),
+        Some(4),
+        "{value}"
+    );
+    assert_eq!(fx.stub.captured_count(), 0, "no model call");
+    assert!(fx.chat_messages(chat).await?.is_empty(), "nothing stored");
+    let reg = fx.registry(chat).await?;
+    assert_eq!(
+        reg.get("occurrences")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0)
+    );
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        let usage: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM usage_events WHERE tenant_id = $1")
+                .bind(fx.tenant_a.as_uuid())
+                .fetch_one(tx.conn())
+                .await?;
+        tx.commit().await?;
+        assert_eq!(usage, 0, "no usage recorded");
+    }
+    assert_eq!(fx.versions(prism).await?.len(), 4);
+
+    // Restore is allowed: the answer becomes v5 from v1's source.
+    fx.stub.enqueue(&Fx::tag("doc", "<h1>RESTORED</h1>"))?;
+    fx.turn(
+        chat,
+        json!({
+            "content": "fix the heading",
+            "prismIntent": { "edit": { "prismId": prism, "version": 1, "restore": true } }
+        }),
+    )
+    .await?;
+    let system = fx.stub.system_prompt(0);
+    assert!(system.contains("<h1>V1</h1>"), "v1 source sent: {system}");
+    assert!(
+        !system.contains("<h1>V4</h1>"),
+        "head source not sent: {system}"
+    );
+    let versions = fx.versions(prism).await?;
+    assert_eq!(versions.len(), 5, "{versions:?}");
+    assert_eq!(
+        versions.first().map(|(v, body)| (*v, body.as_str())),
+        Some((5, "<h1>RESTORED</h1>"))
+    );
+
+    // Editing the head works without restore.
+    fx.stub.enqueue(&Fx::tag("doc", "<h1>HEADFIX</h1>"))?;
+    fx.turn(
+        chat,
+        json!({
+            "content": "fix the head",
+            "prismIntent": { "edit": { "prismId": prism, "version": 5 } }
+        }),
+    )
+    .await?;
+    let versions = fx.versions(prism).await?;
+    assert_eq!(versions.len(), 6, "{versions:?}");
+    assert_eq!(
+        versions.first().map(|(_, body)| body.as_str()),
+        Some("<h1>HEADFIX</h1>")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn conflicting_turn_is_recorded_and_save_needs_a_deliberate_overwrite() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(&Fx::tag("doc", "<h1>V1</h1>"))?;
+    fx.turn(chat, json!({ "content": "make a page" })).await?;
+    let reg = fx.registry(chat).await?;
+    let prism: Uuid = serde_json::from_value(
+        reg.pointer("/bindings/0/prismId")
+            .cloned()
+            .ok_or("binding prism")?,
+    )?;
+
+    // Both turns start from v1. The gated one loads its context and waits at the model call; the
+    // fast one finishes and saves v2 first; then the gated one finishes and conflicts.
+    let gate = Arc::new(Barrier::new(2));
+    fx.stub
+        .enqueue_gated(&Fx::tag("doc", "<h1>SLOW</h1>"), Arc::clone(&gate))?;
+    fx.stub.enqueue(&Fx::tag("doc", "<h1>FAST</h1>"))?;
+    let slow_app = fx.app.clone();
+    let slow_token = fx.tok_owner.clone();
+    let slow = async {
+        let res = call(
+            &slow_app,
+            Method::POST,
+            &format!("/v1/chats/{chat}/messages"),
+            &slow_token,
+            Some(json!({ "content": "change it slowly" })),
+        )
+        .await?;
+        let status = res.status();
+        let text = String::from_utf8(res.into_body().collect().await?.to_bytes().to_vec())?;
+        Ok::<_, Box<dyn std::error::Error>>((status, text))
+    };
+    let fast = async {
+        fx.stub.wait_captured(2).await?;
+        fx.turn(chat, json!({ "content": "change it fast" }))
+            .await?;
+        gate.wait().await;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (slow_result, fast_result) = tokio::join!(slow, fast);
+    fast_result?;
+    let (status, text) = slow_result?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("event: done"), "{text}");
+
+    let messages = fx.chat_messages(chat).await?;
+    let slow_message = Fx::assistant_message_id(&messages, "SLOW")?;
+    let reg = fx.registry(chat).await?;
+    let slow_occ = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|o| o.get("messageId").and_then(Value::as_str) == Some(slow_message.as_str()))
+        })
+        .cloned()
+        .ok_or("conflict occurrence missing")?;
+    assert_eq!(
+        slow_occ.get("outcome").and_then(Value::as_str),
+        Some("conflict"),
+        "{slow_occ}"
+    );
+    assert_eq!(
+        slow_occ.get("baseVersion").and_then(Value::as_i64),
+        Some(1),
+        "{slow_occ}"
+    );
+    assert_eq!(
+        slow_occ.get("version").and_then(Value::as_i64),
+        Some(2),
+        "the version it lost to"
+    );
+    assert_eq!(fx.versions(prism).await?.len(), 2);
+
+    // The web's normal save is refused: the recorded conflict is not forgotten.
+    let (status, value) = fx.save_artifact(chat, &slow_message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_conflict"),
+        "{value}"
+    );
+    assert_eq!(
+        value
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(2),
+        "{value}"
+    );
+    assert_eq!(fx.versions(prism).await?.len(), 2, "head stays v2");
+
+    // Overwriting a version that is not the current head is refused.
+    let (status, value) = fx
+        .save_artifact(
+            chat,
+            &slow_message,
+            0,
+            json!({ "replaceNewer": true, "expectedVersion": 1 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_conflict")
+    );
+    assert_eq!(fx.versions(prism).await?.len(), 2);
+
+    // Deliberately overwriting the current head succeeds and turns the row saved.
+    let (status, value) = fx
+        .save_artifact(
+            chat,
+            &slow_message,
+            0,
+            json!({ "replaceNewer": true, "expectedVersion": 2 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("latestVersion").and_then(Value::as_i64), Some(3));
+    let reg = fx.registry(chat).await?;
+    let saved = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|o| o.get("messageId").and_then(Value::as_str) == Some(slow_message.as_str()))
+        })
+        .cloned()
+        .ok_or("overwritten occurrence missing")?;
+    assert_eq!(saved.get("outcome").and_then(Value::as_str), Some("saved"));
+    assert_eq!(saved.get("version").and_then(Value::as_i64), Some(3));
+    let versions = fx.versions(prism).await?;
+    assert_eq!(versions.len(), 3);
+    assert_eq!(
+        versions.first().map(|(_, body)| body.as_str()),
+        Some("<h1>SLOW</h1>")
+    );
+
+    // Positive control: a single turn saves normally and its web save replays.
+    let single = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(&Fx::tag("doc", "<h1>ONCE</h1>"))?;
+    fx.turn(single, json!({ "content": "make one" })).await?;
+    let once_msg = Fx::assistant_message_id(&fx.chat_messages(single).await?, "ONCE")?;
+    let (status, value) = fx.save_artifact(single, &once_msg, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("latestVersion").and_then(Value::as_i64), Some(1));
+    let reg = fx.registry(single).await?;
+    assert_eq!(
+        reg.get("occurrences")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn synth_closed_draft_is_not_saved_and_save_refuses_it() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    let full = deck("Fixed");
+    let step1 = sse_deltas(
+        &[
+            json!({"content": "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{\"title\":\"Review\",\"slides\":["}),
+            json!({"tool_calls": [{
+                "index": 0, "id": "c1", "type": "function",
+                "function": {"name": "kb_search", "arguments": "{\"query\":\"x\"}"}
+            }]}),
+        ],
+        None,
+    );
+    fx.stub.enqueue_raw(&step1)?;
+    fx.stub.enqueue(&format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{full}</rantai-artifact>"
+    ))?;
+    fx.turn(
+        chat,
+        json!({
+            "content": "make a deck",
+            "prismIntent": { "create": { "kind": "deck" } }
+        }),
+    )
+    .await?;
+
+    let messages = fx.chat_messages(chat).await?;
+    let last = messages.last().ok_or("assistant message missing")?;
+    let message_id = last
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("assistant id")?
+        .to_owned();
+    assert_eq!(
+        last.get("prismDraftOrdinals").cloned(),
+        Some(json!([0])),
+        "{last}"
+    );
+
+    let reg = fx.registry(chat).await?;
+    let occurrences = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(occurrences.len(), 1, "only the real artifact saves: {reg}");
+    let occ = occurrences.first().ok_or("occurrence missing")?;
+    assert_eq!(occ.get("ordinal").and_then(Value::as_i64), Some(1));
+    assert_eq!(occ.get("outcome").and_then(Value::as_str), Some("saved"));
+    assert_eq!(occ.get("version").and_then(Value::as_i64), Some(1));
+    let binding = reg
+        .get("bindings")
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first())
+        .cloned()
+        .ok_or("binding missing")?;
+    assert_eq!(
+        binding.get("bindingKey").and_then(Value::as_str),
+        Some("deck")
+    );
+    assert!(
+        !binding
+            .get("bindingKey")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .contains(&message_id),
+        "normal binding, not duplicate-scoped: {binding}"
+    );
+    let prism_id: Uuid =
+        serde_json::from_value(binding.get("prismId").cloned().ok_or("prism id")?)?;
+    let versions = fx.versions(prism_id).await?;
+    assert_eq!(versions.len(), 1, "{versions:?}");
+    assert_eq!(
+        versions.first().map(|(_, body)| body.as_str()),
+        Some(full.as_str())
+    );
+    assert!(
+        !fx.stub
+            .bodies()
+            .iter()
+            .any(|body| body.contains("failed its build check")),
+        "no repair call for a draft"
+    );
+
+    let (status, value) = fx.save_artifact(chat, &message_id, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_draft_not_saved"),
+        "{value}"
+    );
+    let (status, value) = fx.save_artifact(chat, &message_id, 1, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("latestVersion").and_then(Value::as_i64), Some(1));
+    assert_eq!(
+        fx.versions(prism_id).await?.len(),
+        1,
+        "replay writes nothing"
+    );
+
+    // Positive control: a single-step answer with one artifact saves as today.
+    let single = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(&format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{full}</rantai-artifact>"
+    ))?;
+    fx.turn(single, json!({ "content": "make a deck" })).await?;
+    let reg = fx.registry(single).await?;
+    let occ = reg
+        .pointer("/occurrences/0")
+        .cloned()
+        .ok_or("single occurrence")?;
+    assert_eq!(occ.get("ordinal").and_then(Value::as_i64), Some(0));
+    assert_eq!(occ.get("outcome").and_then(Value::as_str), Some("saved"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn truncated_answer_saves_nothing_and_web_save_needs_keep_incomplete() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    let broken = format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{}</rantai-artifact>\n<rantai-artifact id=\"cut\" kind=\"html\" title=\"Cut\"><p>half",
+        deck("")
+    );
+    fx.stub
+        .enqueue_raw(&sse_deltas(&[json!({ "content": broken })], Some("length")))?;
+    let (status, text) = fx
+        .post_message(
+            &fx.tok_owner,
+            chat,
+            json!({
+                "content": "make a deck",
+                "prismIntent": { "create": { "kind": "deck" } }
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("event: truncated"), "{text}");
+
+    let messages = fx.chat_messages(chat).await?;
+    let last = messages.last().ok_or("assistant message missing")?;
+    let message_id = last
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("assistant id")?
+        .to_owned();
+    assert_eq!(
+        last.get("finishOutcome").and_then(Value::as_str),
+        Some("truncated"),
+        "{last}"
+    );
+    let content = last
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        content.contains("<p>half"),
+        "partial text replayed: {content}"
+    );
+    assert!(
+        fx.registry(chat)
+            .await?
+            .get("occurrences")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "nothing saved"
+    );
+    assert_eq!(fx.stub.bodies().len(), 1, "no repair call");
+
+    let (status, value) = fx.save_artifact(chat, &message_id, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_answer_truncated"),
+        "{value}"
+    );
+    assert!(
+        fx.registry(chat)
+            .await?
+            .get("occurrences")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "refused save stores nothing"
+    );
+
+    let (status, value) = fx
+        .save_artifact(chat, &message_id, 0, json!({ "keepIncomplete": true }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("latestVersion").and_then(Value::as_i64), Some(1));
+    let (status, value) = fx
+        .save_artifact(chat, &message_id, 0, json!({ "keepIncomplete": true }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("latestVersion").and_then(Value::as_i64), Some(1));
+    let reg = fx.registry(chat).await?;
+    let occ = reg
+        .pointer("/occurrences/0")
+        .cloned()
+        .ok_or("occurrence missing")?;
+    assert_eq!(occ.get("outcome").and_then(Value::as_str), Some("saved"));
+    assert_ne!(
+        occ.get("repairStatus").and_then(Value::as_str),
+        Some("repairing"),
+        "{occ}"
+    );
+    assert_eq!(fx.stub.bodies().len(), 1, "no automatic repair queued");
+
+    // Positive control: the same shape ending normally saves the closed artifact.
+    let normal = fx.chat(&fx.tok_owner, false).await?;
+    let complete = format!(
+        "<rantai-artifact id=\"deck\" kind=\"deck\" title=\"Deck\">{}</rantai-artifact>\n<rantai-artifact id=\"cut\" kind=\"html\" title=\"Cut\"><p>half",
+        deck("Fixed")
+    );
+    fx.stub.enqueue(&complete)?;
+    fx.turn(normal, json!({ "content": "make a deck" })).await?;
+    let reg = fx.registry(normal).await?;
+    let occ = reg
+        .pointer("/occurrences/0")
+        .cloned()
+        .ok_or("normal occurrence missing")?;
+    assert_eq!(occ.get("ordinal").and_then(Value::as_i64), Some(0));
+    assert_eq!(occ.get("outcome").and_then(Value::as_str), Some("saved"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn recorded_conflict_uses_prism_head_when_binding_lags() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(&Fx::tag("doc", "<h1>V1</h1>"))?;
+    fx.turn(chat, json!({ "content": "make a page" })).await?;
+    let message = Fx::assistant_message_id(&fx.chat_messages(chat).await?, "V1")?;
+    let reg = fx.registry(chat).await?;
+    let prism: Uuid = serde_json::from_value(
+        reg.pointer("/bindings/0/prismId")
+            .cloned()
+            .ok_or("binding prism")?,
+    )?;
+    fx.studio_version(prism, "<h1>V2</h1>", 1).await?;
+    // A recorded conflict whose binding lags behind the Prism head the save must check.
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE chat_prism_occurrences SET outcome = 'conflict', version = 2, base_version = 1 \
+             WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = 0",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(chat)
+        .bind(&message)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+    fx.studio_version(prism, "<h1>V3</h1>", 2).await?;
+
+    let (status, value) = fx.save_artifact(chat, &message, 0, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(
+        value.pointer("/error/code").and_then(Value::as_str),
+        Some("prism_conflict")
+    );
+    assert_eq!(
+        value
+            .pointer("/error/details/latestVersion")
+            .and_then(Value::as_i64),
+        Some(3),
+        "Prism head, not the lagging binding: {value}"
+    );
+    let (status, value) = fx
+        .save_artifact(
+            chat,
+            &message,
+            0,
+            json!({ "replaceNewer": true, "expectedVersion": 2 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    let (status, value) = fx
+        .save_artifact(
+            chat,
+            &message,
+            0,
+            json!({ "replaceNewer": true, "expectedVersion": 3 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value.get("latestVersion").and_then(Value::as_i64), Some(4));
     Ok(())
 }

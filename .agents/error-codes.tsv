@@ -31,3 +31,7 @@ guard_not_configured	503	No safety model is installed for this workspace.
 guard_unavailable	502	The safety model could not be reached.
 eval_run_active	409	An eval run is already active for this agent.
 routing_run_active	409	A routing test run is already active for this tenant.
+prism_edit_not_current	409	This Prism has a newer version. Open the current version or confirm restoring the older one.
+prism_conflict	409	A newer version of this Prism exists. Confirm the version to replace before saving.
+prism_draft_not_saved	409	This artifact is an unfinished draft and cannot be saved as a Prism.
+prism_answer_truncated	409	This answer was cut off at the output limit. Save the incomplete part to keep it.

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { apiWithFetch } from "../../lib/api";
 import { errorEnvelope, json, mockApi } from "../../lib/testing";
 import { CodeRunner } from "./CodeRunner";
+import { OldVersionFix } from "./OldVersionFix";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { PrismCanvasPane } from "./PrismCanvasPane";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
@@ -21,6 +22,7 @@ import {
   fixContext,
   fixPrompt,
   loadRenderedHtml,
+  needsVersionChoice,
   parseBridgeMessage,
   peekRenderedHtml,
   runCode,
@@ -180,6 +182,35 @@ describe("iframe bridge → console → Fix with AI", () => {
     const prismIntent = { edit: { prismId: ID, version: 2 } };
     expect(fixContext({ ...req, owned: true })).toEqual({ prismIds: [], prismIntent });
     expect(fixContext({ ...req, owned: false })).toEqual({ prismIds: [ID] });
+  });
+
+  test("fixing an older version asks first, and restoring says so to the server", () => {
+    const req = {
+      prismId: ID,
+      title: "C",
+      kind: "react",
+      version: 2,
+      error: "e",
+      owned: true,
+    } as const;
+    expect(needsVersionChoice(req, 4)).toBe(true);
+    expect(needsVersionChoice(req, 2)).toBe(false);
+    expect(needsVersionChoice({ ...req, owned: false }, 4)).toBe(false);
+    expect(fixContext({ ...req, restore: true }).prismIntent).toEqual({
+      edit: { prismId: ID, version: 2, restore: true },
+    });
+    const html = renderToStaticMarkup(
+      <OldVersionFix
+        version={2}
+        head={4}
+        onFixHead={() => undefined}
+        onRestore={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+    expect(html).toContain("Fix v4");
+    expect(html).toContain("Restore v2 and fix");
+    expect(html).toContain("becomes v5");
   });
 
   test("compiled HTML is passed through srcDoc into the sandbox", () => {

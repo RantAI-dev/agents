@@ -16,6 +16,8 @@ pub(crate) struct AgenticTurnResult {
     /// The model stopped at its output limit: `reply` is a kept partial, not a finished answer
     /// and not a failure.
     pub truncated: bool,
+    /// Artifact ordinals the loop closed synthetically between steps: drafts, never deliverables.
+    pub prism_draft_ordinals: Vec<i32>,
     /// Guard verdict on this run's answer. `Delivered` until a finding says otherwise.
     pub answer: RunAnswer,
     /// L0 output findings by entity and action, for the turn's tracing event.

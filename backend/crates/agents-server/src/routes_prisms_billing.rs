@@ -26,6 +26,7 @@ mod erasure;
 pub(crate) mod prism_comments;
 pub(crate) mod prism_grants;
 mod prism_links;
+pub(crate) mod prism_occurrence;
 pub mod prism_repair;
 pub(crate) mod prism_runtime;
 pub(crate) mod prism_save;

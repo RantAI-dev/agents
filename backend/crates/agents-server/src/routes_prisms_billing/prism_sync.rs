@@ -54,7 +54,10 @@ type OccurrenceRow = (
     Option<String>,
     Option<chrono::DateTime<chrono::Utc>>,
     Option<String>,
+    String,
+    Option<i32>,
 );
+type SaveMessageRow = (String, String, bool, Option<String>, String, Vec<i32>);
 type DuplicateVersionRow = (
     String,
     Option<Value>,
@@ -362,7 +365,8 @@ async fn get_chat_prism_registry(
                         CASE WHEN p.deleted_at IS NULL THEN p.latest_version END AS head_version, \
                         v.validation_status, v.validation_diagnostics, v.validation_checked_at, \
                         CASE WHEN o.repair_status = 'repairing' AND o.repair_claimed_at < now() - interval '15 minutes' \
-                             THEN 'failed' ELSE o.repair_status END \
+                             THEN 'failed' ELSE o.repair_status END, \
+                        o.outcome, o.base_version \
              FROM chat_prism_occurrences o \
              LEFT JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id \
              LEFT JOIN prism_versions v ON v.tenant_id = o.tenant_id AND v.prism_id = o.prism_id \
@@ -441,6 +445,8 @@ async fn get_chat_prism_registry(
                         v_diag,
                         v_at,
                         repair_status,
+                        outcome,
+                        base_version,
                     )| {
                         ChatPrismOccurrenceDto {
                             binding_key: slug.clone(),
@@ -449,6 +455,8 @@ async fn get_chat_prism_registry(
                             } else {
                                 "failed".to_owned()
                             },
+                            outcome,
+                            base_version,
                             message_id,
                             ordinal,
                             slug,
@@ -639,9 +647,9 @@ async fn save_chat_prism(
         if is_incognito {
             return Err(ApiError::new(ErrorCode::NotFound));
         }
-        let message_row: Option<(String, String, bool, Option<String>, String)> = sqlx::query_as(
+        let message_row: Option<SaveMessageRow> = sqlx::query_as(
             "SELECT role, status, (stopped IS NOT NULL) AS stopped, finish_outcome, \
-                    content #>> '{}'::text[] AS content \
+                    content #>> '{}'::text[] AS content, prism_draft_ordinals \
              FROM chat_messages \
              WHERE tenant_id = $1 AND session_id = $2 AND id = $3",
         )
@@ -651,7 +659,7 @@ async fn save_chat_prism(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let Some((role, status, stopped, finish, content)) = message_row else {
+        let Some((role, status, stopped, finish, content, draft_ordinals)) = message_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         if role != "assistant"
@@ -660,6 +668,12 @@ async fn save_chat_prism(
             || finish.as_deref() == Some("failed")
         {
             return Err(ApiError::new(ErrorCode::NotFound));
+        }
+        if draft_ordinals.contains(&body.ordinal) {
+            return Err(ApiError::new(ErrorCode::PrismDraftNotSaved));
+        }
+        if finish.as_deref() == Some("truncated") && !body.keep_incomplete {
+            return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
         }
 
         let artifact = match &body.fence {
@@ -717,6 +731,7 @@ async fn save_chat_prism(
             &artifact,
             &ArtifactSaveBase {
                 replace_newer: body.replace_newer,
+                expected_version: body.expected_version,
                 ..ArtifactSaveBase::default()
             },
         )
@@ -767,6 +782,8 @@ async fn save_chat_prism(
                         version: saved.version,
                         content_sha256: saved.sha256,
                         status: "saved".to_owned(),
+                        outcome: "saved".to_owned(),
+                        base_version: saved.base_version,
                         validation_status,
                         validation_diagnostics,
                         repair_status,
@@ -778,8 +795,7 @@ async fn save_chat_prism(
                 prism_id,
                 latest_version,
                 ..
-            } => Err(ApiError::new(ErrorCode::Conflict)
-                .message("This Prism has a newer version. Save again to replace it.")
+            } => Err(ApiError::new(ErrorCode::PrismConflict)
                 .details(json!({ "prismId": prism_id, "latestVersion": latest_version }))),
             SaveOutcome::NotSaved { reason, .. } => Err(match reason {
                 NotSavedReason::Forbidden => ApiError::new(ErrorCode::PermissionDenied),
