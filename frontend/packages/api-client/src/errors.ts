@@ -17,6 +17,8 @@ export class ApiRequestError extends Error {
   readonly code: ApiErrorCode;
   readonly requestId: string | null;
   readonly fieldErrors: readonly FieldErrorDetail[];
+  /** The envelope's `details` object, when the code documents one. */
+  readonly details: Readonly<Record<string, unknown>>;
 
   constructor(init: {
     status: number;
@@ -24,6 +26,7 @@ export class ApiRequestError extends Error {
     message: string;
     requestId?: string | null;
     fieldErrors?: readonly FieldErrorDetail[];
+    details?: Readonly<Record<string, unknown>>;
   }) {
     super(init.message);
     this.name = "ApiRequestError";
@@ -31,6 +34,7 @@ export class ApiRequestError extends Error {
     this.code = init.code;
     this.requestId = init.requestId ?? null;
     this.fieldErrors = init.fieldErrors ?? [];
+    this.details = init.details ?? {};
   }
 
   get isUnauthenticated(): boolean {
@@ -91,6 +95,7 @@ export function errorFromEnvelope(status: number, body: unknown): ApiRequestErro
     message,
     requestId,
     fieldErrors: fieldErrorsOf(inner?.errors),
+    ...(inner && isRecord(inner.details) ? { details: inner.details } : {}),
   });
 }
 

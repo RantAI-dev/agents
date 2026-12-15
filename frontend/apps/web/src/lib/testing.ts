@@ -32,8 +32,16 @@ export function sse(chunks: string[], headers: Record<string, string> = {}): Res
   });
 }
 
-export function errorEnvelope(status: number, code: string, message: string): Response {
-  return json({ error: { code, message, requestId: "req-test" } }, status);
+export function errorEnvelope(
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): Response {
+  return json(
+    { error: { code, message, requestId: "req-test", ...(details ? { details } : {}) } },
+    status,
+  );
 }
 
 export function mockApi(respond: Responder): { api: RantaiApi; seen: SeenRequest[] } {

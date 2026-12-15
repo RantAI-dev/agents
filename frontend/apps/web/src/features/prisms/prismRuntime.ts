@@ -139,6 +139,8 @@ export interface FixRequest {
   error: string;
   /** `"error"` (default) frames as runtime/build fix; `"comments"` frames as review feedback. */
   mode?: "error" | "comments" | undefined;
+  /** The person chose to put this older version back as the base of the fix. */
+  restore?: boolean | undefined;
 }
 
 /** What the person asks for; the server adds the source and how to return it. */
@@ -167,8 +169,19 @@ export function fixContext(req: FixRequest): { prismIds: string[]; prismIntent?:
   if (!req.owned) return { prismIds: [req.prismId] };
   return {
     prismIds: [],
-    prismIntent: { edit: { prismId: req.prismId, version: req.version } },
+    prismIntent: {
+      edit: {
+        prismId: req.prismId,
+        version: req.version,
+        ...(req.restore ? { restore: true } : {}),
+      },
+    },
   };
+}
+
+/** An edit of an older version than the head would drop what is current: the person picks. */
+export function needsVersionChoice(req: FixRequest, head: number): boolean {
+  return req.owned && req.version < head;
 }
 
 // ---- Viewports ----

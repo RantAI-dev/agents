@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import "./prismCanvas.css";
 import { type MenuItem, Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
+import { OldVersionFix } from "./OldVersionFix";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { PrismPreview } from "./PrismPreview";
 import { PrismTitleMenu } from "./PrismTitleMenu";
@@ -28,6 +29,7 @@ import {
   hasViewports,
   isFrameKind,
   loadRenderedHtml,
+  needsVersionChoice,
   sourceExtension,
   themedSvg,
 } from "./prismRuntime";
@@ -101,6 +103,8 @@ export function PrismCanvas({
   const [copied, setCopied] = useState(false);
   const [captured, setCaptured] = useState<{ key: string; svg: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** A fix asked for on an older version, waiting for the person to pick which one to fix. */
+  const [oldFix, setOldFix] = useState<FixRequest | null>(null);
   const { prism } = detail;
   const [displayTitle, setDisplayTitle] = useState(prism.title);
   useEffect(() => {
@@ -137,6 +141,21 @@ export function PrismCanvas({
   const previewPins = previewPinsForVersion(cmt.comments, version);
   const codeLineCounts = commentedLineCounts(cmt.comments);
 
+  const head = latest?.version ?? 0;
+  /** An edit of an older version would silently drop what is current; the person decides. */
+  const requestFix = (req: FixRequest): boolean => {
+    if (!onFix) return false;
+    if (needsVersionChoice(req, head)) {
+      setOldFix(req);
+      return false;
+    }
+    onFix(req);
+    return true;
+  };
+  // A choice made for one version means nothing once another is shown.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: resets when the shown version changes
+  useEffect(() => setOldFix(null), [prism.id, version]);
+
   const askAiFixComments = (threads: readonly CommentThread[]) => {
     if (!onFix || threads.length === 0) return;
     const payload = buildCommentsFixPayload(
@@ -148,7 +167,7 @@ export function PrismCanvas({
       consoleErrors,
     );
     setCommentMode(false);
-    onFix({
+    const sent = requestFix({
       prismId: prism.id,
       title: prism.title,
       kind,
@@ -157,6 +176,7 @@ export function PrismCanvas({
       error: payload,
       mode: "comments",
     });
+    if (!sent) return;
     setNotice(
       threads.length === 1
         ? "Sent comment to AI to fix…"
@@ -166,7 +186,7 @@ export function PrismCanvas({
 
   const fix = onFix
     ? (error: string) =>
-        onFix({
+        requestFix({
           prismId: prism.id,
           title: prism.title,
           kind,
@@ -384,6 +404,21 @@ export function PrismCanvas({
         </output>
       ) : null}
       {current ? <CheckNote prism={prism} version={current} onFix={fix} /> : null}
+      {oldFix && onFix ? (
+        <OldVersionFix
+          version={oldFix.version}
+          head={head}
+          onFixHead={() => {
+            onFix({ ...oldFix, version: head });
+            setOldFix(null);
+          }}
+          onRestore={() => {
+            onFix({ ...oldFix, restore: true });
+            setOldFix(null);
+          }}
+          onCancel={() => setOldFix(null)}
+        />
+      ) : null}
 
       <div
         className="pc-body"

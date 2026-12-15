@@ -36,6 +36,8 @@ export interface ThreadMessage {
   stopped?: boolean;
   /** The model reached its output limit, so this answer is only its first part. */
   cutOff?: boolean;
+  /** Artifacts closed between tool steps: drafts, never saved. */
+  draftOrdinals?: readonly number[];
   /** The id this answer was stored under, when it differs from `id`, which stays put. */
   storedId?: string;
   /** The stored answer's id, once it can be scored. It may differ from `id`, which stays put. */
@@ -388,6 +390,7 @@ export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): C
         content: m.content,
         status: m.finishOutcome === "failed" ? "failed" : "done",
         ...(m.finishOutcome === "truncated" ? { cutOff: true } : {}),
+        ...(m.prismDraftOrdinals?.length ? { draftOrdinals: m.prismDraftOrdinals } : {}),
         ...(m.canScore ? { scoreId: m.id, score: m.score ?? null } : {}),
         ...(m.isStopped ? { stopped: true } : {}),
         // The server stores a withdrawn answer as an empty tombstone; show it as withdrawn.

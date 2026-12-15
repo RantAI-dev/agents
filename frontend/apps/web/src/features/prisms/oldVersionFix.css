@@ -1,0 +1,22 @@
+.pc-oldfix {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rai-hair);
+  background: var(--rai-bg-surface);
+  font-size: 12.5px;
+}
+.pc-oldfix__text {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+  color: var(--rai-text-primary);
+}
+.pc-oldfix__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

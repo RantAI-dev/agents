@@ -19,9 +19,11 @@ export interface ArtifactOccurrence {
 export interface ArtifactRegistry {
   /** `messageId#ordinal` → the exact version that card saved. */
   seen: Record<string, ArtifactOccurrence>;
+  /** `messageId#ordinal` → the newer head the answer lost to; nothing was saved for it. */
+  conflicts: Record<string, number>;
 }
 
-export const EMPTY_REGISTRY: ArtifactRegistry = { seen: {} };
+export const EMPTY_REGISTRY: ArtifactRegistry = { seen: {}, conflicts: {} };
 
 export function occurrenceKey(messageId: string, ordinal: number): string {
   return `${messageId}#${ordinal}`;
@@ -30,6 +32,31 @@ export function occurrenceKey(messageId: string, ordinal: number): string {
 /** The Prism has versions made elsewhere that this answer lacks; nothing was saved. */
 export class NewerVersionError extends Error {
   override name = "NewerVersionError";
+  /** The head a deliberate overwrite must name, when the server said. */
+  readonly latestVersion: number | null;
+  constructor(latestVersion: number | null) {
+    super("This Prism has newer versions.");
+    this.latestVersion = latestVersion;
+  }
+}
+
+/** Why the server keeps an answer's artifact out of the Prism, unless the person insists. */
+export type UnsavedReason = "draft" | "cut-off";
+
+export class NotSavedError extends Error {
+  override name = "NotSavedError";
+  readonly reason: UnsavedReason;
+  constructor(reason: UnsavedReason) {
+    super(reason === "draft" ? "A draft is never saved." : "The answer was cut off.");
+    this.reason = reason;
+  }
+}
+
+export interface SaveChoice {
+  /** The person chose this answer over the versions saved since: the head they saw. */
+  replace?: number | undefined;
+  /** The person chose to keep a cut-off answer's artifact as it is. */
+  keepIncomplete?: boolean | undefined;
 }
 
 function occurrenceOf(o: ChatPrismOccurrenceDto): ArtifactOccurrence {
@@ -47,7 +74,7 @@ export interface SavedCard {
 
 /**
  * The version a stored answer's artifact was saved as, saving it now when it was not. Repeating it
- * changes nothing. `replaceNewer`: the person chose this answer over the versions saved since.
+ * changes nothing. `choice` carries what the person decided when the server held a save back.
  */
 export async function saveArtifact(
   api: RantaiApi,
@@ -56,38 +83,42 @@ export async function saveArtifact(
   messageId: string,
   ordinal: number,
   artifact: ParsedArtifact,
-  replaceNewer = false,
+  choice: SaveChoice = {},
 ): Promise<SavedCard> {
   const { kind, language, title, body, origin } = artifact;
+  const key = occurrenceKey(messageId, ordinal);
   try {
     const saved = await api.saveChatPrism(chatId, {
       messageId,
       ordinal,
-      replaceNewer,
+      ...(choice.replace !== undefined
+        ? { replaceNewer: true, expectedVersion: choice.replace }
+        : {}),
+      ...(choice.keepIncomplete ? { keepIncomplete: true } : {}),
       ...(origin === "fence" ? { fence: { kind, language, title, body } } : {}),
     });
     const occurrence = occurrenceOf(saved.occurrence);
-    return {
-      occurrence,
-      registry: {
-        seen: { ...registry.seen, [occurrenceKey(messageId, ordinal)]: occurrence },
-      },
-    };
+    const { [key]: _resolved, ...conflicts } = registry.conflicts;
+    return { occurrence, registry: { seen: { ...registry.seen, [key]: occurrence }, conflicts } };
   } catch (err) {
-    if (err instanceof ApiRequestError && err.status === 409) {
-      throw new NewerVersionError("This Prism has newer versions.");
-    }
-    throw err;
+    if (!(err instanceof ApiRequestError) || err.status !== 409) throw err;
+    if (err.code === "prism_draft_not_saved") throw new NotSavedError("draft");
+    if (err.code === "prism_answer_truncated") throw new NotSavedError("cut-off");
+    const latest = err.details.latestVersion;
+    throw new NewerVersionError(typeof latest === "number" ? latest : null);
   }
 }
 
 /** What the server has saved for a chat. A deleted Prism is left out, so its card saves anew. */
 export async function loadRegistry(api: RantaiApi, chatId: string): Promise<ArtifactRegistry> {
   const { occurrences } = await api.getChatPrismRegistry(chatId);
-  const registry: ArtifactRegistry = { seen: {} };
+  const registry: ArtifactRegistry = { seen: {}, conflicts: {} };
   for (const o of occurrences) {
     if (o.status === "failed") continue;
-    registry.seen[occurrenceKey(o.messageId, o.ordinal)] = occurrenceOf(o);
+    const key = occurrenceKey(o.messageId, o.ordinal);
+    // A conflict row names the head the answer lost to, not a version it saved.
+    if (o.outcome === "conflict") registry.conflicts[key] = o.version;
+    else registry.seen[key] = occurrenceOf(o);
   }
   return registry;
 }

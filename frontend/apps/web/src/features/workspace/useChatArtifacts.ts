@@ -7,6 +7,9 @@ import {
   type ArtifactRegistry,
   EMPTY_REGISTRY,
   NewerVersionError,
+  NotSavedError,
+  type SaveChoice,
+  type UnsavedReason,
   changedChecks,
   loadRegistry,
   occurrenceKey,
@@ -23,6 +26,8 @@ export interface ChatArtifacts {
   open: (messageId: string, ordinal: number, artifact: ParsedArtifact) => void;
   /** Saves an answer on top of versions made elsewhere since, as the person asked. */
   replaceNewer: (messageId: string, ordinal: number, artifact: ParsedArtifact) => void;
+  /** Saves the artifact of a cut-off answer as it stands, as the person asked. */
+  keepIncomplete: (messageId: string, ordinal: number, artifact: ParsedArtifact) => void;
   openPrism: (prismId: string, version: number | null) => void;
   selectVersion: (prismId: string, version: number) => void;
   close: () => void;
@@ -41,6 +46,17 @@ interface Pending {
 
 function without(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
   return set.has(key) ? new Set([...set].filter((k) => k !== key)) : set;
+}
+
+function dropKey<V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> {
+  if (!map.has(key)) return map;
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+}
+
+function withKey<V>(map: ReadonlyMap<string, V>, key: string, value: V): ReadonlyMap<string, V> {
+  return new Map(map).set(key, value);
 }
 
 /** The tag artifacts of an answer that finished, in order, ready to save. */
@@ -78,7 +94,10 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   /** How often this chat was asked again since it opened or last saved. */
   const [asked, setAsked] = useState(0);
-  const [conflicts, setConflicts] = useState<ReadonlySet<string>>(new Set());
+  /** Saves the server held back because the Prism moved on: the head it reported, if any. */
+  const [conflicts, setConflicts] = useState<ReadonlyMap<string, number | null>>(new Map());
+  /** Saves the server refused outright, unless the person insists (a cut-off answer). */
+  const [unsaved, setUnsaved] = useState<ReadonlyMap<string, UnsavedReason>>(new Map());
   /** Per chat, because a save can end after the person went on to another one. */
   const registries = useRef(new Map<string, ArtifactRegistry>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -151,7 +170,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   }, [chatId, incognito, registry, refresh, asked]);
 
   const persist = useCallback(
-    (items: readonly Pending[], openLast: boolean, replaceNewer = false) => {
+    (items: readonly Pending[], openLast: boolean, choice: SaveChoice = {}) => {
       const id = chatRef.current;
       if (!id || items.length === 0) return;
       setAsked(0);
@@ -169,15 +188,21 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
               item.messageId,
               item.ordinal,
               item.artifact,
-              replaceNewer,
+              choice,
             );
             keep(id, r.registry);
             last = r.occurrence;
             setFailed((s) => without(s, key));
-            setConflicts((s) => without(s, key));
+            setConflicts((m) => dropKey(m, key));
+            setUnsaved((m) => dropKey(m, key));
           } catch (err) {
-            const mark = err instanceof NewerVersionError ? setConflicts : setFailed;
-            mark((s) => new Set(s).add(key));
+            if (err instanceof NewerVersionError) {
+              setConflicts((m) => withKey(m, key, err.latestVersion));
+            } else if (err instanceof NotSavedError) {
+              setUnsaved((m) => withKey(m, key, err.reason));
+            } else {
+              setFailed((s) => new Set(s).add(key));
+            }
           }
         }
         setSaving((s) => new Set([...s].filter((k) => !keys.includes(k))));
@@ -227,7 +252,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
         setTarget((t) => (t?.type === "draft" ? null : t));
         continue;
       }
-      const done = completedArtifacts(m.storedId ?? m.id, m.content);
+      // A cut-off answer is saved only when the person asks; its cards say so.
+      const done = m.cutOff ? [] : completedArtifacts(m.storedId ?? m.id, m.content);
       if (done.length === 0) setTarget((t) => (t?.type === "draft" ? null : t));
       else (prismsEnabled() ? persist : showSaved)(done, !dismissed.current.has(m.id));
     }
@@ -243,28 +269,42 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const keyOf = (messageId: string, ordinal: number) =>
     occurrenceKey(ownerOf(messageId)?.storedId ?? messageId, ordinal);
 
-  const stateFor = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
+  /** Why this card holds no saved version, when the server or the answer says. */
+  const heldBack = (messageId: string, ordinal: number) => {
     const key = keyOf(messageId, ordinal);
+    const owner = ownerOf(messageId);
+    const conflict = conflicts.has(key) || key in registry.conflicts;
+    const newer = conflicts.get(key) ?? registry.conflicts[key] ?? null;
+    const reason: UnsavedReason | undefined = owner?.draftOrdinals?.includes(ordinal)
+      ? "draft"
+      : (unsaved.get(key) ?? (owner?.cutOff ? "cut-off" : undefined));
+    return { key, conflict, newer, reason };
+  };
+
+  const stateFor = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
+    const { key, conflict, newer, reason } = heldBack(messageId, ordinal);
     const seen = registry.seen[key];
     const active =
       target?.type === "prism"
         ? seen !== undefined && target.prismId === seen.prismId && target.version === seen.version
         : target?.type === "draft" && artifact.streaming && target.artifact.slug === artifact.slug;
-    if (!seen && !active && !saving.has(key) && !failed.has(key) && !conflicts.has(key))
-      return IDLE_CARD;
+    const held = !seen && (conflict || reason !== undefined);
+    if (!seen && !active && !saving.has(key) && !failed.has(key) && !held) return IDLE_CARD;
     return {
       version: seen?.version ?? null,
       // Broken is only said once no repair is coming.
       check: seen?.unrepaired && asked < REPAIR_STARTS_WITHIN ? "checking" : seen?.check,
       saving: saving.has(key),
       failed: failed.has(key),
-      conflict: conflicts.has(key),
+      conflict: !seen && conflict,
+      ...(newer !== null && !seen && conflict ? { newerVersion: newer } : {}),
+      ...(!seen && reason ? { unsaved: reason } : {}),
       active: Boolean(active),
     };
   };
 
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
-    const key = keyOf(messageId, ordinal);
+    const { key, conflict, reason } = heldBack(messageId, ordinal);
     const seen = registry.seen[key];
     if (seen) {
       setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
@@ -276,7 +316,8 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       artifact.streaming ||
       artifact.incomplete ||
       owner?.status !== "done" ||
-      conflicts.has(key)
+      conflict ||
+      reason !== undefined
     ) {
       dismissed.current.delete(messageId);
       const unsaved = owner?.status !== "streaming";
@@ -287,12 +328,16 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     persist([{ messageId: owner.storedId ?? messageId, ordinal, artifact }], true);
   };
 
-  const replaceNewer = (messageId: string, ordinal: number, artifact: ParsedArtifact) =>
-    persist(
-      [{ messageId: ownerOf(messageId)?.storedId ?? messageId, ordinal, artifact }],
-      true,
-      true,
-    );
+  const pending = (messageId: string, ordinal: number, artifact: ParsedArtifact) => [
+    { messageId: ownerOf(messageId)?.storedId ?? messageId, ordinal, artifact },
+  ];
+  const replaceNewer = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
+    const { newer } = heldBack(messageId, ordinal);
+    // Without the head the server named, nothing can be replaced deliberately: ask it again.
+    persist(pending(messageId, ordinal, artifact), true, newer === null ? {} : { replace: newer });
+  };
+  const keepIncomplete = (messageId: string, ordinal: number, artifact: ParsedArtifact) =>
+    persist(pending(messageId, ordinal, artifact), true, { keepIncomplete: true });
 
   const close = () => {
     const last = messages[messages.length - 1];
@@ -306,6 +351,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     stateFor,
     open,
     replaceNewer,
+    keepIncomplete,
     openPrism: (prismId, version) => setTarget({ type: "prism", prismId, version }),
     selectVersion: (prismId, version) =>
       setTarget((t) => (t?.type === "prism" && t.prismId === prismId ? { ...t, version } : t)),

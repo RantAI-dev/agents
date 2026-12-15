@@ -284,4 +284,45 @@ describe("cards for answers that went wrong", () => {
     expect(html).toContain("This Prism was edited after this answer");
     expect(html).toContain("Save this one on top");
   });
+
+  test("a recorded conflict names the version a replace overwrites", () => {
+    const html = card({ ...IDLE_CARD, conflict: true, newerVersion: 4 });
+    expect(html).toContain("v4 was saved after this answer started.");
+    expect(html).toContain("Replace v4");
+  });
+});
+
+describe("an artifact in an answer that hit its length limit", () => {
+  const [art] = artifactsIn(
+    '<rantai-artifact id="x" kind="html" title="P"><h1>Hi</h1></rantai-artifact>',
+  );
+  test("is not saved until the person keeps it", () => {
+    if (!art) throw new Error("no artifact");
+    const html = renderToStaticMarkup(
+      <ArtifactCard
+        artifact={art}
+        state={{ ...IDLE_CARD, unsaved: "cut-off" }}
+        onOpen={() => undefined}
+        onKeepIncomplete={() => undefined}
+      />,
+    );
+    expect(html).toContain("Not saved");
+    expect(html).toContain("hit its length limit");
+    expect(html).toContain("Save anyway");
+  });
+
+  test("a draft says why it was not saved and offers no save", () => {
+    if (!art) throw new Error("no artifact");
+    const html = renderToStaticMarkup(
+      <ArtifactCard
+        artifact={art}
+        state={{ ...IDLE_CARD, unsaved: "draft" }}
+        onOpen={() => undefined}
+        onKeepIncomplete={() => undefined}
+      />,
+    );
+    expect(html).toContain(">Draft<");
+    expect(html).toContain("before a tool step");
+    expect(html).not.toContain("Save anyway");
+  });
 });
