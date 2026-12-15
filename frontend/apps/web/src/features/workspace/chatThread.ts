@@ -26,6 +26,8 @@ export interface ThreadMessage {
   attachments?: readonly ChatAttachmentDto[];
   /** What a control asked for with this user turn, so Retry asks for the same. */
   prismIntent?: PrismIntent;
+  /** Whether Prisms were on for this user turn (`requestContext.prismsEnabled`). */
+  prismsEnabled?: boolean;
   /** Tool steps the agent took for this answer, live while it streams. */
   toolCalls?: readonly ToolCallTrace[];
   /** The agent Auto routed this answer to, from the run's `route` frame. */
@@ -74,6 +76,7 @@ export type ThreadAction =
       text: string;
       attachments?: readonly ChatAttachmentDto[] | undefined;
       prismIntent?: PrismIntent | undefined;
+      prismsEnabled?: boolean | undefined;
     }
   | { type: "chat-created"; turn: Turn; chat: ChatSessionDto }
   | { type: "stream-event"; turn: Turn; event: ChatStreamEvent }
@@ -293,6 +296,20 @@ export function intentOf(
   return asked.at(-1)?.prismIntent;
 }
 
+/** Whether Prisms were enabled for the user turn that asked for `assistantId`. */
+export function turnPrismsEnabled(
+  messages: readonly ThreadMessage[],
+  assistantId: string,
+  fallback: boolean,
+): boolean {
+  const idx = messages.findIndex((m) => m.id === assistantId);
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "user") return m.prismsEnabled ?? fallback;
+  }
+  return fallback;
+}
+
 export function threadReducer(state: ChatThread, action: ThreadAction): ChatThread {
   if (isStale(state, action)) return state;
   switch (action.type) {
@@ -318,6 +335,7 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
               ? { attachments: action.attachments }
               : {}),
             ...(action.prismIntent ? { prismIntent: action.prismIntent } : {}),
+            ...(action.prismsEnabled !== undefined ? { prismsEnabled: action.prismsEnabled } : {}),
           },
           { id: action.turn.assistantId, role: "assistant", content: "", status: "streaming" },
         ],
@@ -406,6 +424,10 @@ export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): C
           : {}),
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+        ...(m.requestContext?.prismIntent ? { prismIntent: m.requestContext.prismIntent } : {}),
+        ...(typeof m.requestContext?.prismsEnabled === "boolean"
+          ? { prismsEnabled: m.requestContext.prismsEnabled }
+          : {}),
       })),
   };
 }

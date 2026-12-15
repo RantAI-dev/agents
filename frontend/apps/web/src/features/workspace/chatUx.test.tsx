@@ -23,9 +23,11 @@ import {
   type ThreadMessage,
   emptyThread,
   intentOf,
+  threadFromDetail,
   threadReducer,
+  turnPrismsEnabled,
 } from "./chatThread";
-import { contextFields, runChatTurn } from "./chatTurn";
+import { contextFields, persistedMessageId, runChatTurn } from "./chatTurn";
 import { grownHeight, isUploadShortcut } from "./composerInput";
 import { findPrismBlock } from "./openInPrism";
 import { isNearBottom } from "./useStickToBottom";
@@ -358,6 +360,60 @@ describe("context forwarding", () => {
       designSystemId: "ds1",
       useMemory: false,
     });
+  });
+
+  test("PostMessageRequest forwards focusPrism and retryOf, and rejects client-local ids", () => {
+    const uid = "01950000-0000-7000-8000-000000000010";
+    expect(persistedMessageId(uid)).toBe(uid);
+    expect(persistedMessageId("u-local-1")).toBeNull();
+    expect(persistedMessageId(undefined)).toBeNull();
+
+    const body = contextFields({
+      chatId: "c1",
+      incognito: false,
+      text: "Update title",
+      model: "auto",
+      focusPrism: { prismId: "p9", version: 2 },
+      retryOf: uid,
+    });
+    expect(body.focusPrism).toEqual({ prismId: "p9", version: 2 });
+    expect(body.retryOf).toBe(uid);
+  });
+
+  test("A4: turnPrismsEnabled honors per-turn requestContext.prismsEnabled over global default", () => {
+    const base = { excludeFromMemory: false, status: "active", createdAt: T };
+    const detail = threadFromDetail({
+      session: {
+        id: "c1",
+        title: "T",
+        isIncognito: false,
+        routingMode: "fixed",
+        createdAt: T,
+        updatedAt: T,
+      },
+      messages: [
+        {
+          ...base,
+          id: "u1",
+          seq: 1,
+          role: "user",
+          content: "No prism please",
+          requestContext: { prismRefs: [], prismsEnabled: false },
+        },
+        { ...base, id: "a1", seq: 2, role: "assistant", content: "```html\n<p>hi</p>\n```" },
+        {
+          ...base,
+          id: "u2",
+          seq: 3,
+          role: "user",
+          content: "With prism",
+          requestContext: { prismRefs: [], prismsEnabled: true },
+        },
+        { ...base, id: "a2", seq: 4, role: "assistant", content: "```html\n<p>ok</p>\n```" },
+      ],
+    });
+    expect(turnPrismsEnabled(detail.messages, "a1", true)).toBe(false);
+    expect(turnPrismsEnabled(detail.messages, "a2", false)).toBe(true);
   });
 
   test("what a button asked for goes out, and stays on the question for Retry", async () => {

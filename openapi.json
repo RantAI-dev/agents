@@ -4429,52 +4429,6 @@
         ]
       }
     },
-    "/v1/chats/{id}/prisms/occurrences": {
-      "put": {
-        "tags": [
-          "prisms"
-        ],
-        "operationId": "upsert_chat_prism_occurrence",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Chat session UUID v7",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpsertChatPrismOccurrenceRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Occurrence and slug binding persisted idempotently"
-          },
-          "404": {
-            "description": "Missing or unauthorized chat/prism"
-          }
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/v1/chats/{id}/prisms/save": {
       "post": {
         "tags": [
@@ -14339,6 +14293,17 @@
             },
             "description": "Artifact ordinals a tool loop closed synthetically between steps (drafts, not deliverables)."
           },
+          "requestContext": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RequestContextDto",
+                "description": "What a user turn asked for, so a reload or retry uses the same Prisms, design system and\nfocused Prism. `null` on assistant rows and on rows written before it was stored."
+              }
+            ]
+          },
           "role": {
             "type": "string"
           },
@@ -15470,6 +15435,17 @@
           "kind": {
             "$ref": "#/components/schemas/PrismKind"
           },
+          "language": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodeLanguage",
+                "description": "Script runtime for a `code` Prism; omitted derives it from the entry file extension."
+              }
+            ]
+          },
           "title": {
             "type": "string"
           }
@@ -15551,6 +15527,10 @@
             "items": {
               "$ref": "#/components/schemas/RidPatchOp"
             }
+          },
+          "refreshDesign": {
+            "type": "boolean",
+            "description": "Re-resolve the design snapshot even when the same design system is repeated."
           }
         },
         "additionalProperties": false
@@ -20303,9 +20283,6 @@
       },
       "PostMessageRequest": {
         "type": "object",
-        "required": [
-          "content"
-        ],
         "properties": {
           "agentId": {
             "type": [
@@ -20333,6 +20310,17 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "focusPrism": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrismRef",
+                "description": "The Prism open beside the chat: an ordinary follow-up uses it instead of the most recently\ntouched bound Prism."
+              }
+            ]
           },
           "kbIds": {
             "type": [
@@ -20377,6 +20365,28 @@
                 "description": "An explicit creation or edit intent for this turn (B2b). Absent, the turn follows\nthe chat's bound Prisms and the person's Prism setting."
               }
             ]
+          },
+          "prismRefs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PrismRef"
+            },
+            "description": "The attached Prisms, optionally at a chosen version; a superset of `prismIds`."
+          },
+          "refreshDesign": {
+            "type": "boolean",
+            "description": "Re-pin the design system snapshot on the next saved version even when the same design\nsystem id is repeated."
+          },
+          "retryOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Retry this earlier user message: use its stored content and request context instead of\nanything else in the body, except the model and run id."
           },
           "routing": {
             "type": [
@@ -20792,6 +20802,27 @@
           "deck",
           "code"
         ]
+      },
+      "PrismRef": {
+        "type": "object",
+        "description": "One Prism named by a turn: attached for reference, or open beside the chat.",
+        "required": [
+          "prismId"
+        ],
+        "properties": {
+          "prismId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "PrismRunOutputDto": {
         "type": "object",
@@ -21951,6 +21982,53 @@
           }
         }
       },
+      "RequestContextDto": {
+        "type": "object",
+        "description": "The public shape of a user turn's stored request context. The database row also keeps the\nresolved design snapshot internally so a later manual save of a fence carries it.",
+        "properties": {
+          "designSystemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "focusPrism": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrismRef"
+              }
+            ]
+          },
+          "prismIntent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrismIntent"
+              }
+            ]
+          },
+          "prismRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismRef"
+            }
+          },
+          "prismsEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether Prisms were enabled for this turn; `None` on legacy rows written before A4."
+          }
+        },
+        "additionalProperties": false
+      },
       "ResumePipelineRunRequest": {
         "type": "object",
         "properties": {
@@ -23092,6 +23170,14 @@
           "ordinal"
         ],
         "properties": {
+          "designSystemId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Pin a design system explicitly instead of the originating turn's snapshot."
+          },
           "expectedVersion": {
             "type": [
               "integer",
@@ -23122,6 +23208,10 @@
           "ordinal": {
             "type": "integer",
             "format": "int32"
+          },
+          "refreshDesign": {
+            "type": "boolean",
+            "description": "Re-resolve the design snapshot even when the same design system is repeated."
           },
           "replaceNewer": {
             "type": "boolean",
@@ -24616,45 +24706,6 @@
               "type": "string",
               "format": "uuid"
             }
-          }
-        },
-        "additionalProperties": false
-      },
-      "UpsertChatPrismOccurrenceRequest": {
-        "type": "object",
-        "required": [
-          "messageId",
-          "ordinal",
-          "slug",
-          "prismId",
-          "kind",
-          "version",
-          "contentSha256"
-        ],
-        "properties": {
-          "contentSha256": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/PrismKind"
-          },
-          "messageId": {
-            "type": "string"
-          },
-          "ordinal": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "prismId": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "slug": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int32"
           }
         },
         "additionalProperties": false

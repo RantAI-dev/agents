@@ -36,7 +36,9 @@ export interface ChatThreadViewProps {
   /** Loads full documents into the source viewer; without it only the cited passage shows. */
   api?: DocumentLoader | undefined;
   /** Re-sends a user prompt (and its uploaded files); enables Retry on the latest answer. */
-  onRetry?: ((prompt: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
+  onRetry?:
+    | ((prompt: string, attachments?: readonly ChatAttachmentDto[], retryOf?: string) => void)
+    | undefined;
   /** Resolves uploaded file URLs against the API's base URL. */
   fileUrl?: FileUrl | undefined;
   chatTitle?: string | null | undefined;
@@ -377,7 +379,7 @@ export function ChatThreadView({
                         <button
                           type="button"
                           className="msg__retracted-retry"
-                          onClick={() => onRetry?.(prompt ?? "", asked?.attachments)}
+                          onClick={() => onRetry?.(prompt ?? "", asked?.attachments, asked?.id)}
                         >
                           Try again
                         </button>
@@ -390,7 +392,7 @@ export function ChatThreadView({
                           prismSource={proseOf(parts)}
                           onRetry={
                             canRetry && !thread.streaming
-                              ? () => onRetry?.(prompt ?? "", asked?.attachments)
+                              ? () => onRetry?.(prompt ?? "", asked?.attachments, asked?.id)
                               : undefined
                           }
                           onSaveAsPrism={

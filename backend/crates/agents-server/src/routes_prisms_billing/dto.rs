@@ -124,6 +124,9 @@ pub struct CreatePrismRequest {
     pub body_content: Option<String>,
     #[serde(default)]
     pub design_system_id: Option<Uuid>,
+    /// Script runtime for a `code` Prism; omitted derives it from the entry file extension.
+    #[serde(default)]
+    pub language: Option<agents_sandbox::CodeLanguage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -140,6 +143,9 @@ pub struct CreatePrismVersionRequest {
     pub expected_base_version: Option<i32>,
     #[serde(default)]
     pub design_system_id: Option<Uuid>,
+    /// Re-resolve the design snapshot even when the same design system is repeated.
+    #[serde(default)]
+    pub refresh_design: bool,
     /// Script runtime for a `code` version; omitted inherits the base version's language.
     #[serde(default)]
     pub language: Option<agents_sandbox::CodeLanguage>,
@@ -276,6 +282,12 @@ pub struct SaveChatPrismRequest {
     /// message itself and never trusts a body from the client.
     #[serde(default)]
     pub fence: Option<FenceArtifactRequest>,
+    /// Pin a design system explicitly instead of the originating turn's snapshot.
+    #[serde(default)]
+    pub design_system_id: Option<Uuid>,
+    /// Re-resolve the design snapshot even when the same design system is repeated.
+    #[serde(default)]
+    pub refresh_design: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -296,18 +308,6 @@ pub struct SaveChatPrismResponse {
     /// The published version this Prism shows; `null` when not ready.
     #[serde(default)]
     pub current_version: Option<i32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UpsertChatPrismOccurrenceRequest {
-    pub message_id: String,
-    pub ordinal: i32,
-    pub slug: String,
-    pub prism_id: Uuid,
-    pub kind: PrismKind,
-    pub version: i32,
-    pub content_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

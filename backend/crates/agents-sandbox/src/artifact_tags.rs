@@ -390,6 +390,16 @@ pub fn parse_attributes(raw: &str) -> HashMap<String, String> {
     out
 }
 
+/// FNV-1a 64-bit: a tiny dependency-free stable digest for keeping truncated slugs distinct.
+fn short_hash(value: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 pub fn slugify(value: &str) -> String {
     let mut out = String::new();
     let mut last_dash = true;
@@ -403,7 +413,18 @@ pub fn slugify(value: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('-');
-    trimmed.chars().take(64).collect()
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 64 {
+        return chars.into_iter().collect();
+    }
+    let digest = short_hash(value);
+    let prefix: String = chars
+        .into_iter()
+        .take(64 - digest.len() - 1)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned();
+    format!("{prefix}-{digest}")
 }
 
 fn fence_match(line: &str) -> Option<(String, String)> {
@@ -932,6 +953,20 @@ mod tests {
             single_fenced_artifact(mixed).map(|a| a.kind),
             Some(PrismKind::Mermaid)
         );
+    }
+
+    #[test]
+    fn long_ids_keep_distinct_slugs_within_the_cap() {
+        let prefix = "a".repeat(64);
+        let first = format!("{prefix}111111");
+        let second = format!("{prefix}222222");
+        let slug_first = slugify(&first);
+        let slug_second = slugify(&second);
+        assert!(slug_first.chars().count() <= 64, "{slug_first}");
+        assert!(slug_second.chars().count() <= 64, "{slug_second}");
+        assert_ne!(slug_first, slug_second);
+        // Short ids are unchanged.
+        assert_eq!(slugify("Chart One"), "chart-one");
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub(crate) struct ChatMessageInsert<'a> {
     pub prism_draft_ordinals: &'a [i32],
     /// The model that generated an assistant answer, when known.
     pub model: Option<&'a str>,
+    /// What a user turn asked for; `None` on assistant rows.
+    pub request_context: Option<&'a super::super::common::StoredRequestContext>,
 }
 
 /// # Errors
@@ -43,12 +45,17 @@ pub(crate) async fn insert_chat_message(
     session_id: Uuid,
     message: ChatMessageInsert<'_>,
 ) -> Result<(), sqlx::Error> {
+    let request_context = message
+        .request_context
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| sqlx::Error::Protocol("request context serialization".to_owned()))?;
     sqlx::query(
         "INSERT INTO chat_messages \
          (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, \
           attachments, status, retraction_reason, routed_agent_id, route_step, decision_id, \
-          stopped, agent_version_id, finish_outcome, prism_draft_ordinals, model) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
+          stopped, agent_version_id, finish_outcome, prism_draft_ordinals, model, request_context) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)",
     )
     .bind(message.id)
     .bind(tx.tenant_id().as_uuid())
@@ -69,6 +76,7 @@ pub(crate) async fn insert_chat_message(
     .bind(message.finish_outcome)
     .bind(message.prism_draft_ordinals)
     .bind(message.model)
+    .bind(request_context.map(Json))
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -183,6 +191,7 @@ mod tests {
                 finish_outcome: None,
                 prism_draft_ordinals: &[],
                 model: None,
+                request_context: None,
             })
             .await?;
             Ok(id)
@@ -216,6 +225,7 @@ mod tests {
                 finish_outcome: None,
                 prism_draft_ordinals: &[],
                 model: None,
+                request_context: None,
             })
             .await?;
 
@@ -263,6 +273,7 @@ mod tests {
                 finish_outcome: Some("completed"),
                 prism_draft_ordinals: &[],
                 model: None,
+                request_context: None,
             })
             .await?;
 
@@ -305,6 +316,7 @@ mod tests {
                     finish_outcome: Some(outcome),
                     prism_draft_ordinals: &[],
                     model: None,
+                    request_context: None,
                 })
                 .await?;
             let (content, status, _reason, finish) =

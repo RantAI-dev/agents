@@ -340,44 +340,33 @@ async fn sota_prism_security_design_snapshots_duplicate_search_and_chat_bindings
         .and_then(Value::as_str)
         .ok_or("missing chat id")?;
 
-    let put_occ = app
-        .clone()
-        .oneshot(request(
-            Method::PUT,
-            format!("/v1/chats/{chat_id}/prisms/occurrences"),
-            Some(&tok_a),
-            Some(json!({
-                "messageId": "msg-1",
-                "ordinal": 0,
-                "slug": "rev-review",
-                "prismId": created.id,
-                "kind": "html",
-                "version": 1,
-                "contentSha256": sha256_hex(html_body),
-            })),
-        )?)
+    {
+        let chat_id = Uuid::parse_str(chat_id)?;
+        let mut tx = pool.begin_tenant(tenant_a, Some(owner_a)).await?;
+        sqlx::query(
+            "INSERT INTO chat_prism_bindings \
+               (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256) \
+             VALUES ($1, $2, 'rev-review', $3, 'html', 1, $4)",
+        )
+        .bind(tenant_a.as_uuid())
+        .bind(chat_id)
+        .bind(created.id)
+        .bind(sha256_hex(html_body))
+        .execute(tx.conn())
         .await?;
-    assert_eq!(put_occ.status(), StatusCode::NO_CONTENT);
-
-    // Idempotent replay from a second device succeeds without duplicating.
-    let put_replay = app
-        .clone()
-        .oneshot(request(
-            Method::PUT,
-            format!("/v1/chats/{chat_id}/prisms/occurrences"),
-            Some(&tok_a),
-            Some(json!({
-                "messageId": "msg-1",
-                "ordinal": 0,
-                "slug": "rev-review",
-                "prismId": created.id,
-                "kind": "html",
-                "version": 1,
-                "contentSha256": sha256_hex(html_body),
-            })),
-        )?)
+        sqlx::query(
+            "INSERT INTO chat_prism_occurrences \
+               (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256) \
+             VALUES ($1, $2, 'msg-1', 0, 'rev-review', $3, 1, $4)",
+        )
+        .bind(tenant_a.as_uuid())
+        .bind(chat_id)
+        .bind(created.id)
+        .bind(sha256_hex(html_body))
+        .execute(tx.conn())
         .await?;
-    assert_eq!(put_replay.status(), StatusCode::NO_CONTENT);
+        tx.commit().await?;
+    }
 
     let reg_ok = app
         .clone()
