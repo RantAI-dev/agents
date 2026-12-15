@@ -826,6 +826,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unbalanced_backtick_does_not_swallow_the_real_close() {
+        let content = "<rantai-artifact id=\"r\" kind=\"react\" title=\"R\">\nexport default function App() {\n  return <p>Press ` to open</p>;\n}\n</rantai-artifact>\nDone.";
+        let parsed = parse_answer_artifacts(content);
+        assert_eq!(parsed.first().map(|a| a.incomplete), Some(false));
+        assert_eq!(parsed.first().map(|a| a.saveable), Some(true));
+    }
+
+    #[test]
     fn a_literal_close_tag_inside_an_html_comment_does_not_truncate() {
         let content = "<rantai-artifact id=\"p\" kind=\"html\" title=\"P\">\n<!-- </rantai-artifact> -->\n<p>ok</p>\n</rantai-artifact>";
         let parsed = parse_answer_artifacts(content);

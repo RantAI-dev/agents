@@ -886,10 +886,7 @@ impl CubeSandboxClient {
             .exec_command(
                 handle,
                 "/bin/sh",
-                &[
-                    "-c",
-                    "for f in /work/out/* /work/out/.[!.]* /work/out/..?*; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && basename \"$f\"; done",
-                ],
+                &["-c", LIST_OUTPUTS],
                 &[],
                 "/work/out",
                 Duration::from_secs(5),
@@ -954,6 +951,11 @@ impl CubeSandboxClient {
     }
 }
 
+/// Names of the regular files in `/work/out`, hidden ones included so they can be reported.
+/// `if` keeps a glob that matched nothing from ending the loop, and so the listing, with status 1.
+const LIST_OUTPUTS: &str = "for f in /work/out/* /work/out/.[!.]* /work/out/..?*; do \
+     if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then basename \"$f\"; fi; done";
+
 fn listing_failed(outcome: &ExecOutcome) -> bool {
     outcome.exit_code != 0 || outcome.incomplete || outcome.timed_out
 }
@@ -971,7 +973,33 @@ fn output_listing_names(stdout: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecOutcome, fresh_out_dir_command, listing_failed, output_listing_names};
+    use super::{
+        ExecOutcome, LIST_OUTPUTS, fresh_out_dir_command, listing_failed, output_listing_names,
+    };
+
+    /// The listing runs in a shell the fake server never starts, so run the real command here.
+    #[test]
+    fn the_output_listing_succeeds_when_some_globs_match_nothing() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("rantai-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("chart.png"), b"x")?;
+        std::fs::write(dir.join(".hidden"), b"x")?;
+        let script = LIST_OUTPUTS.replace("/work/out", &dir.to_string_lossy());
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "an unmatched glob failed the listing"
+        );
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(output_listing_names(&listed), vec![".hidden", "chart.png"]);
+        Ok(())
+    }
     use crate::connect_frames::encode_connect_frame;
 
     fn outcome(exit_code: i32, stdout: &str, incomplete: bool, timed_out: bool) -> ExecOutcome {

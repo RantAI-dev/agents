@@ -33,11 +33,7 @@ fn validate_end(end: &Value) -> Result<ValidEnd, String> {
     let Some(obj) = end.as_object() else {
         return Err("end is not an object".to_owned());
     };
-    for key in obj.keys() {
-        if !matches!(key.as_str(), "exitCode" | "exited" | "status" | "error") {
-            return Err(format!("unknown end field {key}"));
-        }
-    }
+    // Fields the protocol may add later are ignored; the known ones must have their types.
     let exit_code = match obj.get("exitCode") {
         None => 0,
         Some(value) => {
@@ -154,8 +150,12 @@ pub(crate) fn decode_connect_frames(buf: &[u8]) -> (i32, String, String, bool) {
                     Ok(parsed) => {
                         saw_valid_end = true;
                         exit_code = Some(parsed.exit_code);
+                        // The process's own failure: text for stderr, not a broken stream.
                         if let Some(error) = parsed.error {
-                            issues.push(error);
+                            if !stderr_bytes.is_empty() && !stderr_bytes.ends_with(b"\n") {
+                                stderr_bytes.push(b'\n');
+                            }
+                            stderr_bytes.extend_from_slice(error.as_bytes());
                         }
                     }
                     Err(reason) => {
@@ -244,6 +244,23 @@ mod tests {
     }
 
     #[test]
+    fn a_field_the_protocol_added_later_does_not_spoil_a_valid_end() {
+        let stream = end_frame(&serde_json::json!({"exitCode": 0, "cpuMs": 12}));
+        let (exit, _stdout, _stderr, incomplete) = decode_connect_frames(&stream);
+        assert!(!incomplete);
+        assert_eq!(exit, 0);
+    }
+
+    #[test]
+    fn a_process_error_on_its_end_is_stderr_not_a_broken_stream() {
+        let stream = end_frame(&serde_json::json!({"exitCode": 1, "error": "exit status 1"}));
+        let (exit, _stdout, stderr, incomplete) = decode_connect_frames(&stream);
+        assert!(!incomplete, "a script that failed still finished");
+        assert_eq!(exit, 1);
+        assert_eq!(stderr, "exit status 1");
+    }
+
+    #[test]
     fn a_valid_non_zero_exit_is_kept() {
         let stream = end_frame(&serde_json::json!({"exitCode": 3}));
         let (exit, _stdout, _stderr, incomplete) = decode_connect_frames(&stream);
@@ -256,7 +273,7 @@ mod tests {
         for bad in [
             serde_json::json!("not an object"),
             serde_json::json!(null),
-            serde_json::json!({"unknownField": true}),
+            serde_json::json!({"exitCode": "0"}),
             serde_json::json!({"exitCode": 999}),
             serde_json::json!({"exitCode": 1_000_000_000_000_i64}),
         ] {

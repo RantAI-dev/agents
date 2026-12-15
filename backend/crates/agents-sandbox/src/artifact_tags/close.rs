@@ -267,11 +267,14 @@ fn find_close_heuristic(content: &str, from: usize) -> Option<(usize, usize)> {
     first
 }
 
+/// A language scan that finds nothing (an unbalanced quote or comment swallowed the real close)
+/// falls back to the heuristic, so a closed tag is never read as cut off.
 pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<(usize, usize)> {
-    match scan {
+    let scanned = match scan {
         CloseScan::Js => find_close_js(content, from),
         CloseScan::Python => find_close_python(content, from),
         CloseScan::Html => find_close_html(content, from),
-        CloseScan::Heuristic => find_close_heuristic(content, from),
-    }
+        CloseScan::Heuristic => None,
+    };
+    scanned.or_else(|| find_close_heuristic(content, from))
 }
