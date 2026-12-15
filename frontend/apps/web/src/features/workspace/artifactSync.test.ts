@@ -10,7 +10,7 @@ import {
   saveArtifact,
 } from "./artifactSync";
 import type { ParsedArtifact } from "./artifacts";
-import { openBlock } from "./openInPrism";
+import { PROSE_BLOCK_ORDINAL, openBlock } from "./openInPrism";
 
 const PRISM = "0193b5c2-0000-7000-8000-0000000000b1";
 
@@ -238,17 +238,36 @@ describe("optimistic lock on saveVersion", () => {
 });
 
 describe("Open in Prism", () => {
+  const block = { kind: "svg" as const, body: "<svg/>\n" };
+
+  test("saves the block as the answer's occurrence, so a reload finds the same Prism", async () => {
+    const { api, seen } = mockApi(() => savedAs(1, "fence-svg-1001"));
+    const made = await openBlock(api, CHAT, ANSWER, block, "Logo");
+    expect(made).toEqual({ prismId: PRISM, version: 1 });
+    expect(seen[0]).toMatchObject({ method: "POST", path: SAVE });
+    expect(seen[0]?.body).toEqual({
+      messageId: ANSWER,
+      ordinal: PROSE_BLOCK_ORDINAL,
+      fence: { kind: "svg", language: null, title: "Logo", body: "<svg/>\n" },
+    });
+  });
+
   test("a second press opens the same Prism; a failed one can be tried again", async () => {
     let down = true;
     const { api, seen } = mockApi(() =>
-      down
-        ? errorEnvelope(503, "unavailable", "down")
-        : json({ id: PRISM, title: "T", kind: "svg", latestVersion: 1, createdAt: "" }, 201),
+      down ? errorEnvelope(503, "unavailable", "down") : savedAs(1, "fence-svg-1001"),
     );
-    const open = () => openBlock(api, "c1", { kind: "svg", body: "<svg/>" });
+    const open = () => openBlock(api, "c1", ANSWER, block);
     await expect(open()).rejects.toThrow();
     down = false;
     expect(await Promise.all([open(), open()])).toHaveLength(2);
     expect(seen).toHaveLength(2);
+  });
+
+  test("a Prism edited since it was saved opens at its latest version", async () => {
+    const { api } = mockApi(() =>
+      errorEnvelope(409, "prism_conflict", "moved", { prismId: PRISM, latestVersion: 4 }),
+    );
+    expect(await openBlock(api, "c2", ANSWER, block)).toEqual({ prismId: PRISM, version: 4 });
   });
 });

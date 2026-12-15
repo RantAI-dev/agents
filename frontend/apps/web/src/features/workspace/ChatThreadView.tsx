@@ -53,7 +53,8 @@ export interface ChatThreadViewProps {
   /** Resends an edited user prompt, with its uploaded files, as a new turn. */
   onEdit?: ((text: string, attachments?: readonly ChatAttachmentDto[]) => void) | undefined;
   /** Saves a fenced html/svg/mermaid block from an answer as a prism. */
-  onSaveAsPrism?: ((block: PrismBlock) => unknown) | undefined;
+  /** Opens a prose block of a stored answer in Prism. */
+  onSaveAsPrism?: ((messageId: string, block: PrismBlock) => unknown) | undefined;
   /** The docked composer, kept in the conversation pane so the source viewer sits beside both. */
   footer?: ReactNode;
   /** Inline artifact cards: their saved state and what clicking one opens. */
@@ -393,7 +394,9 @@ export function ChatThreadView({
                               : undefined
                           }
                           onSaveAsPrism={
-                            thread.incognito || m.status !== "done" ? undefined : onSaveAsPrism
+                            thread.incognito || m.status !== "done" || !onSaveAsPrism
+                              ? undefined
+                              : (block: PrismBlock) => onSaveAsPrism(m.storedId ?? m.id, block)
                           }
                         />
                       ) : null}

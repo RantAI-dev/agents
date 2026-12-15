@@ -340,9 +340,10 @@ export function WorkspaceShell({
     );
 
   /** Saves the fenced block as a Prism and opens it beside the chat; the thread stays put. */
-  const openInPrism = async (block: PrismBlock, title: string | null) => {
-    const made = await openBlock(api, thread.chatId, block, title);
-    artifacts.openPrism(made.id, made.latestVersion || 1);
+  const openInPrism = async (messageId: string, block: PrismBlock, title: string | null) => {
+    if (!thread.chatId) return;
+    const made = await openBlock(api, thread.chatId, messageId, block, title);
+    artifacts.openPrism(made.prismId, made.version);
   };
 
   const openInStudio = (prismId: string) => {
@@ -500,7 +501,7 @@ export function WorkspaceShell({
             onSwitchAgent={agentSwitch.onSwitchAgent}
             offSwitch={(id) => offSwitchFor(off, id, defaultJustChat?.id)}
             fileUrl={(a) => api.fileContentUrl(a.contentUrl || a.id)}
-            onSaveAsPrism={(block) => openInPrism(block, chatTitle)}
+            onSaveAsPrism={(messageId, block) => openInPrism(messageId, block, chatTitle)}
             chatTitle={chatTitle}
             projectName={activeProject?.name ?? null}
             agentName={activeModeName}
