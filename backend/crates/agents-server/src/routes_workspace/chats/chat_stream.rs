@@ -345,6 +345,7 @@ pub(super) async fn run(request: RunRequest) {
                 RunStatus::Completed => StreamEventKind::RunCompleted {
                     user_message_id,
                     assistant_message_id,
+                    model: (!model.is_empty()).then_some(model),
                 },
                 RunStatus::Cancelled => StreamEventKind::RunCancelled {
                     user_message_id,

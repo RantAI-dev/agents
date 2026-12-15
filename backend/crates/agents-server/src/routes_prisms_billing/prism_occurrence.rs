@@ -29,7 +29,8 @@ pub(super) async fn write_occurrence(
         let updated = sqlx::query(
             "UPDATE chat_prism_occurrences SET slug = $5, prism_id = $6, version = $7, \
                 content_sha256 = $8, outcome = 'saved', base_version = $9, \
-                repair_status = NULL, repair_claimed_at = NULL \
+                actor_user_id = $10, repair_status = NULL, repair_claimed_at = NULL, \
+                repaired_from_version = NULL \
              WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4 \
                AND outcome = 'conflict'",
         )
@@ -42,6 +43,7 @@ pub(super) async fn write_occurrence(
         .bind(saved.version)
         .bind(&saved.sha256)
         .bind(saved.base_version)
+        .bind(principal.user_id.as_uuid())
         .execute(tx.conn())
         .await
         .map_err(|_| internal())?;
@@ -64,8 +66,8 @@ async fn insert_occurrence(
     let inserted = sqlx::query(
         "INSERT INTO chat_prism_occurrences \
            (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256, \
-            outcome, base_version) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'saved', $9) \
+            outcome, base_version, actor_user_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'saved', $9, $10) \
          ON CONFLICT (tenant_id, chat_id, message_id, ordinal) DO NOTHING",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -77,6 +79,7 @@ async fn insert_occurrence(
     .bind(saved.version)
     .bind(&saved.sha256)
     .bind(saved.base_version)
+    .bind(principal.user_id.as_uuid())
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;
@@ -133,8 +136,8 @@ pub(crate) async fn record_conflict(
     sqlx::query(
         "INSERT INTO chat_prism_occurrences \
            (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256, \
-            outcome, base_version) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'conflict', $9) \
+            outcome, base_version, actor_user_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'conflict', $9, $10) \
          ON CONFLICT (tenant_id, chat_id, message_id, ordinal) DO NOTHING",
     )
     .bind(principal.tenant_id.as_uuid())
@@ -146,6 +149,7 @@ pub(crate) async fn record_conflict(
     .bind(latest_version)
     .bind(sha256_hex(&artifact.body))
     .bind(base_version)
+    .bind(principal.user_id.as_uuid())
     .execute(tx.conn())
     .await
     .map_err(|_| internal())?;

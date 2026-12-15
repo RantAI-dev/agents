@@ -5,6 +5,7 @@ use crate::common::*;
 
 mod identity;
 mod r3b_fixes;
+mod r4b_fixes;
 
 use std::error::Error;
 use std::sync::Arc;

@@ -7,6 +7,7 @@ use crate::common::*;
 mod history_refresh;
 mod published_head;
 mod r3b_fixes;
+mod r4b_fixes;
 mod repair_guards;
 mod request_context;
 

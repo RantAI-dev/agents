@@ -2,6 +2,7 @@
 
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
+use agents_db::rbac::{AccessLevel, AuthzRequest};
 use agents_kernel::{ApiError, ErrorCode, FieldError};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, PrismKind};
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 use super::prism_save::{ArtifactSaveBase, SavedArtifact, content_type_for, language_from_entry};
 use super::prism_sync::resolve_design_snapshot;
+use super::shared::authorize;
 
 pub(super) fn prism_kind_str(kind: PrismKind) -> &'static str {
     match kind {
@@ -274,6 +276,57 @@ pub(super) async fn reconcile_legacy_binding(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     Ok(())
+}
+
+/// Returns whether `principal` currently holds `prism.view` on `prism_id`.
+pub(super) async fn can_view_prism(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    prism_id: Uuid,
+) -> bool {
+    authorize(
+        tx,
+        &AuthzRequest {
+            user_id: principal.user_id,
+            feature_key: "prisms".to_owned(),
+            permission: "prism.view".to_owned(),
+            resource_kind: "prism".to_owned(),
+            resource_id: prism_id,
+            required_level: AccessLevel::View,
+            target_org_unit_id: None,
+        },
+        ErrorCode::NotFound,
+    )
+    .await
+    .is_ok()
+}
+
+/// Returns true only when `body` matches the exact invalid predecessor version that automatic
+/// repair replaced (`repaired_from_version`), never an unrelated earlier version.
+pub(super) async fn matches_repaired_predecessor(
+    tx: &mut TenantTx<'_>,
+    tenant: Uuid,
+    prism_id: Uuid,
+    repaired_from_version: Option<i32>,
+    body: &str,
+) -> Result<bool, ApiError> {
+    let Some(pre_version) = repaired_from_version else {
+        return Ok(false);
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS( \
+           SELECT 1 FROM prism_versions \
+           WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+             AND body_content = $4 \
+         )",
+    )
+    .bind(tenant)
+    .bind(prism_id)
+    .bind(pre_version)
+    .bind(body)
+    .fetch_one(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))
 }
 
 /// Serialises one save path with the occurrence or binding it changes.

@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 use super::prism_occurrence::write_occurrence;
 use super::prism_save_helpers::{
-    advisory_lock, design_for_base, effective_design_for_version, is_known_prism, known_head_for,
-    known_shown_for, reconcile_legacy_binding, saved_by_old_client, scoped_binding_key,
+    advisory_lock, can_view_prism, design_for_base, effective_design_for_version, is_known_prism,
+    known_head_for, known_shown_for, matches_repaired_predecessor, reconcile_legacy_binding,
+    saved_by_old_client, scoped_binding_key,
 };
 pub(crate) use super::prism_save_helpers::{check_language_conflict, set_entry_file_metadata};
 use super::shared::authorize;
@@ -45,6 +46,9 @@ pub struct ArtifactSaveBase {
     pub replace_newer: bool,
     /// The exact Prism head a deliberate overwrite chose when replacing a recorded conflict.
     pub expected_version: Option<i32>,
+    /// Internal: the exact physical head already confirmed for a recorded-conflict overwrite, so
+    /// `stale_published` does not loop on 409 while a concurrent move past this head still conflicts.
+    pub confirmed_replace_version: Option<i32>,
     /// The model this turn runs, recorded on every version the save writes.
     pub model: Option<String>,
     /// The Prism whose head the prompt carried, and that head's version: a save
@@ -390,9 +394,11 @@ pub async fn save_answer_artifact(
         String,
         Option<i32>,
         Option<String>,
+        Option<i32>,
     );
     let stored: Option<StoredOccurrenceRow> = sqlx::query_as(
-        "SELECT prism_id, version, slug, content_sha256, outcome, base_version, repair_status \
+        "SELECT prism_id, version, slug, content_sha256, outcome, base_version, repair_status, \
+                repaired_from_version \
          FROM chat_prism_occurrences \
          WHERE tenant_id = $1 AND chat_id = $2 AND message_id = $3 AND ordinal = $4",
     )
@@ -403,7 +409,17 @@ pub async fn save_answer_artifact(
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?;
-    if let Some((prism_id, version, slug, sha, outcome, base_version, repair_status)) = stored {
+    if let Some((
+        prism_id,
+        version,
+        slug,
+        sha,
+        outcome,
+        base_version,
+        repair_status,
+        repaired_from_version,
+    )) = stored
+    {
         let prism_now: Option<(i32, String)> = sqlx::query_as(
             "SELECT latest_version, kind FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
@@ -414,22 +430,7 @@ pub async fn save_answer_artifact(
         .map_err(|_| internal())?;
         if let Some((latest_version, stored_kind)) = prism_now {
             // Require current `prism.view` before exposing or replaying any stored occurrence.
-            if authorize(
-                tx,
-                &AuthzRequest {
-                    user_id: principal.user_id,
-                    feature_key: "prisms".to_owned(),
-                    permission: "prism.view".to_owned(),
-                    resource_kind: "prism".to_owned(),
-                    resource_id: prism_id,
-                    required_level: AccessLevel::View,
-                    target_org_unit_id: None,
-                },
-                ErrorCode::NotFound,
-            )
-            .await
-            .is_err()
-            {
+            if !can_view_prism(tx, principal, prism_id).await {
                 return Ok(SaveOutcome::NotSaved {
                     reason: NotSavedReason::NotFound,
                     binding_key: slug,
@@ -444,20 +445,14 @@ pub async fn save_answer_artifact(
                 if sha != requested_sha {
                     let matches_pre_repair = outcome != "conflict"
                         && repair_status.as_deref() == Some("repaired")
-                        && sqlx::query_scalar::<_, bool>(
-                            "SELECT EXISTS( \
-                               SELECT 1 FROM prism_versions \
-                               WHERE tenant_id = $1 AND prism_id = $2 AND version < $3 \
-                                 AND body_content = $4 \
-                             )",
+                        && matches_repaired_predecessor(
+                            tx,
+                            tenant,
+                            prism_id,
+                            repaired_from_version,
+                            &artifact.body,
                         )
-                        .bind(tenant)
-                        .bind(prism_id)
-                        .bind(version)
-                        .bind(&artifact.body)
-                        .fetch_one(tx.conn())
-                        .await
-                        .map_err(|_| internal())?;
+                        .await?;
                     if !matches_pre_repair {
                         return Err(ApiError::new(ErrorCode::InvalidRequest));
                     }
@@ -557,8 +552,10 @@ pub async fn save_answer_artifact(
     let overwrite_conflict = forced_target.is_some();
     let effective_base = overwrite_conflict.then(|| {
         let mut base = base.clone();
+        let confirmed_head = forced_target.map(|(_, head)| head);
         base.replace_newer = false;
-        base.expected_head = forced_target.map(|(_, head)| head);
+        base.expected_head = confirmed_head;
+        base.confirmed_replace_version = confirmed_head;
         base
     });
     let base = effective_base.as_ref().unwrap_or(base);
@@ -568,6 +565,13 @@ pub async fn save_answer_artifact(
         && let Some(saved) =
             saved_by_old_client(tx, tenant, chat, message_id, ordinal, &sha, &kind).await?
     {
+        if !can_view_prism(tx, principal, saved.prism_id).await {
+            return Ok(SaveOutcome::NotSaved {
+                reason: NotSavedReason::NotFound,
+                binding_key: early_key,
+                kind,
+            });
+        }
         reconcile_legacy_binding(tx, principal, chat, &saved, &kind).await?;
         return write_occurrence(tx, principal, chat, message_id, ordinal, false, saved).await;
     }
@@ -835,7 +839,9 @@ async fn existing_version(
         }));
     }
     let shown = known_shown_for(base, bound_prism);
+    let confirmed_head = base.confirmed_replace_version == Some(head_version);
     let stale_published = !base.explicit_restore
+        && !confirmed_head
         && matches!((shown, published_version), (Some(shown), Some(pub_v)) if shown < pub_v);
     if (head_version != expected_head || stale_published) && !base.replace_newer {
         let base_version = if stale_published {

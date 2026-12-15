@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use agents_auth::sessions::{ActorRef, Principal};
 use agents_db::ai_policy::{AiPolicyStore, TenantAiPolicy};
+use agents_db::rbac::AccessLevel;
 use agents_kernel::{ApiError, ErrorCode, TenantId, UserId};
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
@@ -15,6 +16,7 @@ use super::prism_validate::{
     CheckInput, OccurrenceKey, PendingPrismCheck, finish_validation, load_check_input,
     parse_diagnostics, validate_body,
 };
+use super::shared::{authorize, resource_request};
 use crate::AppState;
 use crate::routes_workspace::chat_guard::compiled_policy;
 
@@ -31,6 +33,7 @@ const IDLE_POLL: Duration = Duration::from_secs(2);
 struct ClaimedCheck {
     tenant_id: TenantId,
     owner_user_id: UserId,
+    repair_user_id: UserId,
     prism_id: Uuid,
     version: i32,
     claimed_at: DateTime<Utc>,
@@ -41,7 +44,7 @@ struct ClaimedCheck {
 
 struct StrandedRepair {
     tenant_id: TenantId,
-    owner_user_id: UserId,
+    actor_user_id: UserId,
     check: PendingPrismCheck,
     diagnostics: Vec<String>,
     policy: TenantAiPolicy,
@@ -110,8 +113,8 @@ async fn claim_next_in_tenant(
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
     let input = load_check_input(&mut tx, tenant_id.as_uuid(), prism_id, version).await?;
-    let occurrence: Option<(Uuid, String, i32)> = sqlx::query_as(
-        "SELECT chat_id, message_id, ordinal FROM chat_prism_occurrences \
+    let occurrence: Option<(Uuid, String, i32, Option<Uuid>)> = sqlx::query_as(
+        "SELECT chat_id, message_id, ordinal, actor_user_id FROM chat_prism_occurrences \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 AND outcome = 'saved' \
          ORDER BY created_at DESC LIMIT 1",
     )
@@ -133,13 +136,18 @@ async fn claim_next_in_tenant(
     tx.commit()
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let repair_user_id = occurrence
+        .as_ref()
+        .and_then(|(_, _, _, actor)| *actor)
+        .unwrap_or(owner_user_id);
     Ok(Some(ClaimedCheck {
         tenant_id,
         owner_user_id: UserId::from_uuid(owner_user_id),
+        repair_user_id: UserId::from_uuid(repair_user_id),
         prism_id,
         version,
         claimed_at,
-        occurrence: occurrence.map(|(chat_id, message_id, ordinal)| OccurrenceKey {
+        occurrence: occurrence.map(|(chat_id, message_id, ordinal, _)| OccurrenceKey {
             chat_id,
             message_id,
             ordinal,
@@ -151,113 +159,170 @@ async fn claim_next_in_tenant(
 
 /// Finds an eligible `invalid` AI version whose occurrence never had repair claimed (e.g. a
 /// crash right after `finish_validation(invalid)`) or whose repair claim went stale.
+/// Paginates by `(checked_at, prism_id, version)` so ineligible rows can never starve eligible
+/// repairs behind them.
 async fn find_stranded_repair_in_tenant(
     state: &AppState,
     tenant_uuid: Uuid,
 ) -> Result<Option<StrandedRepair>, ApiError> {
+    const PAGE_SIZE: i64 = 25;
     let Some(pool) = state.db.as_ref() else {
         return Err(ApiError::new(ErrorCode::Unavailable));
     };
     let tenant_id = TenantId::from_uuid(tenant_uuid);
-    let mut tx = pool
-        .begin_tenant(tenant_id, None)
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    type StrandedRow = (Uuid, Uuid, String, i32, Uuid, i32, Option<String>);
-    let candidates: Vec<StrandedRow> = sqlx::query_as(
-        "SELECT p.owner_user_id, o.chat_id, o.message_id, o.ordinal, v.prism_id, v.version, \
-                v.validation_diagnostics \
-         FROM prism_versions v \
-         JOIN prisms p \
-           ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
-          AND p.deleted_at IS NULL AND p.latest_version = v.version \
-         JOIN chat_prism_occurrences o \
-           ON o.tenant_id = v.tenant_id AND o.prism_id = v.prism_id \
-          AND o.version = v.version AND o.outcome = 'saved' \
-         WHERE v.tenant_id = $1 \
-           AND v.origin = 'ai' \
-           AND v.validation_status = 'invalid' \
-           AND o.message_id ~ '^[0-9a-fA-F-]{36}$' \
-           AND ( \
-             (o.repair_status IS NULL \
-              AND COALESCE(v.validation_checked_at, v.created_at) \
-                  <= now() - make_interval(secs => $2)) \
-             OR (o.repair_status = 'repairing' \
-                 AND o.repair_claimed_at < now() - make_interval(mins => $3)) \
-           ) \
-         ORDER BY COALESCE(v.validation_checked_at, v.created_at) ASC, v.version ASC \
-         LIMIT 10",
-    )
-    .bind(tenant_id.as_uuid())
-    .bind(PENDING_GRACE_SECONDS)
-    .bind(REPAIR_STALE_MINUTES)
-    .fetch_all(tx.conn())
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let policy = if candidates.is_empty() {
-        None
-    } else {
-        Some(
-            AiPolicyStore::get(&mut tx)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?,
-        )
-    };
-    tx.commit()
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let Some(policy) = policy else {
-        return Ok(None);
-    };
-    // `chat_sessions` and `chat_messages` are RLS-scoped to `app_user_id()`, so verify message
-    // eligibility under the Prism owner's user scope.
-    for (owner_user_id, chat_id, message_id, ordinal, prism_id, version, diagnostics) in candidates
-    {
-        let owner = UserId::from_uuid(owner_user_id);
-        let mut user_tx = pool
-            .begin_tenant(tenant_id, Some(owner))
+    type StrandedRow = (
+        Uuid,
+        Uuid,
+        String,
+        i32,
+        Uuid,
+        i32,
+        Option<String>,
+        DateTime<Utc>,
+    );
+    let mut cursor: Option<(DateTime<Utc>, Uuid, i32)> = None;
+    let mut cached_policy: Option<TenantAiPolicy> = None;
+
+    loop {
+        let mut tx = pool
+            .begin_tenant(tenant_id, None)
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let eligible: bool = sqlx::query_scalar(
-            "SELECT EXISTS( \
-               SELECT 1 FROM chat_sessions s \
-               JOIN chat_messages m \
-                 ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
-               WHERE s.tenant_id = $1 AND s.id = $2 \
-                 AND s.is_incognito = false AND s.deleted_at IS NULL \
-                 AND m.status = 'active' AND m.stopped IS NULL \
-                 AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
-                 AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
-             )",
+        let candidates: Vec<StrandedRow> = sqlx::query_as(
+            "SELECT COALESCE(o.actor_user_id, p.owner_user_id), o.chat_id, o.message_id, \
+                    o.ordinal, v.prism_id, v.version, v.validation_diagnostics, \
+                    COALESCE(v.validation_checked_at, v.created_at) AS sort_ts \
+             FROM prism_versions v \
+             JOIN prisms p \
+               ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+              AND p.deleted_at IS NULL AND p.latest_version = v.version \
+             JOIN chat_prism_occurrences o \
+               ON o.tenant_id = v.tenant_id AND o.prism_id = v.prism_id \
+              AND o.version = v.version AND o.outcome = 'saved' \
+             WHERE v.tenant_id = $1 \
+               AND v.origin = 'ai' \
+               AND v.validation_status = 'invalid' \
+               AND o.message_id ~ '^[0-9a-fA-F-]{36}$' \
+               AND ( \
+                 (o.repair_status IS NULL \
+                  AND COALESCE(v.validation_checked_at, v.created_at) \
+                      <= now() - make_interval(secs => $2)) \
+                 OR (o.repair_status = 'repairing' \
+                     AND o.repair_claimed_at < now() - make_interval(mins => $3)) \
+               ) \
+               AND ( \
+                 $4::timestamptz IS NULL \
+                 OR (COALESCE(v.validation_checked_at, v.created_at), v.prism_id, v.version) \
+                    > ($4::timestamptz, $5::uuid, $6::int) \
+               ) \
+             ORDER BY COALESCE(v.validation_checked_at, v.created_at) ASC, v.prism_id ASC, \
+                      v.version ASC \
+             LIMIT $7",
         )
         .bind(tenant_id.as_uuid())
-        .bind(chat_id)
-        .bind(&message_id)
-        .bind(ordinal)
-        .fetch_one(user_tx.conn())
+        .bind(PENDING_GRACE_SECONDS)
+        .bind(REPAIR_STALE_MINUTES)
+        .bind(cursor.map(|(ts, _, _)| ts))
+        .bind(cursor.map(|(_, pid, _)| pid))
+        .bind(cursor.map(|(_, _, ver)| ver))
+        .bind(PAGE_SIZE)
+        .fetch_all(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        user_tx
-            .commit()
+        if !candidates.is_empty() && cached_policy.is_none() {
+            cached_policy = Some(
+                AiPolicyStore::get(&mut tx)
+                    .await
+                    .map_err(|_| ApiError::new(ErrorCode::Internal))?,
+            );
+        }
+        tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        if eligible {
-            return Ok(Some(StrandedRepair {
-                tenant_id,
-                owner_user_id: owner,
-                check: PendingPrismCheck {
-                    chat_id,
-                    message_id,
-                    ordinal,
-                    prism_id,
-                    version,
-                },
-                diagnostics: parse_diagnostics(diagnostics.as_deref()),
-                policy,
-            }));
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let page_len = candidates.len();
+        let Some(policy) = cached_policy.clone() else {
+            return Ok(None);
+        };
+        // `chat_sessions` and `chat_messages` are RLS-scoped to `app_user_id()`, so verify both
+        // Prism edit permission and message eligibility under the originating chat actor's scope.
+        for (
+            actor_user_id,
+            chat_id,
+            message_id,
+            ordinal,
+            prism_id,
+            version,
+            diagnostics,
+            sort_ts,
+        ) in candidates
+        {
+            cursor = Some((sort_ts, prism_id, version));
+            let actor = UserId::from_uuid(actor_user_id);
+            let mut user_tx = pool
+                .begin_tenant(tenant_id, Some(actor))
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            let edit_req = resource_request(
+                actor,
+                "prisms",
+                "prism",
+                prism_id,
+                "edit",
+                AccessLevel::Edit,
+            );
+            let can_edit = authorize(&mut user_tx, &edit_req, ErrorCode::NotFound)
+                .await
+                .is_ok();
+            let eligible = if can_edit {
+                sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                       SELECT 1 FROM chat_sessions s \
+                       JOIN chat_messages m \
+                         ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
+                       WHERE s.tenant_id = $1 AND s.id = $2 \
+                         AND s.is_incognito = false AND s.deleted_at IS NULL \
+                         AND m.status = 'active' AND m.stopped IS NULL \
+                         AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
+                         AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
+                     )",
+                )
+                .bind(tenant_id.as_uuid())
+                .bind(chat_id)
+                .bind(&message_id)
+                .bind(ordinal)
+                .fetch_one(user_tx.conn())
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?
+            } else {
+                false
+            };
+            user_tx
+                .commit()
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+            if eligible {
+                return Ok(Some(StrandedRepair {
+                    tenant_id,
+                    actor_user_id: actor,
+                    check: PendingPrismCheck {
+                        chat_id,
+                        message_id,
+                        ordinal,
+                        prism_id,
+                        version,
+                    },
+                    diagnostics: parse_diagnostics(diagnostics.as_deref()),
+                    policy,
+                }));
+            }
+        }
+        if i64::try_from(page_len).unwrap_or(0) < PAGE_SIZE {
+            return Ok(None);
         }
     }
-    Ok(None)
 }
 
 async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiError> {
@@ -290,6 +355,8 @@ async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiE
         let Ok(policy) = compiled_policy(state, claimed.tenant_id, &claimed.policy) else {
             return Ok(());
         };
+        let repair_principal =
+            Principal::background(ActorRef::new(claimed.tenant_id, claimed.repair_user_id));
         let check = PendingPrismCheck {
             chat_id: occurrence.chat_id,
             message_id: occurrence.message_id,
@@ -297,14 +364,21 @@ async fn run_claimed(state: &AppState, claimed: ClaimedCheck) -> Result<(), ApiE
             prism_id: claimed.prism_id,
             version: claimed.version,
         };
-        attempt_repair(state, &principal, &check, &checked.diagnostics, &policy).await;
+        attempt_repair(
+            state,
+            &repair_principal,
+            &check,
+            &checked.diagnostics,
+            &policy,
+        )
+        .await;
     }
     Ok(())
 }
 
 async fn run_stranded_repair(state: &AppState, stranded: StrandedRepair) {
     let principal =
-        Principal::background(ActorRef::new(stranded.tenant_id, stranded.owner_user_id));
+        Principal::background(ActorRef::new(stranded.tenant_id, stranded.actor_user_id));
     let Ok(policy) = compiled_policy(state, stranded.tenant_id, &stranded.policy) else {
         return;
     };
