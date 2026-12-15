@@ -35,6 +35,7 @@ mod memory_stage;
 pub(crate) mod memory_tools;
 mod off_agents;
 pub(crate) mod output_guard;
+pub(crate) mod prism_history;
 pub(crate) mod prism_turn;
 pub(crate) mod project_access;
 pub mod project_dto;

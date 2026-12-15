@@ -4,6 +4,7 @@
 //! follows honors the version the model was shown.
 use crate::common::*;
 
+mod history_refresh;
 mod repair_guards;
 
 use std::collections::VecDeque;
