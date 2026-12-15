@@ -92,6 +92,8 @@ pub struct SavedArtifact {
     pub ordinal: i32,
     /// The head the answer was built on, when the server knew it.
     pub base_version: Option<i32>,
+    /// True only when this save wrote a new Immutable version (not a replay or equal-body save).
+    pub created_new: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,8 +287,8 @@ async fn create_prism_for_artifact(
     sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language, created_at, model) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11)",
+            design_snapshot_json, entry_file, language, created_at, model, validation_status, origin) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', 'ai')",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -430,6 +432,7 @@ pub async fn save_answer_artifact(
                     sha256: sha,
                     ordinal,
                     base_version,
+                    created_new: false,
                 }));
             }
         } else {
@@ -668,6 +671,7 @@ pub async fn save_answer_artifact(
         sha256: sha.clone(),
         ordinal,
         base_version: None,
+        created_new: true,
     };
     write_occurrence(
         tx,
@@ -718,6 +722,7 @@ async fn saved_by_old_client(
             sha256: sha.to_owned(),
             ordinal,
             base_version: None,
+            created_new: false,
         },
     ))
 }
@@ -833,6 +838,7 @@ async fn existing_version(
             sha256: sha.to_owned(),
             ordinal: artifact.ordinal,
             base_version: shown_base_version(base, bound_prism),
+            created_new: false,
         }));
     }
 
@@ -879,8 +885,8 @@ async fn existing_version(
     sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language, created_at, model) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            design_snapshot_json, entry_file, language, created_at, model, validation_status, origin) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', 'ai')",
     )
     .bind(Uuid::now_v7())
     .bind(tenant)
@@ -929,5 +935,6 @@ async fn existing_version(
         sha256: sha.to_owned(),
         ordinal: artifact.ordinal,
         base_version: shown_base_version(base, bound_prism),
+        created_new: true,
     }))
 }

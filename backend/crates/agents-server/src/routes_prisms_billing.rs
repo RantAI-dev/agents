@@ -23,6 +23,7 @@ mod billing;
 pub(crate) mod default_agents;
 pub mod dto;
 mod erasure;
+pub mod prism_checks;
 pub(crate) mod prism_comments;
 pub(crate) mod prism_grants;
 mod prism_links;

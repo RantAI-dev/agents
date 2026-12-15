@@ -24,10 +24,11 @@ use crate::design_tokens::ResolvedDesignPalette;
 use crate::layout_guard::LayoutAuditReport;
 use crate::outputs::collect_output_files;
 pub use crate::outputs::{CollectedOutputs, SkippedOutputFile};
+use crate::preview_check::PreviewCheckReport;
 use crate::react_build::REACT_BUILD_SCRIPT;
 use crate::render::{
     build_mermaid_entry_source_with_palette, build_react_entry_harness, normalize_react_source,
-    render_deck_html, wrap_mermaid_bundle_html_with_palette, wrap_react_bundle_html_with_palette,
+    wrap_mermaid_bundle_html_with_palette, wrap_react_bundle_html_with_palette,
 };
 use crate::session::SandboxSessionScope;
 
@@ -720,9 +721,19 @@ impl DockerSandboxExecutor {
         &self,
         deck: &DeckDocument,
     ) -> Result<LayoutAuditReport, SandboxExecError> {
+        self.audit_deck_in_browser_with_palette(deck, &ResolvedDesignPalette::default())
+            .await
+    }
+
+    /// Runs the headless Chromium deck layout audit with the version's saved design palette.
+    pub async fn audit_deck_in_browser_with_palette(
+        &self,
+        deck: &DeckDocument,
+        palette: &ResolvedDesignPalette,
+    ) -> Result<LayoutAuditReport, SandboxExecError> {
         let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
         let result = async {
-            let html = render_deck_html(deck, false);
+            let html = crate::render::render_deck_html_with_palette(deck, false, palette);
             fs::write(in_dir.join("deck.html"), &html)
                 .await
                 .map_err(|e| SandboxExecError::Io(e.to_string()))?;
@@ -771,6 +782,71 @@ impl DockerSandboxExecutor {
                 .map_err(|e| SandboxExecError::Io(e.to_string()))?;
             serde_json::from_str(&report_json)
                 .map_err(|e| SandboxExecError::BuildFailed(e.to_string()))
+        }
+        .await;
+        let _ = fs::remove_dir_all(&root).await;
+        result
+    }
+
+    /// Opens a compiled preview in headless Chromium (offline, same CSP as the preview) and
+    /// reports runtime errors and whether the page actually rendered something.
+    pub async fn check_preview_in_browser(
+        &self,
+        html: &str,
+    ) -> Result<PreviewCheckReport, SandboxExecError> {
+        let (root, in_dir, out_dir) = Self::create_job_dirs().await?;
+        let result = async {
+            fs::write(in_dir.join("preview.html"), html)
+                .await
+                .map_err(|e| SandboxExecError::Io(e.to_string()))?;
+            fs::write(
+                in_dir.join("check.mjs"),
+                crate::preview_check::PREVIEW_CHECK_SCRIPT,
+            )
+            .await
+            .map_err(|e| SandboxExecError::Io(e.to_string()))?;
+            let name = format!("rantai-preview-{}", Uuid::now_v7().simple());
+            let mut cmd = Command::new(&self.config.docker_bin);
+            cmd.args([
+                "run",
+                "--rm",
+                "--name",
+                &name,
+                "--network=none",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--pids-limit=128",
+                "--memory=1g",
+                "--cpus=1",
+                "--shm-size=256m",
+                "-v",
+                &format!("{}:/work/in:ro", in_dir.display()),
+                "-v",
+                &format!("{}:/work/out:rw", out_dir.display()),
+                &self.config.playwright_image,
+                "node",
+                "/work/in/check.mjs",
+            ]);
+            let output = match timeout(Duration::from_secs(20), cmd.output()).await {
+                Ok(Ok(o)) => o,
+                Ok(Err(e)) => return Err(SandboxExecError::Unavailable(e.to_string())),
+                Err(_) => {
+                    let _ = Command::new(&self.config.docker_bin)
+                        .args(["rm", "-f", &name])
+                        .status()
+                        .await;
+                    return Err(SandboxExecError::TimedOut(20));
+                }
+            };
+            if !output.status.success() {
+                let err = truncate_utf8(&output.stderr, 4096);
+                return Err(SandboxExecError::Unavailable(err));
+            }
+            let report_json = fs::read_to_string(out_dir.join("report.json"))
+                .await
+                .map_err(|e| SandboxExecError::Unavailable(e.to_string()))?;
+            serde_json::from_str(&report_json)
+                .map_err(|e| SandboxExecError::Unavailable(e.to_string()))
         }
         .await;
         let _ = fs::remove_dir_all(&root).await;

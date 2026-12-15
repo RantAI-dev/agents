@@ -152,13 +152,14 @@ async fn save_artifact(
                 .await;
             None
         }
-        Ok(SaveOutcome::Saved(saved)) => Some(PendingPrismCheck {
+        Ok(SaveOutcome::Saved(saved)) if saved.created_new => Some(PendingPrismCheck {
             chat_id,
             message_id: message_id.as_uuid().to_string(),
             ordinal,
             prism_id: saved.prism_id,
             version: saved.version,
         }),
+        Ok(SaveOutcome::Saved(_)) => None,
         Ok(SaveOutcome::Conflict {
             binding_key,
             prism_id,
@@ -325,6 +326,7 @@ pub(super) async fn store_turn(
             stopped: stop_mark.filter(|_| !has_answer),
             finish_outcome: None,
             prism_draft_ordinals: &[],
+            model: None,
         },
     )
     .await
@@ -359,6 +361,7 @@ pub(super) async fn store_turn(
                     truncated,
                 ),
                 prism_draft_ordinals: turn.prism_draft_ordinals,
+                model: Some(turn.model),
             },
         )
         .await

@@ -131,7 +131,7 @@ pub(crate) async fn prism_current_version(
     tenant_id: Uuid,
     prism_id: Uuid,
 ) -> Result<Option<i32>, ApiError> {
-    sqlx::query_scalar(
+    let row: Option<Option<i32>> = sqlx::query_scalar(
         "SELECT prism_current_version(tenant_id, id) FROM prisms \
          WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
     )
@@ -139,7 +139,8 @@ pub(crate) async fn prism_current_version(
     .bind(prism_id)
     .fetch_optional(tx.conn())
     .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal))
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(row.flatten())
 }
 
 pub(crate) async fn prism_version_exists(

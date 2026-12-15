@@ -10,16 +10,18 @@ use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::ApiError;
 use agents_prism::svg_diagnostics;
-use agents_sandbox::{DeckDocument, SandboxExecError, has_mountable_react_export, validate_deck};
-use chrono::{DateTime, TimeDelta, Utc};
+use agents_sandbox::{
+    DeckDocument, ResolvedDesignPalette, SandboxExecError, deck_raw_diagnostics,
+    evaluate_preview_check, has_mountable_react_export, validate_deck,
+    wrap_html_preview_with_palette,
+};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::shared::tenant_tx;
 use crate::AppState;
 
-/// How long a `checking` row may sit before it reads as `unchecked`.
-const CHECKING_STALE_AFTER_MINUTES: i64 = 10;
 const MAX_DIAGNOSTICS: usize = 5;
 const MAX_DIAGNOSTIC_CHARS: usize = 240;
 
@@ -49,25 +51,20 @@ pub(crate) struct OccurrenceKey {
     pub ordinal: i32,
 }
 
-/// The status a client sees: stored rows written before validation existed, stale `checking`
-/// rows, and unknown values all read as `unchecked`.
+/// The status a client sees: stored rows written before validation existed and unknown values
+/// read as `unchecked`; every current state is exposed as stored.
 pub(crate) fn effective_status(
     stored: Option<&str>,
-    checked_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    _checked_at: Option<DateTime<Utc>>,
+    _now: DateTime<Utc>,
 ) -> &'static str {
     match stored {
         Some("ok") => "ok",
         Some("invalid") => "invalid",
-        Some("checking") => match checked_at {
-            Some(at)
-                if now.signed_duration_since(at)
-                    < TimeDelta::minutes(CHECKING_STALE_AFTER_MINUTES) =>
-            {
-                "checking"
-            }
-            _ => "unchecked",
-        },
+        Some("pending") => "pending",
+        Some("checking") => "checking",
+        Some("unavailable") => "unavailable",
+        Some("unchecked") => "unchecked",
         _ => "unchecked",
     }
 }
@@ -147,6 +144,12 @@ fn outcome(status: &'static str, diagnostics: Vec<String>, body: &str) -> Valida
 }
 
 fn deck_diagnostics(body: &str) -> Vec<String> {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        let raw = deck_raw_diagnostics(&value);
+        if !raw.is_empty() {
+            return raw;
+        }
+    }
     match serde_json::from_str::<DeckDocument>(body) {
         Err(err) => vec![format!("invalid deck JSON: {err}")],
         Ok(deck) => match validate_deck(&deck) {
@@ -159,10 +162,9 @@ fn deck_diagnostics(body: &str) -> Vec<String> {
     }
 }
 
-/// Checks one stored body by kind, outside any transaction. React goes through the existing
-/// sandbox build; an unavailable sandbox is `unchecked`, never the author's fault. Mermaid has
-/// no parser available here without a new dependency (the sandbox bundle only embeds the
-/// source), so it is recorded `unchecked` rather than guessed at.
+/// Checks one stored body by kind: HTML, React and Mermaid open their compiled preview in the
+/// real browser sandbox, while SVG and deck run their source checks. A checker that could not run
+/// is `unavailable`, never `ok`.
 pub(crate) async fn validate_body(
     state: &AppState,
     kind: &str,
@@ -170,6 +172,7 @@ pub(crate) async fn validate_body(
     body: &str,
     design_snapshot: Option<&Value>,
 ) -> ValidationOutcome {
+    let palette = ResolvedDesignPalette::from_snapshot(design_snapshot);
     match kind {
         "react" => {
             if body.trim().is_empty() {
@@ -185,18 +188,17 @@ pub(crate) async fn validate_body(
                     body,
                 );
             }
-            let palette = agents_sandbox::ResolvedDesignPalette::from_snapshot(design_snapshot);
             match state
                 .sandbox
                 .build_react_preview_with_palette(body, title, &palette)
                 .await
             {
-                Ok(_) => outcome("ok", Vec::new(), body),
+                Ok(built) => browser_preview_outcome(state, &built.html, false, body).await,
                 Err(SandboxExecError::BuildFailed(message)) => {
                     outcome("invalid", vec![message], body)
                 }
                 Err(_) => outcome(
-                    "unchecked",
+                    "unavailable",
                     vec!["could not be checked: the sandbox build was unavailable".to_owned()],
                     body,
                 ),
@@ -206,7 +208,8 @@ pub(crate) async fn validate_body(
             if body.trim().is_empty() {
                 outcome("invalid", vec!["empty HTML".to_owned()], body)
             } else {
-                outcome("ok", Vec::new(), body)
+                let html = wrap_html_preview_with_palette(body, title, &palette);
+                browser_preview_outcome(state, &html, false, body).await
             }
         }
         "svg" => {
@@ -227,16 +230,19 @@ pub(crate) async fn validate_body(
         }
         "mermaid" => {
             if body.trim().is_empty() {
-                outcome("invalid", vec!["empty Mermaid diagram".to_owned()], body)
-            } else {
-                outcome(
-                    "unchecked",
-                    vec![
-                        "Mermaid syntax was not checked: no parser is available without a new dependency"
-                            .to_owned(),
-                    ],
+                return outcome("invalid", vec!["empty Mermaid diagram".to_owned()], body);
+            }
+            match state
+                .sandbox
+                .build_mermaid_preview_with_palette(body, title, &palette)
+                .await
+            {
+                Ok(built) => browser_preview_outcome(state, &built.html, true, body).await,
+                Err(_) => outcome(
+                    "unavailable",
+                    vec!["could not be checked: the sandbox build was unavailable".to_owned()],
                     body,
-                )
+                ),
             }
         }
         _ => outcome(
@@ -245,6 +251,96 @@ pub(crate) async fn validate_body(
             body,
         ),
     }
+}
+
+async fn browser_preview_outcome(
+    state: &AppState,
+    html: &str,
+    require_svg: bool,
+    body: &str,
+) -> ValidationOutcome {
+    match state.sandbox.check_preview_in_browser(html).await {
+        Ok(report) => match evaluate_preview_check(&report, require_svg) {
+            Ok(()) => outcome("ok", Vec::new(), body),
+            Err(diagnostics) => outcome("invalid", diagnostics, body),
+        },
+        Err(_) => outcome(
+            "unavailable",
+            vec!["could not be checked: the browser check was unavailable".to_owned()],
+            body,
+        ),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CheckInput {
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub design_snapshot: Option<Value>,
+}
+
+/// Loads what checking one version needs, inside an open tenant transaction.
+pub(crate) async fn load_check_input(
+    tx: &mut TenantTx<'_>,
+    tenant: Uuid,
+    prism_id: Uuid,
+    version: i32,
+) -> Result<Option<CheckInput>, ApiError> {
+    let row: Option<(String, String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT p.kind, p.title, COALESCE(v.body_content, ''), v.design_snapshot_json \
+         FROM prism_versions v JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
+         WHERE v.tenant_id = $1 AND v.prism_id = $2 AND v.version = $3 AND p.deleted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
+    Ok(row.map(|(kind, title, body, design_snapshot)| CheckInput {
+        kind,
+        title,
+        body,
+        design_snapshot,
+    }))
+}
+
+/// Claims a version for checking when it is queued, legacy-unchecked, or a check went stale.
+/// Returns `None` when another caller holds a fresh claim or it is already settled.
+pub(crate) async fn claim_version_for_check(
+    state: &AppState,
+    principal: &Principal,
+    prism_id: Uuid,
+    version: i32,
+) -> Result<Option<CheckInput>, ApiError> {
+    let tenant = principal.tenant_id.as_uuid();
+    let mut tx = tenant_tx(state, principal).await?;
+    let input = load_check_input(&mut tx, tenant, prism_id, version).await?;
+    if input.is_none() {
+        return Err(ApiError::new(agents_kernel::ErrorCode::NotFound));
+    }
+    let claimed = sqlx::query(
+        "UPDATE prism_versions SET validation_status = 'checking', validation_checked_at = now() \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND (validation_status IS NULL OR validation_status IN ('unchecked', 'pending') \
+                OR (validation_status = 'checking' \
+                    AND COALESCE(validation_checked_at, created_at) \
+                        < now() - interval '10 minutes'))",
+    )
+    .bind(tenant)
+    .bind(prism_id)
+    .bind(version)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
+    if claimed.rows_affected() == 0 {
+        return Ok(None);
+    }
+    Ok(input)
 }
 
 async fn read_view(
@@ -284,65 +380,35 @@ async fn read_view(
     })
 }
 
-/// Validates one stored version and records the outcome. The version is claimed as `checking`
-/// in a short transaction (concurrent callers see the claim and do not check twice), the check
-/// itself runs with no transaction open, and the result lands in a second short transaction.
-pub(crate) async fn validate_and_store(
+/// Reads one version's stored validation state without claiming or changing it.
+pub(crate) async fn version_view(
     state: &AppState,
     principal: &Principal,
     prism_id: Uuid,
     version: i32,
-    occurrence: Option<&OccurrenceKey>,
 ) -> Result<VersionValidation, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
     let now = Utc::now();
-    let (kind, title, body, design_snapshot) = {
-        let mut tx = tenant_tx(state, principal).await?;
-        let row: Option<(String, String, String, Option<Value>)> = sqlx::query_as(
-            "SELECT p.kind, p.title, COALESCE(v.body_content, ''), v.design_snapshot_json \
-             FROM prism_versions v JOIN prisms p ON p.tenant_id = v.tenant_id AND p.id = v.prism_id \
-             WHERE v.tenant_id = $1 AND v.prism_id = $2 AND v.version = $3 AND p.deleted_at IS NULL",
-        )
-        .bind(tenant)
-        .bind(prism_id)
-        .bind(version)
-        .fetch_optional(tx.conn())
+    let mut tx = tenant_tx(state, principal).await?;
+    let view = read_view(&mut tx, tenant, prism_id, version, now).await?;
+    tx.commit()
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-        let Some(row) = row else {
-            return Err(ApiError::new(agents_kernel::ErrorCode::NotFound));
-        };
-        let claimed = sqlx::query(
-            "UPDATE prism_versions SET validation_status = 'checking', validation_checked_at = now() \
-             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-               AND (validation_status IS NULL OR validation_status = 'unchecked' \
-                    OR (validation_status = 'checking' \
-                        AND validation_checked_at < now() - interval '10 minutes'))",
-        )
-        .bind(tenant)
-        .bind(prism_id)
-        .bind(version)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-        if claimed.rows_affected() == 0 {
-            // Already checked, or another caller holds the claim: report what is stored.
-            let view = read_view(&mut tx, tenant, prism_id, version, now).await?;
-            tx.commit()
-                .await
-                .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-            return Ok(view);
-        }
-        tx.commit()
-            .await
-            .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-        row
-    };
+    Ok(view)
+}
 
-    let checked = validate_body(state, &kind, &title, &body, design_snapshot.as_ref()).await;
+/// Stores one check outcome and the occurrence's first-pass mark, then returns the stored view.
+pub(crate) async fn finish_validation(
+    state: &AppState,
+    principal: &Principal,
+    prism_id: Uuid,
+    version: i32,
+    checked: &ValidationOutcome,
+    occurrence: Option<&OccurrenceKey>,
+) -> Result<VersionValidation, ApiError> {
+    let tenant = principal.tenant_id.as_uuid();
     let diagnostics_json =
         serde_json::to_string(&checked.diagnostics).unwrap_or_else(|_| "[]".to_owned());
-
     let mut tx = tenant_tx(state, principal).await?;
     sqlx::query(
         "UPDATE prism_versions SET validation_status = $4, validation_diagnostics = $5, \
@@ -382,9 +448,35 @@ pub(crate) async fn validate_and_store(
     Ok(view)
 }
 
+/// Validates one stored version and records the outcome. The version is claimed as `checking`
+/// in a short transaction (concurrent callers see the claim and do not check twice), the check
+/// itself runs with no transaction open, and the result lands in a second short transaction.
+pub(crate) async fn validate_and_store(
+    state: &AppState,
+    principal: &Principal,
+    prism_id: Uuid,
+    version: i32,
+    occurrence: Option<&OccurrenceKey>,
+) -> Result<VersionValidation, ApiError> {
+    let Some(input) = claim_version_for_check(state, principal, prism_id, version).await? else {
+        // Already checked, or another caller holds the claim: report what is stored.
+        return version_view(state, principal, prism_id, version).await;
+    };
+    let checked = validate_body(
+        state,
+        &input.kind,
+        &input.title,
+        &input.body,
+        input.design_snapshot.as_ref(),
+    )
+    .await;
+    finish_validation(state, principal, prism_id, version, &checked, occurrence).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeDelta;
 
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-12-14T08:00:00Z")
@@ -419,14 +511,19 @@ mod tests {
     }
 
     #[test]
-    fn stale_checking_reads_as_unchecked_and_old_rows_too() {
+    fn current_statuses_are_exposed_and_old_or_unknown_rows_read_unchecked() {
         let at = now();
         assert_eq!(effective_status(None, None, at), "unchecked");
+        assert_eq!(effective_status(Some("pending"), None, at), "pending");
         assert_eq!(effective_status(Some("checking"), Some(at), at), "checking");
         let later = at + TimeDelta::minutes(11);
         assert_eq!(
             effective_status(Some("checking"), Some(at), later),
-            "unchecked"
+            "checking"
+        );
+        assert_eq!(
+            effective_status(Some("unavailable"), None, at),
+            "unavailable"
         );
         assert_eq!(effective_status(Some("ok"), Some(at), later), "ok");
         assert_eq!(effective_status(Some("bogus"), None, at), "unchecked");
@@ -461,17 +558,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mermaid_is_unchecked_not_guessed() {
-        let state = AppState::default();
+    async fn mermaid_without_a_browser_is_unavailable_not_ok() {
+        let state = AppState {
+            sandbox: std::sync::Arc::new(agents_sandbox::DockerSandboxExecutor::new(
+                agents_sandbox::SandboxRuntimeConfig {
+                    mode: agents_sandbox::SandboxBackendMode::Docker,
+                    docker_bin: "/nonexistent/prism-browser-docker".to_owned(),
+                    ..Default::default()
+                },
+            )),
+            ..AppState::default()
+        };
         let checked = validate_body(&state, "mermaid", "T", "flowchart TD\n A-->B", None).await;
-        assert_eq!(checked.status, "unchecked");
+        assert_eq!(checked.status, "unavailable");
         assert!(
             checked
                 .diagnostics
                 .iter()
-                .any(|d| d.contains("not checked")),
+                .any(|d| d.contains("could not be checked")),
             "{:?}",
             checked.diagnostics
+        );
+        let html = validate_body(&state, "html", "T", "<p>hi</p>", None).await;
+        assert_eq!(html.status, "unavailable");
+        let empty = validate_body(&state, "html", "T", "   ", None).await;
+        assert_eq!(empty.status, "invalid");
+    }
+
+    #[tokio::test]
+    async fn deck_notes_must_be_strings_and_the_control_passes() {
+        let state = AppState::default();
+        let good = r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"title","heading":"H","bullets":[],"speakerNotes":"note"}]}"#;
+        assert_eq!(
+            validate_body(&state, "deck", "T", good, None).await.status,
+            "ok"
+        );
+        for bad in [
+            r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"title","heading":"H","bullets":[],"speakerNotes":42}]}"#,
+            r#"{"title":"T","themeId":"default","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"title","heading":"H","bullets":[],"speakerNotes":{"x":1}}]}"#,
+        ] {
+            let checked = validate_body(&state, "deck", "T", bad, None).await;
+            assert_eq!(checked.status, "invalid");
+            assert!(
+                checked
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.contains("/slides/0/speakerNotes")),
+                "{:?}",
+                checked.diagnostics
+            );
+        }
+        let ratio = r#"{"title":"T","themeId":"default","aspectRatio":"4:3","slides":[{"slideNumber":1,"layoutKind":"title","heading":"H","bullets":[],"speakerNotes":null}]}"#;
+        assert_eq!(
+            validate_body(&state, "deck", "T", ratio, None).await.status,
+            "invalid"
+        );
+        let theme = r#"{"title":"T","themeId":"unknown","aspectRatio":"16:9","slides":[{"slideNumber":1,"layoutKind":"title","heading":"H","bullets":[],"speakerNotes":null}]}"#;
+        assert_eq!(
+            validate_body(&state, "deck", "T", theme, None).await.status,
+            "invalid"
         );
     }
 

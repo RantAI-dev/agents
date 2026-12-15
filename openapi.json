@@ -14430,7 +14430,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The version shown for this Prism (newest not invalid); `null` when it is gone."
+            "description": "The published version shown for this Prism; `null` when it is gone or not ready."
           },
           "kind": {
             "type": "string"
@@ -15529,6 +15529,17 @@
               {
                 "$ref": "#/components/schemas/CodeLanguage",
                 "description": "Script runtime for a `code` version; omitted inherits the base version's language."
+              }
+            ]
+          },
+          "origin": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrismVersionOrigin",
+                "description": "Who made this version: omitted is `person`; `ai` for Quick Edit and Fix with AI."
               }
             ]
           },
@@ -20589,7 +20600,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The version share links, the gallery and exports show: the newest not-invalid version,\nor the newest overall when every version is invalid. A version a person saved is never\npassed over."
+            "description": "Same value as `publishedVersion`, kept for clients written before the rename."
           },
           "designSystemId": {
             "type": [
@@ -20611,6 +20622,14 @@
           },
           "ownedByMe": {
             "type": "boolean"
+          },
+          "publishedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The newest publishable version (passed check, unchecked source kind, or a person's own\nsave); `null` when no version qualifies."
           },
           "repairStatus": {
             "type": [
@@ -20637,7 +20656,7 @@
           },
           "validationStatus": {
             "type": "string",
-            "description": "Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`)."
+            "description": "Build-check state of the published version (`pending`, `checking`, `ok`, `invalid`,\n`unavailable`, `unchecked`); `unchecked` only for legacy rows and unchecked kinds."
           }
         },
         "additionalProperties": false
@@ -20871,7 +20890,7 @@
           },
           "validationStatus": {
             "type": "string",
-            "description": "Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from\nbefore validation existed read as `unchecked`."
+            "description": "Build-check state of this version (`pending`, `checking`, `ok`, `invalid`, `unavailable`,\n`unchecked`); rows from before validation existed read as `unchecked`."
           },
           "version": {
             "type": "integer",
@@ -20879,6 +20898,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "PrismVersionOrigin": {
+        "type": "string",
+        "enum": [
+          "person",
+          "ai"
+        ]
       },
       "PrismsPage": {
         "type": "object",
@@ -23116,7 +23142,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The version this Prism shows (newest not invalid, or newest when all are invalid)."
+            "description": "The published version this Prism shows; `null` when not ready."
           },
           "kind": {
             "type": "string"

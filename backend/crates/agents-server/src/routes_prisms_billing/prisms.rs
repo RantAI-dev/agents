@@ -94,6 +94,7 @@ fn prism_dto_from_row(row: PrismRow, viewer: Uuid) -> PrismDto {
         kind: row.kind,
         title: row.title,
         latest_version: row.latest_version,
+        published_version: row.current_version,
         created_at: format_iso_utc(row.created_at),
         updated_at: Some(format_iso_utc(row.updated_at)),
         design_system_id: row.design_system_id,
@@ -292,8 +293,8 @@ async fn create_prism(
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
-            design_snapshot_json, entry_file, language, saved_by_person) \
-         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, true)",
+            design_snapshot_json, entry_file, language, saved_by_person, validation_status, origin) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, true, 'pending', 'person')",
     )
     .bind(Uuid::now_v7())
     .bind(principal.tenant_id.as_uuid())
@@ -335,6 +336,7 @@ async fn create_prism(
         kind: prism_kind_str(body.kind).to_owned(),
         title: body.title.trim().to_owned(),
         latest_version: 1,
+        published_version: view.as_ref().and_then(|v| v.current_version).or(Some(1)),
         created_at: format_iso_utc(created),
         updated_at: Some(format_iso_utc(created)),
         design_system_id,
@@ -694,11 +696,15 @@ async fn create_prism_version(
     let version_id = Uuid::now_v7();
     let created = Utc::now();
     let response_entry = manifest.entry_file.clone();
+    let origin = body
+        .origin
+        .unwrap_or(super::dto::PrismVersionOrigin::Person);
     if sqlx::query(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, created_at, \
-            body_content, design_snapshot_json, entry_file, language, saved_by_person) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true)",
+            body_content, design_snapshot_json, entry_file, language, saved_by_person, \
+            validation_status, origin) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13)",
     )
     .bind(version_id)
     .bind(principal.tenant_id.as_uuid())
@@ -711,6 +717,8 @@ async fn create_prism_version(
     .bind(design_snapshot)
     .bind(&response_entry)
     .bind(stored_language.map(|l| l.as_str()))
+    .bind(origin.saved_by_person())
+    .bind(origin.as_str())
     .execute(tx.conn())
     .await
     .is_err()
@@ -845,6 +853,7 @@ async fn update_prism(
             kind,
             title: saved_title,
             latest_version,
+            published_version: current_version,
             created_at: format_iso_utc(created_at),
             updated_at: updated_at.map(format_iso_utc),
             design_system_id: ds_id,

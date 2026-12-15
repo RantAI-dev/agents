@@ -180,8 +180,9 @@ async fn create_prism_comment(
         )
         .await?;
 
-        let latest_version: i32 = sqlx::query_scalar(
-            "SELECT latest_version FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        let published: Option<i32> = sqlx::query_scalar(
+            "SELECT prism_current_version(tenant_id, id) FROM prisms \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(id)
@@ -190,7 +191,13 @@ async fn create_prism_comment(
         .map_err(|_| internal())?
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
 
-        let version = req.version.unwrap_or(latest_version);
+        let version = match req.version {
+            Some(version) => version,
+            None => published.ok_or_else(|| {
+                ApiError::new(ErrorCode::Conflict)
+                    .message("This Prism has no published version to comment on yet.")
+            })?,
+        };
         if version <= 0 {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }

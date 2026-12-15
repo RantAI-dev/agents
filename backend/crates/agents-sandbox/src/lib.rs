@@ -10,6 +10,7 @@ pub mod layout_guard;
 pub mod markdown;
 pub mod outputs;
 pub mod policy;
+pub mod preview_check;
 mod react_build;
 pub mod render;
 pub mod session;
@@ -22,8 +23,8 @@ use utoipa::ToSchema;
 
 pub use cubesandbox::{CubeSandboxClient, CubeSandboxConfig, CubeSandboxProbe};
 pub use deck::{
-    DeckDocument, DeckSlide, SlideLayoutKind, split_columns, split_metric, split_metrics,
-    validate_deck,
+    DeckDocument, DeckSlide, SlideLayoutKind, deck_raw_diagnostics, split_columns, split_metric,
+    split_metrics, validate_deck,
 };
 pub use design_tokens::{ResolvedDesignPalette, unknown_token_paths};
 pub use executor::{
@@ -37,6 +38,7 @@ pub use policy::{
     QuotaPolicy, SandboxError, SandboxQuota, select_driver, validate_quota,
     validate_quota_with_policy,
 };
+pub use preview_check::{PreviewCheckReport, evaluate_preview_check};
 pub use render::{
     has_mountable_react_export, render_deck_html, render_deck_html_with_palette, wrap_html_preview,
     wrap_html_preview_with_palette,

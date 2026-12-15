@@ -418,14 +418,15 @@ async fn load_head_source(
     tx: &mut TenantTx<'_>,
     prism_id: Uuid,
 ) -> Result<Option<HeadSource>, ApiError> {
-    let head: Option<i32> = sqlx::query_scalar(
-        "SELECT latest_version FROM prisms WHERE id = $1 AND deleted_at IS NULL",
+    let head: Option<Option<i32>> = sqlx::query_scalar(
+        "SELECT prism_current_version(tenant_id, id) FROM prisms \
+         WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(prism_id)
     .fetch_optional(tx.conn())
     .await
     .map_err(|_| internal())?;
-    let Some(head_version) = head else {
+    let Some(Some(head_version)) = head else {
         return Ok(None);
     };
     let row: Option<HeadVersionPart> = sqlx::query_as(
@@ -653,7 +654,7 @@ pub(crate) struct BoundFollowUp {
     pub known: Option<KnownPrismHead>,
 }
 
-type BoundRow = (String, Uuid, String, String, i32);
+type BoundRow = (String, Uuid, String, String, Option<i32>);
 
 /// `skip_source_ids` are Prisms whose source an attachment already sent this turn;
 /// they are not sent twice.
@@ -671,10 +672,12 @@ pub(crate) async fn load_bound_follow_up_block(
     placeholders: &mut Placeholders,
 ) -> Result<BoundFollowUp, ApiError> {
     let rows: Vec<BoundRow> = sqlx::query_as(
-        "SELECT b.slug, b.prism_id, b.kind, p.title, p.latest_version \
+        "SELECT b.slug, b.prism_id, b.kind, p.title, \
+                prism_current_version(p.tenant_id, p.id) \
          FROM chat_prism_bindings b \
          JOIN prisms p ON p.tenant_id = b.tenant_id AND p.id = b.prism_id \
          WHERE b.chat_id = $1 AND p.deleted_at IS NULL \
+           AND prism_current_version(p.tenant_id, p.id) IS NOT NULL \
          ORDER BY GREATEST(b.updated_at, p.updated_at) DESC, b.slug ASC",
     )
     .bind(chat_id)
@@ -693,7 +696,7 @@ pub(crate) async fn load_bound_follow_up_block(
         }
         bound.push(row);
     }
-    let Some((slug, prism_id, kind, _title, head_version)) = bound.first().cloned() else {
+    let Some((slug, prism_id, kind, _title, Some(head_version))) = bound.first().cloned() else {
         return Ok(BoundFollowUp {
             block: None,
             known: None,

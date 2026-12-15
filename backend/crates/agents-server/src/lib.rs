@@ -113,6 +113,8 @@ pub struct AppState {
     /// Test-only opt-in allowing loopback (`127.0.0.1`) MCP stub endpoints in integration tests.
     /// Always `false` in production so `agents-egress` blocks all private/loopback MCP targets.
     pub allow_loopback_mcp_for_tests: bool,
+    /// Test-only gate held before a Prism version check claims work. Always `None` in production.
+    pub prism_check_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Browser federation configuration (social providers, pinned auth origin, SSO helpers).
     pub federation: oauth_config::FederationConfig,
 }
@@ -153,6 +155,7 @@ impl Default for AppState {
                 routes_workspace::chat_guard::AiPolicyCache::default(),
             )),
             allow_loopback_mcp_for_tests: false,
+            prism_check_gate: None,
             federation: oauth_config::FederationConfig::default(),
         }
     }

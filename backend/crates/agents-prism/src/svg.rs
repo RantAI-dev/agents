@@ -3,6 +3,8 @@
 //! Moved from `agents-server` so the nightly eval (`agents-eval`) and the server's
 //! post-save validation run the same checks instead of copies.
 
+use std::collections::HashSet;
+
 /// Diagnostics cap, matching the server's stored-diagnostics cap.
 const MAX_DIAGNOSTICS: usize = 5;
 
@@ -23,6 +25,74 @@ fn has_bare_ampersand(text: &str) -> bool {
 }
 
 const BARE_AMPERSAND: &str = "an & on its own breaks the image; write &amp; instead";
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')
+}
+
+fn parse_attributes(attr_text: &str, diagnostics: &mut Vec<String>) {
+    let mut at = 0_usize;
+    let mut seen: HashSet<String> = HashSet::new();
+    while at < attr_text.len() {
+        let rest = attr_text.get(at..).unwrap_or_default();
+        let trimmed = rest.trim_start();
+        at = at.saturating_add(rest.len().saturating_sub(trimmed.len()));
+        let rest = attr_text.get(at..).unwrap_or_default();
+        if rest.is_empty() {
+            break;
+        }
+        let name_end = rest.find(|c: char| !is_name_char(c)).unwrap_or(rest.len());
+        let name = rest.get(..name_end).unwrap_or_default();
+        if name.is_empty() {
+            diagnostics.push("malformed attribute".to_owned());
+            break;
+        }
+        at = at.saturating_add(name_end);
+        let after_name = attr_text.get(at..).unwrap_or_default();
+        let trimmed_name = after_name.trim_start();
+        at = at.saturating_add(after_name.len().saturating_sub(trimmed_name.len()));
+        let after_name = attr_text.get(at..).unwrap_or_default();
+        let Some(after_eq) = after_name.strip_prefix('=') else {
+            diagnostics.push(format!("attribute {name} must have a quoted value"));
+            break;
+        };
+        let trimmed_eq = after_eq.trim_start();
+        at = at
+            .saturating_add(1)
+            .saturating_add(after_eq.len().saturating_sub(trimmed_eq.len()));
+        let value_rest = attr_text.get(at..).unwrap_or_default();
+        let Some(quote) = value_rest
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+        else {
+            diagnostics.push(format!("attribute {name} must have a quoted value"));
+            break;
+        };
+        let quote_len = quote.len_utf8();
+        let value_start = at.saturating_add(quote_len);
+        let value_tail = attr_text.get(value_start..).unwrap_or_default();
+        let Some(close_at) = value_tail.find(quote) else {
+            diagnostics.push(format!("unterminated attribute value for {name}"));
+            break;
+        };
+        let value = value_tail.get(..close_at).unwrap_or_default();
+        if value.contains('<') {
+            diagnostics.push(format!("attribute {name} contains an unescaped <"));
+        }
+        if !seen.insert(name.to_owned()) {
+            diagnostics.push(format!("duplicate attribute {name}"));
+        }
+        at = value_start
+            .saturating_add(close_at)
+            .saturating_add(quote_len);
+        let after_value = attr_text.get(at..).unwrap_or_default();
+        if !after_value.is_empty() && !after_value.starts_with(char::is_whitespace) {
+            diagnostics.push("attributes must be separated by whitespace".to_owned());
+            break;
+        }
+    }
+}
 
 /// Diagnostics for an SVG body: well-formed, with exactly one `<svg>` root element.
 #[must_use]
@@ -76,20 +146,19 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
             }
         } else if rest.starts_with("</") {
             let name_end = rest.get(2..).map_or(2, |tail| {
-                2 + tail
-                    .find(|c: char| {
-                        !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
-                    })
-                    .unwrap_or(tail.len())
+                2 + tail.find(|c: char| !is_name_char(c)).unwrap_or(tail.len())
             });
-            let name = rest
-                .get(2..name_end)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
+            let name = rest.get(2..name_end).unwrap_or_default();
             match rest.get(name_end..).and_then(|tail| tail.find('>')) {
                 Some(tag_end) => {
+                    let trailing = rest
+                        .get(name_end..name_end.saturating_add(tag_end))
+                        .unwrap_or_default();
+                    if !trailing.trim().is_empty() {
+                        diagnostics.push(format!("malformed closing tag </{name}>"));
+                    }
                     let popped = stack.pop();
-                    if popped.as_deref() != Some(name.as_str()) {
+                    if popped.as_deref() != Some(name) {
                         diagnostics.push(format!("unexpected closing tag </{name}>"));
                     }
                     rest = rest
@@ -103,16 +172,9 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
             }
         } else if rest.starts_with('<') {
             let name_end = rest.get(1..).map_or(1, |tail| {
-                1 + tail
-                    .find(|c: char| {
-                        !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
-                    })
-                    .unwrap_or(tail.len())
+                1 + tail.find(|c: char| !is_name_char(c)).unwrap_or(tail.len())
             });
-            let name = rest
-                .get(1..name_end)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
+            let name = rest.get(1..name_end).unwrap_or_default();
             if name.is_empty() {
                 diagnostics.push("malformed tag".to_owned());
                 break;
@@ -120,7 +182,6 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
             // Find the closing `>` honoring quoted attribute values, and note a trailing `/`.
             let mut quote = 0_u8;
             let mut tag_end: Option<usize> = None;
-            let mut self_closing = false;
             for (offset, byte) in rest.bytes().enumerate().skip(name_end) {
                 if quote != 0 {
                     if byte == quote {
@@ -129,8 +190,6 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
                 } else if byte == b'"' || byte == b'\'' {
                     quote = byte;
                 } else if byte == b'>' {
-                    let before = rest.get(..offset).unwrap_or_default().trim_end();
-                    self_closing = before.ends_with('/');
                     tag_end = Some(offset);
                     break;
                 }
@@ -139,7 +198,17 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
                 diagnostics.push(format!("unterminated tag <{name}>"));
                 break;
             };
-            if has_bare_ampersand(rest.get(..tag_end).unwrap_or_default()) {
+            let raw_tag = rest.get(..tag_end).unwrap_or_default();
+            let before_close = raw_tag.trim_end();
+            let self_closing = before_close.ends_with('/');
+            let before_slash = if self_closing {
+                before_close.strip_suffix('/').unwrap_or(before_close)
+            } else {
+                before_close
+            };
+            let attr_text = before_slash.get(name_end..).unwrap_or_default();
+            parse_attributes(attr_text, &mut diagnostics);
+            if has_bare_ampersand(raw_tag) {
                 diagnostics.push(BARE_AMPERSAND.to_owned());
             }
             if stack.is_empty() {
@@ -152,7 +221,7 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
                 }
             }
             if !self_closing {
-                stack.push(name);
+                stack.push(name.to_owned());
             }
             rest = rest.get(tag_end.saturating_add(1)..).unwrap_or_default();
         } else {
@@ -179,5 +248,63 @@ pub fn svg_diagnostics(body: &str) -> Vec<String> {
     if body.trim().is_empty() {
         diagnostics.push("empty SVG".to_owned());
     }
+    diagnostics.truncate(MAX_DIAGNOSTICS);
     diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use super::svg_diagnostics;
+
+    #[test]
+    fn matching_case_tags_and_quoted_unique_attributes_pass() {
+        assert!(
+            svg_diagnostics(
+                "<svg viewBox=\"0 0 10 10\"><g id=\"a\"><rect width=\"10\"/></g></svg>"
+            )
+            .is_empty()
+        );
+        assert!(svg_diagnostics("<svg><text>hi</text></svg>").is_empty());
+        assert!(svg_diagnostics("<svg><g data-x='1'><path d=\"M0 0\"/></g></svg>").is_empty());
+    }
+
+    #[test]
+    fn mismatched_case_tags_are_rejected() {
+        let diagnostics = svg_diagnostics("<svg><g></G></svg>");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.contains("unexpected closing tag")),
+            "{diagnostics:?}"
+        );
+        let upper_root = svg_diagnostics("<SVG><g></g></SVG>");
+        assert!(
+            upper_root.iter().any(|d| d.contains("root element")),
+            "{upper_root:?}"
+        );
+    }
+
+    #[test]
+    fn unquoted_attributes_are_rejected() {
+        let diagnostics = svg_diagnostics("<svg><rect width=10/></svg>");
+        assert!(
+            diagnostics.iter().any(|d| d.contains("quoted value")),
+            "{diagnostics:?}"
+        );
+        let control = svg_diagnostics("<svg><rect width=\"10\"/></svg>");
+        assert!(control.is_empty(), "{control:?}");
+    }
+
+    #[test]
+    fn duplicate_attributes_are_rejected() {
+        let diagnostics = svg_diagnostics("<svg><rect width=\"1\" width=\"2\"/></svg>");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.contains("duplicate attribute width")),
+            "{diagnostics:?}"
+        );
+        let control = svg_diagnostics("<svg><rect width=\"1\" height=\"2\"/></svg>");
+        assert!(control.is_empty(), "{control:?}");
+    }
 }

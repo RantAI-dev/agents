@@ -37,6 +37,10 @@ pub struct PrismDto {
     pub kind: String,
     pub title: String,
     pub latest_version: i32,
+    /// The newest publishable version (passed check, unchecked source kind, or a person's own
+    /// save); `null` when no version qualifies.
+    #[serde(default)]
+    pub published_version: Option<i32>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
@@ -44,12 +48,11 @@ pub struct PrismDto {
     pub design_system_id: Option<Uuid>,
     #[serde(default)]
     pub owned_by_me: bool,
-    /// The version share links, the gallery and exports show: the newest not-invalid version,
-    /// or the newest overall when every version is invalid. A version a person saved is never
-    /// passed over.
+    /// Same value as `publishedVersion`, kept for clients written before the rename.
     #[serde(default)]
     pub current_version: Option<i32>,
-    /// Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`).
+    /// Build-check state of the published version (`pending`, `checking`, `ok`, `invalid`,
+    /// `unavailable`, `unchecked`); `unchecked` only for legacy rows and unchecked kinds.
     #[serde(default)]
     pub validation_status: String,
     /// Short build-check diagnostics for the current version; empty when it passed.
@@ -77,8 +80,8 @@ pub struct PrismVersionDto {
     /// for non-code kinds and on rows written before it was recorded.
     #[serde(default)]
     pub language: Option<String>,
-    /// Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from
-    /// before validation existed read as `unchecked`.
+    /// Build-check state of this version (`pending`, `checking`, `ok`, `invalid`, `unavailable`,
+    /// `unchecked`); rows from before validation existed read as `unchecked`.
     #[serde(default)]
     pub validation_status: String,
     /// Short build-check diagnostics; empty when the version passed or was not checked.
@@ -137,6 +140,31 @@ pub struct CreatePrismVersionRequest {
     /// Script runtime for a `code` version; omitted inherits the base version's language.
     #[serde(default)]
     pub language: Option<agents_sandbox::CodeLanguage>,
+    /// Who made this version: omitted is `person`; `ai` for Quick Edit and Fix with AI.
+    #[serde(default)]
+    pub origin: Option<PrismVersionOrigin>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrismVersionOrigin {
+    Person,
+    Ai,
+}
+
+impl PrismVersionOrigin {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Ai => "ai",
+        }
+    }
+
+    #[must_use]
+    pub const fn saved_by_person(self) -> bool {
+        matches!(self, Self::Person)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -168,7 +196,7 @@ pub struct ChatPrismBindingDto {
     /// `saved` when this binding still names the Prism's head, `conflict` when the head has
     /// moved past what this chat last knew, `failed` when the Prism is gone.
     pub status: String,
-    /// The version shown for this Prism (newest not invalid); `null` when it is gone.
+    /// The published version shown for this Prism; `null` when it is gone or not ready.
     #[serde(default)]
     pub current_version: Option<i32>,
     /// Build-check state of the binding's version.
@@ -262,7 +290,7 @@ pub struct SaveChatPrismResponse {
     pub validation_diagnostics: Vec<String>,
     #[serde(default)]
     pub repair_status: Option<String>,
-    /// The version this Prism shows (newest not invalid, or newest when all are invalid).
+    /// The published version this Prism shows; `null` when not ready.
     #[serde(default)]
     pub current_version: Option<i32>,
 }
