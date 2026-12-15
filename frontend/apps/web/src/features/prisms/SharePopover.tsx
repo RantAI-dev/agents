@@ -8,9 +8,11 @@ import { CanvasGlyph } from "./canvasGlyphs";
 import {
   EMPTY_ACCESS,
   type GeneralAccessMode,
+  type GrantBody,
   type GrantPrincipalKind,
   type GrantRole,
   type PrismAccessState,
+  grantRequest,
   loadPrismAccess,
 } from "./prismAccess";
 import { type ShareLinks, sharePrism } from "./prismModel";
@@ -142,16 +144,11 @@ export function SharePopover({
 
   const tenantGrant = access.grants.find((g) => g.principalKind === "tenant") ?? null;
 
-  const upsertGrant = async (body: {
-    principalKind: GrantPrincipalKind;
-    principalId?: string;
-    email?: string;
-    accessLevel: GrantRole;
-  }): Promise<PrismGrantDto | null> => {
+  const upsertGrant = async (body: GrantBody): Promise<PrismGrantDto | null> => {
     setError(null);
     setBusy(true);
     try {
-      const saved = await api.upsertPrismGrant(prismId, body);
+      const saved = await api.upsertPrismGrant(prismId, grantRequest(body, version));
       setAccess((prev) => ({
         ...prev,
         grants: [...prev.grants.filter((g) => g.principalId !== saved.principalId), saved],

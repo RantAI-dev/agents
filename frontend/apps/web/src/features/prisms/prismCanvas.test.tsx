@@ -10,6 +10,7 @@ import { PrismCommentDrawer } from "./PrismCommentDrawer";
 import { ConsoleBar, FramePreview } from "./PrismPreview";
 import { SharePopover } from "./SharePopover";
 import { SvgViewer, zoomStep } from "./SvgViewer";
+import { grantRequest } from "./prismAccess";
 import { buildCommentsFixPayload, groupCommentThreads } from "./prismComments";
 import { sharePrism } from "./prismModel";
 import {
@@ -352,6 +353,15 @@ describe("exact-version sharing", () => {
       expiresAt: null,
       version: 1,
     });
+  });
+
+  test("an invitation names the version on screen", () => {
+    const body = {
+      principalKind: "user" as const,
+      email: "a@b.example",
+      accessLevel: "view" as const,
+    };
+    expect(grantRequest(body, 2)).toEqual({ ...body, version: 2 });
   });
 
   test("the popover shows Share & Export tabs, RBAC people/groups, General access dropdown, and 1-click Copy link", () => {
