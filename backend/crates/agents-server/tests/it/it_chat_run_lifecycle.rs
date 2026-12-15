@@ -820,14 +820,14 @@ async fn a_stop_takes_effect_while_the_turn_waits_on_routing_or_knowledge() -> T
         assert_eq!(shown(&stored), ["user: Question (stopped)"]);
 
         // The routing call has a time limit of its own, so the clock alone would not show that the
-        // Stop ended it. What a later model call may read does: only a question whose checks had
-        // answered.
+        // Stop ended it. A question stopped before any answer text existed is not replayed either
+        // way, whether its checks answered or not.
         let next = json!({"content": "Next"});
         Frames::of(ask(&app, &fx.me.token, chat, next).await?)
             .rest()
             .await?;
         let read = stub.asked().iter().any(|body| body.contains("Question"));
-        assert_eq!(read, route_delay.is_zero());
+        assert!(!read, "a stopped question with no answer must not replay");
     }
     Ok(())
 }

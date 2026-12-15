@@ -39,7 +39,7 @@ use crate::routes_prisms_billing::default_agents::{
 };
 use crate::routes_prisms_billing::shared::{authenticate, tenant_tx};
 use crate::routes_workspace::chat_context::{
-    PromptInputs, build_system_prompt_with_revs, load_agent,
+    PromptInputs, artifact_contract_text, build_system_prompt_with_revs, load_agent,
 };
 use crate::routes_workspace::chat_grounding::{UserCapabilityPrefs, UserPromptContext};
 use crate::routes_workspace::common::{ApiResult, double_option, internal};
@@ -715,11 +715,16 @@ fn platform_rule_dtos() -> Vec<PlatformRuleDto> {
         .iter()
         .map(|(id, title, when)| {
             let registered = agents_prompts::prompt(*id);
+            let text = if *id == PromptId::ArtifactContract {
+                artifact_contract_text()
+            } else {
+                registered.text.to_owned()
+            };
             PlatformRuleDto {
                 id: registered.id.as_str().to_owned(),
                 title: (*title).to_owned(),
                 when: *when,
-                text: registered.text.to_owned(),
+                text,
             }
         })
         .collect()

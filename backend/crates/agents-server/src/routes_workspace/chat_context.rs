@@ -274,6 +274,7 @@ impl ChatContext {
         let prisms_enabled = user_ctx.prefs.prisms || body.prism_intent.is_some();
         let mut prism_turn = PrismTurnState {
             enabled: prisms_enabled,
+            create_intent: false,
             known: Vec::new(),
             edit_target: None,
             placeholders: agents_guard::Placeholders::default(),
@@ -302,6 +303,7 @@ impl ChatContext {
             ));
             prism_turn.edit_target = Some(target);
         } else if let Some(PrismIntent::Create(intent)) = &body.prism_intent {
+            prism_turn.create_intent = true;
             prism_sections.push(create_intent_block(intent));
         }
         let attached_ids: Vec<Uuid> = body.prism_ids.clone().unwrap_or_default();
@@ -517,6 +519,15 @@ pub(crate) fn append_sources_to_prompt(
     system_prompt.push_str(&block);
 }
 
+/// The artifact contract with its output-file limit filled from the sandbox constant.
+pub(crate) fn artifact_contract_text() -> String {
+    let limit = (agents_sandbox::executor::MAX_SINGLE_FILE_BYTES / (1024 * 1024)).to_string();
+    agents_prompts::render(
+        agents_prompts::PromptId::ArtifactContract,
+        &[("max_output_mib", limit.as_str())],
+    )
+}
+
 /// A composed system prompt plus the provenance tokens (`id@rev`) of the registry prompts
 /// that went into it, in composition order.
 pub(crate) struct BuiltPrompt {
@@ -594,7 +605,7 @@ pub(crate) fn build_system_prompt_with_revs(inputs: &PromptInputs<'_>) -> BuiltP
         record(&mut revs, PromptId::KbTools);
     }
     if canvases_on {
-        platform.push(prompt(PromptId::ArtifactContract).text.to_owned());
+        platform.push(artifact_contract_text());
         record(&mut revs, PromptId::ArtifactContract);
     } else {
         // Prism canvases are off in Settings: answer as plain Markdown instead of artifacts.
@@ -1050,7 +1061,7 @@ mod tests {
         for rev in [
             "platform_rules@1",
             "default_style@1",
-            "artifact_contract@3",
+            "artifact_contract@4",
             "canvas_craft@2",
             "art_direction@3",
             "answer_length@1",
@@ -1345,11 +1356,28 @@ mod tests {
         );
     }
 
-    /// Size of the composed default chat prompt (no agent, no data, canvases on) is 6,582 bytes;
+    #[test]
+    fn the_artifact_contract_states_the_configured_output_file_limit() {
+        let mib = agents_sandbox::executor::MAX_SINGLE_FILE_BYTES / (1024 * 1024);
+        let raw = agents_prompts::prompt(agents_prompts::PromptId::ArtifactContract).text;
+        assert!(
+            raw.contains("{{max_output_mib}}"),
+            "the output limit must be rendered from the sandbox constant"
+        );
+        let rendered = artifact_contract_text();
+        assert!(
+            rendered.contains(&format!("each at most {mib} MiB")),
+            "rendered contract missing the configured limit: {rendered}"
+        );
+        assert!(!rendered.contains("{{max_output_mib}}"));
+    }
+
+    /// Size of the composed default chat prompt (no agent, no data, canvases on) is 6,604 bytes;
     /// this cap is that size plus 10% (§3 budget). Raising it is a reviewed edit with a reason.
     /// Raised from 5,478 for artifact_contract@3: the rules for when to make a Prism, what each
     /// kind can run, and the deck schema, which models otherwise had to guess.
-    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 7_240;
+    /// Raised from 7,240 for artifact_contract@4: states the 10 MiB per-file output limit.
+    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 7_265;
 
     #[test]
     fn default_chat_prompt_stays_within_budget() {

@@ -888,7 +888,7 @@ impl CubeSandboxClient {
                 "/bin/sh",
                 &[
                     "-c",
-                    "for f in /work/out/*; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && basename \"$f\"; done",
+                    "for f in /work/out/* /work/out/.[!.]* /work/out/..?*; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && basename \"$f\"; done",
                 ],
                 &[],
                 "/work/out",
@@ -899,17 +899,20 @@ impl CubeSandboxClient {
             collected.unlisted = true;
             return collected;
         };
-        collected.unlisted = ls.incomplete || ls.timed_out;
-        let mut names: Vec<String> = ls
-            .stdout
-            .lines()
-            .map(str::trim)
-            .filter(|n| !n.is_empty() && !n.starts_with('.') && !n.contains('/'))
-            .map(ToOwned::to_owned)
-            .collect();
-        names.sort();
+        if listing_failed(&ls) {
+            collected.unlisted = true;
+            return collected;
+        }
+        let names = output_listing_names(&ls.stdout);
 
         for name in names {
+            if name.starts_with('.') {
+                collected.skipped.push(SkippedOutputFile {
+                    filename: name,
+                    reason: "hidden".to_owned(),
+                });
+                continue;
+            }
             // Each kept file costs a download, so nothing past the cap is fetched.
             if collected.files.len() >= MAX_OUTPUT_FILES {
                 collected.skipped.push(SkippedOutputFile {
@@ -951,10 +954,59 @@ impl CubeSandboxClient {
     }
 }
 
+fn listing_failed(outcome: &ExecOutcome) -> bool {
+    outcome.exit_code != 0 || outcome.incomplete || outcome.timed_out
+}
+
+fn output_listing_names(stdout: &str) -> Vec<String> {
+    let mut names: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "." && *name != ".." && !name.contains('/'))
+        .map(ToOwned::to_owned)
+        .collect();
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fresh_out_dir_command;
+    use super::{ExecOutcome, fresh_out_dir_command, listing_failed, output_listing_names};
     use crate::connect_frames::encode_connect_frame;
+
+    fn outcome(exit_code: i32, stdout: &str, incomplete: bool, timed_out: bool) -> ExecOutcome {
+        ExecOutcome {
+            exit_code,
+            timed_out,
+            duration_ms: 1,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            incomplete,
+        }
+    }
+
+    #[test]
+    fn a_failed_listing_is_not_a_complete_empty_listing() {
+        assert!(listing_failed(&outcome(1, "chart.png\n", false, false)));
+        assert!(listing_failed(&outcome(0, "", true, false)));
+        assert!(listing_failed(&outcome(0, "", false, true)));
+        // Control: a normal listing is complete.
+        assert!(!listing_failed(&outcome(0, "chart.png\n", false, false)));
+    }
+
+    #[test]
+    fn a_hidden_output_fixture_lists_the_dotfile_for_classification() {
+        let names = output_listing_names("chart.png\n.hidden.png\n../escape\n");
+        assert_eq!(
+            names,
+            vec![".hidden.png".to_owned(), "chart.png".to_owned()]
+        );
+        // Control: ordinary names stay in deterministic sorted order.
+        assert_eq!(
+            output_listing_names("b.txt\na.txt\n"),
+            vec!["a.txt".to_owned(), "b.txt".to_owned()]
+        );
+    }
 
     #[test]
     fn each_run_starts_from_an_empty_output_directory() {

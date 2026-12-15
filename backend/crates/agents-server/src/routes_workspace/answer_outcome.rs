@@ -27,10 +27,17 @@ pub(crate) const MODEL_REFUSAL_REASON: &str = "model_refusal";
 /// tells the two apart; a code not known to be about the answer counts as a refused prompt. That
 /// includes `safety_unavailable`, which both sides write.
 ///
-/// A question stopped before its own checks had answered was never cleared, so it counts as refused.
+/// A turn cut off at the output limit stays replayable (product decision); a failed run does not.
+/// A stopped question got no answer when it was stopped, whether its checks ran (`checked`) or
+/// not (`unchecked`), so it is not replayed. A checked stopped partial answer with text does stay
+/// in history, as the existing lifecycle test requires.
 pub(crate) fn replayable_message() -> String {
     format!(
-        "m.status = 'active' AND m.stopped IS DISTINCT FROM 'unchecked' AND NOT (m.role = 'user' AND EXISTS ( \
+        "m.status = 'active' AND m.finish_outcome IS DISTINCT FROM 'failed' \
+         AND NOT (m.role = 'user' AND m.stopped IS NOT NULL) \
+         AND NOT (m.role = 'assistant' AND m.stopped IS NOT NULL \
+                  AND COALESCE(btrim(m.content #>> '{{}}'::text[]), '') = '') \
+         AND NOT (m.role = 'user' AND EXISTS ( \
            SELECT 1 FROM chat_messages a \
            WHERE a.session_id = m.session_id AND a.seq = m.seq + 1 \
              AND a.role = 'assistant' AND a.status = 'retracted' \

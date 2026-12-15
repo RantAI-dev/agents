@@ -191,7 +191,7 @@ fn find_rid_ranges(
             let close_token = format!("</{tag}");
             let resume = html
                 .get(tag_end + 1..)
-                .and_then(|rest| find_ascii_ci(rest, &close_token))
+                .and_then(|rest| find_raw_text_close(rest, &close_token))
                 .map(|relative| tag_end + 1 + relative)
                 .unwrap_or(len);
             position = resume;
@@ -369,6 +369,23 @@ fn is_void_element(tag: &str) -> bool {
     )
 }
 
+/// Finds a raw-text end tag only where its name actually ends, so `</scriptx` is not `</script`.
+fn find_raw_text_close(haystack: &str, close_token: &str) -> Option<usize> {
+    let mut from = 0usize;
+    while let Some(rel) = find_ascii_ci(haystack.get(from..).unwrap_or(""), close_token) {
+        let start = from.saturating_add(rel);
+        let after = haystack
+            .as_bytes()
+            .get(start.saturating_add(close_token.len()))
+            .copied();
+        if after.is_none_or(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/')) {
+            return Some(start);
+        }
+        from = start.saturating_add(1);
+    }
+    None
+}
+
 fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     let expected = needle.as_bytes();
     if expected.is_empty() {
@@ -539,6 +556,24 @@ mod tests {
         assert_eq!(
             patched,
             "<div data-rid=\"body\"><script>alert(1)</script></div>"
+        );
+    }
+
+    #[test]
+    fn a_closing_name_prefix_without_a_boundary_does_not_end_a_raw_text_element() {
+        let html = "<div data-rid=\"body\"><script>const decoy = \"</scriptx><span data-rid='ghost'>fake</span>\";</script><p data-rid=\"real\">old</p></div>";
+        assert_eq!(
+            apply_data_rid_patches(html, &[op("ghost", "new")]),
+            Err(PrismError::RidNotFound("ghost".to_owned())),
+            "</scriptx is not the script end tag"
+        );
+        // Control: the real script end tag still ends the raw-text element and later elements patch.
+        let Some(patched) = patched_ok(apply_data_rid_patches(html, &[op("real", "new")])) else {
+            return;
+        };
+        assert_eq!(
+            patched,
+            "<div data-rid=\"body\"><script>const decoy = \"</scriptx><span data-rid='ghost'>fake</span>\";</script><p data-rid=\"real\">new</p></div>"
         );
     }
 

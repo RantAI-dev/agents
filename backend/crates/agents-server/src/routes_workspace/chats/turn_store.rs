@@ -22,7 +22,9 @@ use crate::routes_prisms_billing::prism_save::{
 };
 use crate::routes_prisms_billing::prism_validate::PendingPrismCheck;
 use crate::routes_prisms_billing::shared::tenant_tx;
-use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug, parse_answer_artifacts};
+use agents_sandbox::artifact_tags::{
+    ParsedArtifact, kind_slug, parse_answer_artifacts, single_fenced_artifact,
+};
 
 /// Everything the turn knows once its answer is final.
 pub(super) struct TurnRecord<'a> {
@@ -127,6 +129,7 @@ async fn save_artifact(
         language: artifact.language,
         language_named: artifact.language_named,
         incomplete: artifact.incomplete,
+        saveable: artifact.saveable,
         unnamed: artifact.unnamed,
         ordinal: artifact.ordinal,
         from_fence: artifact.from_fence,
@@ -281,10 +284,20 @@ pub(super) async fn store_turn(
         // may still persist them through the save endpoint.
         && chat.prism_turn.enabled;
     let prism_artifacts = if prism_eligible {
-        parse_answer_artifacts(&assistant_content)
+        let parsed = parse_answer_artifacts(&assistant_content);
+        let had_tag = !parsed.is_empty();
+        let mut artifacts = parsed
             .into_iter()
-            .filter(|a| !a.incomplete && !turn.prism_draft_ordinals.contains(&a.ordinal))
-            .collect::<Vec<_>>()
+            .filter(|a| a.saveable && !turn.prism_draft_ordinals.contains(&a.ordinal))
+            .collect::<Vec<_>>();
+        if !had_tag
+            && artifacts.is_empty()
+            && chat.prism_turn.create_intent
+            && let Some(fence) = single_fenced_artifact(&assistant_content)
+        {
+            artifacts.push(fence);
+        }
+        artifacts
     } else {
         Vec::new()
     };

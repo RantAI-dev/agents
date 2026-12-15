@@ -277,6 +277,12 @@ const Mod = UserModule as Record<string, unknown>;
 // Only a default or `App` export is mountable: mounting any other exported function would render
 // an unrelated helper the author never meant as the app.
 const Candidate = Mod.default || Mod.App;
+function isMountableExport(value: unknown): boolean {
+  return (
+    typeof value === "function" ||
+    (typeof value === "object" && value !== null && "$$typeof" in value)
+  );
+}
 
 class PrismErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -321,7 +327,7 @@ class PrismErrorBoundary extends React.Component<
 }
 
 const el = document.getElementById("root");
-if (el && typeof Candidate === "function") {
+if (el && isMountableExport(Candidate)) {
   const Comp = Candidate as React.ComponentType;
   createRoot(el).render(
     React.createElement(PrismErrorBoundary, null, React.createElement(Comp)),
@@ -949,5 +955,59 @@ mod tests {
         let harness = build_react_entry_harness();
         assert!(harness.contains("Mod.default"), "default export mounts");
         assert!(harness.contains("Mod.App"), "named App export mounts");
+    }
+
+    #[test]
+    fn the_harness_accepts_function_class_and_react_object_exports() {
+        let harness = build_react_entry_harness();
+        let start = harness
+            .find("function isMountableExport")
+            .unwrap_or(usize::MAX);
+        let tail = harness.get(start..).unwrap_or_default();
+        let end = tail
+            .find("\n}")
+            .map_or(usize::MAX, |at| at.saturating_add(2));
+        let check_fn = tail.get(..end).unwrap_or_default();
+        assert!(!check_fn.is_empty(), "harness check function missing");
+        assert!(
+            harness.contains("if (el && isMountableExport(Candidate))"),
+            "harness gates mounting on the element-type check"
+        );
+        let script = format!(
+            r#"{check_fn}
+const cases = [
+  ["function component", function App() {{ return null; }}, true],
+  ["class component", class App {{ render() {{ return null; }} }}, true],
+  ["memo object", {{ $$typeof: Symbol.for("react.memo"), type: () => null }}, true],
+  ["forwardRef object", {{ $$typeof: Symbol.for("react.forward_ref"), render: () => null }}, true],
+  ["non-component object", {{ hello: "world" }}, false],
+  ["null", null, false],
+  ["string", "App", false]
+];
+for (const [name, value, expected] of cases) {{
+  if (isMountableExport(value) !== expected) {{
+    console.error("wrong result for " + name);
+    process.exit(1);
+  }}
+}}
+"#
+        );
+        let output = std::process::Command::new("bun")
+            .arg("-e")
+            .arg(&script)
+            .output();
+        assert!(
+            output.is_ok(),
+            "bun is required for this test: {:?}",
+            output.err()
+        );
+        let Ok(output) = output else {
+            return;
+        };
+        assert!(
+            output.status.success(),
+            "mountable export check failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

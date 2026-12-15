@@ -2,6 +2,8 @@
 //!
 //! No I/O: the same cases in `tests/fixtures/artifact-tags.json` run against the TypeScript
 //! parser in the browser, the server, and the nightly eval, so a tag means one thing in all.
+//! The closing-tag scanner's language rule is documented in `artifact_tags/close.rs`; the web
+//! parser must mirror it.
 
 use std::collections::HashMap;
 
@@ -11,6 +13,11 @@ use crate::CodeLanguage;
 
 const NAME: &str = "<rantai-artifact";
 const CLOSE: &str = "</rantai-artifact>";
+
+mod close;
+mod fences;
+
+pub use fences::{fence_artifact, fence_artifact_kind, single_fenced_artifact};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagSpan {
@@ -33,6 +40,9 @@ pub struct ParsedArtifact {
     /// The language was named (attribute, kind or fence), not inferred from the source.
     pub language_named: bool,
     pub incomplete: bool,
+    /// Closed and non-empty: an empty closed tag stays in the list and ordinal count for old
+    /// stored answers, but never saves.
+    pub saveable: bool,
     pub unnamed: bool,
     pub ordinal: i32,
     pub from_fence: bool,
@@ -139,19 +149,42 @@ fn code_spans(line: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+fn is_blockquote_line(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < 3 && byte_at(bytes, i) == Some(b' ') {
+        i += 1;
+    }
+    byte_at(bytes, i) == Some(b'>')
+}
+
+fn is_indented_code_line(line: &str) -> bool {
+    line.starts_with('\t') || line.starts_with("    ")
+}
+
+fn previous_line_is_blank(content: &str, line_start: usize) -> bool {
+    if line_start == 0 {
+        return true;
+    }
+    let before = str_slice(content, 0..line_start.saturating_sub(1));
+    let prev_start = before.rfind('\n').map_or(0, |i| i + 1);
+    str_slice(before, prev_start..before.len())
+        .trim()
+        .is_empty()
+}
+
 fn find_open_tag(content: &str, from: usize) -> Option<usize> {
     let mut fence: Option<String> = None;
+    let mut in_indented_code = false;
+    let mut prev_blank = previous_line_is_blank(content, from);
     let mut at = from;
     while at < content.len() {
         let stop = str_slice(content, at..content.len())
             .find('\n')
             .map_or(content.len(), |rel| at + rel);
         let line = str_slice(content, at..stop);
-        let mark = if at == from && from > 0 && !str_slice(content, 0..from).ends_with('\n') {
-            None
-        } else {
-            fence_line(line)
-        };
+        let line_start = at == 0 || str_slice(content, 0..at).ends_with('\n');
+        let mark = if line_start { fence_line(line) } else { None };
         if let Some(current) = &fence {
             if let Some((run, rest)) = &mark
                 && run.starts_with(current.as_str())
@@ -161,7 +194,16 @@ fn find_open_tag(content: &str, from: usize) -> Option<usize> {
             }
         } else if let Some((run, _rest)) = mark {
             fence = Some(run);
+            in_indented_code = false;
+        } else if line_start && is_blockquote_line(line) {
+            in_indented_code = false;
+        } else if line_start && is_indented_code_line(line) && (prev_blank || in_indented_code) {
+            // Four spaces or a tab after a blank line is a Markdown indented code block.
+            in_indented_code = true;
         } else {
+            if line_start && !line.trim().is_empty() {
+                in_indented_code = false;
+            }
             let spans = code_spans(line);
             // With its line break, so a name alone on its line counts.
             let hay_end = (stop + 1).min(content.len());
@@ -180,6 +222,7 @@ fn find_open_tag(content: &str, from: usize) -> Option<usize> {
                 search = idx + 1;
             }
         }
+        prev_blank = line.trim().is_empty();
         at = stop + 1;
     }
     None
@@ -234,42 +277,6 @@ fn open_tag_end(content: &str, from: usize) -> Option<usize> {
     None
 }
 
-fn find_close(content: &str, from: usize) -> Option<(usize, usize)> {
-    let mut first: Option<(usize, usize)> = None;
-    let mut search = from;
-    let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
-    while let Some(rel) =
-        find_ascii_case_insensitive(str_slice(content, search..content.len()), close_name)
-    {
-        let start = search + rel;
-        // The close tag may carry trailing whitespace before `>` (`</rantai-artifact\s*>`).
-        let mut end = start + close_name.len();
-        let bytes = content.as_bytes();
-        let mut k = end;
-        while matches!(byte_at(bytes, k), Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
-            k += 1;
-        }
-        if byte_at(bytes, k) != Some(b'>') {
-            search = start + 1;
-            continue;
-        }
-        end = k + 1;
-        if end > content.len() {
-            break;
-        }
-        if first.is_none() {
-            first = Some((start, end));
-        }
-        let next = content.get(end..).and_then(|s| s.chars().next());
-        let meant = !matches!(next, Some(c) if matches!(c, '"' | '\'' | '`' | '\\'));
-        if meant {
-            return Some((start, end));
-        }
-        search = end;
-    }
-    first
-}
-
 /// The next tag at or after `from`, or `None` when only prose is left.
 pub fn next_tag(content: &str, from: usize) -> Option<TagSpan> {
     let start = find_open_tag(content, from)?;
@@ -293,7 +300,8 @@ pub fn next_tag(content: &str, from: usize) -> Option<TagSpan> {
             closed: true,
         });
     }
-    match find_close(content, tag_end + 1) {
+    let scan = close::CloseScan::for_attrs(&attrs, content, tag_end + 1);
+    match close::find_close(content, tag_end + 1, scan) {
         Some((close_start, close_end)) => Some(TagSpan {
             start,
             end: close_end,
@@ -448,11 +456,8 @@ pub fn unwrap_fence(body: &str) -> String {
             };
         }
     }
-    if lines.len() > 1 {
-        lines.get(1..).unwrap_or_default().join("\n")
-    } else {
-        String::new()
-    }
+    // An opening fence with no matching close is source, not a wrapper to strip.
+    text.to_owned()
 }
 
 fn normalize_language(value: &str) -> Option<CodeLanguage> {
@@ -715,6 +720,8 @@ fn artifact_from_tag(span: &TagSpan, ordinal: i32) -> ParsedArtifact {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default_title(kind).to_owned());
+    let incomplete = !span.closed;
+    let empty = body.trim().is_empty();
     ParsedArtifact {
         slug: if unnamed {
             format!("{}-{}", kind_slug(kind), ordinal + 1)
@@ -727,7 +734,8 @@ fn artifact_from_tag(span: &TagSpan, ordinal: i32) -> ParsedArtifact {
         body,
         language,
         language_named: named_language.is_some(),
-        incomplete: !span.closed,
+        incomplete,
+        saveable: !incomplete && !empty,
         unnamed,
         ordinal,
         from_fence: false,
@@ -767,6 +775,156 @@ pub fn parse_answer_artifacts(content: &str) -> Vec<ParsedArtifact> {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn a_blockquoted_tag_is_an_example_not_an_artifact() {
+        let quoted =
+            "> <rantai-artifact id=\"q\" kind=\"html\" title=\"Q\"><p>x</p></rantai-artifact>";
+        assert!(parse_answer_artifacts(quoted).is_empty());
+        // Control: the same tag outside a blockquote parses.
+        let real = "<rantai-artifact id=\"q\" kind=\"html\" title=\"Q\"><p>x</p></rantai-artifact>";
+        let parsed = parse_answer_artifacts(real);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.first().map(|a| a.slug.as_str()), Some("q"));
+    }
+
+    #[test]
+    fn an_indented_code_block_tag_is_an_example_not_an_artifact() {
+        for indented in [
+            "Text\n\n    <rantai-artifact id=\"i\" kind=\"html\" title=\"I\"><p>x</p></rantai-artifact>",
+            "Text\n\n\t<rantai-artifact id=\"i\" kind=\"html\" title=\"I\"><p>x</p></rantai-artifact>",
+        ] {
+            assert!(
+                parse_answer_artifacts(indented).is_empty(),
+                "indented tag must not parse: {indented:?}"
+            );
+        }
+        // Control: an unindented tag after a blank line still parses.
+        let real = "Text\n\n<rantai-artifact id=\"i\" kind=\"html\" title=\"I\"><p>x</p></rantai-artifact>";
+        assert_eq!(parse_answer_artifacts(real).len(), 1);
+    }
+
+    #[test]
+    fn a_literal_close_tag_inside_a_js_string_does_not_truncate() {
+        let content = "<rantai-artifact id=\"s\" kind=\"code\" language=\"javascript\" title=\"S\">\nconst marker = \"</rantai-artifact>\";\nconsole.log(marker);\n</rantai-artifact>";
+        let parsed = parse_answer_artifacts(content);
+        assert_eq!(parsed.len(), 1);
+        let artifact = parsed.first();
+        assert_eq!(
+            artifact.map(|a| a.body.as_str()),
+            Some("const marker = \"</rantai-artifact>\";\nconsole.log(marker);")
+        );
+        assert_eq!(artifact.map(|a| a.incomplete), Some(false));
+        // Control: the same source without the literal close parses unchanged.
+        let ordinary = "<rantai-artifact id=\"s\" kind=\"code\" language=\"javascript\" title=\"S\">\nconsole.log(1);\n</rantai-artifact>";
+        let parsed = parse_answer_artifacts(ordinary);
+        assert_eq!(
+            parsed.first().map(|a| a.body.as_str()),
+            Some("console.log(1);")
+        );
+        assert_eq!(parsed.first().map(|a| a.incomplete), Some(false));
+    }
+
+    #[test]
+    fn a_literal_close_tag_inside_an_html_comment_does_not_truncate() {
+        let content = "<rantai-artifact id=\"p\" kind=\"html\" title=\"P\">\n<!-- </rantai-artifact> -->\n<p>ok</p>\n</rantai-artifact>";
+        let parsed = parse_answer_artifacts(content);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed.first().map(|a| a.body.as_str()),
+            Some("<!-- </rantai-artifact> -->\n<p>ok</p>")
+        );
+        assert_eq!(parsed.first().map(|a| a.incomplete), Some(false));
+        // Control: an ordinary HTML artifact still closes at its real tag.
+        let ordinary =
+            "<rantai-artifact id=\"p\" kind=\"html\" title=\"P\"><p>ok</p></rantai-artifact>";
+        assert_eq!(
+            parse_answer_artifacts(ordinary)
+                .first()
+                .map(|a| a.body.as_str()),
+            Some("<p>ok</p>")
+        );
+    }
+
+    #[test]
+    fn an_unmatched_opening_fence_is_never_stripped() {
+        let raw = "```js\nconst x = 1;";
+        assert_eq!(unwrap_fence(raw), raw);
+        let artifact = "<rantai-artifact id=\"m\" kind=\"markdown\" title=\"M\">\n```js\nconst x = 1;\n</rantai-artifact>";
+        assert_eq!(
+            parse_answer_artifacts(artifact)
+                .first()
+                .map(|a| a.body.as_str()),
+            Some("```js\nconst x = 1;")
+        );
+        // Control: a matching outer fence is still unwrapped.
+        let wrapped = "```markdown\n# Notes\nKeep me.\n```";
+        assert_eq!(unwrap_fence(wrapped), "# Notes\nKeep me.");
+    }
+
+    #[test]
+    fn an_empty_closed_tag_is_marked_non_saveable_without_renumbering_later_tags() {
+        let content = "<rantai-artifact id=\"empty\" kind=\"html\" title=\"Empty\">  \n</rantai-artifact>\n<rantai-artifact id=\"real\" kind=\"html\" title=\"Real\"><p>real</p></rantai-artifact>";
+        let parsed = parse_answer_artifacts(content);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed.first().map(|a| a.saveable), Some(false));
+        assert_eq!(parsed.first().map(|a| a.ordinal), Some(0));
+        assert_eq!(parsed.get(1).map(|a| a.saveable), Some(true));
+        assert_eq!(parsed.get(1).map(|a| a.ordinal), Some(1));
+        assert_eq!(parsed.get(1).map(|a| a.slug.as_str()), Some("real"));
+        // Control: a single non-empty tag starts at ordinal 0 and is saveable.
+        let single = "<rantai-artifact id=\"real\" kind=\"html\" title=\"Real\"><p>real</p></rantai-artifact>";
+        let parsed = parse_answer_artifacts(single);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.first().map(|a| a.saveable), Some(true));
+        assert_eq!(parsed.first().map(|a| a.ordinal), Some(0));
+    }
+
+    #[test]
+    fn fence_classification_mirrors_the_web_and_finds_a_single_candidate() {
+        assert_eq!(
+            fence_artifact_kind("html", "<!doctype html><html></html>")
+                .map(|(k, l)| (kind_slug(k), l)),
+            Some(("html", None))
+        );
+        assert_eq!(
+            fence_artifact_kind("python", "plt.plot([1])\nplt.savefig('a.png')")
+                .map(|(k, l)| (kind_slug(k), l.map(CodeLanguage::as_str))),
+            Some(("code", Some("python")))
+        );
+        assert_eq!(fence_artifact_kind("python", "print(1)"), None);
+        assert_eq!(
+            fence_artifact_kind("tsx", "export default function App() {}")
+                .map(|(k, _)| kind_slug(k)),
+            Some("react")
+        );
+        assert_eq!(
+            fence_artifact_kind("json", "{\"title\":\"T\",\"slides\":[{\"heading\":\"H\"}]}")
+                .map(|(k, _)| kind_slug(k)),
+            Some("deck")
+        );
+        assert_eq!(
+            fence_artifact_kind("json", "{\"title\":\"T\",\"slides\":[]}"),
+            None
+        );
+
+        let one =
+            "Here:\n\n```html\n<!doctype html><html><head><title>Demo</title></head></html>\n```\n";
+        let artifact = single_fenced_artifact(one);
+        assert_eq!(artifact.as_ref().map(|a| a.kind), Some(PrismKind::Html));
+        assert_eq!(artifact.as_ref().map(|a| a.title.as_str()), Some("Demo"));
+        assert_eq!(artifact.as_ref().map(|a| a.ordinal), Some(0));
+        assert_eq!(artifact.as_ref().map(|a| a.from_fence), Some(true));
+
+        let two = "```html\n<!doctype html><html>one</html>\n```\n```mermaid\ngraph TD; A-->B\n```";
+        assert!(single_fenced_artifact(two).is_none());
+        // Control: two fences where only one is a supported candidate still finds the one.
+        let mixed = "```text\nhello\n```\n```mermaid\ngraph TD; A-->B\n```";
+        assert_eq!(
+            single_fenced_artifact(mixed).map(|a| a.kind),
+            Some(PrismKind::Mermaid)
+        );
+    }
 
     #[test]
     fn fixture_cases_match_the_web_parser() {
