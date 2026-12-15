@@ -226,15 +226,28 @@ async fn refreshed_older_answer_sources_carry_placeholders_not_raw_values() -> T
                       <p>Old source</p></rantai-artifact>";
     {
         let mut tx = f.pool.begin_tenant(f.tenant, Some(f.owner.id)).await?;
+        let message = Uuid::now_v7();
         sqlx::query(
             "INSERT INTO chat_messages \
                (id, tenant_id, session_id, seq, role, content, status) \
              VALUES ($1, $2, $3, 1, 'assistant', to_jsonb($4::text), 'active')",
         )
-        .bind(Uuid::now_v7())
+        .bind(message)
         .bind(f.tenant.as_uuid())
         .bind(chat)
         .bind(old_answer)
+        .execute(tx.conn())
+        .await?;
+        // Only an answer that saved this Prism shows its current source.
+        sqlx::query(
+            "INSERT INTO chat_prism_occurrences \
+               (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256) \
+             VALUES ($1, $2, $3, 0, 'doc', $4, 1, 'old')",
+        )
+        .bind(f.tenant.as_uuid())
+        .bind(chat)
+        .bind(message.to_string())
+        .bind(prism)
         .execute(tx.conn())
         .await?;
         tx.commit().await?;

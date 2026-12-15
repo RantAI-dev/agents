@@ -12,7 +12,6 @@ use agents_memory::MemoryPolicyDecision;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::answer_outcome::replayable_message;
 use super::chat_grounding::{
     LoadedAttachmentMeta, UserContextRequest, UserPromptContext, interpolate_prompt,
     load_attachment_metadata, load_design_system_block, load_user_context_scoped,
@@ -27,6 +26,7 @@ use super::mcp_dispatch::{
     load_mcp_runtime,
 };
 use super::memory_tools::memory_tool_definitions;
+use super::prism_history::{load_replay_history, refresh_older_sources};
 use super::prism_turn::{
     KnownPrismHead, PrismTurnState, SourceBudget, create_intent_block, edit_intent_block,
     edit_turn_model, load_attached_prisms_block, load_bound_follow_up_block, load_edit_target,
@@ -171,20 +171,9 @@ impl ChatContext {
             .await
             .map_err(|_| internal())?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-        // `#>> '{}'` unwraps the JSONB string column into plain text. Incognito sessions still
-        // carry their own local history; only KB, memory and usage are disabled for them.
-        // Withdrawn answers and refused prompts never reach a model: replaying that text would
-        // launder a policy violation into the next turn.
-        let rows = sqlx::query_as::<_, (String, String)>(&format!(
-            "SELECT m.role, m.content #>> '{{}}'::text[] FROM chat_messages m
-             WHERE m.session_id = $1 AND {} ORDER BY m.seq DESC LIMIT 24",
-            replayable_message()
-        ))
-        .bind(id)
-        .fetch_all(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        let mut history: Vec<(String, String)> = rows.into_iter().rev().collect();
+        // Incognito sessions still carry their own local history; only KB, memory and usage are
+        // disabled for them.
+        let mut history = load_replay_history(tx, id).await?;
         let (project_name, instructions, project_authorized) = match project_id {
             Some(project) => match project_instructions(tx, user, project).await {
                 Ok((name, instr)) => (name, instr, true),
@@ -346,7 +335,11 @@ impl ChatContext {
             }
             prism_turn.known.extend(follow_up.known);
         }
-        budget.refresh_older_sources(&mut history);
+        // Restoring an older version is about that version: the current source stays out of it.
+        let restoring = matches!(&body.prism_intent, Some(PrismIntent::Edit(edit)) if edit.restore);
+        if !restoring {
+            refresh_older_sources(tx, id, &mut budget, &mut history).await?;
+        }
         let prisms_block = (!prism_sections.is_empty()).then(|| prism_sections.join("\n\n"));
         let loaded_attachments = match body.attachment_ids.as_deref() {
             Some(file_ids) if !file_ids.is_empty() => {
@@ -460,7 +453,7 @@ impl ChatContext {
             visual_refs: loaded_attachments.visual_refs,
             vision_parts: Vec::new(),
             tools,
-            history,
+            history: history.turns,
             prompt_revs,
             design_system_id: body.design_system_id.filter(|_| design_snapshot.is_some()),
             design_snapshot,
