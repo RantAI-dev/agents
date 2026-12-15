@@ -3,11 +3,12 @@ import { Badge, Button, Icon, Modal } from "@rantai/ui";
 import { useCallback, useEffect, useState } from "react";
 import { type Resource, failureCopy, settle } from "../../lib/resource";
 import "./prismStudio.css";
+import { normalizeLanguage } from "../workspace/artifacts";
 import { AskPane } from "./AskPane";
 import { type CanvasTab, PrismCanvas } from "./PrismCanvas";
 import { SourcePane } from "./SourcePane";
 import { asPrismKind, latestVersion } from "./prismModel";
-import type { FixRequest } from "./prismRuntime";
+import { type FixRequest, codeLanguageOf } from "./prismRuntime";
 import { HUMAN_KIND_LABELS } from "./prismTemplates";
 import { askAgentToEdit } from "./quickEdit";
 
@@ -104,14 +105,23 @@ export function PrismStudio({
       req.mode === "comments"
         ? `${req.error}\n\nAddress every review comment above while preserving all working functionality and design quality.`
         : `Fix this error and change nothing else:\n${req.error}`;
+    const targetVersion = versions.find((v) => v.version === req.version) ?? current;
+    const targetBody = targetVersion?.bodyContent ?? body;
+    const targetLanguage =
+      kind === "code"
+        ? (normalizeLanguage(targetVersion?.language ?? undefined) ??
+          codeLanguageOf(targetBody, targetVersion?.entryFile))
+        : undefined;
     void askAgentToEdit(
       api,
       prism,
       kind,
-      versions.find((v) => v.version === req.version)?.bodyContent ?? body,
+      targetBody,
       instruction,
       undefined,
       nextVersion - 1,
+      targetVersion?.model,
+      targetLanguage,
     ).then((r) => {
       if (r.kind === "saved") onSaved(r.version.version);
       else setNotice(r.kind === "unchanged" ? "The agent found nothing to change." : r.message);

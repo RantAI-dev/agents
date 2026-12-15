@@ -26,7 +26,7 @@ const MAX_DIAGNOSTICS: usize = 5;
 const MAX_DIAGNOSTIC_CHARS: usize = 240;
 
 #[derive(Debug, Clone)]
-pub(crate) struct VersionValidation {
+pub struct VersionValidation {
     pub validation_status: String,
     pub validation_diagnostics: Vec<String>,
     pub repair_status: Option<String>,
@@ -45,7 +45,7 @@ pub(crate) struct PendingPrismCheck {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct OccurrenceKey {
+pub struct OccurrenceKey {
     pub chat_id: Uuid,
     pub message_id: String,
     pub ordinal: i32,
@@ -130,7 +130,7 @@ pub(crate) fn looks_masked(body: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ValidationOutcome {
+pub struct ValidationOutcome {
     pub status: &'static str,
     pub diagnostics: Vec<String>,
 }
@@ -273,7 +273,7 @@ async fn browser_preview_outcome(
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct CheckInput {
+pub struct CheckInput {
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -308,39 +308,40 @@ pub(crate) async fn load_check_input(
 
 /// Claims a version for checking when it is queued, legacy-unchecked, or a check went stale.
 /// Returns `None` when another caller holds a fresh claim or it is already settled.
-pub(crate) async fn claim_version_for_check(
+pub async fn claim_version_for_check(
     state: &AppState,
     principal: &Principal,
     prism_id: Uuid,
     version: i32,
-) -> Result<Option<CheckInput>, ApiError> {
+) -> Result<Option<(CheckInput, DateTime<Utc>)>, ApiError> {
     let tenant = principal.tenant_id.as_uuid();
     let mut tx = tenant_tx(state, principal).await?;
     let input = load_check_input(&mut tx, tenant, prism_id, version).await?;
-    if input.is_none() {
+    let Some(input) = input else {
         return Err(ApiError::new(agents_kernel::ErrorCode::NotFound));
-    }
-    let claimed = sqlx::query(
+    };
+    let claimed_at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
         "UPDATE prism_versions SET validation_status = 'checking', validation_checked_at = now() \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
            AND (validation_status IS NULL OR validation_status IN ('unchecked', 'pending') \
                 OR (validation_status = 'checking' \
                     AND COALESCE(validation_checked_at, created_at) \
-                        < now() - interval '10 minutes'))",
+                        < now() - interval '10 minutes')) \
+         RETURNING validation_checked_at",
     )
     .bind(tenant)
     .bind(prism_id)
     .bind(version)
-    .execute(tx.conn())
+    .fetch_optional(tx.conn())
     .await
     .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
     tx.commit()
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-    if claimed.rows_affected() == 0 {
+    let Some(Some(claimed_at)) = claimed_at else {
         return Ok(None);
-    }
-    Ok(input)
+    };
+    Ok(Some((input, claimed_at)))
 }
 
 async fn read_view(
@@ -397,35 +398,45 @@ pub(crate) async fn version_view(
     Ok(view)
 }
 
-/// Stores one check outcome and the occurrence's first-pass mark, then returns the stored view.
-pub(crate) async fn finish_validation(
+/// Stores one check outcome and the occurrence's first-pass mark only if this caller still owns
+/// the `checking` claim (`validation_checked_at == claimed_at`). Returns `(applied, view)`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "claim token sits alongside the version key and outcome"
+)]
+pub async fn finish_validation(
     state: &AppState,
     principal: &Principal,
     prism_id: Uuid,
     version: i32,
+    claimed_at: DateTime<Utc>,
     checked: &ValidationOutcome,
     occurrence: Option<&OccurrenceKey>,
-) -> Result<VersionValidation, ApiError> {
+) -> Result<(bool, VersionValidation), ApiError> {
     let tenant = principal.tenant_id.as_uuid();
     let diagnostics_json =
         serde_json::to_string(&checked.diagnostics).unwrap_or_else(|_| "[]".to_owned());
     let mut tx = tenant_tx(state, principal).await?;
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE prism_versions SET validation_status = $4, validation_diagnostics = $5, \
             validation_checked_at = now(), \
             repair_status = CASE WHEN $4 = 'ok' AND repair_status IS NULL THEN 'first_pass' \
                                  ELSE repair_status END \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND validation_status = 'checking' AND validation_checked_at = $6",
     )
     .bind(tenant)
     .bind(prism_id)
     .bind(version)
     .bind(checked.status)
     .bind(&diagnostics_json)
+    .bind(claimed_at)
     .execute(tx.conn())
     .await
     .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-    if checked.status == "ok"
+    let applied = updated.rows_affected() == 1;
+    if applied
+        && checked.status == "ok"
         && let Some(occ) = occurrence
     {
         sqlx::query(
@@ -445,7 +456,7 @@ pub(crate) async fn finish_validation(
     tx.commit()
         .await
         .map_err(|_| ApiError::new(agents_kernel::ErrorCode::Internal))?;
-    Ok(view)
+    Ok((applied, view))
 }
 
 /// Validates one stored version and records the outcome. The version is claimed as `checking`
@@ -458,7 +469,9 @@ pub(crate) async fn validate_and_store(
     version: i32,
     occurrence: Option<&OccurrenceKey>,
 ) -> Result<VersionValidation, ApiError> {
-    let Some(input) = claim_version_for_check(state, principal, prism_id, version).await? else {
+    let Some((input, claimed_at)) =
+        claim_version_for_check(state, principal, prism_id, version).await?
+    else {
         // Already checked, or another caller holds the claim: report what is stored.
         return version_view(state, principal, prism_id, version).await;
     };
@@ -470,7 +483,11 @@ pub(crate) async fn validate_and_store(
         input.design_snapshot.as_ref(),
     )
     .await;
-    finish_validation(state, principal, prism_id, version, &checked, occurrence).await
+    let (_applied, view) = finish_validation(
+        state, principal, prism_id, version, claimed_at, &checked, occurrence,
+    )
+    .await?;
+    Ok(view)
 }
 
 #[cfg(test)]

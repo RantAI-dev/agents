@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { DesignSystemDto, PrismDto } from "@rantai/api-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
+import { exportDeckHtml } from "./DeckPlayer";
 import { DesignSystemsPanel } from "./DesignSystemsPanel";
+import { acceptFrameMessage } from "./PrismPreview";
 import { PrismsGallery } from "./PrismsGallery";
 import { SharePanel } from "./StudioPanels";
 import {
@@ -141,6 +143,32 @@ describe("ask agent to edit", () => {
     const prism = { id: ID, title: "Q3" };
     await askAgentToEdit(api, prism, "html", "<h1>Old</h1>", "new", undefined, 2, "hy4");
     expect(seen[1]?.body).toMatchObject({ model: "hy4" });
+    expect(seen[2]?.body).toMatchObject({ model: "hy4", origin: "ai" });
+  });
+
+  test("code Prisms reject conflicting runtime fences and unlabelled prose replies", () => {
+    expect(extractSource("code", "```python\nprint(1)\n```", "python")).toBe("print(1)");
+    expect(extractSource("code", "```py\nprint(1)\n```", "python")).toBe("print(1)");
+    expect(extractSource("code", "```javascript\nconsole.log(1)\n```", "python")).toBeNull();
+    expect(extractSource("code", "```js\nconsole.log(1)\n```", "python")).toBeNull();
+    expect(extractSource("code", "```ts\nconst x: number = 1;\n```", "python")).toBeNull();
+    expect(extractSource("code", "```text\nprint(1)\n```", "python")).toBeNull();
+    expect(extractSource("code", "```\nSorry, I cannot edit that.\n```", "python")).toBeNull();
+    expect(extractSource("code", "```\nconsole.log(1)\n```", "python")).toBeNull();
+    expect(extractSource("code", "```\ndef add(a, b):\n  return a + b\n```", "python")).toBe(
+      "def add(a, b):\n  return a + b",
+    );
+    expect(extractSource("code", "```js\nconsole.log(1)\n```", "javascript")).toBe(
+      "console.log(1)",
+    );
+    expect(extractSource("code", "```python\nprint(1)\n```", "javascript")).toBeNull();
+    expect(extractSource("code", "```ts\nconst x: number = 1;\n```", "javascript")).toBeNull();
+    expect(
+      extractSource("code", "```\ndef add(a, b):\n  return a + b\n```", "javascript"),
+    ).toBeNull();
+    expect(
+      extractSource("code", "```\nHere is a plain explanation.\n```", "javascript"),
+    ).toBeNull();
   });
 
   test("a document with its own code blocks comes back whole", () => {
@@ -234,5 +262,44 @@ describe("share popover", () => {
     expect(html).toContain('value="https://p.example/s/tok"');
     expect(html).toContain('aria-label="Copy public link"');
     expect(html).toContain(">Copy<");
+  });
+});
+
+describe("preview transition & deck export guards", () => {
+  test("acceptFrameMessage rejects empty, stale-version, and stale-prism frames", () => {
+    expect(acceptFrameMessage(null, { prismId: ID, version: 2 })).toBe(false);
+    expect(acceptFrameMessage({ prismId: ID, version: 1 }, { prismId: ID, version: 2 })).toBe(
+      false,
+    );
+    expect(acceptFrameMessage({ prismId: "other", version: 2 }, { prismId: ID, version: 2 })).toBe(
+      false,
+    );
+    expect(acceptFrameMessage({ prismId: ID, version: 2 }, { prismId: ID, version: 2 })).toBe(true);
+  });
+
+  test("exportDeckHtml downloads built HTML and refuses failed builds with a notice", async () => {
+    const downloads: { name: string; content: string }[] = [];
+    const okApi = mockApi(
+      () =>
+        new Response("<!doctype html><p>Deck</p>", { headers: { "Content-Type": "text/html" } }),
+    ).api;
+    expect(
+      await exportDeckHtml(okApi, ID, 2, "Q3 Deck", (name, content) =>
+        downloads.push({ name, content }),
+      ),
+    ).toBeNull();
+    expect(downloads).toEqual([{ name: "q3-deck-v2.html", content: "<!doctype html><p>Deck</p>" }]);
+
+    const badApi = mockApi(
+      () =>
+        new Response("<h1>Build failed</h1>", {
+          headers: { "Content-Type": "text/html", "x-prism-build-status": "failed" },
+        }),
+    ).api;
+    const notice = await exportDeckHtml(badApi, ID, 2, "Q3 Deck", (name, content) =>
+      downloads.push({ name, content }),
+    );
+    expect(notice).toContain("v2 doesn't build");
+    expect(downloads).toHaveLength(1);
   });
 });

@@ -94,31 +94,42 @@ function skipLineString(content: string, from: number, quote: string): number {
   return i;
 }
 
+/** Advances past a JS string, template literal, or comment at `from`, or returns -1. */
+function skipJsToken(content: string, from: number): number {
+  const c = content[from];
+  if (c === '"' || c === "'") return skipLineString(content, from, c);
+  if (c === "`") {
+    let i = from + 1;
+    while (i < content.length) {
+      const d = content[i];
+      if (d === "\\") {
+        i += 2;
+        continue;
+      }
+      i++;
+      if (d === "`") break;
+    }
+    return i;
+  }
+  if (c === "/" && content[from + 1] === "/") {
+    let i = from + 2;
+    while (i < content.length && content[i] !== "\n") i++;
+    return i;
+  }
+  if (c === "/" && content[from + 1] === "*") {
+    const stop = content.indexOf("*/", from + 2);
+    return stop < 0 ? content.length : stop + 2;
+  }
+  return -1;
+}
+
 function closeInJs(content: string, from: number): Close | null {
   let i = from;
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
-    const c = content[i];
-    if (c === '"' || c === "'") i = skipLineString(content, i, c);
-    else if (c === "`") {
-      i++;
-      while (i < content.length) {
-        const d = content[i];
-        if (d === "\\") {
-          i += 2;
-          continue;
-        }
-        i++;
-        if (d === "`") break;
-      }
-    } else if (c === "/" && content[i + 1] === "/") {
-      i += 2;
-      while (i < content.length && content[i] !== "\n") i++;
-    } else if (c === "/" && content[i + 1] === "*") {
-      const stop = content.indexOf("*/", i + 2);
-      i = stop < 0 ? content.length : stop + 2;
-    } else i++;
+    const next = skipJsToken(content, i);
+    i = next >= 0 ? next : i + 1;
   }
   return null;
 }
@@ -151,21 +162,60 @@ function closeInPython(content: string, from: number): Close | null {
   return null;
 }
 
+function isScriptOpen(content: string, at: number): boolean {
+  if (content.slice(at, at + 7).toLowerCase() !== "<script") return false;
+  const next = content[at + 7];
+  return next !== undefined && " \t\n\r\f>/".includes(next);
+}
+
+function scriptCloseAt(content: string, at: number): number {
+  if (content.slice(at, at + 8).toLowerCase() !== "</script") return -1;
+  let k = at + 8;
+  while (" \t\n\r\f".includes(content[k] ?? "x")) k++;
+  return content[k] === ">" ? k + 1 : -1;
+}
+
+function skipScriptBody(content: string, from: number): number {
+  let i = from;
+  while (i < content.length) {
+    const end = scriptCloseAt(content, i);
+    if (end >= 0) return end;
+    const next = skipJsToken(content, i);
+    i = next >= 0 ? next : i + 1;
+  }
+  return content.length;
+}
+
 function closeInHtml(content: string, from: number): Close | null {
   let i = from;
   let inTag = false;
+  let openingScript = false;
+  let prevTagChar = "";
   let quote = "";
   while (i < content.length) {
     const c = content[i] ?? "";
     if (quote) {
       if (c === quote) quote = "";
+      prevTagChar = c;
       i++;
       continue;
     }
     if (inTag) {
-      if (c === '"' || c === "'") quote = c;
-      else if (c === ">") inTag = false;
-      i++;
+      if (c === '"' || c === "'") {
+        quote = c;
+        prevTagChar = c;
+        i++;
+      } else if (c === ">") {
+        inTag = false;
+        const enterScript = openingScript && prevTagChar !== "/";
+        openingScript = false;
+        prevTagChar = "";
+        i++;
+        if (enterScript) i = skipScriptBody(content, i);
+      } else {
+        if (!" \t\n\r\f".includes(c)) prevTagChar = c;
+        i++;
+      }
       continue;
     }
     if (content.startsWith("<!--", i)) {
@@ -175,7 +225,11 @@ function closeInHtml(content: string, from: number): Close | null {
     }
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
-    if (c === "<" && /[A-Za-z/!?]/.test(content[i + 1] ?? "")) inTag = true;
+    if (c === "<" && /[A-Za-z/!?]/.test(content[i + 1] ?? "")) {
+      inTag = true;
+      openingScript = isScriptOpen(content, i);
+      prevTagChar = "<";
+    }
     i++;
   }
   return null;

@@ -534,6 +534,7 @@ async fn post_chat_message(
             body.prism_refs = Some(ctx.prism_refs);
             body.design_system_id = ctx.design_system_id;
             body.focus_prism = ctx.focus_prism;
+            body.prisms_enabled_override = ctx.prisms_enabled;
             body.refresh_design = false;
         }
         let has_attachment_ids = body

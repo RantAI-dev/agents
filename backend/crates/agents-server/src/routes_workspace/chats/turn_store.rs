@@ -101,6 +101,7 @@ async fn save_artifact(
                 .iter()
                 .map(|known| KnownPrism {
                     prism_id: known.prism_id,
+                    shown_version: known.shown_version,
                     head_version: Some(known.version),
                 })
                 .collect(),
@@ -120,6 +121,7 @@ async fn save_artifact(
         base.expected_head = Some(edit.head_version);
         base.explicit_prism_id = Some(edit.prism_id);
         base.explicit_kind = Some(edit.kind.clone());
+        base.explicit_restore = edit.restore;
     } else if let Some(known) = chat
         .prism_turn
         .known

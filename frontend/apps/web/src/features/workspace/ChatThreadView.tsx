@@ -17,7 +17,7 @@ import { UserMessage } from "./UserMessage";
 import { retractionNotice } from "./answerGuard";
 import type { Score } from "./answerScores";
 import { type MessagePart, type ParsedArtifact, proseOf, splitArtifacts } from "./artifacts";
-import type { ChatThread, ThreadMessage } from "./chatThread";
+import { type ChatThread, type ThreadMessage, turnPrismsEnabled } from "./chatThread";
 import { Glyph } from "./glyphs";
 import type { PrismBlock } from "./openInPrism";
 import { useStickToBottom } from "./useStickToBottom";
@@ -299,9 +299,16 @@ export function ChatThreadView({
               const prompt = asked?.content ?? null;
               const canRetry = asked !== null && (asked.content !== "" || !!asked.attachments);
               const ending = endingOf(m);
+              const turnPrisms =
+                m.role === "assistant"
+                  ? turnPrismsEnabled(thread.messages, m.id, prismsOn)
+                  : prismsOn;
               const parts =
                 m.role === "assistant"
-                  ? splitArtifacts(m.content, { live: m.status === "streaming", fences: prismsOn })
+                  ? splitArtifacts(m.content, {
+                      live: m.status === "streaming",
+                      fences: turnPrisms,
+                    })
                   : [];
               return (
                 <li
@@ -379,7 +386,13 @@ export function ChatThreadView({
                         <button
                           type="button"
                           className="msg__retracted-retry"
-                          onClick={() => onRetry?.(prompt ?? "", asked?.attachments, asked?.id)}
+                          onClick={() =>
+                            onRetry?.(
+                              prompt ?? "",
+                              asked?.attachments,
+                              asked?.storedId ?? asked?.id,
+                            )
+                          }
                         >
                           Try again
                         </button>
@@ -392,7 +405,12 @@ export function ChatThreadView({
                           prismSource={proseOf(parts)}
                           onRetry={
                             canRetry && !thread.streaming
-                              ? () => onRetry?.(prompt ?? "", asked?.attachments, asked?.id)
+                              ? () =>
+                                  onRetry?.(
+                                    prompt ?? "",
+                                    asked?.attachments,
+                                    asked?.storedId ?? asked?.id,
+                                  )
                               : undefined
                           }
                           onSaveAsPrism={

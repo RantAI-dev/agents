@@ -11,7 +11,7 @@ import {
   validatePrismDeck,
   violationText,
 } from "./prismModel";
-import { deckKeyStep, downloadName } from "./prismRuntime";
+import { BuildFailedError, deckKeyStep, downloadName, loadExportableHtml } from "./prismRuntime";
 
 type DeckSlide = DeckDocument["slides"][number];
 
@@ -194,6 +194,26 @@ function auditBadge(check: DeckCheck) {
   );
 }
 
+/** Downloads the standalone HTML of a built deck, or returns a user-facing notice when refused. */
+export function exportDeckHtml(
+  api: RantaiApi,
+  prismId: string,
+  version: number,
+  title: string,
+  download: (name: string, content: string, mime: string) => void = downloadText,
+): Promise<string | null> {
+  return loadExportableHtml(api, prismId, version).then(
+    (html) => {
+      download(downloadName(title, version, "html"), html, "text/html");
+      return null;
+    },
+    (err: unknown) =>
+      err instanceof BuildFailedError
+        ? `v${version} doesn't build, so there is no page to download. Fix it first.`
+        : "Couldn't build the standalone HTML.",
+  );
+}
+
 /** A 16:9 player: thumbnails, keyboard paging, speaker notes, fullscreen, print and audit. */
 export function DeckPlayer({
   body,
@@ -210,6 +230,7 @@ export function DeckPlayer({
   const [index, setIndex] = useState(Math.min(initialIndex, Math.max(0, count - 1)));
   const [notes, setNotes] = useState(initialNotes);
   const [audit, setAudit] = useState<DeckCheck | "running" | null>(initialAudit ?? null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const thumbs = useRef<HTMLOListElement>(null);
@@ -243,9 +264,10 @@ export function DeckPlayer({
   };
   const exportHtml = () => {
     if (!api || !prismId || version === undefined) return;
-    void api
-      .renderPrismHtml(prismId, version)
-      .then((html) => downloadText(downloadName(title, version, "html"), html, "text/html"));
+    setExportError(null);
+    void exportDeckHtml(api, prismId, version, title).then((err) => {
+      if (err) setExportError(err);
+    });
   };
 
   return (
@@ -329,6 +351,23 @@ export function DeckPlayer({
           </>
         ) : null}
       </div>
+
+      {exportError ? (
+        <output className="dk-audit" role="alert">
+          <Badge tone="danger" dot>
+            Export failed
+          </Badge>
+          <span className="pc-muted">{exportError}</span>
+          <button
+            type="button"
+            className="dk-audit__close"
+            aria-label="Dismiss export notice"
+            onClick={() => setExportError(null)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </output>
+      ) : null}
 
       {audit && audit !== "running" ? (
         <AuditResult check={audit} onClose={() => setAudit(null)} />

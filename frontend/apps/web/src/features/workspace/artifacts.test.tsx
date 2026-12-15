@@ -133,6 +133,30 @@ describe("the cases shared with the server", () => {
       }
     }
   });
+
+  for (const c of shared.fence_cases) {
+    test(`fence: ${c.name}`, () => {
+      const parts = splitArtifacts(c.content);
+      const got: Array<{
+        kind: string;
+        language: string | null;
+        ordinal: number;
+        title?: string;
+      }> = parts.flatMap((p) => {
+        if (p.type !== "artifact") return [];
+        const expected = c.artifacts[p.ordinal];
+        return [
+          {
+            kind: p.artifact.kind,
+            language: p.artifact.language,
+            ordinal: p.ordinal,
+            ...(expected && "title" in expected ? { title: p.artifact.title } : {}),
+          },
+        ];
+      });
+      expect(got).toEqual([...c.artifacts]);
+    });
+  }
 });
 
 describe("raw fence fallback", () => {

@@ -5,6 +5,7 @@ import type {
   ChatSessionDto,
   ChatStreamEvent,
   PrismIntent,
+  PrismRef,
   ProjectDto,
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
@@ -24,6 +25,12 @@ export interface ThreadMessage {
   citations?: readonly ChatCitationDto[];
   /** Files uploaded with a user turn (`POST /v1/files`), rendered above the prompt. */
   attachments?: readonly ChatAttachmentDto[];
+  /** Prisms attached to this user turn, so Retry can resend them before a server id exists. */
+  prismIds?: readonly string[];
+  /** Versioned Prism refs attached to this user turn. */
+  prismRefs?: readonly PrismRef[];
+  /** The Prism open beside the chat when this user turn was sent. */
+  focusPrism?: PrismRef | null;
   /** What a control asked for with this user turn, so Retry asks for the same. */
   prismIntent?: PrismIntent;
   /** Whether Prisms were on for this user turn (`requestContext.prismsEnabled`). */
@@ -75,6 +82,9 @@ export type ThreadAction =
       turn: Turn;
       text: string;
       attachments?: readonly ChatAttachmentDto[] | undefined;
+      prismIds?: readonly string[] | undefined;
+      prismRefs?: readonly PrismRef[] | undefined;
+      focusPrism?: PrismRef | null | undefined;
       prismIntent?: PrismIntent | undefined;
       prismsEnabled?: boolean | undefined;
     }
@@ -204,20 +214,16 @@ function applyEvent(state: ChatThread, turn: Turn, event: ChatStreamEvent): Chat
         ),
       };
     case "done":
-      return scorable(
-        stored(finish(state, turn), turn, event.assistantMessageId),
-        turn,
-        event.assistantMessageId,
-      );
+      return scorable(stored(finish(state, turn), turn, event), turn, event.assistantMessageId);
     case "truncated": {
-      const over = stored(finish(state, turn), turn, event.assistantMessageId);
+      const over = stored(finish(state, turn), turn, event);
       return {
         ...over,
         messages: patch(over.messages, turn.assistantId, (m) => ({ ...m, cutOff: true })),
       };
     }
     case "cancelled":
-      return stop(state, turn);
+      return stored(stop(state, turn), turn, event);
     default:
       return state;
   }
@@ -244,11 +250,20 @@ function stop(state: ChatThread, turn: Turn): ChatThread {
   };
 }
 
-function stored(state: ChatThread, turn: Turn, storedId: string | null): ChatThread {
-  if (!storedId || state.incognito) return state;
+function stored(
+  state: ChatThread,
+  turn: Turn,
+  ids: { userMessageId: string | null; assistantMessageId: string | null },
+): ChatThread {
+  if (state.incognito || (!ids.userMessageId && !ids.assistantMessageId)) return state;
   return {
     ...state,
-    messages: patch(state.messages, turn.assistantId, (m) => ({ ...m, storedId })),
+    messages: state.messages.map((m) => {
+      if (m.id === turn.userId && ids.userMessageId) return { ...m, storedId: ids.userMessageId };
+      if (m.id === turn.assistantId && ids.assistantMessageId)
+        return { ...m, storedId: ids.assistantMessageId };
+      return m;
+    }),
   };
 }
 
@@ -305,7 +320,7 @@ export function turnPrismsEnabled(
   const idx = messages.findIndex((m) => m.id === assistantId);
   for (let i = idx - 1; i >= 0; i -= 1) {
     const m = messages[i];
-    if (m?.role === "user") return m.prismsEnabled ?? fallback;
+    if (m?.role === "user") return Boolean(m.prismIntent) || (m.prismsEnabled ?? fallback);
   }
   return fallback;
 }
@@ -334,6 +349,11 @@ export function threadReducer(state: ChatThread, action: ThreadAction): ChatThre
             ...(action.attachments && action.attachments.length > 0
               ? { attachments: action.attachments }
               : {}),
+            ...(action.prismIds && action.prismIds.length > 0 ? { prismIds: action.prismIds } : {}),
+            ...(action.prismRefs && action.prismRefs.length > 0
+              ? { prismRefs: action.prismRefs }
+              : {}),
+            ...(action.focusPrism !== undefined ? { focusPrism: action.focusPrism } : {}),
             ...(action.prismIntent ? { prismIntent: action.prismIntent } : {}),
             ...(action.prismsEnabled !== undefined ? { prismsEnabled: action.prismsEnabled } : {}),
           },
@@ -424,6 +444,8 @@ export function threadFromDetail(detail: ChatDetailDto, askedAt = Date.now()): C
           : {}),
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+        ...(m.requestContext?.prismRefs?.length ? { prismRefs: m.requestContext.prismRefs } : {}),
+        ...(m.requestContext?.focusPrism ? { focusPrism: m.requestContext.focusPrism } : {}),
         ...(m.requestContext?.prismIntent ? { prismIntent: m.requestContext.prismIntent } : {}),
         ...(typeof m.requestContext?.prismsEnabled === "boolean"
           ? { prismsEnabled: m.requestContext.prismsEnabled }

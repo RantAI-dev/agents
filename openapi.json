@@ -15508,6 +15508,13 @@
               }
             ]
           },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that wrote this version when made by AI (e.g. Studio Quick Edit / Fix with AI)."
+          },
           "origin": {
             "oneOf": [
               {

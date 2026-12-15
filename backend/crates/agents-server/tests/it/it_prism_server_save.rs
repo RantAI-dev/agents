@@ -4,6 +4,7 @@
 use crate::common::*;
 
 mod identity;
+mod r3b_fixes;
 
 use std::error::Error;
 use std::sync::Arc;
@@ -625,11 +626,16 @@ async fn two_artifacts_with_one_id_in_an_answer_get_separate_prisms() -> TestRes
         assert_eq!(status, StatusCode::OK, "{value}");
         let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
         if ordinal == 1 {
+            assert_ne!(saved.binding_key, "dup");
             assert!(
-                saved.binding_key.contains(&message.to_string())
-                    && saved.binding_key.contains(":1:"),
-                "second binding key must carry message and ordinal: {}",
+                saved.binding_key.starts_with("dup-") && saved.binding_key.len() <= 64,
+                "second binding key must be a bounded scoped slug: {}",
                 saved.binding_key
+            );
+            assert_eq!(
+                agents_sandbox::artifact_tags::slugify(&saved.binding_key),
+                saved.binding_key,
+                "scoped binding key must round-trip through slugify"
             );
         }
         ids.push(saved.prism_id);

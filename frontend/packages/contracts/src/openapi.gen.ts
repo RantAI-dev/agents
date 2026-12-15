@@ -4102,6 +4102,8 @@ export interface components {
             expectedBaseVersion?: number | null;
             files?: components["schemas"]["ManifestFileEntry"][] | null;
             language?: null | components["schemas"]["CodeLanguage"];
+            /** @description The model that wrote this version when made by AI (e.g. Studio Quick Edit / Fix with AI). */
+            model?: string | null;
             origin?: null | components["schemas"]["PrismVersionOrigin"];
             patch?: components["schemas"]["RidPatchOp"][] | null;
             /** @description Re-resolve the design snapshot even when the same design system is repeated. */

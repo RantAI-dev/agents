@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { PrismCommentDto } from "@rantai/api-client";
 import { locate } from "./commentSpots";
-import { buildCommentsFixPayload, groupCommentThreads, needsReview } from "./prismComments";
+import {
+  buildCommentsFixPayload,
+  groupCommentThreads,
+  needsReview,
+  prepareCommentsFixForVersion,
+} from "./prismComments";
 
 const SHOP = `<main>
   <button class="buy">Buy</button>
@@ -102,5 +107,45 @@ describe("what the AI is told", () => {
     expect(told(comment({ version: 1, anchorKind: "code_line", anchor: gone }))).toContain(
       "not found in this version",
     );
+  });
+
+  test("fixing head re-checks placement against v2 and drops comments that disappeared or became ambiguous", () => {
+    const v1 = `<main>\n  <button class="buy">Buy</button>\n  <h1 class="hero">Welcome</h1>\n</main>`;
+    const v2 = `<main>\n  <button class="buy">Buy</button>\n  <button class="buy">Buy</button>\n  <h1 class="hero">Welcome</h1>\n</main>`;
+    const v2MissingAll = "<main>\n  <p>Rewritten</p>\n</main>";
+    const buyCmt = comment({
+      id: "c-buy",
+      version: 1,
+      body: "Make Buy green",
+      anchor: { quotedText: "Buy", openTag: '<button class="buy">', nth: 1, of: 1 },
+    });
+    const heroCmt = comment({
+      id: "c-hero",
+      version: 1,
+      body: "Enlarge Welcome",
+      anchor: { quotedText: "Welcome", openTag: '<h1 class="hero">' },
+    });
+    const threads = groupCommentThreads([buyCmt, heroCmt]);
+
+    // Both are placeable on v1.
+    const onV1 = prepareCommentsFixForVersion("Shop", "html", 1, v1, threads);
+    expect(onV1.placeable.map((t) => t.root.id)).toEqual(["c-buy", "c-hero"]);
+    expect(onV1.skipped).toHaveLength(0);
+    expect(onV1.payload).toContain("Make Buy green");
+    expect(onV1.payload).toContain("Enlarge Welcome");
+
+    // On v2, "Buy" is now ambiguous (2 buttons) so it is excluded; "Welcome" still lands on v2.
+    const onV2 = prepareCommentsFixForVersion("Shop", "html", 2, v2, threads);
+    expect(onV2.placeable.map((t) => t.root.id)).toEqual(["c-hero"]);
+    expect(onV2.skipped.map((t) => t.root.id)).toEqual(["c-buy"]);
+    expect(onV2.payload).toContain("(v2)");
+    expect(onV2.payload).toContain("Enlarge Welcome");
+    expect(onV2.payload).not.toContain("Make Buy green");
+
+    // When none remain placeable on v2, payload is null so fixing head is refused.
+    const onGone = prepareCommentsFixForVersion("Shop", "html", 2, v2MissingAll, threads);
+    expect(onGone.placeable).toHaveLength(0);
+    expect(onGone.skipped).toHaveLength(2);
+    expect(onGone.payload).toBeNull();
   });
 });
