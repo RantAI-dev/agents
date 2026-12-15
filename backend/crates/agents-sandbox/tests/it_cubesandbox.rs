@@ -43,6 +43,8 @@ struct StubCube {
     deleted: AtomicUsize,
     fail_create: bool,
     transient_503_once: AtomicBool,
+    /// Overrides the shell listing response as `(exit_code, stdout)`.
+    listing_override: Mutex<Option<(i32, String)>>,
 }
 
 fn connect_bytes(messages: &[Value]) -> Vec<u8> {
@@ -76,6 +78,7 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
         deleted: AtomicUsize::new(0),
         fail_create,
         transient_503_once: AtomicBool::new(false),
+        listing_override: Mutex::new(None),
     });
     let s1 = Arc::clone(&st);
     let s2 = Arc::clone(&st);
@@ -258,6 +261,7 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
                         .pointer("/process/args")
                         .map(Value::to_string)
                         .unwrap_or_default();
+                    let mut exit_code = 0_i32;
                     let stdout = if cmd == "python3" {
                         if let Ok(mut map) = s5.files.lock() {
                             map.insert(
@@ -279,13 +283,24 @@ async fn spawn_stub_cube(fail_create: bool) -> (String, Arc<StubCube>) {
                         }
                         String::new()
                     } else if args_str.contains("basename") {
-                        "chart.png\n".to_owned()
+                        let override_ = s5
+                            .listing_override
+                            .lock()
+                            .ok()
+                            .and_then(|mut value| value.take());
+                        match override_ {
+                            Some((code, text)) => {
+                                exit_code = code;
+                                text
+                            }
+                            None => "chart.png\n".to_owned(),
+                        }
                     } else {
                         String::new()
                     };
                     let resp = connect_bytes(&[
                         json!({"event": {"data": {"stdout": BASE64.encode(stdout)}}}),
-                        json!({"event": {"end": {"exitCode": 0}}}),
+                        json!({"event": {"end": {"exitCode": exit_code}}}),
                     ]);
                     (StatusCode::OK, resp).into_response()
                 }
@@ -594,6 +609,63 @@ async fn concurrent_same_session_runs_serialize_without_double_spawn_and_lru_cap
         "LRU must destroy oldest session"
     );
     assert_eq!(exec.probe_status().await.cubesandbox_active_sessions, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_output_listing_is_reported_as_unlisted_not_as_no_outputs()
+-> Result<(), &'static str> {
+    let (base, st) = spawn_stub_cube(false).await;
+    if let Ok(mut listing) = st.listing_override.lock() {
+        *listing = Some((1, "chart.png\n".to_owned()));
+    }
+    let exec = DockerSandboxExecutor::new(SandboxRuntimeConfig {
+        mode: SandboxBackendMode::CubeSandbox,
+        cubesandbox: Some(test_cube_config(&base, 4)),
+        ..SandboxRuntimeConfig::default()
+    });
+    let res = exec
+        .run_code(CodeLanguage::Python, "print('hi')")
+        .await
+        .map_err(|_| "run")?;
+    assert_eq!(res.exit_code, 0);
+    assert!(
+        res.outputs_unlisted,
+        "a failed listing makes the outputs unknown"
+    );
+    assert!(res.outputs.is_empty());
+    assert!(res.skipped_outputs.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hidden_output_file_is_reported_as_excluded_by_name() -> Result<(), &'static str> {
+    let (base, st) = spawn_stub_cube(false).await;
+    if let Ok(mut listing) = st.listing_override.lock() {
+        *listing = Some((0, "chart.png\n.hidden.png\n".to_owned()));
+    }
+    let exec = DockerSandboxExecutor::new(SandboxRuntimeConfig {
+        mode: SandboxBackendMode::CubeSandbox,
+        cubesandbox: Some(test_cube_config(&base, 4)),
+        ..SandboxRuntimeConfig::default()
+    });
+    let res = exec
+        .run_code(CodeLanguage::Python, "print('hi')")
+        .await
+        .map_err(|_| "run")?;
+    assert!(!res.outputs_unlisted);
+    assert!(
+        res.outputs.iter().any(|f| f.filename == "chart.png"),
+        "visible output kept: {:?}",
+        res.outputs
+    );
+    assert!(
+        res.skipped_outputs
+            .iter()
+            .any(|s| s.filename == ".hidden.png" && s.reason == "hidden"),
+        "hidden file named in skipped: {:?}",
+        res.skipped_outputs
+    );
     Ok(())
 }
 

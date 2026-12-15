@@ -886,10 +886,7 @@ impl CubeSandboxClient {
             .exec_command(
                 handle,
                 "/bin/sh",
-                &[
-                    "-c",
-                    "for f in /work/out/*; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && basename \"$f\"; done",
-                ],
+                &["-c", LIST_OUTPUTS],
                 &[],
                 "/work/out",
                 Duration::from_secs(5),
@@ -899,17 +896,20 @@ impl CubeSandboxClient {
             collected.unlisted = true;
             return collected;
         };
-        collected.unlisted = ls.incomplete || ls.timed_out;
-        let mut names: Vec<String> = ls
-            .stdout
-            .lines()
-            .map(str::trim)
-            .filter(|n| !n.is_empty() && !n.starts_with('.') && !n.contains('/'))
-            .map(ToOwned::to_owned)
-            .collect();
-        names.sort();
+        if listing_failed(&ls) {
+            collected.unlisted = true;
+            return collected;
+        }
+        let names = output_listing_names(&ls.stdout);
 
         for name in names {
+            if name.starts_with('.') {
+                collected.skipped.push(SkippedOutputFile {
+                    filename: name,
+                    reason: "hidden".to_owned(),
+                });
+                continue;
+            }
             // Each kept file costs a download, so nothing past the cap is fetched.
             if collected.files.len() >= MAX_OUTPUT_FILES {
                 collected.skipped.push(SkippedOutputFile {
@@ -951,10 +951,90 @@ impl CubeSandboxClient {
     }
 }
 
+/// Names of the regular files in `/work/out`, hidden ones included so they can be reported.
+/// `if` keeps a glob that matched nothing from ending the loop, and so the listing, with status 1.
+const LIST_OUTPUTS: &str = "for f in /work/out/* /work/out/.[!.]* /work/out/..?*; do \
+     if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then basename \"$f\"; fi; done";
+
+fn listing_failed(outcome: &ExecOutcome) -> bool {
+    outcome.exit_code != 0 || outcome.incomplete || outcome.timed_out
+}
+
+fn output_listing_names(stdout: &str) -> Vec<String> {
+    let mut names: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "." && *name != ".." && !name.contains('/'))
+        .map(ToOwned::to_owned)
+        .collect();
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fresh_out_dir_command;
+    use super::{
+        ExecOutcome, LIST_OUTPUTS, fresh_out_dir_command, listing_failed, output_listing_names,
+    };
+
+    /// The listing runs in a shell the fake server never starts, so run the real command here.
+    #[test]
+    fn the_output_listing_succeeds_when_some_globs_match_nothing() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("rantai-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("chart.png"), b"x")?;
+        std::fs::write(dir.join(".hidden"), b"x")?;
+        let script = LIST_OUTPUTS.replace("/work/out", &dir.to_string_lossy());
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "an unmatched glob failed the listing"
+        );
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(output_listing_names(&listed), vec![".hidden", "chart.png"]);
+        Ok(())
+    }
     use crate::connect_frames::encode_connect_frame;
+
+    fn outcome(exit_code: i32, stdout: &str, incomplete: bool, timed_out: bool) -> ExecOutcome {
+        ExecOutcome {
+            exit_code,
+            timed_out,
+            duration_ms: 1,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            incomplete,
+        }
+    }
+
+    #[test]
+    fn a_failed_listing_is_not_a_complete_empty_listing() {
+        assert!(listing_failed(&outcome(1, "chart.png\n", false, false)));
+        assert!(listing_failed(&outcome(0, "", true, false)));
+        assert!(listing_failed(&outcome(0, "", false, true)));
+        // Control: a normal listing is complete.
+        assert!(!listing_failed(&outcome(0, "chart.png\n", false, false)));
+    }
+
+    #[test]
+    fn a_hidden_output_fixture_lists_the_dotfile_for_classification() {
+        let names = output_listing_names("chart.png\n.hidden.png\n../escape\n");
+        assert_eq!(
+            names,
+            vec![".hidden.png".to_owned(), "chart.png".to_owned()]
+        );
+        // Control: ordinary names stay in deterministic sorted order.
+        assert_eq!(
+            output_listing_names("b.txt\na.txt\n"),
+            vec!["a.txt".to_owned(), "b.txt".to_owned()]
+        );
+    }
 
     #[test]
     fn each_run_starts_from_an_empty_output_directory() {

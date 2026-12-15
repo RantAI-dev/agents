@@ -1075,6 +1075,107 @@ async fn prisms_off_blocks_auto_save_but_an_explicit_create_intent_saves() -> Te
 }
 
 #[tokio::test]
+async fn create_intent_saves_a_single_fenced_answer_but_not_two_or_without_intent() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let fenced = "Here you go.\n\n```html\n<!doctype html><html><head><title>Fence Page</title></head><body><h1>FENCE_OK</h1></body></html>\n```";
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(fenced)?;
+    fx.turn(
+        chat,
+        json!({
+            "content": "make a page",
+            "prismIntent": { "create": { "kind": "html" } }
+        }),
+    )
+    .await?;
+    let reg = fx.registry(chat).await?;
+    let occurrences = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(occurrences.len(), 1, "one fence saves: {reg}");
+    let occ = occurrences.first().ok_or("occurrence missing")?;
+    assert_eq!(occ.get("outcome").and_then(Value::as_str), Some("saved"));
+    assert_eq!(occ.get("ordinal").and_then(Value::as_i64), Some(0));
+    assert_eq!(
+        reg.pointer("/bindings/0/kind").and_then(Value::as_str),
+        Some("html")
+    );
+    let prism: Uuid =
+        serde_json::from_value(occ.get("prismId").cloned().ok_or("occurrence prism id")?)?;
+    let versions = fx.versions(prism).await?;
+    assert_eq!(
+        versions.first().map(|(_, body)| body.as_str()),
+        Some(
+            "<!doctype html><html><head><title>Fence Page</title></head><body><h1>FENCE_OK</h1></body></html>"
+        )
+    );
+
+    // Two candidate fences: save nothing.
+    let two = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(
+        "```html\n<!doctype html><html><body>ONE</body></html>\n```\n```mermaid\ngraph TD; A-->B\n```",
+    )?;
+    fx.turn(
+        two,
+        json!({
+            "content": "make a page",
+            "prismIntent": { "create": { "kind": "html" } }
+        }),
+    )
+    .await?;
+    assert!(
+        fx.registry(two)
+            .await?
+            .get("occurrences")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "two candidate fences save nothing"
+    );
+
+    // No create intent: a fenced answer saves nothing.
+    let plain = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(fenced)?;
+    fx.turn(plain, json!({ "content": "make a page" })).await?;
+    assert!(
+        fx.registry(plain)
+            .await?
+            .get("occurrences")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "no create intent saves nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_closed_tag_saves_nothing_and_keeps_the_next_ordinal() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(
+        "<rantai-artifact id=\"empty\" kind=\"html\" title=\"Empty\">  \n</rantai-artifact>\n<rantai-artifact id=\"real\" kind=\"html\" title=\"Real\"><h1>REAL</h1></rantai-artifact>",
+    )?;
+    fx.turn(chat, json!({ "content": "make a page" })).await?;
+    let reg = fx.registry(chat).await?;
+    let occurrences = reg
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(occurrences.len(), 1, "only the real tag saves: {reg}");
+    let occ = occurrences.first().ok_or("occurrence missing")?;
+    assert_eq!(occ.get("ordinal").and_then(Value::as_i64), Some(1));
+    assert_eq!(occ.get("slug").and_then(Value::as_str), Some("real"));
+    assert_eq!(occ.get("outcome").and_then(Value::as_str), Some("saved"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn incognito_follows_the_personal_setting_but_saves_nothing() -> TestResult {
     let Some(fx) = Fx::new().await? else {
         return Ok(());

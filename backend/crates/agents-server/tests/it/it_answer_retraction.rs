@@ -130,14 +130,43 @@ async fn seed_message(
     status: &str,
     retraction_reason: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
+    seed_message_lifecycle(
+        fixture,
+        session_id,
+        seq,
+        role,
+        content,
+        status,
+        retraction_reason,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test seed mirrors the stored row"
+)]
+async fn seed_message_lifecycle(
+    fixture: &Fixture,
+    session_id: uuid::Uuid,
+    seq: i64,
+    role: &str,
+    content: &str,
+    status: &str,
+    retraction_reason: Option<&str>,
+    stopped: Option<&str>,
+    finish_outcome: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let mut tx = fixture
         .pool
         .begin_tenant(fixture.tenant, Some(fixture.user))
         .await?;
     sqlx::query(
         "INSERT INTO chat_messages \
-         (id, tenant_id, session_id, seq, role, content, status, retraction_reason) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         (id, tenant_id, session_id, seq, role, content, status, retraction_reason, stopped, finish_outcome) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(uuid::Uuid::now_v7())
     .bind(fixture.tenant.as_uuid())
@@ -147,6 +176,8 @@ async fn seed_message(
     .bind(sqlx::types::Json(content))
     .bind(status)
     .bind(retraction_reason)
+    .bind(stopped)
+    .bind(finish_outcome)
     .execute(tx.conn())
     .await?;
     tx.commit().await?;
@@ -278,5 +309,208 @@ async fn retracted_message_is_empty_in_the_api_and_absent_from_model_history()
         .ok_or("active message missing from the chat detail")?;
     assert_eq!(visible.status, "active");
     assert_eq!(visible.content, "VISIBLE-ANSWER");
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_and_stopped_without_text_answers_are_not_replayed_but_truncated_is()
+-> Result<(), Box<dyn Error>> {
+    let Some((migrator_url, app_url)) = pg_urls() else {
+        assert!(
+            std::env::var("CI").is_err(),
+            "DATABASE_URL and MIGRATOR_DATABASE_URL must be set in CI"
+        );
+        return Ok(());
+    };
+    let (base_url, captured) = spawn_recording_llm().await?;
+    let fixture = fixture(&migrator_url, &app_url).await?;
+    let (app, _) = build_router_and_openapi(AppState {
+        db: Some(fixture.pool.clone()),
+        llm_base_url: Some(Arc::from(base_url.as_str())),
+        llm_default_model: Arc::from("stub-model"),
+        ..AppState::default()
+    });
+    let created = app
+        .clone()
+        .oneshot(request_json(
+            Method::POST,
+            "/v1/chats",
+            &fixture.token,
+            serde_json::json!({"title": "Replay rules"}),
+        )?)
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let chat: Chat = body_json(created).await?;
+
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        1,
+        "user",
+        "failed question",
+        "active",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        2,
+        "assistant",
+        "FAILED-ANSWER",
+        "active",
+        None,
+        None,
+        Some("failed"),
+    )
+    .await?;
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        3,
+        "user",
+        "truncated question",
+        "active",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        4,
+        "assistant",
+        "TRUNCATED-ANSWER",
+        "active",
+        None,
+        None,
+        Some("truncated"),
+    )
+    .await?;
+    // A question whose checks ran (checked) but whose stop landed before any answer text existed.
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        5,
+        "user",
+        "CHECKED-STOPPED-QUESTION",
+        "active",
+        None,
+        Some("checked"),
+        None,
+    )
+    .await?;
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        6,
+        "user",
+        "partial question",
+        "active",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    // Positive control: a checked stopped partial answer that has text stays replayable.
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        7,
+        "assistant",
+        "STOPPED-PARTIAL",
+        "active",
+        None,
+        Some("checked"),
+        None,
+    )
+    .await?;
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        8,
+        "user",
+        "empty stopped question",
+        "active",
+        None,
+        None,
+        None,
+    )
+    .await?;
+    seed_message_lifecycle(
+        &fixture,
+        chat.id,
+        9,
+        "assistant",
+        "   ",
+        "active",
+        None,
+        Some("checked"),
+        None,
+    )
+    .await?;
+
+    let posted = app
+        .clone()
+        .oneshot(request_json(
+            Method::POST,
+            &format!("/v1/chats/{}/messages", chat.id),
+            &fixture.token,
+            serde_json::json!({"content": "next question"}),
+        )?)
+        .await?;
+    assert_eq!(posted.status(), StatusCode::OK);
+    let sse = body_text(posted).await?;
+    assert!(sse.contains("event: done"), "run did not finish: {sse}");
+
+    let request_body = captured
+        .lock()
+        .map_err(|_| "captured request lock poisoned")?
+        .last()
+        .cloned()
+        .ok_or("the model was never called")?;
+    assert!(
+        !request_body.contains("FAILED-ANSWER"),
+        "a failed answer must not replay: {request_body}"
+    );
+    assert!(
+        request_body.contains("TRUNCATED-ANSWER"),
+        "a truncated answer stays replayable: {request_body}"
+    );
+    assert!(
+        !request_body.contains("CHECKED-STOPPED-QUESTION"),
+        "a checked-stopped question with no answer text must not replay: {request_body}"
+    );
+    assert!(
+        request_body.contains("STOPPED-PARTIAL"),
+        "a checked stopped partial answer with text stays replayable: {request_body}"
+    );
+    let body: serde_json::Value = serde_json::from_str(&request_body)?;
+    let empty_assistant = body
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+                    && message
+                        .get("content")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
+            })
+        });
+    assert!(
+        !empty_assistant,
+        "an assistant stopped before any text existed must not replay: {request_body}"
+    );
+    assert_eq!(
+        body.get("max_tokens").and_then(serde_json::Value::as_u64),
+        Some(8192),
+        "OpenAI-compatible request carries an output budget: {request_body}"
+    );
     Ok(())
 }

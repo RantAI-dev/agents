@@ -116,7 +116,7 @@ fn refresh_turns(
         // Newest first within an answer too: a later tag is the answer's final word on it.
         let mut replace: Vec<(usize, String)> = Vec::new();
         for (position, tag) in tags.iter().enumerate().rev() {
-            if !tag.closed || tag.body.is_empty() {
+            if !tag.closed || tag.body.trim().is_empty() {
                 continue;
             }
             let attrs = parse_attributes(&tag.attrs);

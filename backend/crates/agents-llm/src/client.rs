@@ -106,10 +106,32 @@ pub struct LlmRequest {
     pub response_format: Option<JsonResponseFormat>,
     /// Which provider protocol the request speaks. Resolved from the base URL unless overridden.
     pub wire_format: WireFormat,
-    /// Anthropic requires an explicit cap; OpenAI-compatible providers ignore it when absent.
+    /// Output-token budget sent on both wire formats. Anthropic requires one; the OpenAI body
+    /// sends it too so a provider default can never cut an answer short silently.
     pub max_tokens: u32,
     /// Ask for the answer without a reasoning pass (`LlmRequest::without_thinking`).
     pub(crate) skip_thinking: bool,
+}
+
+/// Default output-token budget per house model when the caller does not set one.
+///
+/// Documented values:
+/// - `nano` / `hy4-flash`: 8,192 tokens (fast replies).
+/// - `swift` / `fast` / `deepseek-v4.1-flash-1017`: 16,384 tokens (longer edits and answers).
+/// - `prime` / `hy4`: 32,768 tokens (flagship deliverables).
+/// - any other model: `anthropic::DEFAULT_MAX_TOKENS` (8,192).
+#[must_use]
+pub fn default_max_tokens_for_model(model: &str) -> u32 {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower == "prime" || (lower.starts_with("hy4") && !lower.contains("flash")) {
+        32_768
+    } else if lower == "swift" || lower == "fast" || lower.starts_with("deepseek-v4.1-flash") {
+        16_384
+    } else if lower == "nano" || lower.starts_with("hy4-flash") {
+        8_192
+    } else {
+        anthropic::DEFAULT_MAX_TOKENS
+    }
 }
 
 impl LlmRequest {
@@ -122,9 +144,11 @@ impl LlmRequest {
     ) -> Self {
         let base_url = base_url.into();
         let wire_format = WireFormat::resolve(&base_url);
+        let model = model.into();
+        let max_tokens = default_max_tokens_for_model(&model);
         Self {
             provider: provider.into(),
-            model: model.into(),
+            model,
             api_key: api_key.into(),
             base_url,
             messages: Vec::new(),
@@ -132,7 +156,7 @@ impl LlmRequest {
             extra_headers: BTreeMap::new(),
             response_format: None,
             wire_format,
-            max_tokens: anthropic::DEFAULT_MAX_TOKENS,
+            max_tokens,
             skip_thinking: false,
         }
     }
@@ -167,6 +191,7 @@ impl LlmRequest {
         let mut body = json!({
             "model": self.model,
             "messages": self.messages,
+            "max_tokens": self.max_tokens,
             "stream": true,
             "stream_options": { "include_usage": true },
         });
@@ -870,10 +895,36 @@ mod tests {
         let expected = json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 8192,
             "stream": true,
             "stream_options": {"include_usage": true},
         });
         assert_eq!(request().body(), expected);
+    }
+
+    #[test]
+    fn openai_body_sends_the_per_model_output_budget_unless_overridden() {
+        for (model, expected) in [
+            ("nano", 8192_u32),
+            ("hy4-flash", 8192),
+            ("swift", 16_384),
+            ("deepseek-v4.1-flash-1017", 16_384),
+            ("prime", 32_768),
+            ("hy4", 32_768),
+            ("some-other-model", 8192),
+        ] {
+            let body = LlmRequest::new("p", model, "http://127.0.0.1:1/v1", "k").body();
+            assert_eq!(
+                body.get("max_tokens").and_then(Value::as_u64),
+                Some(u64::from(expected)),
+                "model {model}"
+            );
+        }
+        let overridden = request().with_max_tokens(1234).body();
+        assert_eq!(
+            overridden.get("max_tokens").and_then(Value::as_u64),
+            Some(1234)
+        );
     }
 
     #[test]

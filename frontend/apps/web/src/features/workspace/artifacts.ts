@@ -183,7 +183,8 @@ export function unwrapFence(body: string): string {
     depth += i === 0 || fence[2] ? 1 : -1;
     if (depth === 0) return i === lines.length - 1 ? lines.slice(1, -1).join("\n") : text;
   }
-  return lines.slice(1).join("\n");
+  // An opening fence with no close is source, not a wrapper to strip.
+  return text;
 }
 
 function artifactFromTag(
@@ -240,7 +241,10 @@ export function splitArtifacts(content: string, options: SplitOptions = {}): Mes
         ? { streaming: true }
         : { streaming: false, incomplete: true as const };
     const artifact = artifactFromTag(tag.attrs, tag.body, open, ordinal);
-    parts.push({ type: "artifact", artifact, ordinal });
+    // An empty closed tag keeps its place in the count, as on the server, but is no card.
+    if (!(tag.closed && artifact.body.trim() === "")) {
+      parts.push({ type: "artifact", artifact, ordinal });
+    }
     ordinal++;
     pos = tag.end;
   }

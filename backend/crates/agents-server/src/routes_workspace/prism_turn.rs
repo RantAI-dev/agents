@@ -321,6 +321,8 @@ pub(crate) struct KnownPrismHead {
 pub(crate) struct PrismTurnState {
     /// Prisms are on for this turn: the personal setting, or an explicit intent.
     pub enabled: bool,
+    /// The person pressed "create a Prism" for this turn.
+    pub create_intent: bool,
     pub known: Vec<KnownPrismHead>,
     pub edit_target: Option<PrismEditTarget>,
     /// Placeholder-to-original map for Prism sources sent to the model this turn; in memory only.

@@ -25,9 +25,7 @@ use super::prisms::{parse_prism_kind, prism_kind_str};
 use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
-use agents_sandbox::artifact_tags::{
-    ParsedArtifact, default_title, infer_language, parse_answer_artifacts,
-};
+use agents_sandbox::artifact_tags::{default_title, fence_artifact, parse_answer_artifacts};
 
 type BindingRow = (
     String,
@@ -681,32 +679,13 @@ async fn save_chat_prism(
                 if fence.body.trim().is_empty() || !content.contains(fence.body.as_str()) {
                     return Err(ApiError::new(ErrorCode::InvalidRequest));
                 }
-                let language = if fence.kind == PrismKind::Code {
-                    Some(
-                        fence
-                            .language
-                            .unwrap_or_else(|| infer_language(&fence.body)),
-                    )
-                } else {
-                    None
-                };
-                ParsedArtifact {
-                    slug: format!(
-                        "fence-{}-{}",
-                        agents_sandbox::artifact_tags::kind_slug(fence.kind),
-                        body.ordinal + 1
-                    ),
-                    named_slug: None,
-                    kind: fence.kind,
-                    title: fence.title.trim().to_owned(),
-                    body: fence.body.clone(),
-                    language,
-                    language_named: fence.language.is_some(),
-                    incomplete: false,
-                    unnamed: true,
-                    ordinal: body.ordinal,
-                    from_fence: true,
-                }
+                fence_artifact(
+                    fence.kind,
+                    fence.language,
+                    &fence.title,
+                    &fence.body,
+                    body.ordinal,
+                )
             }
             None => {
                 let parsed = parse_answer_artifacts(&content);
