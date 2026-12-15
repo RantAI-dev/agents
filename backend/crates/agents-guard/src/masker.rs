@@ -5,10 +5,153 @@
 //! it streams. Masking each delta on its own would miss a number split across two deltas, so the
 //! tail of the text is held until a delimiter arrives, and only then is it masked and emitted.
 
+use std::collections::HashMap;
+
 use crate::engine::{CONTEXT_WINDOW, CompiledPolicy, Direction, Finding};
 
 /// Most characters the masker may hold back. Bounds how far emission can lag behind the model.
 pub const MAX_HELD: usize = 64;
+
+/// Reversible placeholders for personal data that must survive a model round trip.
+///
+/// Maps each placeholder (`[EMAIL_1]`) back to the original value. It lives in memory for one turn
+/// only and is never serialized or logged: its `Debug` prints only the count.
+#[derive(Clone, Default)]
+pub struct Placeholders {
+    by_placeholder: HashMap<String, String>,
+    by_value: HashMap<String, String>,
+    next: u32,
+}
+
+impl std::fmt::Debug for Placeholders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Placeholders")
+            .field("entries", &self.by_placeholder.len())
+            .finish()
+    }
+}
+
+impl Placeholders {
+    /// Replaces the spans of `findings` with numbered `[ENTITY_n]` placeholders, keeping the
+    /// originals in this map. The same value always receives the same placeholder and every new
+    /// value receives the next number. Overlapping or out-of-range findings are skipped like in
+    /// [`mask`].
+    pub fn apply(&mut self, text: &str, findings: &[Finding]) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for finding in findings {
+            if finding.start < cursor || finding.end <= finding.start || finding.end > text.len() {
+                continue;
+            }
+            let (Some(before), Some(value)) = (
+                text.get(cursor..finding.start),
+                text.get(finding.start..finding.end),
+            ) else {
+                continue;
+            };
+            out.push_str(before);
+            if let Some(existing) = self.by_value.get(value) {
+                out.push_str(existing);
+            } else {
+                self.next = self.next.saturating_add(1);
+                let placeholder = format!("[{}_{}]", finding.entity, self.next);
+                self.by_value.insert(value.to_owned(), placeholder.clone());
+                self.by_placeholder
+                    .insert(placeholder.clone(), value.to_owned());
+                out.push_str(&placeholder);
+            }
+            cursor = finding.end;
+        }
+        if let Some(rest) = text.get(cursor..) {
+            out.push_str(rest);
+        }
+        out
+    }
+
+    /// Puts known placeholders from `text` back to their original values. Unknown placeholders and
+    /// everything else stay exactly as written.
+    #[must_use]
+    pub fn restore(&self, text: &str) -> String {
+        if self.by_placeholder.is_empty() {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0usize;
+        while at < text.len() {
+            let Some(rest) = text.get(at..) else {
+                break;
+            };
+            let Some(open) = rest.find('[') else {
+                out.push_str(rest);
+                break;
+            };
+            out.push_str(rest.get(..open).unwrap_or_default());
+            let start = at.saturating_add(open);
+            let after_open = start.saturating_add(1);
+            let closed = text
+                .get(after_open..)
+                .and_then(|tail| tail.find(']'))
+                .map(|close| after_open.saturating_add(close));
+            if let Some(close) = closed
+                && let Some(token) = text.get(start..=close)
+                && let Some(original) = self.by_placeholder.get(token)
+            {
+                out.push_str(original);
+                at = close.saturating_add(1);
+                continue;
+            }
+            out.push('[');
+            at = after_open;
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_placeholder.is_empty()
+    }
+}
+
+/// Replaces every finding's span with a reversible numbered placeholder.
+///
+/// Findings are expected sorted and non-overlapping, as `scan` returns. Overlapping or out-of-range
+/// findings are skipped, matching [`mask`].
+pub fn pseudonymize(text: &str, findings: &[Finding]) -> (String, Placeholders) {
+    let mut placeholders = Placeholders::default();
+    let replaced = placeholders.apply(text, findings);
+    (replaced, placeholders)
+}
+
+/// Whether `text` carries an `[ENTITY_n]` placeholder for one of `entities`.
+#[must_use]
+pub fn mentions_placeholder(text: &str, entities: &[String]) -> bool {
+    let mut at = 0usize;
+    while let Some(open) = text.get(at..).and_then(|rest| rest.find('[')) {
+        let start = at.saturating_add(open);
+        let inner_start = start.saturating_add(1);
+        let Some(close) = text
+            .get(inner_start..)
+            .and_then(|tail| tail.find(']'))
+            .map(|close| inner_start.saturating_add(close))
+        else {
+            return false;
+        };
+        if let Some(inner) = text.get(inner_start..close) {
+            for entity in entities {
+                if let Some(rest) = inner.strip_prefix(entity.as_str())
+                    && let Some(number) = rest.strip_prefix('_')
+                    && !number.is_empty()
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return true;
+                }
+            }
+        }
+        at = start.saturating_add(1);
+    }
+    false
+}
 
 /// Replace each finding's span with `[LABEL]`.
 ///
@@ -265,6 +408,104 @@ mod tests {
             &[finding(0, 3), finding(1, 4), finding(20, 24), finding(3, 3)],
         );
         assert_eq!(masked, "[X]def");
+    }
+
+    #[test]
+    fn pseudonymize_numbers_distinct_values_and_reuses_a_value() -> Result<(), String> {
+        let policy = compiled_default();
+        let text = "a@example.id b@example.id c@example.id";
+        let findings = policy.scan(text, Direction::Input);
+        let (replaced, map) = pseudonymize(text, &findings);
+        assert_eq!(replaced, "[EMAIL_1] [EMAIL_2] [EMAIL_3]");
+        assert_eq!(map.restore(&replaced), text);
+        let repeated = "a@example.id and a@example.id and c@example.id";
+        let (replaced, map) = pseudonymize(repeated, &policy.scan(repeated, Direction::Input));
+        assert_eq!(replaced, "[EMAIL_1] and [EMAIL_1] and [EMAIL_2]");
+        assert_eq!(map.restore(&replaced), repeated);
+        assert_eq!(map.restore("[EMAIL_1]"), "a@example.id");
+        assert_eq!(map.restore("[EMAIL_2]"), "c@example.id");
+        Ok(())
+    }
+
+    #[test]
+    fn pseudonymize_keeps_block_findings_as_placeholders() -> Result<(), String> {
+        let policy = compiled_default();
+        let text = "secret sk-ABCDEFGHIJKLMNOPQRSTUVWX here";
+        let findings = policy.scan(text, Direction::Input);
+        assert!(findings.iter().any(|f| f.action == PiiAction::Block));
+        let (replaced, map) = pseudonymize(text, &findings);
+        assert_eq!(replaced, "secret [SECRET_1] here");
+        assert_eq!(map.restore(&replaced), text);
+        Ok(())
+    }
+
+    #[test]
+    fn pseudonymize_skips_overlapping_findings() {
+        let text = "abcdef";
+        let finding = |start: usize, end: usize, entity: &str| Finding {
+            entity: entity.into(),
+            start,
+            end,
+            score: 1.0,
+            action: PiiAction::Mask,
+            recognizer: "test".into(),
+        };
+        let (replaced, map) = pseudonymize(
+            text,
+            &[
+                finding(0, 3, "X"),
+                finding(1, 4, "Y"),
+                finding(20, 24, "Z"),
+                finding(3, 3, "W"),
+            ],
+        );
+        assert_eq!(replaced, "[X_1]def");
+        assert_eq!(map.restore(&replaced), text);
+    }
+
+    #[test]
+    fn pseudonymize_handles_multibyte_text() -> Result<(), String> {
+        let policy = compiled_default();
+        let text = "é😀 email budi@example.co.id selesai";
+        let findings = policy.scan(text, Direction::Input);
+        let (replaced, map) = pseudonymize(text, &findings);
+        assert_eq!(replaced, "é😀 email [EMAIL_1] selesai");
+        assert_eq!(map.restore(&replaced), text);
+        assert_eq!(
+            map.restore("é [EMAIL_1] 😀 [EMAIL_2]"),
+            "é budi@example.co.id 😀 [EMAIL_2]"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restore_leaves_unknown_placeholders_and_other_text_alone() -> Result<(), String> {
+        let policy = compiled_default();
+        let text = "budi@example.co.id";
+        let (_, map) = pseudonymize(text, &policy.scan(text, Direction::Input));
+        assert_eq!(
+            map.restore("[EMAIL_1] [EMAIL_1]"),
+            "budi@example.co.id budi@example.co.id"
+        );
+        assert_eq!(
+            map.restore("[EMAIL_2] [OTHER] plain"),
+            "[EMAIL_2] [OTHER] plain"
+        );
+        // Restore is confined to the string it is given.
+        assert_eq!(map.restore(""), "");
+        assert_eq!(map.restore("[EMAIL_10]"), "[EMAIL_10]");
+        Ok(())
+    }
+
+    #[test]
+    fn mentions_placeholder_requires_an_entity_name_and_a_number() {
+        let entities = vec!["EMAIL".to_owned(), "EMPLOYEE_ID".to_owned()];
+        assert!(mentions_placeholder("<p>[EMAIL_1]</p>", &entities));
+        assert!(mentions_placeholder("[EMPLOYEE_ID_12]", &entities));
+        assert!(!mentions_placeholder("[EMAIL]", &entities));
+        assert!(!mentions_placeholder("[EMAIL_x]", &entities));
+        assert!(!mentions_placeholder("[OTHER_1]", &entities));
+        assert!(!mentions_placeholder("plain text", &entities));
     }
 
     #[test]

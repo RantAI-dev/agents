@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use agents_core::ai_policy::PiiAction;
 use agents_db::ai_policy::TenantAiPolicy;
-use agents_guard::{CompiledPolicy, Direction, Finding, StreamMasker, mask, utf16_span};
+use agents_guard::{
+    CompiledPolicy, Direction, Finding, Placeholders, StreamMasker, mask, utf16_span,
+};
 use agents_kernel::TenantId;
 use agents_runtime::stream::StreamEventKind;
 use uuid::Uuid;
@@ -111,6 +113,17 @@ pub(crate) fn scan_input(policy: &CompiledPolicy, content: &str) -> InputGuard {
         blocked,
         tally,
     }
+}
+
+/// Replaces every input-policy finding in a Prism source or repair diagnostic with a reversible
+/// numbered placeholder scoped to one turn, so the model never receives the original value.
+pub(crate) fn pseudonymize_source(
+    policy: &CompiledPolicy,
+    placeholders: &mut Placeholders,
+    text: &str,
+) -> String {
+    let findings = policy.scan(text, Direction::Input);
+    placeholders.apply(text, &findings)
 }
 
 /// Masks one stored history message before it becomes model input on a later turn.

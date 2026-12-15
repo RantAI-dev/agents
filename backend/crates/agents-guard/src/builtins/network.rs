@@ -14,10 +14,11 @@ pub(crate) const IP_ADDRESS: RecognizerDef = RecognizerDef {
             score: 0.6,
             check: Check::Ipv4,
         },
-        // Full form, a `::` in the middle, a trailing `::`, and a leading `::`. The validator parses
-        // the candidate with `std::net` and rejects anything that is not an address.
+        // Full form, any `::` compression (leading, middle or trailing), greedily matching every
+        // hextet so `2001:db8::1:2` is one candidate rather than a prefix. The validator parses it
+        // with `std::net` and rejects anything that is not an address.
         PatternDef {
-            regex: r"(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6}",
+            regex: r"(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:?|::)(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,7})?",
             score: 0.6,
             check: Check::Ipv6,
         },

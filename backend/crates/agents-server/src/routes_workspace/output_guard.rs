@@ -314,29 +314,17 @@ impl GuardWorker {
     /// The one check that decides the run: the whole answer, bounded by the classifier.
     #[instrument(skip_all)]
     async fn final_check(&mut self, answer: &str) -> OutputVerdict {
-        let Some(endpoint) = self.safety.endpoint.clone() else {
-            // Configured but unusable (an unreadable sealed key): `on_unavailable` applies without
-            // a call, exactly as it does for the input half.
-            let verdict = verdict_for(unavailable_action(&self.safety.policy), true);
-            self.settle(None, &verdict, &endpoint_model(&self.safety))
-                .await;
-            return verdict;
-        };
-        match classify_response_timed(&endpoint, &self.prompt, answer).await {
-            Ok((parsed, usage)) => {
-                self.record_usage(&endpoint, Some(usage.usage)).await;
-                let verdict = verdict_for(policy_action(&parsed, &self.safety.policy), false);
-                self.settle(Some(usage.latency_ms), &verdict, &endpoint.model)
-                    .await;
-                verdict
-            }
-            Err(_) => {
-                self.record_usage(&endpoint, None).await;
-                let verdict = verdict_for(unavailable_action(&self.safety.policy), true);
-                self.settle(None, &verdict, &endpoint.model).await;
-                verdict
-            }
-        }
+        let (verdict, model, latency_ms) = final_safety_check(
+            &self.state,
+            &self.principal,
+            self.is_incognito,
+            &self.safety,
+            &self.prompt,
+            answer,
+        )
+        .await;
+        self.settle(latency_ms, &verdict, &model).await;
+        verdict
     }
 
     /// Marks a block and writes the run's audit row once.
@@ -430,6 +418,57 @@ impl GuardWorker {
         }
         if let Err(error) = tx.commit().await {
             tracing::warn!(error = ?error, "the answer guard's audit commit failed");
+        }
+    }
+}
+
+/// The final answer check on a complete reply, shared by the chat stream and Prism repair.
+///
+/// Returns the verdict, the model column for the audit row, and the call latency. Usage is recorded
+/// here so both callers file the same guard cost.
+#[instrument(skip_all)]
+pub(crate) async fn final_safety_check(
+    state: &AppState,
+    principal: &Principal,
+    is_incognito: bool,
+    safety: &AnswerSafety,
+    prompt: &str,
+    answer: &str,
+) -> (OutputVerdict, String, Option<i32>) {
+    let Some(endpoint) = safety.endpoint.clone() else {
+        // Configured but unusable (an unreadable sealed key): `on_unavailable` applies without
+        // a call, exactly as it does for the input half.
+        let verdict = verdict_for(unavailable_action(&safety.policy), true);
+        return (verdict, endpoint_model(safety), None);
+    };
+    match classify_response_timed(&endpoint, prompt, answer).await {
+        Ok((parsed, usage)) => {
+            record_guard_usage(
+                state,
+                principal,
+                is_incognito,
+                crate::routes_workspace::usage::UsagePurpose::Guard,
+                safety.source,
+                &endpoint.model,
+                Some(usage.usage),
+            )
+            .await;
+            let verdict = verdict_for(policy_action(&parsed, &safety.policy), false);
+            (verdict, endpoint.model, Some(usage.latency_ms))
+        }
+        Err(_) => {
+            record_guard_usage(
+                state,
+                principal,
+                is_incognito,
+                crate::routes_workspace::usage::UsagePurpose::Guard,
+                safety.source,
+                &endpoint.model,
+                None,
+            )
+            .await;
+            let verdict = verdict_for(unavailable_action(&safety.policy), true);
+            (verdict, endpoint.model, None)
         }
     }
 }

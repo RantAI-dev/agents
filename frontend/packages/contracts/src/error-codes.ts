@@ -28,6 +28,7 @@ export const ERROR_CODES = {
   prism_conflict: { status: 409, message: "A newer version of this Prism exists. Confirm the version to replace before saving." },
   prism_draft_not_saved: { status: 409, message: "This artifact is an unfinished draft and cannot be saved as a Prism." },
   prism_answer_truncated: { status: 409, message: "This answer was cut off at the output limit. Save the incomplete part to keep it." },
+  prism_placeholder_unrestored: { status: 400, message: "This Prism contains a placeholder whose original value is no longer available." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

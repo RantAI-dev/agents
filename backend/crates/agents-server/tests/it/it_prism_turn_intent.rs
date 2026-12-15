@@ -4,14 +4,18 @@
 //! follows honors the version the model was shown.
 use crate::common::*;
 
+mod repair_guards;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agents_auth::sessions::{ClientKind, SessionService};
+use agents_core::ai_policy::{AiPolicy, BuiltinEntity, GuardMode, PiiAction, SafetyCategory};
 use agents_db::DbPool;
 use agents_kernel::{TenantId, UserId};
 use agents_mcp::jcs::sha256_hex;
+use agents_server::routes_workspace::safety_guard::GuardPlatformConfig;
 use agents_server::{AppState, build_router_and_openapi};
 use axum::Router;
 use axum::http::{Method, StatusCode};
@@ -250,6 +254,7 @@ impl Stub {
 struct Fx {
     pool: DbPool,
     app: Router,
+    state: AppState,
     tenant_a: TenantId,
     owner: UserId,
     tok_owner: String,
@@ -343,15 +348,17 @@ impl Fx {
         .await?
         .access_token;
         let stub = Stub::spawn().await?;
-        let (app, _) = build_router_and_openapi(AppState {
+        let state = AppState {
             db: Some(pool.clone()),
             llm_base_url: Some(Arc::from(stub.base_url.as_str())),
             llm_default_model: Arc::from("stub-model"),
             ..AppState::default()
-        });
+        };
+        let (app, _) = build_router_and_openapi(state.clone());
         Ok(Some(Self {
             pool,
             app,
+            state,
             tenant_a,
             owner,
             tok_owner,
@@ -359,6 +366,40 @@ impl Fx {
             tok_outsider,
             stub,
         }))
+    }
+
+    fn rebuild(&mut self) {
+        self.app = build_router_and_openapi(self.state.clone()).0;
+    }
+
+    async fn set_policy(&self, policy: &AiPolicy) -> TestResult<()> {
+        let mut tx = self.pool.begin_tenant(self.tenant_a, None).await?;
+        sqlx::query(
+            "INSERT INTO tenant_ai_policies (tenant_id, policy, version) VALUES ($1, $2, 1) \
+             ON CONFLICT (tenant_id) DO UPDATE SET policy = EXCLUDED.policy, \
+               version = tenant_ai_policies.version + 1",
+        )
+        .bind(self.tenant_a.as_uuid())
+        .bind(serde_json::to_value(policy)?)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn wait_repair(&self, chat: Uuid, expected: &str) -> TestResult<Value> {
+        for _ in 0..150 {
+            let reg = self.registry(chat).await?;
+            let occ = reg
+                .pointer("/occurrences/0")
+                .cloned()
+                .unwrap_or(Value::Null);
+            if occ.get("repairStatus").and_then(Value::as_str) == Some(expected) {
+                return Ok(occ);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("repair never reached {expected}").into())
     }
 
     async fn call(

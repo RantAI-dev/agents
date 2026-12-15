@@ -40,7 +40,9 @@ pub use classifier::{
     is_loopback_url,
 };
 pub use engine::{CompiledPolicy, Direction, Finding};
-pub use masker::{MAX_HELD, StreamMasker, mask, utf16_span};
+pub use masker::{
+    MAX_HELD, Placeholders, StreamMasker, mask, mentions_placeholder, pseudonymize, utf16_span,
+};
 pub use output_window::{
     Claim, GuardJob, MAX_PENDING_WINDOWS, Offered, OutputWindow, WINDOW_CHARS,
     WINDOW_OVERLAP_CHARS, WindowPlanner, WindowQueue,

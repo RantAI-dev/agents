@@ -8,6 +8,7 @@ use crate::common::*;
 
 mod drafts;
 mod follow_up;
+mod prisms;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

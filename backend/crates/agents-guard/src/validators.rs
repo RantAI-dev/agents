@@ -250,29 +250,125 @@ fn names_a_host(address: IpAddr) -> bool {
 }
 
 fn is_ipv4(candidate: &Candidate<'_>) -> bool {
-    let boundary =
-        |character: Option<char>| !matches!(character, Some(c) if c.is_ascii_digit() || c == '.');
-    boundary(candidate.before())
-        && boundary(candidate.after())
+    let before_ok = match candidate.before() {
+        None => true,
+        Some(c) if c.is_ascii_digit() => false,
+        // A leading dot is punctuation unless it continues an earlier dotted number.
+        Some('.') => {
+            let before_dot = candidate
+                .text
+                .get(..candidate.start.saturating_sub(1))
+                .and_then(|prefix| prefix.chars().next_back());
+            !before_dot.is_some_and(|prev| prev.is_ascii_digit())
+        }
+        Some(_) => true,
+    };
+    let after_ok = match candidate.after() {
+        None => true,
+        Some(c) if c.is_ascii_digit() => false,
+        // A sentence-ending period is punctuation; a dotted continuation (`1.2.3.4.5`) is not.
+        Some('.') => {
+            let after_dot = candidate
+                .text
+                .get(candidate.end.saturating_add(1)..)
+                .and_then(|rest| rest.chars().next());
+            !after_dot.is_some_and(|next| next.is_ascii_digit())
+        }
+        Some(_) => true,
+    };
+    before_ok
+        && after_ok
         && Ipv4Addr::from_str(candidate.matched()).is_ok_and(|ip| names_a_host(ip.into()))
 }
 
-/// `d::bef` inside `body::before` and the path `ade::add` both parse as IPv6, so an address may not
-/// touch another word and must contain a digit.
+/// `d::bef` inside `body::before` and the path `a1::add` both parse as IPv6, so an address may not
+/// touch another word and may not be a pair of identifiers around `::`. The exception is a pair of
+/// full four-hex-digit hextets (`fdab::beef`), which is an address rather than a path.
 fn is_ipv6(candidate: &Candidate<'_>) -> bool {
-    let boundary = |character: Option<char>| !matches!(character, Some(c) if c.is_alphanumeric() || matches!(c, ':' | '.' | '_'));
-    candidate
-        .matched()
-        .bytes()
-        .any(|byte| byte.is_ascii_digit())
-        && boundary(candidate.before())
-        && boundary(candidate.after())
+    let before = candidate.before();
+    let before_ok =
+        !matches!(before, Some(c) if c.is_alphanumeric() || matches!(c, ':' | '.' | '_'));
+    let after_ok = match candidate.after() {
+        None => true,
+        Some(c) if c.is_alphanumeric() || matches!(c, ':' | '_') => false,
+        // Trailing sentence punctuation is not part of the address.
+        Some('.') => {
+            let after_dot = candidate
+                .text
+                .get(candidate.end.saturating_add(1)..)
+                .and_then(|rest| rest.chars().next());
+            !after_dot.is_some_and(|next| next.is_alphanumeric() || next == '_')
+        }
+        Some(_) => true,
+    };
+    before_ok
+        && after_ok
+        && !looks_like_identifier_path(candidate.matched())
         && Ipv6Addr::from_str(candidate.matched()).is_ok_and(|ip| names_a_host(ip.into()))
 }
 
+fn looks_like_identifier_path(matched: &str) -> bool {
+    let Some((left, right)) = matched.split_once("::") else {
+        return false;
+    };
+    if right.contains("::") {
+        return false;
+    }
+    let identifier = |part: &str| {
+        let mut chars = part.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if !identifier(left) || !identifier(right) {
+        return false;
+    }
+    let full_group =
+        |part: &str| part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    !(full_group(left) && full_group(right))
+}
+
+/// Coordinates inside an SVG/XML numeric attribute are not a payment card.
+fn inside_svg_numeric_attribute(text: &str, at: usize) -> bool {
+    let Some(prefix) = text.get(..at) else {
+        return false;
+    };
+    let mut quote: Option<char> = None;
+    let mut opening = 0usize;
+    for (index, character) in prefix.char_indices() {
+        match quote {
+            Some(active) => {
+                if character == active {
+                    quote = None;
+                }
+            }
+            None => {
+                if character == '"' || character == '\'' {
+                    quote = Some(character);
+                    opening = index;
+                }
+            }
+        }
+    }
+    if quote.is_none() {
+        return false;
+    }
+    let before = prefix.get(..opening).unwrap_or_default().trim_end();
+    let Some(before_eq) = before.strip_suffix('=') else {
+        return false;
+    };
+    let name = before_eq
+        .trim_end()
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '/' | '"' | '\''))
+        .next()
+        .unwrap_or_default();
+    ["d", "points", "viewbox", "transform"]
+        .iter()
+        .any(|attribute| name.eq_ignore_ascii_case(attribute))
+}
+
 /// One number in ten passes Luhn, so a row of drawing coordinates (`110 190 190 248 280 212`) often
-/// does. Cards are printed in groups of four or more, only the last may be shorter, and are never
-/// the digits after a decimal point.
+/// does. Cards are printed in groups of four or more, only the last may be shorter, are never the
+/// digits after a decimal point, and are not coordinates inside an SVG/XML numeric attribute.
 fn is_payment_card(candidate: &Candidate<'_>) -> bool {
     let groups: Vec<&str> = candidate.matched().split([' ', '-']).collect();
     let grouped = groups
@@ -283,7 +379,10 @@ fn is_payment_card(candidate: &Candidate<'_>) -> bool {
         .get(..candidate.start)
         .and_then(|prefix| prefix.strip_suffix('.'))
         .is_some_and(|prefix| prefix.ends_with(|c: char| c.is_ascii_digit()));
-    grouped && !decimal && luhn(candidate.matched())
+    grouped
+        && !decimal
+        && !inside_svg_numeric_attribute(candidate.text, candidate.start)
+        && luhn(candidate.matched())
 }
 
 /// A number with `min..=max` digits that is not glued to other digits on either side.
@@ -418,6 +517,46 @@ mod tests {
     fn ipv6_rejects_a_hex_word_that_continues_past_the_match() {
         let text = "a2001:db8::1";
         assert!(!Check::Ipv6.accepts(&candidate(text, 1, text.len())));
+    }
+
+    #[test]
+    fn address_boundaries_allow_sentence_punctuation_but_not_a_dotted_continuation() {
+        for (text, start, end) in [
+            ("192.168.1.10.", 0, 12),
+            ("(192.168.1.10)", 1, 13),
+            ("\"192.168.1.10\"", 1, 13),
+        ] {
+            assert!(Check::Ipv4.accepts(&candidate(text, start, end)), "{text}");
+        }
+        let text = "1.2.3.4.5";
+        assert!(!Check::Ipv4.accepts(&candidate(text, 0, 7)));
+        let ipv6 = "2001:db8::7.";
+        assert!(Check::Ipv6.accepts(&candidate(ipv6, 0, ipv6.len() - 1)));
+    }
+
+    #[test]
+    fn identifier_paths_are_not_ipv6_addresses() {
+        assert!(check("fdab::beef", Check::Ipv6));
+        for path in ["a1::add", "a::b", "abc::def"] {
+            assert!(!check(path, Check::Ipv6), "{path}");
+        }
+    }
+
+    #[test]
+    fn svg_numeric_attributes_are_not_cards() {
+        for text in [
+            r#"<svg viewBox="1000 1000 2000 2008"/>"#,
+            r#"<path d="M0 315 C 120 285 220 330 340 304"/>"#,
+            r#"<polygon points="1200 1080 1200 1080"/>"#,
+            r#"<g transform="translate(1200 1080)"/>"#,
+        ] {
+            let body = text;
+            let start = body.find("1200").or_else(|| body.find("1000")).unwrap_or(0);
+            assert!(
+                !Check::PaymentCard.accepts(&candidate(body, start, body.len())),
+                "{text}"
+            );
+        }
     }
 
     #[test]

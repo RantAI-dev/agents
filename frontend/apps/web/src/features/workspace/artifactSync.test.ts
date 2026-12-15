@@ -102,6 +102,7 @@ describe("the server's saved artifacts", () => {
     const { api, seen } = mockApi((req) => {
       const body = req.body as { ordinal: number; keepIncomplete?: boolean };
       if (body.ordinal === 0) return errorEnvelope(409, "prism_draft_not_saved", "draft");
+      if (body.ordinal === 2) return errorEnvelope(400, "prism_placeholder_unrestored", "p");
       return body.keepIncomplete ? savedAs(1) : errorEnvelope(409, "prism_answer_truncated", "cut");
     });
     const reason = (ordinal: number) =>
@@ -109,6 +110,7 @@ describe("the server's saved artifacts", () => {
         (e: unknown) => (e as NotSavedError).reason,
       );
     expect(await reason(0)).toBe("draft");
+    expect(await reason(2)).toBe("placeholder");
     expect(await reason(1)).toBe("cut-off");
     const kept = await saveArtifact(api, EMPTY_REGISTRY, CHAT, ANSWER, 1, artifact("x"), {
       keepIncomplete: true,

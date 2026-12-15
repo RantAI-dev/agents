@@ -58,7 +58,7 @@ function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: bo
     return <span className="art-card__meta art-card__meta--warn">Not saved · Retry</span>;
   if (state.conflict) return <span className="art-card__meta art-card__meta--warn">Not saved</span>;
   if (state.unsaved === "draft") return <span className="art-card__meta">Draft</span>;
-  if (state.unsaved === "cut-off")
+  if (state.unsaved === "cut-off" || state.unsaved === "placeholder")
     return <span className="art-card__meta art-card__meta--warn">Not saved</span>;
   if (state.check === "checking") return <span className="art-card__meta">Checking…</span>;
   if (state.check === "fixing") return <span className="art-card__meta">Fixing an error…</span>;
@@ -133,6 +133,11 @@ export function ArtifactCard({
       ) : null}
       {state.unsaved === "draft" ? (
         <p className="art-card__conflict">Written before a tool step, so it was not saved.</p>
+      ) : null}
+      {state.unsaved === "placeholder" ? (
+        <p className="art-card__conflict">
+          It still holds a placeholder for hidden personal data, so it can't be saved.
+        </p>
       ) : null}
       {state.unsaved === "cut-off" && !artifact.incomplete && !state.saving ? (
         <p className="art-card__conflict">
