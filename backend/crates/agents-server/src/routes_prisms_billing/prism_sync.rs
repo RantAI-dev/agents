@@ -723,13 +723,15 @@ async fn save_chat_prism(
         };
 
         // A replay of an occurrence the turn already stored returns that stored version; a new save
-        // of an answer that still carries a turn placeholder must not write it into a Prism.
+        // of an answer that still carries a turn placeholder must not write it into a Prism. A
+        // recorded conflict stored nothing, so replacing it is a new save of the masked text.
         let already_stored: bool = sqlx::query_scalar(
             "SELECT EXISTS( \
                SELECT 1 FROM chat_prism_occurrences o \
                JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id \
                  AND p.deleted_at IS NULL \
-               WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.message_id = $3 AND o.ordinal = $4)",
+               WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.message_id = $3 AND o.ordinal = $4 \
+                 AND o.outcome = 'saved')",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(chat_id)
