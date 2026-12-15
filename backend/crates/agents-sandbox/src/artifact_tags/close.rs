@@ -78,6 +78,67 @@ fn close_at(content: &str, at: usize) -> Option<usize> {
     (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
 }
 
+/// Advances past a JS string, template literal, or comment starting at `from`, or returns `None`
+/// if `from` does not begin one.
+fn skip_js_token(bytes: &[u8], from: usize) -> Option<usize> {
+    let len = bytes.len();
+    let b = bytes.get(from).copied()?;
+    match b {
+        b'"' | b'\'' => {
+            let quote = b;
+            let mut i = from.saturating_add(1);
+            while i < len {
+                let c = bytes.get(i).copied().unwrap_or(0);
+                if c == b'\\' {
+                    i = i.saturating_add(2);
+                    continue;
+                }
+                i = i.saturating_add(1);
+                if c == quote || c == b'\n' {
+                    break;
+                }
+            }
+            Some(i)
+        }
+        b'`' => {
+            let mut i = from.saturating_add(1);
+            while i < len {
+                let c = bytes.get(i).copied().unwrap_or(0);
+                if c == b'\\' {
+                    i = i.saturating_add(2);
+                    continue;
+                }
+                i = i.saturating_add(1);
+                if c == b'`' {
+                    break;
+                }
+            }
+            Some(i)
+        }
+        b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'/') => {
+            let mut i = from.saturating_add(2);
+            while i < len && byte_at(bytes, i) != Some(b'\n') {
+                i += 1;
+            }
+            Some(i)
+        }
+        b'/' if byte_at(bytes, from.saturating_add(1)) == Some(b'*') => {
+            let mut i = from.saturating_add(2);
+            while i < len {
+                if byte_at(bytes, i) == Some(b'*')
+                    && byte_at(bytes, i.saturating_add(1)) == Some(b'/')
+                {
+                    i = i.saturating_add(2);
+                    break;
+                }
+                i += 1;
+            }
+            Some(i)
+        }
+        _ => None,
+    }
+}
+
 fn find_close_js(content: &str, from: usize) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
@@ -86,54 +147,10 @@ fn find_close_js(content: &str, from: usize) -> Option<(usize, usize)> {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        let b = bytes.get(i).copied().unwrap_or(0);
-        match b {
-            b'"' | b'\'' => {
-                let quote = b;
-                i = i.saturating_add(1);
-                while i < len {
-                    let c = bytes.get(i).copied().unwrap_or(0);
-                    if c == b'\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    i = i.saturating_add(1);
-                    if c == quote || c == b'\n' {
-                        break;
-                    }
-                }
-            }
-            b'`' => {
-                i = i.saturating_add(1);
-                while i < len {
-                    let c = bytes.get(i).copied().unwrap_or(0);
-                    if c == b'\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    i = i.saturating_add(1);
-                    if c == b'`' {
-                        break;
-                    }
-                }
-            }
-            b'/' if byte_at(bytes, i + 1) == Some(b'/') => {
-                i = i.saturating_add(2);
-                while i < len && byte_at(bytes, i) != Some(b'\n') {
-                    i += 1;
-                }
-            }
-            b'/' if byte_at(bytes, i + 1) == Some(b'*') => {
-                i = i.saturating_add(2);
-                while i < len {
-                    if byte_at(bytes, i) == Some(b'*') && byte_at(bytes, i + 1) == Some(b'/') {
-                        i = i.saturating_add(2);
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            _ => i += 1,
+        if let Some(next) = skip_js_token(bytes, i) {
+            i = next;
+        } else {
+            i += 1;
         }
     }
     None
@@ -192,11 +209,55 @@ fn find_close_python(content: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
+fn is_script_open(bytes: &[u8], at: usize) -> bool {
+    let end = at.saturating_add(7);
+    bytes
+        .get(at..end)
+        .is_some_and(|part| part.eq_ignore_ascii_case(b"<script"))
+        && matches!(
+            byte_at(bytes, end),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C | b'>' | b'/')
+        )
+}
+
+fn script_close_at(bytes: &[u8], at: usize) -> Option<usize> {
+    let end_name = at.checked_add(8)?;
+    if !bytes
+        .get(at..end_name)
+        .is_some_and(|part| part.eq_ignore_ascii_case(b"</script"))
+    {
+        return None;
+    }
+    let mut k = end_name;
+    while matches!(byte_at(bytes, k), Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
+        k += 1;
+    }
+    (byte_at(bytes, k) == Some(b'>')).then_some(k + 1)
+}
+
+fn skip_script_body(bytes: &[u8], from: usize) -> usize {
+    let len = bytes.len();
+    let mut i = from;
+    while i < len {
+        if let Some(end) = script_close_at(bytes, i) {
+            return end;
+        }
+        if let Some(next) = skip_js_token(bytes, i) {
+            i = next;
+        } else {
+            i += 1;
+        }
+    }
+    len
+}
+
 fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
     let mut in_tag = false;
+    let mut opening_script = false;
+    let mut prev_tag_byte = 0_u8;
     let mut quote = 0_u8;
     while i < len {
         let b = bytes.get(i).copied().unwrap_or(0);
@@ -204,16 +265,30 @@ fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
             if b == quote {
                 quote = 0;
             }
+            prev_tag_byte = b;
             i += 1;
             continue;
         }
         if in_tag {
             if b == b'"' || b == b'\'' {
                 quote = b;
+                prev_tag_byte = b;
+                i += 1;
             } else if b == b'>' {
                 in_tag = false;
+                let enter_script = opening_script && prev_tag_byte != b'/';
+                opening_script = false;
+                prev_tag_byte = 0;
+                i += 1;
+                if enter_script {
+                    i = skip_script_body(bytes, i);
+                }
+            } else {
+                if !b.is_ascii_whitespace() {
+                    prev_tag_byte = b;
+                }
+                i += 1;
             }
-            i += 1;
             continue;
         }
         if b == b'<' && bytes.get(i..i.saturating_add(4)) == Some(b"<!--") {
@@ -236,6 +311,8 @@ fn find_close_html(content: &str, from: usize) -> Option<(usize, usize)> {
             })
         {
             in_tag = true;
+            opening_script = is_script_open(bytes, i);
+            prev_tag_byte = b'<';
         }
         i += 1;
     }

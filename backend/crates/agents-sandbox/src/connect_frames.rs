@@ -65,6 +65,11 @@ fn validate_end(end: &Value) -> Result<ValidEnd, String> {
             (!text.is_empty()).then(|| text.to_owned())
         }
     };
+    let exit_code = if error.is_some() && exit_code == 0 {
+        1
+    } else {
+        exit_code
+    };
     Ok(ValidEnd { exit_code, error })
 }
 
@@ -258,6 +263,28 @@ mod tests {
         assert!(!incomplete, "a script that failed still finished");
         assert_eq!(exit, 1);
         assert_eq!(stderr, "exit status 1");
+    }
+
+    #[test]
+    fn a_process_error_without_exit_code_is_coerced_to_nonzero() {
+        for end in [
+            serde_json::json!({"error": "process failed"}),
+            serde_json::json!({"exitCode": 0, "error": "process failed"}),
+        ] {
+            let stream = end_frame(&end);
+            let (exit, _stdout, stderr, incomplete) = decode_connect_frames(&stream);
+            assert!(!incomplete, "end {end} finished with a process error");
+            assert_ne!(exit, 0, "end {end} must not report exit 0");
+            assert_eq!(stderr, "process failed");
+        }
+        // Control: an empty end object or empty error string still reports exit 0.
+        for ok_end in [serde_json::json!({}), serde_json::json!({"error": ""})] {
+            let stream = end_frame(&ok_end);
+            let (exit, _stdout, stderr, incomplete) = decode_connect_frames(&stream);
+            assert!(!incomplete);
+            assert_eq!(exit, 0);
+            assert!(stderr.is_empty(), "stderr: {stderr}");
+        }
     }
 
     #[test]
