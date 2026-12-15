@@ -22018,6 +22018,13 @@
             "items": {
               "$ref": "#/components/schemas/PrismRef"
             }
+          },
+          "prismsEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether Prisms were enabled for this turn; `None` on legacy rows written before A4."
           }
         },
         "additionalProperties": false

@@ -31,9 +31,7 @@ use super::shared::{authenticate, authorize, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{PrismIntent, StoredRequestContext};
-use agents_sandbox::artifact_tags::{
-    default_title, fence_artifact, parse_answer_artifacts,
-};
+use agents_sandbox::artifact_tags::{default_title, fence_artifact, parse_answer_artifacts};
 
 type BindingRow = (
     String,
@@ -587,8 +585,7 @@ async fn save_chat_prism(
             draft_ordinals,
             generation_model,
             message_seq,
-        )) =
-            message_row
+        )) = message_row
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
@@ -685,8 +682,7 @@ async fn save_chat_prism(
             expected_version: body.expected_version,
             design_system_id: body.design_system_id,
             refresh_design: body.refresh_design,
-            model: generation_model
-                .or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
+            model: generation_model.or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
             ..ArtifactSaveBase::default()
         };
         if let Some(ctx) = &origin_context {

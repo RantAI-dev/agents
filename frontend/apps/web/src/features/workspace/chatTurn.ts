@@ -4,13 +4,21 @@ import {
   type ChatSessionDto,
   type PostMessageRequest,
   type PrismIntent,
+  type PrismRef,
   REPLAY_LOST,
   newRunId,
 } from "@rantai/api-client";
 import type { RantaiApi } from "../../lib/api";
 import { failureOf } from "../../lib/resource";
 import { type FollowOptions, type RunEnd, cancelRun, followRun } from "./chatRun";
-import { STOP_FAILED, type ThreadAction, type Turn, threadFromDetail } from "./chatThread";
+import {
+  STOP_FAILED,
+  type ThreadAction,
+  type ThreadMessage,
+  type Turn,
+  intentOf,
+  threadFromDetail,
+} from "./chatThread";
 
 let localSeq = 0;
 function localId(prefix: string): string {
@@ -59,12 +67,53 @@ export interface TurnInput {
   prismIds?: readonly string[];
   /** Set when a control, not the text, asked for a new Prism or a change to one. */
   prismIntent?: PrismIntent | undefined;
+  /** The Prism open beside the chat for an ordinary follow-up turn. */
+  focusPrism?: PrismRef | null | undefined;
+  /** Stored user message UUID when retrying an earlier turn verbatim. */
+  retryOf?: string | null | undefined;
+  /** Whether Prisms were enabled when this turn was sent (A4). */
+  prismsEnabled?: boolean | undefined;
   /** MCP tools explicitly enabled for this turn. */
   toolIds?: readonly string[];
   /** Design system the answer should follow. */
   designSystemId?: string | null;
   /** Whether saved memories may inform this turn; always off in Incognito. */
   useMemory?: boolean;
+}
+
+/** Returns `id` only when it is a persisted server UUID (never a client-local turn id). */
+export function persistedMessageId(id: string | undefined): string | null {
+  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ? id
+    : null;
+}
+
+/** Builds `SendExtras` for retrying an earlier user prompt, using `retryOf` when persisted. */
+export function retryExtras(
+  messages: readonly ThreadMessage[],
+  prompt: string,
+  attachments: readonly ChatAttachmentDto[] = [],
+  retryOf?: string,
+) {
+  return {
+    prismIds: [] as string[],
+    attachments: [...attachments],
+    prismIntent: intentOf(messages, prompt),
+    retryOf: persistedMessageId(retryOf),
+  };
+}
+export function focusPrismFor(
+  target: { type: "prism"; prismId: string; version: number | null } | { type: string } | null,
+  extras: {
+    prismIntent?: PrismIntent | undefined;
+    retryOf?: string | null | undefined;
+    focusPrism?: PrismRef | null | undefined;
+  },
+): PrismRef | null | undefined {
+  if (!extras.prismIntent && !extras.retryOf && target?.type === "prism" && "prismId" in target) {
+    return { prismId: target.prismId, ...(target.version ? { version: target.version } : {}) };
+  }
+  return extras.focusPrism;
 }
 
 /** The optional context fields of `PostMessageRequest`, omitted when empty. */
@@ -79,6 +128,8 @@ export function contextFields(input: TurnInput): Partial<PostMessageRequest> {
     ...(kbIds ? { kbIds } : {}),
     ...(prismIds ? { prismIds } : {}),
     ...(input.prismIntent ? { prismIntent: input.prismIntent } : {}),
+    ...(input.focusPrism ? { focusPrism: input.focusPrism } : {}),
+    ...(input.retryOf ? { retryOf: input.retryOf } : {}),
     ...(toolIds ? { toolIds } : {}),
     ...(input.designSystemId ? { designSystemId: input.designSystemId } : {}),
     ...(input.useMemory !== undefined ? { useMemory: input.useMemory && !input.incognito } : {}),
@@ -237,8 +288,8 @@ export async function runChatTurn(
   session?: AbortSignal,
 ): Promise<ChatSessionDto | null> {
   const turn: Turn = { userId: localId("u"), assistantId: localId("a") };
-  const { text, attachments, prismIntent } = input;
-  dispatch({ type: "user-sent", turn, text, attachments, prismIntent });
+  const { text, attachments, prismIntent, prismsEnabled } = input;
+  dispatch({ type: "user-sent", turn, text, attachments, prismIntent, prismsEnabled });
   // While the chat is still being created nothing has been asked, so Stop lands at once.
   const onAbort = () => {
     if (!isLeaving(signal)) dispatch({ type: "stopped", turn });

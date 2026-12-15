@@ -777,7 +777,6 @@ async fn reconcile_legacy_binding(
     .await
     .map_err(|_| internal())?;
     Ok(())
->>>>>>> 9652eb9 (fix(prisms): honor save identity and turn request context)
 }
 
 /// The head the prompt showed for the Prism this save is versioning, when the turn knew it.

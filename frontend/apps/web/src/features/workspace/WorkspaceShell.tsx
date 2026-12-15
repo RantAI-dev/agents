@@ -19,7 +19,7 @@ import { type FixRequest, fixContext, fixPrompt } from "../prisms/prismRuntime";
 import { ProjectWorkspace } from "../projects/ProjectWorkspace";
 import { SearchView } from "../search/SearchView";
 import { SettingsModal } from "../settings/SettingsModal";
-import { applyPreferences, readPreferences } from "../settings/preferences";
+import { applyPreferences, prismsEnabled, readPreferences } from "../settings/preferences";
 import type { SettingsTabId } from "../settings/tabs";
 import { ToolsView } from "../tools/ToolsView";
 import { approveToolRequest, denyToolRequest } from "../tools/tools";
@@ -34,13 +34,12 @@ import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
   emptyThread,
-  intentOf,
   loadSidebar,
   threadFromDetail,
   threadReducer,
   withCreatedChat,
 } from "./chatThread";
-import { type TurnInput, rejoinChatRun, runChatTurn } from "./chatTurn";
+import { type TurnInput, focusPrismFor, rejoinChatRun, retryExtras, runChatTurn } from "./chatTurn";
 import { useCurrentUser } from "./currentUser";
 import { PRIMARY_NAV, type RecentChat } from "./data";
 import {
@@ -217,7 +216,7 @@ export function WorkspaceShell({
 
   const send = (text: string, extras: SendExtras = { prismIds: [] }) => {
     if (thread.streaming || pendingChat) return;
-    const input = {
+    startTurn({
       chatId: thread.chatId,
       incognito,
       text,
@@ -226,12 +225,14 @@ export function WorkspaceShell({
       kbIds: incognito ? [] : activeKbs.map((kb) => kb.id),
       prismIds: extras.prismIds,
       prismIntent: extras.prismIntent,
+      focusPrism: focusPrismFor(artifacts.target, extras),
+      retryOf: extras.retryOf,
+      prismsEnabled: prismsEnabled(),
       attachments: extras.attachments ?? [],
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory && !incognito,
-    };
-    startTurn(input);
+    });
   };
 
   const openRecent = (id: string) => {
@@ -257,7 +258,7 @@ export function WorkspaceShell({
   const startChatInProjectWithPrompt = (project: ProjectDto, prompt: string) => {
     go({ type: "new-chat" });
     setSelectedProjectId(project.id);
-    const input = {
+    startTurn({
       chatId: null,
       incognito: false,
       text: prompt,
@@ -266,8 +267,7 @@ export function WorkspaceShell({
       toolIds: chatCtx.toolIds,
       designSystemId: chatCtx.designSystem?.id ?? null,
       useMemory: chatCtx.useMemory,
-    };
-    startTurn(input);
+    });
   };
 
   const askKnowledge = (kb: KbDto) => {
@@ -280,7 +280,7 @@ export function WorkspaceShell({
   /** Prompt-first creation from Prisms gallery/templates: starts a fresh chat and streams into the split canvas. */
   const startPrismBrief = ({ prompt, designSystemId, kind }: PromptBriefInput) => {
     go({ type: "new-chat" });
-    const input = {
+    startTurn({
       chatId: null,
       incognito: false,
       text: prompt,
@@ -290,8 +290,7 @@ export function WorkspaceShell({
       toolIds: chatCtx.toolIds,
       designSystemId,
       useMemory: chatCtx.useMemory,
-    };
-    startTurn(input);
+    });
   };
 
   const openSettingsAt = (tab: SettingsTabId, opts?: { memory?: boolean }) => {
@@ -319,13 +318,10 @@ export function WorkspaceShell({
     if (thread.chatId === id) go({ type: "new-chat" });
   };
 
-  /** Retry re-sends the prompt and its files as a new turn; the earlier answer stays. */
-  const retry = (prompt: string, attachments: readonly ChatAttachmentDto[] = []) =>
-    send(prompt, {
-      prismIds: [],
-      attachments: [...attachments],
-      prismIntent: intentOf(thread.messages, prompt),
-    });
+  const retry = (prompt: string, attachments?: readonly ChatAttachmentDto[], retryOf?: string) =>
+    send(prompt, retryExtras(thread.messages, prompt, attachments, retryOf));
+  const editPrompt = (prompt: string, attachments: readonly ChatAttachmentDto[] = []) =>
+    send(prompt, { prismIds: [], attachments: [...attachments] });
   const agentSwitch = useAgentSwitch({
     api,
     thread,
@@ -488,7 +484,7 @@ export function WorkspaceShell({
             thread={thread}
             api={api}
             onRetry={retry}
-            onEdit={retry}
+            onEdit={editPrompt}
             onApproveTool={async (req) => {
               const executed = await approveToolRequest(api, req, { execute: true });
               if (!executed) {

@@ -473,6 +473,7 @@ impl ChatContext {
             design_system_id,
             focus_prism: body.focus_prism.clone(),
             design_snapshot: design_snapshot.clone(),
+            prisms_enabled: Some(prisms_enabled),
         };
         Ok(Self {
             project_id,

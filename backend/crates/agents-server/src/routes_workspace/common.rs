@@ -223,6 +223,9 @@ pub struct RequestContextDto {
     pub design_system_id: Option<Uuid>,
     #[serde(default)]
     pub focus_prism: Option<PrismRef>,
+    /// Whether Prisms were enabled for this turn; `None` on legacy rows written before A4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prisms_enabled: Option<bool>,
 }
 
 /// The stored JSONB shape of a user turn's request context, including the design snapshot the
@@ -240,6 +243,8 @@ pub struct StoredRequestContext {
     pub focus_prism: Option<PrismRef>,
     #[serde(default)]
     pub design_snapshot: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prisms_enabled: Option<bool>,
 }
 
 impl StoredRequestContext {
@@ -250,6 +255,7 @@ impl StoredRequestContext {
             prism_refs: self.prism_refs.clone(),
             design_system_id: self.design_system_id,
             focus_prism: self.focus_prism.clone(),
+            prisms_enabled: self.prisms_enabled,
         }
     }
 }

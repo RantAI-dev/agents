@@ -16,7 +16,7 @@ import {
   saveArtifact,
 } from "./artifactSync";
 import { type ParsedArtifact, splitArtifacts } from "./artifacts";
-import type { ChatThread } from "./chatThread";
+import { type ChatThread, turnPrismsEnabled } from "./chatThread";
 
 export interface ChatArtifacts {
   target: CanvasTarget | null;
@@ -236,9 +236,10 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   useEffect(() => {
     for (const m of messages) {
       if (m.role !== "assistant") continue;
+      const on = turnPrismsEnabled(messages, m.id, prismsEnabled());
       if (m.status === "streaming") {
         live.current.add(m.id);
-        const draft = incognito ? null : streamingArtifact(m.content);
+        const draft = incognito || !on ? null : streamingArtifact(m.content);
         if (draft && !dismissed.current.has(m.id)) {
           setTarget((t) =>
             t === null || t.type === "draft" ? { type: "draft", artifact: draft } : t,
@@ -255,7 +256,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
       // A cut-off answer is saved only when the person asks; its cards say so.
       const done = m.cutOff ? [] : completedArtifacts(m.storedId ?? m.id, m.content);
       if (done.length === 0) setTarget((t) => (t?.type === "draft" ? null : t));
-      else (prismsEnabled() ? persist : showSaved)(done, !dismissed.current.has(m.id));
+      else (on ? persist : showSaved)(done, !dismissed.current.has(m.id));
     }
     // The stored chat replaced an answer whose connection was lost: its cards have new ids.
     const replaced = [...live.current].filter((id) => !messages.some((m) => m.id === id));

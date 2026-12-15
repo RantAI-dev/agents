@@ -3,6 +3,7 @@ import type {
   ChatAttachmentDto,
   KbDto,
   PrismIntent,
+  PrismRef,
   ProjectDto,
 } from "@rantai/api-client";
 import { Icon, cx } from "@rantai/ui";
@@ -35,6 +36,8 @@ export interface SendExtras {
   /** Files uploaded through `/v1/files`; the text stays clean of inlined content. */
   attachments?: ChatAttachmentDto[];
   prismIntent?: PrismIntent | undefined;
+  focusPrism?: PrismRef | null | undefined;
+  retryOf?: string | null | undefined;
 }
 
 /** Per-chat context the shell owns, so it survives the composer remounting once docked. */

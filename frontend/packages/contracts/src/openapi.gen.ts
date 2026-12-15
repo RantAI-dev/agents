@@ -1225,22 +1225,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/chats/{id}/prisms/occurrences": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["upsert_chat_prism_occurrence"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/chats/{id}/prisms/save": {
         parameters: {
             query?: never;
@@ -3813,6 +3797,7 @@ export interface components {
             isStopped?: boolean;
             /** @description Artifact ordinals a tool loop closed synthetically between steps (drafts, not deliverables). */
             prismDraftOrdinals?: number[];
+            requestContext?: null | components["schemas"]["RequestContextDto"];
             role: string;
             /** @description Which rule chose that agent: `named`, `sticky`, `decided` or `fallback`. */
             routeStep?: string | null;
@@ -4101,6 +4086,7 @@ export interface components {
             entryFile: string;
             files: components["schemas"]["ManifestFileEntry"][];
             kind: components["schemas"]["PrismKind"];
+            language?: null | components["schemas"]["CodeLanguage"];
             title: string;
         };
         CreatePrismVersionRequest: {
@@ -4118,6 +4104,8 @@ export interface components {
             language?: null | components["schemas"]["CodeLanguage"];
             origin?: null | components["schemas"]["PrismVersionOrigin"];
             patch?: components["schemas"]["RidPatchOp"][] | null;
+            /** @description Re-resolve the design snapshot even when the same design system is repeated. */
+            refreshDesign?: boolean;
         };
         CreateProjectRequest: {
             description?: string | null;
@@ -5413,15 +5401,27 @@ export interface components {
             /** Format: uuid */
             agentId?: string | null;
             attachmentIds?: string[] | null;
-            content: string;
+            content?: string;
             /** Format: uuid */
             designSystemId?: string | null;
+            focusPrism?: null | components["schemas"]["PrismRef"];
             kbIds?: string[] | null;
             /** @description Built-in default chat mode (`just-chat` or `knowledge-chat`), orthogonal to the LLM model. */
             mode?: string | null;
             model?: string | null;
             prismIds?: string[] | null;
             prismIntent?: null | components["schemas"]["PrismIntent"];
+            /** @description The attached Prisms, optionally at a chosen version; a superset of `prismIds`. */
+            prismRefs?: components["schemas"]["PrismRef"][] | null;
+            /** @description Re-pin the design system snapshot on the next saved version even when the same design
+             *     system id is repeated. */
+            refreshDesign?: boolean;
+            /**
+             * Format: uuid
+             * @description Retry this earlier user message: use its stored content and request context instead of
+             *     anything else in the body, except the model and run id.
+             */
+            retryOf?: string | null;
             /** @description `auto` opts a brand-new chat into per-turn routing; `fixed` is today's single-agent chat.
              *     Only the first message of an empty session can set it (§3.4). */
             routing?: string | null;
@@ -5547,6 +5547,13 @@ export interface components {
         };
         /** @enum {string} */
         PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
+        /** @description One Prism named by a turn: attached for reference, or open beside the chat. */
+        PrismRef: {
+            /** Format: uuid */
+            prismId: string;
+            /** Format: int32 */
+            version?: number | null;
+        };
         PrismRunOutputDto: {
             contentUrl: string;
             /** Format: uuid */
@@ -5866,6 +5873,17 @@ export interface components {
             documentId: string;
             tableId: string;
             title?: string | null;
+        };
+        /** @description The public shape of a user turn's stored request context. The database row also keeps the
+         *     resolved design snapshot internally so a later manual save of a fence carries it. */
+        RequestContextDto: {
+            /** Format: uuid */
+            designSystemId?: string | null;
+            focusPrism?: null | components["schemas"]["PrismRef"];
+            prismIntent?: null | components["schemas"]["PrismIntent"];
+            prismRefs?: components["schemas"]["PrismRef"][];
+            /** @description Whether Prisms were enabled for this turn; `None` on legacy rows written before A4. */
+            prismsEnabled?: boolean | null;
         };
         ResumePipelineRunRequest: {
             /** @description Steps whose pipeline-native approval gate (no `mcp_invocations` row) is now satisfied. */
@@ -6215,6 +6233,11 @@ export interface components {
         };
         SaveChatPrismRequest: {
             /**
+             * Format: uuid
+             * @description Pin a design system explicitly instead of the originating turn's snapshot.
+             */
+            designSystemId?: string | null;
+            /**
              * Format: int32
              * @description With `replaceNewer`, the exact current Prism head a recorded conflict may overwrite.
              */
@@ -6226,6 +6249,8 @@ export interface components {
             messageId: string;
             /** Format: int32 */
             ordinal: number;
+            /** @description Re-resolve the design snapshot even when the same design system is repeated. */
+            refreshDesign?: boolean;
             /** @description Save on top of versions made elsewhere since this chat last knew the Prism. */
             replaceNewer?: boolean;
         };
@@ -6575,18 +6600,6 @@ export interface components {
             toolOverrides?: {
                 [key: string]: components["schemas"]["AgentMcpToolOverrideDto"];
             } | null;
-        };
-        UpsertChatPrismOccurrenceRequest: {
-            contentSha256: string;
-            kind: components["schemas"]["PrismKind"];
-            messageId: string;
-            /** Format: int32 */
-            ordinal: number;
-            /** Format: uuid */
-            prismId: string;
-            slug: string;
-            /** Format: int32 */
-            version: number;
         };
         UpsertKbGrantRequest: {
             accessLevel: string;
@@ -10510,38 +10523,6 @@ export interface operations {
                 };
             };
             /** @description Missing or unauthorized chat */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    upsert_chat_prism_occurrence: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Chat session UUID v7 */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpsertChatPrismOccurrenceRequest"];
-            };
-        };
-        responses: {
-            /** @description Occurrence and slug binding persisted idempotently */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Missing or unauthorized chat/prism */
             404: {
                 headers: {
                     [name: string]: unknown;
