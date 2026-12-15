@@ -157,7 +157,10 @@ export function ridsIn(body: string): string[] {
   return out;
 }
 
-/** Models leave fields out, so a slide without a heading or bullets is drawn without them. */
+/**
+ * Models leave fields out or give them the wrong type, so a slide is drawn with what it has: no
+ * heading, no bullets, or no speaker notes when those are missing or not text.
+ */
 export function parseDeck(body: string): DeckDocument | null {
   try {
     const deck = JSON.parse(body) as Partial<DeckDocument> | null;
@@ -167,6 +170,7 @@ export function parseDeck(body: string): DeckDocument | null {
       ...s,
       heading: typeof s.heading === "string" ? s.heading : "",
       bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : [],
+      speakerNotes: typeof s.speakerNotes === "string" ? s.speakerNotes : undefined,
     }));
     return { ...deck, slides } as DeckDocument;
   } catch {

@@ -146,6 +146,29 @@ describe("deck player", () => {
     }
   });
 
+  test("notes that are not text open as no notes instead of crashing", () => {
+    const odd = JSON.stringify({
+      ...DECK,
+      slides: DECK.slides.map((slide, i) =>
+        i === 1 ? { ...slide, speakerNotes: 42 } : i === 2 ? { ...slide, speakerNotes: {} } : slide,
+      ),
+    });
+    for (const initialIndex of [1, 2]) {
+      const html = renderToStaticMarkup(
+        <DeckPlayer
+          body={odd}
+          title="Q3"
+          api={offline}
+          prismId="p"
+          version={1}
+          initialIndex={initialIndex}
+          initialNotes
+        />,
+      );
+      expect(html).toContain("No notes for this slide.");
+    }
+  });
+
   test("audit status is honest: passed, failed or not run", () => {
     const audit = (layoutStatus: string, violations: unknown[] = []) =>
       renderToStaticMarkup(
