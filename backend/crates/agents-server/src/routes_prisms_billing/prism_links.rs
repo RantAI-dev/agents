@@ -73,35 +73,20 @@ async fn create_public_link(
             Ok(value) => value,
             Err(err) => return err.into_response(&req_id),
         };
-        // A link with no version named shows the version the gallery shows.
-        let shown = match prism_current_version(&mut tx, principal.tenant_id.as_uuid(), id).await {
+        let prism_exists: Option<Uuid> = match sqlx::query_scalar(
+            "SELECT id FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        )
+        .bind(principal.tenant_id.as_uuid())
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await
+        {
             Ok(value) => value,
-            Err(err) => return err.into_response(&req_id),
+            Err(_) => return ApiError::new(ErrorCode::Internal).into_response(&req_id),
         };
-        let Some(default_version) = shown else {
+        if prism_exists.is_none() {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-        };
-        let version = match body.version {
-            Some(requested) if requested >= 1 => {
-                let exists = match prism_version_exists(
-                    &mut tx,
-                    principal.tenant_id.as_uuid(),
-                    id,
-                    requested,
-                )
-                .await
-                {
-                    Ok(v) => v,
-                    Err(err) => return err.into_response(&req_id),
-                };
-                if !exists {
-                    return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
-                }
-                requested
-            }
-            Some(_) => return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id),
-            None => default_version,
-        };
+        }
         // M6: Public internet publishing requires Admin level on the prism + audit trail.
         if authorize(
             &mut tx,
@@ -121,6 +106,36 @@ async fn create_public_link(
         {
             return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
         }
+        // A link with no version named shows the Prism's published head.
+        let version = match body.version {
+            Some(requested) if requested >= 1 => {
+                let exists = match prism_version_exists(
+                    &mut tx,
+                    principal.tenant_id.as_uuid(),
+                    id,
+                    requested,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) => return err.into_response(&req_id),
+                };
+                if !exists {
+                    return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
+                }
+                requested
+            }
+            Some(_) => return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id),
+            None => match prism_current_version(&mut tx, principal.tenant_id.as_uuid(), id).await {
+                Ok(Some(version)) => version,
+                Ok(None) => {
+                    return ApiError::new(ErrorCode::Conflict)
+                        .message("This Prism has no published version to share yet.")
+                        .into_response(&req_id);
+                }
+                Err(err) => return err.into_response(&req_id),
+            },
+        };
         // M8: Persist via narrow SECURITY DEFINER function inside TenantTx (zero maintenance pool).
         if sqlx::query("SELECT create_prism_public_link_for_app($1, $2, $3, $4)")
             .bind(hash.as_slice())

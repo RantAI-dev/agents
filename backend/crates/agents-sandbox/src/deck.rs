@@ -7,6 +7,9 @@ use utoipa::ToSchema;
 pub const MIN_SLIDES: usize = 1;
 pub const MAX_SLIDES: usize = 40;
 pub const MAX_BULLETS_PER_SLIDE: usize = 8;
+pub const MAX_BULLET_WORDS: usize = 14;
+pub const SUPPORTED_ASPECT_RATIO: &str = "16:9";
+pub const SUPPORTED_THEMES: &[&str] = &["default", "corporate"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -145,6 +148,25 @@ pub fn split_metrics(bullets: &[String]) -> (Vec<(String, String)>, Vec<&str>) {
     (metrics, notes)
 }
 
+/// Field-type diagnostics a typed parse cannot name (for example `speakerNotes: 42`), reported
+/// with their JSON Pointer before deserialising into [`DeckDocument`].
+#[must_use]
+pub fn deck_raw_diagnostics(value: &serde_json::Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(slides) = value.get("slides").and_then(serde_json::Value::as_array) else {
+        return errors;
+    };
+    for (index, slide) in slides.iter().enumerate() {
+        if let Some(notes) = slide.get("speakerNotes")
+            && !notes.is_null()
+            && !notes.is_string()
+        {
+            errors.push(format!("/slides/{index}/speakerNotes must be a string."));
+        }
+    }
+    errors
+}
+
 /// Validates the deck before rendering; every problem is returned in one pass.
 ///
 /// # Errors
@@ -158,23 +180,19 @@ pub fn validate_deck(deck: &DeckDocument) -> Result<(), Vec<FieldError>> {
             "Deck title must not be empty.",
         ));
     }
-    if !matches!(deck.aspect_ratio.trim(), "16:9" | "4:3") {
+    if deck.aspect_ratio.trim() != SUPPORTED_ASPECT_RATIO {
         errors.push(FieldError::new(
             "/aspectRatio",
             "unsupported",
-            "Deck aspect ratio must be 16:9 or 4:3.",
+            "Deck aspect ratio must be 16:9.",
         ));
     }
     let theme = deck.theme_id.trim();
-    if theme.is_empty()
-        || !theme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
+    if !SUPPORTED_THEMES.contains(&theme) {
         errors.push(FieldError::new(
             "/themeId",
-            "invalid_slug",
-            "Deck theme id must be a non-empty slug.",
+            "unsupported",
+            "Deck theme id must be default or corporate.",
         ));
     }
     if !(MIN_SLIDES..=MAX_SLIDES).contains(&deck.slides.len()) {
@@ -217,6 +235,17 @@ pub fn validate_deck(deck: &DeckDocument) -> Result<(), Vec<FieldError>> {
                 format!("/slides/{index}/bullets"),
                 "too_many_bullets",
                 "A slide may contain at most 8 bullets.",
+            ));
+        }
+        if slide
+            .bullets
+            .iter()
+            .any(|b| b.split_whitespace().count() > MAX_BULLET_WORDS)
+        {
+            errors.push(FieldError::new(
+                format!("/slides/{index}/bullets"),
+                "too_long",
+                "A bullet may contain at most 14 words.",
             ));
         }
         let expected = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
@@ -389,25 +418,73 @@ mod tests {
     }
 
     #[test]
-    fn aspect_ratio_must_be_a_supported_ratio() {
+    fn aspect_ratio_must_be_sixteen_nine() {
         let mut deck = sample_deck();
         deck.aspect_ratio = "21:9".to_owned();
         assert_eq!(validate_fields(&deck), vec!["/aspectRatio".to_owned()]);
         deck.aspect_ratio = String::new();
         assert_eq!(validate_fields(&deck), vec!["/aspectRatio".to_owned()]);
         deck.aspect_ratio = "4:3".to_owned();
+        assert_eq!(validate_fields(&deck), vec!["/aspectRatio".to_owned()]);
+        deck.aspect_ratio = "16:9".to_owned();
         assert_eq!(validate_deck(&deck), Ok(()));
     }
 
     #[test]
-    fn theme_id_must_be_a_non_empty_slug() {
+    fn theme_id_must_be_a_known_slug() {
         let mut deck = sample_deck();
         deck.theme_id = "  ".to_owned();
         assert_eq!(validate_fields(&deck), vec!["/themeId".to_owned()]);
         deck.theme_id = "Corporate Dark!".to_owned();
         assert_eq!(validate_fields(&deck), vec!["/themeId".to_owned()]);
         deck.theme_id = "minimal-dark_2".to_owned();
+        assert_eq!(validate_fields(&deck), vec!["/themeId".to_owned()]);
+        deck.theme_id = "default".to_owned();
         assert_eq!(validate_deck(&deck), Ok(()));
+        deck.theme_id = "corporate".to_owned();
+        assert_eq!(validate_deck(&deck), Ok(()));
+    }
+
+    #[test]
+    fn bullets_are_at_most_fourteen_words() {
+        let mut deck = sample_deck();
+        if let Some(slide) = deck.slides.get_mut(1) {
+            slide.bullets = vec![
+                (1..=14)
+                    .map(|n| format!("w{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ];
+        }
+        assert_eq!(validate_deck(&deck), Ok(()));
+        if let Some(slide) = deck.slides.get_mut(1) {
+            slide.bullets = vec![
+                (1..=15)
+                    .map(|n| format!("w{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ];
+        }
+        assert_eq!(validate_fields(&deck), vec!["/slides/1/bullets".to_owned()]);
+    }
+
+    #[test]
+    fn raw_speaker_notes_must_be_a_string_or_null() {
+        let value = serde_json::json!({
+            "title": "T", "themeId": "default", "aspectRatio": "16:9",
+            "slides": [{"slideNumber": 1, "layoutKind": "title", "heading": "H",
+                        "bullets": [], "speakerNotes": 42}]
+        });
+        assert_eq!(
+            deck_raw_diagnostics(&value),
+            vec!["/slides/0/speakerNotes must be a string.".to_owned()]
+        );
+        let good = serde_json::json!({
+            "title": "T", "themeId": "default", "aspectRatio": "16:9",
+            "slides": [{"slideNumber": 1, "layoutKind": "title", "heading": "H",
+                        "bullets": [], "speakerNotes": "notes"}]
+        });
+        assert!(deck_raw_diagnostics(&good).is_empty());
     }
 
     #[test]

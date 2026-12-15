@@ -232,6 +232,11 @@ async fn prism_versioned_share_optimistic_lock_deck_honesty_and_real_sandbox() -
         .get("pythonImageReady")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let docker_available = status
+        .get("dockerAvailable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let browser_ready = docker_available;
     if !web_ready || !py_ready {
         let web_name = status
             .get("webImage")
@@ -254,6 +259,75 @@ async fn prism_versioned_share_optimistic_lock_deck_honesty_and_real_sandbox() -
             "RANTAI_REQUIRE_SANDBOX=1 but sandbox images are missing: {missing}"
         );
         eprintln!("skipped sandbox sections: missing {missing}");
+    }
+
+    if browser_ready {
+        let clean_html = "<h1>Browser check clean</h1><p>visible rendered content</p>";
+        let clean = json_expect(
+            &app,
+            Method::POST,
+            "/v1/prisms",
+            &auth,
+            Some(json!({
+                "kind": "html",
+                "title": "Clean HTML Check",
+                "entryFile": "index.html",
+                "files": [{
+                    "path": "index.html",
+                    "contentType": "text/html",
+                    "sizeBytes": clean_html.len(),
+                    "sha256Hex": agents_mcp::sha256_hex(clean_html)
+                }],
+                "bodyContent": clean_html
+            })),
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(
+            clean.get("validationStatus").and_then(Value::as_str),
+            Some("ok"),
+            "clean page must pass the real browser check: {clean}"
+        );
+
+        let throwing_html = "<p>before</p><script>throw new Error('THROW_ON_LOAD')</script>";
+        let thrown = json_expect(
+            &app,
+            Method::POST,
+            "/v1/prisms",
+            &auth,
+            Some(json!({
+                "kind": "html",
+                "title": "Throwing HTML Check",
+                "entryFile": "index.html",
+                "files": [{
+                    "path": "index.html",
+                    "contentType": "text/html",
+                    "sizeBytes": throwing_html.len(),
+                    "sha256Hex": agents_mcp::sha256_hex(throwing_html)
+                }],
+                "bodyContent": throwing_html
+            })),
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(
+            thrown.get("validationStatus").and_then(Value::as_str),
+            Some("invalid"),
+            "page throwing on load must fail the real browser check: {thrown}"
+        );
+        let diagnostics = thrown
+            .get("validationDiagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            diagnostics.iter().any(|d| d
+                .as_str()
+                .is_some_and(|text| text.contains("THROW_ON_LOAD"))),
+            "diagnostics must name the error: {diagnostics:?}"
+        );
+    } else {
+        eprintln!("skipped browser validation sections: Docker is unavailable");
     }
 
     if web_ready {
@@ -317,6 +391,61 @@ export default function App() {
         )
         .await?;
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+
+        if browser_ready {
+            let good_mermaid = "flowchart TD\n A-->B";
+            let good = json_expect(
+                &app,
+                Method::POST,
+                "/v1/prisms",
+                &auth,
+                Some(json!({
+                    "kind": "mermaid",
+                    "title": "Clean Mermaid Check",
+                    "entryFile": "diagram.mmd",
+                    "files": [{
+                        "path": "diagram.mmd",
+                        "contentType": "text/vnd.mermaid",
+                        "sizeBytes": good_mermaid.len(),
+                        "sha256Hex": agents_mcp::sha256_hex(good_mermaid)
+                    }],
+                    "bodyContent": good_mermaid
+                })),
+                StatusCode::OK,
+            )
+            .await?;
+            assert_eq!(
+                good.get("validationStatus").and_then(Value::as_str),
+                Some("ok"),
+                "clean Mermaid must render an SVG: {good}"
+            );
+            let broken_mermaid = "flowchart TD\n A-->>>";
+            let broken = json_expect(
+                &app,
+                Method::POST,
+                "/v1/prisms",
+                &auth,
+                Some(json!({
+                    "kind": "mermaid",
+                    "title": "Broken Mermaid Check",
+                    "entryFile": "diagram.mmd",
+                    "files": [{
+                        "path": "diagram.mmd",
+                        "contentType": "text/vnd.mermaid",
+                        "sizeBytes": broken_mermaid.len(),
+                        "sha256Hex": agents_mcp::sha256_hex(broken_mermaid)
+                    }],
+                    "bodyContent": broken_mermaid
+                })),
+                StatusCode::OK,
+            )
+            .await?;
+            assert_eq!(
+                broken.get("validationStatus").and_then(Value::as_str),
+                Some("invalid"),
+                "broken Mermaid must not pass: {broken}"
+            );
+        }
     }
 
     if py_ready {

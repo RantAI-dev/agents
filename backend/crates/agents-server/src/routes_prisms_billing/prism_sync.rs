@@ -1,6 +1,8 @@
 //! Wave 2 Prism endpoints: version-pinned Duplicate/Remix (fresh ownership, zero inherited share
 //! links), durable server-side Chat <-> Prism artifact bindings, and Design System snapshot helper.
 
+use std::sync::Arc;
+
 use agents_db::TenantTx;
 use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId, format_iso_utc};
@@ -55,7 +57,15 @@ type OccurrenceRow = (
     String,
     Option<i32>,
 );
-type SaveMessageRow = (String, String, bool, Option<String>, String, Vec<i32>);
+type SaveMessageRow = (
+    String,
+    String,
+    bool,
+    Option<String>,
+    String,
+    Vec<i32>,
+    Option<String>,
+);
 type DuplicateVersionRow = (
     String,
     Option<Value>,
@@ -64,6 +74,8 @@ type DuplicateVersionRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    String,
+    bool,
 );
 
 /// Loads a tenant-scoped Design System into a self-contained immutable snapshot JSON for a version.
@@ -134,22 +146,28 @@ async fn duplicate_prism(
         )
         .await?;
 
-        let source_row: Option<(String, String, i32, Option<Uuid>)> = sqlx::query_as(
-            "SELECT kind, title, latest_version, design_system_id FROM prisms \
-             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        let source_row: Option<(String, String, Option<i32>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT kind, title, prism_current_version(tenant_id, id), design_system_id \
+             FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(source_id)
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let Some((kind_str, source_title, latest_version, design_system_id)) = source_row else {
+        let Some((kind_str, source_title, published_version, design_system_id)) = source_row else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         let Some(kind) = parse_prism_kind(&kind_str) else {
             return Err(ApiError::new(ErrorCode::Internal));
         };
-        let target_version = body.version.unwrap_or(latest_version);
+        let target_version = match body.version {
+            Some(version) => version,
+            None => published_version.ok_or_else(|| {
+                ApiError::new(ErrorCode::Conflict)
+                    .message("This Prism has no published version to duplicate yet.")
+            })?,
+        };
         if target_version < 1 {
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
@@ -157,7 +175,8 @@ async fn duplicate_prism(
         let ver_row: Option<DuplicateVersionRow> =
             sqlx::query_as(
                 "SELECT body_content, design_snapshot_json, entry_file, language, \
-                        validation_status, validation_diagnostics, repair_status \
+                        validation_status, validation_diagnostics, repair_status, origin, \
+                        saved_by_person \
                  FROM prism_versions \
                  WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
             )
@@ -175,6 +194,8 @@ async fn duplicate_prism(
             source_validation_status,
             source_validation_diagnostics,
             source_repair_status,
+            source_origin,
+            source_saved_by_person,
         )) = ver_row
         else {
             return Err(ApiError::new(ErrorCode::NotFound));
@@ -238,8 +259,8 @@ async fn duplicate_prism(
             "INSERT INTO prism_versions \
                (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
                 design_snapshot_json, created_at, entry_file, language, validation_status, \
-                validation_diagnostics, repair_status) \
-             VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                validation_diagnostics, repair_status, origin, saved_by_person) \
+             VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(Uuid::now_v7())
         .bind(principal.tenant_id.as_uuid())
@@ -254,6 +275,8 @@ async fn duplicate_prism(
         .bind(&source_validation_status)
         .bind(&source_validation_diagnostics)
         .bind(&source_repair_status)
+        .bind(&source_origin)
+        .bind(source_saved_by_person)
         .execute(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -269,6 +292,13 @@ async fn duplicate_prism(
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
 
+        let published_version: Option<i32> =
+            sqlx::query_scalar("SELECT prism_current_version($1, $2)")
+                .bind(principal.tenant_id.as_uuid())
+                .bind(new_id)
+                .fetch_one(tx.conn())
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
         tx.commit()
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -278,11 +308,12 @@ async fn duplicate_prism(
             kind: prism_kind_str(kind).to_owned(),
             title: new_title,
             latest_version: 1,
+            published_version,
             created_at: created_iso.clone(),
             updated_at: Some(created_iso),
             design_system_id,
             owned_by_me: true,
-            current_version: Some(1),
+            current_version: published_version,
             validation_status: super::prism_validate::effective_status(
                 source_validation_status.as_deref(),
                 None,
@@ -348,7 +379,7 @@ async fn get_chat_prism_registry(
              FROM chat_prism_bindings b \
              LEFT JOIN prisms p ON p.tenant_id = b.tenant_id AND p.id = b.prism_id \
              LEFT JOIN prism_versions v ON v.tenant_id = b.tenant_id AND v.prism_id = b.prism_id \
-               AND v.version = prism_current_version(p.tenant_id, p.id) \
+               AND v.version = COALESCE(prism_current_version(p.tenant_id, p.id), p.latest_version) \
              WHERE b.tenant_id = $1 AND b.chat_id = $2 \
              ORDER BY b.updated_at DESC",
         )
@@ -647,7 +678,7 @@ async fn save_chat_prism(
         }
         let message_row: Option<SaveMessageRow> = sqlx::query_as(
             "SELECT role, status, (stopped IS NOT NULL) AS stopped, finish_outcome, \
-                    content #>> '{}'::text[] AS content, prism_draft_ordinals \
+                    content #>> '{}'::text[] AS content, prism_draft_ordinals, model \
              FROM chat_messages \
              WHERE tenant_id = $1 AND session_id = $2 AND id = $3",
         )
@@ -657,7 +688,9 @@ async fn save_chat_prism(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-        let Some((role, status, stopped, finish, content, draft_ordinals)) = message_row else {
+        let Some((role, status, stopped, finish, content, draft_ordinals, generation_model)) =
+            message_row
+        else {
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         if role != "assistant"
@@ -719,6 +752,7 @@ async fn save_chat_prism(
         .fetch_one(tx.conn())
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let mut repair_policy: Option<Arc<agents_guard::CompiledPolicy>> = None;
         if !already_stored {
             let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
                 .await
@@ -732,6 +766,7 @@ async fn save_chat_prism(
             if agents_guard::mentions_placeholder(&artifact.body, &rules.entity_names()) {
                 return Err(ApiError::new(ErrorCode::PrismPlaceholderUnrestored));
             }
+            repair_policy = Some(rules);
         }
 
         let outcome = save_answer_artifact(
@@ -744,6 +779,8 @@ async fn save_chat_prism(
             &ArtifactSaveBase {
                 replace_newer: body.replace_newer,
                 expected_version: body.expected_version,
+                model: generation_model
+                    .or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
                 ..ArtifactSaveBase::default()
             },
         )
@@ -753,29 +790,57 @@ async fn save_chat_prism(
                 tx.commit()
                     .await
                     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-                // Committed: check what was stored, with no transaction open. The save stands
-                // either way; an invalid answer artifact does not become the shown version.
-                let view = super::prism_validate::validate_and_store(
-                    &state,
-                    &principal,
-                    saved.prism_id,
-                    saved.version,
-                    Some(&super::prism_validate::OccurrenceKey {
+                // Committed. A new AI version is queued as pending and checked/repair-once by
+                // the same detached pass as a turn; a replay only reports what is stored.
+                let view = if saved.created_new {
+                    let check = super::prism_validate::PendingPrismCheck {
                         chat_id,
                         message_id: body.message_id.to_string(),
                         ordinal: body.ordinal,
-                    }),
-                )
-                .await
-                .ok();
-                let validation_status = view
-                    .as_ref()
-                    .map_or_else(|| "unchecked".to_owned(), |v| v.validation_status.clone());
-                let validation_diagnostics = view
-                    .as_ref()
-                    .map_or_else(Vec::new, |v| v.validation_diagnostics.clone());
-                let repair_status = view.as_ref().and_then(|v| v.repair_status.clone());
-                let current_version = view.as_ref().and_then(|v| v.current_version);
+                        prism_id: saved.prism_id,
+                        version: saved.version,
+                    };
+                    let current_version = super::prism_validate::version_view(
+                        &state,
+                        &principal,
+                        saved.prism_id,
+                        saved.version,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v.current_version);
+                    if let Some(policy) = repair_policy {
+                        tokio::spawn(super::prism_repair::run_checks(
+                            state.clone(),
+                            principal,
+                            vec![check],
+                            policy,
+                        ));
+                    }
+                    Some(("pending".to_owned(), Vec::new(), None, current_version))
+                } else {
+                    let view = super::prism_validate::version_view(
+                        &state,
+                        &principal,
+                        saved.prism_id,
+                        saved.version,
+                    )
+                    .await
+                    .ok();
+                    view.map(|v| {
+                        (
+                            v.validation_status,
+                            v.validation_diagnostics,
+                            v.repair_status,
+                            v.current_version,
+                        )
+                    })
+                };
+                let (validation_status, validation_diagnostics, repair_status, current_version) =
+                    match view {
+                        Some(values) => values,
+                        None => ("unchecked".to_owned(), Vec::new(), None, None),
+                    };
                 Ok(Json(SaveChatPrismResponse {
                     binding_key: saved.binding_key.clone(),
                     latest_version: saved.latest_version,

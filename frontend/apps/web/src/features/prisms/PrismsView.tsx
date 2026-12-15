@@ -5,7 +5,7 @@ import "./prismStudio.css";
 import { DesignSystemsPanel } from "./DesignSystemsPanel";
 import { PrismStudio } from "./PrismStudio";
 import { PrismsGallery, type PromptBriefInput } from "./PrismsGallery";
-import { createPrismFrom, duplicatePrismFrom, loadPrisms } from "./prismModel";
+import { createPrismFrom, duplicatePrismFrom, loadPrisms, shownVersion } from "./prismModel";
 
 export interface PrismsViewProps {
   api: RantaiApi;
@@ -69,7 +69,12 @@ export function PrismsView({ api, prismId, onOpen, onStartPrismBrief }: PrismsVi
         setOpenId(created.id);
       }}
       onDuplicate={async (p) => {
-        const copy = await duplicatePrismFrom(api, p.id);
+        // Nothing published yet: copy the newest, as the person can see it is not ready.
+        const copy = await duplicatePrismFrom(
+          api,
+          p.id,
+          shownVersion(p) === null ? { version: p.latestVersion } : {},
+        );
         setOpenId(copy.id);
       }}
       onDelete={async (p) => {

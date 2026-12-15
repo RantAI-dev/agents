@@ -178,7 +178,10 @@ async fn resolve_email_invite_version(
     }
     prism_current_version(tx, tenant_id, prism_id)
         .await?
-        .ok_or_else(internal)
+        .ok_or_else(|| {
+            ApiError::new(ErrorCode::Conflict)
+                .message("This Prism has no published version to invite to yet.")
+        })
 }
 
 async fn resolve_principal_info(

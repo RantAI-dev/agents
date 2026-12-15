@@ -111,6 +111,7 @@ pub(crate) async fn run_checks(
     checks: Vec<PendingPrismCheck>,
     policy: Arc<CompiledPolicy>,
 ) {
+    super::prism_checks::wait_for_gate(&state).await;
     for check in checks {
         let occurrence = OccurrenceKey {
             chat_id: check.chat_id,
@@ -414,8 +415,8 @@ async fn store_repaired(
         "INSERT INTO prism_versions \
            (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
             design_snapshot_json, entry_file, language, created_at, model, validation_status, \
-            validation_diagnostics, validation_checked_at, repair_status) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), 'repaired')",
+            validation_diagnostics, validation_checked_at, repair_status, origin) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), 'repaired', 'ai')",
     )
     .bind(Uuid::now_v7())
     .bind(tenant)
@@ -541,7 +542,7 @@ async fn answer_safety_for_tenant(
     Ok(answer_safety(&resolved, &ai_policy.policy))
 }
 
-async fn attempt_repair(
+pub(crate) async fn attempt_repair(
     state: &AppState,
     principal: &Principal,
     check: &PendingPrismCheck,

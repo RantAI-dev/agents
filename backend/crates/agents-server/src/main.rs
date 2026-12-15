@@ -193,9 +193,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // in-flight runs stop and record themselves interrupted instead of being killed mid-write.
     let shutdown = tokio_util::sync::CancellationToken::new();
     let consumer = tokio::spawn(agents_server::routes_prisms_billing::run_consumer(
-        state,
+        state.clone(),
         shutdown.clone(),
     ));
+    tokio::spawn(
+        agents_server::routes_prisms_billing::prism_checks::run_worker(state, shutdown.clone()),
+    );
 
     // Until this succeeds the worker deletes no stored file, so it is retried, and the server does
     // not wait for it: uploads and downloads do not need it.

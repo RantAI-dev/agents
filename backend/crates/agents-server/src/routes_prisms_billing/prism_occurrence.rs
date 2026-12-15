@@ -105,6 +105,7 @@ async fn insert_occurrence(
                 sha256: stored_sha,
                 ordinal,
                 base_version,
+                created_new: false,
             }));
         }
         return Err(internal());

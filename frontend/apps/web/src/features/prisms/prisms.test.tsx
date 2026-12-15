@@ -16,6 +16,7 @@ import {
   ridsIn,
   saveVersion,
   sharePrism,
+  shownVersion,
   starterBody,
   validatePrismDeck,
 } from "./prismModel";
@@ -88,6 +89,25 @@ describe("prism gallery", () => {
     for (const raw of ["HTML", "React", "Markdown", "Mermaid", "SVG"]) {
       expect(html).not.toContain(`>${raw}</button>`);
     }
+  });
+
+  test("a Prism with nothing published says so and offers no link to share", () => {
+    const ready = prism({ id: "r", title: "Ready", latestVersion: 3, publishedVersion: 2 });
+    const waiting = prism({ id: "w", title: "Waiting", latestVersion: 1, publishedVersion: null });
+    expect(shownVersion(ready)).toBe(2);
+    expect(shownVersion(waiting)).toBeNull();
+    // An older server names only currentVersion.
+    expect(shownVersion(prism({ latestVersion: 4, currentVersion: 3 }))).toBe(3);
+    const html = renderToStaticMarkup(
+      <PrismsGallery
+        prisms={{ kind: "ready", data: [waiting] }}
+        onRetry={noop}
+        onOpen={noop}
+        onCreate={async () => undefined}
+      />,
+    );
+    expect(html).toContain("Not ready");
+    expect(html).not.toContain("v1<");
   });
 
   test("a brief from a template keeps the template's kind as a hint", () => {

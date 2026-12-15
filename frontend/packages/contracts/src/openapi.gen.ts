@@ -3841,7 +3841,7 @@ export interface components {
             bindingKey: string;
             /**
              * Format: int32
-             * @description The version shown for this Prism (newest not invalid); `null` when it is gone.
+             * @description The published version shown for this Prism; `null` when it is gone or not ready.
              */
             currentVersion?: number | null;
             kind: string;
@@ -4116,6 +4116,7 @@ export interface components {
             expectedBaseVersion?: number | null;
             files?: components["schemas"]["ManifestFileEntry"][] | null;
             language?: null | components["schemas"]["CodeLanguage"];
+            origin?: null | components["schemas"]["PrismVersionOrigin"];
             patch?: components["schemas"]["RidPatchOp"][] | null;
         };
         CreateProjectRequest: {
@@ -5482,9 +5483,7 @@ export interface components {
             createdAt: string;
             /**
              * Format: int32
-             * @description The version share links, the gallery and exports show: the newest not-invalid version,
-             *     or the newest overall when every version is invalid. A version a person saved is never
-             *     passed over.
+             * @description Same value as `publishedVersion`, kept for clients written before the rename.
              */
             currentVersion?: number | null;
             /** Format: uuid */
@@ -5495,6 +5494,12 @@ export interface components {
             /** Format: int32 */
             latestVersion: number;
             ownedByMe?: boolean;
+            /**
+             * Format: int32
+             * @description The newest publishable version (passed check, unchecked source kind, or a person's own
+             *     save); `null` when no version qualifies.
+             */
+            publishedVersion?: number | null;
             /** @description Repair outcome for the current version of an answer artifact (`first_pass`, `repaired`,
              *     `failed`); `null` when no repair was attempted or needed. */
             repairStatus?: string | null;
@@ -5502,7 +5507,8 @@ export interface components {
             updatedAt?: string | null;
             /** @description Short build-check diagnostics for the current version; empty when it passed. */
             validationDiagnostics?: string[];
-            /** @description Build-check state of the current version (`ok`, `invalid`, `checking`, `unchecked`). */
+            /** @description Build-check state of the published version (`pending`, `checking`, `ok`, `invalid`,
+             *     `unavailable`, `unchecked`); `unchecked` only for legacy rows and unchecked kinds. */
             validationStatus?: string;
         };
         PrismEditIntent: {
@@ -5562,6 +5568,8 @@ export interface components {
              *     for non-code kinds and on rows written before it was recorded. */
             language?: string | null;
             manifestObjectKey: string;
+            /** @description The model that wrote this version, when an AI did; an AI edit of it asks for the same one. */
+            model?: string | null;
             /** @description Repair outcome recorded for this version (`first_pass`, `repaired`, `failed`). */
             repairStatus?: string | null;
             /** @description This version's resolved theme as `--ds-*` names and values, so a viewer outside the
@@ -5571,12 +5579,14 @@ export interface components {
             };
             /** @description Short build-check diagnostics; empty when the version passed or was not checked. */
             validationDiagnostics?: string[];
-            /** @description Build-check state of this version (`ok`, `invalid`, `checking`, `unchecked`); rows from
-             *     before validation existed read as `unchecked`. */
+            /** @description Build-check state of this version (`pending`, `checking`, `ok`, `invalid`, `unavailable`,
+             *     `unchecked`); rows from before validation existed read as `unchecked`. */
             validationStatus?: string;
             /** Format: int32 */
             version: number;
         };
+        /** @enum {string} */
+        PrismVersionOrigin: "person" | "ai";
         PrismsPage: {
             data: components["schemas"]["PrismDto"][];
             /** Format: uuid */
@@ -6223,7 +6233,7 @@ export interface components {
             bindingKey: string;
             /**
              * Format: int32
-             * @description The version this Prism shows (newest not invalid, or newest when all are invalid).
+             * @description The published version this Prism shows; `null` when not ready.
              */
             currentVersion?: number | null;
             kind: string;

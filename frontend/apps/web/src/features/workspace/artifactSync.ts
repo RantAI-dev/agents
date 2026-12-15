@@ -6,7 +6,7 @@ import type { RantaiApi } from "../../lib/api";
 import type { ParsedArtifact } from "./artifacts";
 
 /** The server checks a version after saving it, and repairs a broken answer once. */
-export type ArtifactCheck = "checking" | "fixing" | "broken";
+export type ArtifactCheck = "checking" | "fixing" | "broken" | "unchecked";
 
 export interface ArtifactOccurrence {
   prismId: string;
@@ -62,7 +62,11 @@ export interface SaveChoice {
 function occurrenceOf(o: ChatPrismOccurrenceDto): ArtifactOccurrence {
   const { prismId, version, validationStatus, repairStatus } = o;
   if (repairStatus === "repairing") return { prismId, version, check: "fixing" };
-  if (validationStatus === "checking") return { prismId, version, check: "checking" };
+  // Queued or running: both still end in a result, so the card keeps asking.
+  if (validationStatus === "checking" || validationStatus === "pending") {
+    return { prismId, version, check: "checking" };
+  }
+  if (validationStatus === "unavailable") return { prismId, version, check: "unchecked" };
   if (validationStatus !== "invalid") return { prismId, version };
   return { prismId, version, check: "broken", ...(repairStatus ? {} : { unrepaired: true }) };
 }

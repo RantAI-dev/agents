@@ -1188,9 +1188,27 @@ async fn an_invalid_answer_deck_stays_invalid_and_the_shown_version_stays_valid(
     let (status, value) = fx.save(&fx.tok_owner, chat, message, 0, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{value}");
     let saved: SaveChatPrismResponse = serde_json::from_value(value)?;
-    assert_eq!(saved.validation_status, "ok");
-    assert_eq!(saved.current_version, Some(1));
-    assert_eq!(saved.repair_status.as_deref(), Some("first_pass"));
+    assert_eq!(saved.latest_version, 1);
+    assert_eq!(saved.validation_status, "pending");
+    assert_eq!(
+        saved.current_version, None,
+        "a queued version is not published"
+    );
+    let prism_id = saved.prism_id;
+    let mut first_ok = false;
+    for _ in 0..100 {
+        let detail = fx.prism(prism_id).await?;
+        if let Some(v1) = detail.versions.iter().find(|v| v.version == 1)
+            && v1.validation_status == "ok"
+            && detail.prism.current_version == Some(1)
+        {
+            assert_eq!(v1.repair_status.as_deref(), Some("first_pass"));
+            first_ok = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(first_ok, "first deck version never settled ok");
 
     // The owner-succeeds pair breaks the deck; the save still lands, marked invalid.
     let broken = deck_body("", "21:9");
@@ -1210,16 +1228,27 @@ async fn an_invalid_answer_deck_stays_invalid_and_the_shown_version_stays_valid(
         saved.latest_version, 2,
         "the invalid head is still the highest number"
     );
-    assert_eq!(saved.validation_status, "invalid");
-    assert!(!saved.validation_diagnostics.is_empty());
+    assert_eq!(saved.validation_status, "pending");
     assert_eq!(
         saved.current_version,
         Some(1),
         "the shown version stays the valid one"
     );
 
-    let detail = fx.prism(saved.prism_id).await?;
+    let mut settled = None;
+    for _ in 0..100 {
+        let detail = fx.prism(saved.prism_id).await?;
+        if let Some(v2) = detail.versions.iter().find(|v| v.version == 2)
+            && v2.validation_status == "invalid"
+        {
+            settled = Some(detail);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let detail = settled.ok_or("second deck version never settled invalid")?;
     assert_eq!(detail.prism.current_version, Some(1));
+    assert_eq!(detail.prism.published_version, Some(1));
     assert_eq!(detail.prism.latest_version, 2);
     let invalid = detail
         .versions

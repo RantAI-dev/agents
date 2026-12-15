@@ -151,6 +151,24 @@ describe("the server's saved artifacts", () => {
     });
   });
 
+  test("a queued check keeps the card asking; a checker that could not run is said", async () => {
+    const occ = (messageId: string, validationStatus: string) => ({
+      messageId,
+      ordinal: 0,
+      prismId: PRISM,
+      version: 2,
+      status: "saved",
+      validationStatus,
+    });
+    const { api } = mockApi(() =>
+      json({ bindings: [], occurrences: [occ("m1", "pending"), occ("m2", "unavailable")] }),
+    );
+    expect((await loadRegistry(api, CHAT)).seen).toEqual({
+      "m1#0": { prismId: PRISM, version: 2, check: "checking" },
+      "m2#0": { prismId: PRISM, version: 2, check: "unchecked" },
+    });
+  });
+
   test("a conflict row names the head it lost to and is not a saved version", async () => {
     const { api } = mockApi(() =>
       json({

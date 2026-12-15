@@ -32,6 +32,8 @@ pub(crate) struct ChatMessageInsert<'a> {
     pub finish_outcome: Option<&'a str>,
     /// Artifact ordinals a tool loop closed synthetically between steps.
     pub prism_draft_ordinals: &'a [i32],
+    /// The model that generated an assistant answer, when known.
+    pub model: Option<&'a str>,
 }
 
 /// # Errors
@@ -45,8 +47,8 @@ pub(crate) async fn insert_chat_message(
         "INSERT INTO chat_messages \
          (id, tenant_id, session_id, seq, role, content, exclude_from_memory, citations, \
           attachments, status, retraction_reason, routed_agent_id, route_step, decision_id, \
-          stopped, agent_version_id, finish_outcome, prism_draft_ordinals) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+          stopped, agent_version_id, finish_outcome, prism_draft_ordinals, model) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
     )
     .bind(message.id)
     .bind(tx.tenant_id().as_uuid())
@@ -66,6 +68,7 @@ pub(crate) async fn insert_chat_message(
     .bind(message.agent_version_id)
     .bind(message.finish_outcome)
     .bind(message.prism_draft_ordinals)
+    .bind(message.model)
     .execute(tx.conn())
     .await?;
     Ok(())
@@ -179,6 +182,7 @@ mod tests {
                 stopped: None,
                 finish_outcome: None,
                 prism_draft_ordinals: &[],
+                model: None,
             })
             .await?;
             Ok(id)
@@ -211,6 +215,7 @@ mod tests {
                 stopped: None,
                 finish_outcome: None,
                 prism_draft_ordinals: &[],
+                model: None,
             })
             .await?;
 
@@ -257,6 +262,7 @@ mod tests {
                 stopped: None,
                 finish_outcome: Some("completed"),
                 prism_draft_ordinals: &[],
+                model: None,
             })
             .await?;
 
@@ -298,6 +304,7 @@ mod tests {
                     stopped: None,
                     finish_outcome: Some(outcome),
                     prism_draft_ordinals: &[],
+                    model: None,
                 })
                 .await?;
             let (content, status, _reason, finish) =

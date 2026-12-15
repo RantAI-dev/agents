@@ -5,6 +5,7 @@
 use crate::common::*;
 
 mod history_refresh;
+mod published_head;
 mod repair_guards;
 
 use std::collections::VecDeque;
@@ -1524,7 +1525,12 @@ async fn conflicting_turn_is_recorded_and_save_needs_a_deliberate_overwrite() ->
         return Ok(());
     };
     let chat = fx.chat(&fx.tok_owner, false).await?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>V1</h1>"))?;
+    let svg_tag = |label: &str| {
+        format!(
+            "<rantai-artifact id=\"doc\" kind=\"svg\" title=\"Doc\"><svg><text>{label}</text></svg></rantai-artifact>"
+        )
+    };
+    fx.stub.enqueue(&svg_tag("V1"))?;
     fx.turn(chat, json!({ "content": "make a page" })).await?;
     let reg = fx.registry(chat).await?;
     let prism: Uuid = serde_json::from_value(
@@ -1536,9 +1542,8 @@ async fn conflicting_turn_is_recorded_and_save_needs_a_deliberate_overwrite() ->
     // Both turns start from v1. The gated one loads its context and waits at the model call; the
     // fast one finishes and saves v2 first; then the gated one finishes and conflicts.
     let gate = Arc::new(Barrier::new(2));
-    fx.stub
-        .enqueue_gated(&Fx::tag("doc", "<h1>SLOW</h1>"), Arc::clone(&gate))?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>FAST</h1>"))?;
+    fx.stub.enqueue_gated(&svg_tag("SLOW"), Arc::clone(&gate))?;
+    fx.stub.enqueue(&svg_tag("FAST"))?;
     let slow_app = fx.app.clone();
     let slow_token = fx.tok_owner.clone();
     let slow = async {
@@ -1656,12 +1661,12 @@ async fn conflicting_turn_is_recorded_and_save_needs_a_deliberate_overwrite() ->
     assert_eq!(versions.len(), 3);
     assert_eq!(
         versions.first().map(|(_, body)| body.as_str()),
-        Some("<h1>SLOW</h1>")
+        Some("<svg><text>SLOW</text></svg>")
     );
 
     // Positive control: a single turn saves normally and its web save replays.
     let single = fx.chat(&fx.tok_owner, false).await?;
-    fx.stub.enqueue(&Fx::tag("doc", "<h1>ONCE</h1>"))?;
+    fx.stub.enqueue(&svg_tag("ONCE"))?;
     fx.turn(single, json!({ "content": "make one" })).await?;
     let once_msg = Fx::assistant_message_id(&fx.chat_messages(single).await?, "ONCE")?;
     let (status, value) = fx.save_artifact(single, &once_msg, 0, json!({})).await?;

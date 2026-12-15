@@ -238,7 +238,9 @@ export function PrismsGallery({
                         <span className="pz-card__meta">
                           <span>{HUMAN_KIND_LABELS[kind]}</span>
                           <span aria-hidden="true">·</span>
-                          <span>v{shownVersion(p)}</span>
+                          <span>
+                            {shownVersion(p) === null ? "Not ready" : `v${shownVersion(p)}`}
+                          </span>
                           {dateLabel ? (
                             <>
                               <span aria-hidden="true">·</span>
@@ -277,7 +279,7 @@ export function PrismsGallery({
                                 Duplicate
                               </button>
                             ) : null}
-                            {api ? (
+                            {api && shownVersion(p) !== null ? (
                               <button
                                 type="button"
                                 role="menuitem"
@@ -330,7 +332,7 @@ export function PrismsGallery({
           <SharePopover
             api={api}
             prismId={sharingPrism.id}
-            version={shownVersion(sharingPrism)}
+            version={shownVersion(sharingPrism) ?? sharingPrism.latestVersion}
             title={sharingPrism.title}
             kind={asPrismKind(sharingPrism.kind)}
             onClose={() => setSharingPrism(null)}

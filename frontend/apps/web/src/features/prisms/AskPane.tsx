@@ -17,6 +17,8 @@ export interface AskPaneProps {
   kind: PrismKind;
   body: string;
   nextVersion: number;
+  /** The model that wrote the viewed version, when an AI did. */
+  model?: string | null | undefined;
   /** Called after a new version was saved, with its number. */
   onSaved: (version: number) => void;
 }
@@ -24,7 +26,7 @@ export interface AskPaneProps {
 const SUGGESTIONS = ["Make the headline punchier", "Tighten the copy", "Use a darker theme"];
 
 /** Plain-language edits: the agent rewrites the viewed version and the result is saved as new. */
-export function AskPane({ api, prism, kind, body, nextVersion, onSaved }: AskPaneProps) {
+export function AskPane({ api, prism, kind, body, nextVersion, model, onSaved }: AskPaneProps) {
   const [input, setInput] = useState("");
   const [log, setLog] = useState<EditEntry[]>([]);
   const [busy, setBusy] = useState(false);
@@ -50,6 +52,7 @@ export function AskPane({ api, prism, kind, body, nextVersion, onSaved }: AskPan
       instruction,
       controller.signal,
       nextVersion - 1,
+      model,
     ).then((r) => {
       if (r.kind === "saved") {
         finish(`Saved as v${r.version.version}.`);

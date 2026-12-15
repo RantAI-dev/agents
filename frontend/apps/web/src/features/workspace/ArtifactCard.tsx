@@ -64,6 +64,15 @@ function status(artifact: ParsedArtifact, state: ArtifactCardState, saveable: bo
   if (state.check === "fixing") return <span className="art-card__meta">Fixing an error…</span>;
   if (state.check === "broken")
     return <span className="art-card__meta art-card__meta--warn">Has errors</span>;
+  if (state.check === "unchecked")
+    return (
+      <span
+        className="art-card__meta"
+        title="The checker couldn't run, so nothing is published yet"
+      >
+        v{state.version} · Not checked
+      </span>
+    );
   if (state.version !== null) {
     return (
       <span className="art-card__ver rai-mono" title={`Saved as version ${state.version}`}>
