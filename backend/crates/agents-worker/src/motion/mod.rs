@@ -1,14 +1,56 @@
 //! Motion version side effects shared by the API fast path and the worker recovery sweep:
-//! placement mapping and isolated poster/still production (§5, §7.5, §7.6).
+//! placement mapping, isolated poster/still production and edit proposal generation (§5, §6, §7.5,
+//! §7.6, §8).
 
 mod artifacts;
 mod mapping;
+mod proposal_assets;
+mod proposal_generate;
+mod proposal_scope;
+mod proposal_sweep;
+mod proposal_validate;
 mod render;
 mod sweep;
+
+use std::sync::OnceLock;
+
+use agents_motion::Fonts;
 
 pub use artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
     render_motion_artifacts,
 };
 pub use mapping::map_motion_placements;
+pub use proposal_assets::check_in_conn;
+pub use proposal_generate::{
+    LlmEnv, PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS, ProposalClaim, ProposalLlmConfig,
+    ProposalRunOutcome, RETRY_AFTER_MS, generate_motion_proposal,
+};
+pub use proposal_scope::{
+    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, PROPOSAL_TTL_HOURS, StoredSelectedThread,
+    build_context, build_scope_plan, load_selected_threads, normalize_scope,
+};
+pub use proposal_sweep::{
+    ProposalSweepReport, sweep_motion_proposals, sweep_motion_proposals_tenant,
+};
+pub use proposal_validate::{
+    CandidateError, PreparedCandidate, ProposalFlags, check_operation_shapes, prepare_candidate,
+};
 pub use sweep::{DEFAULT_BATCH_LIMIT, MotionSweepReport, sweep_motion, sweep_motion_tenant};
+
+static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+/// Packaged faces parsed once per process; Motion validation must not rebuild them per request.
+pub fn packaged_fonts() -> &'static Fonts {
+    FONTS.get_or_init(Fonts::packaged)
+}
+
+/// `MOTION_MAX_SCHEMA`: 1 (default) or 2; schema-2 writes stay off until every reader ships.
+#[must_use]
+pub fn motion_max_schema() -> u8 {
+    std::env::var("MOTION_MAX_SCHEMA")
+        .ok()
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .filter(|value| matches!(value, 1 | 2))
+        .unwrap_or(1)
+}

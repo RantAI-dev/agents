@@ -1,6 +1,6 @@
 //! Stateless async worker boundary: fair job dequeue, tenant erasure, dead-lease sweeping, the
-//! deletion of files that are gone, what is still open with `rantai-kb`, and Motion artifact and
-//! placement recovery.
+//! deletion of files that are gone, what is still open with `rantai-kb`, and Motion artifact,
+//! placement and proposal recovery.
 //!
 //! The `jobs` table is deliberately global (no RLS); a claimed job is re-authorized with a fresh
 //! tenant transaction by the handler that executes it.
@@ -12,6 +12,7 @@ pub mod kb_ingest;
 pub mod motion;
 pub mod queue;
 pub mod sweeper;
+pub mod usage;
 
 use std::time::Duration;
 
@@ -140,31 +141,42 @@ async fn sweep_files(pool: &agents_db::DbPool) {
     }
 }
 
-/// Motion artifacts and placements are claimed per version, so a missing store only pauses this
-/// loop and leaves the API fast path and other sweeps running.
+/// Motion artifacts, placements and edit proposals are claimed per row, so a missing store only
+/// pauses artifact recovery and leaves the API fast path, proposal recovery and other sweeps
+/// running.
 async fn sweep_motion(pool: &agents_db::DbPool) {
     let store = ObjectStore::from_env_explicit().map_err(WorkerError::StoreNotConfigured);
+    let llm = motion::LlmEnv::from_env().config();
     let mut ticker = ticker(MOTION_SWEEP_INTERVAL);
     loop {
         ticker.tick().await;
-        let store = match &store {
-            Ok(store) => store,
+        match &store {
+            Ok(store) => match motion::sweep_motion(pool, store, motion::DEFAULT_BATCH_LIMIT).await
+            {
+                Ok(report)
+                    if report.rendered + report.skipped + report.failed + report.mapped == 0 => {}
+                Ok(report) => tracing::info!(
+                    rendered = report.rendered,
+                    skipped = report.skipped,
+                    failed = report.failed,
+                    mapped = report.mapped,
+                    "swept motion recovery work"
+                ),
+                Err(error) => tracing::error!(error = %error, "motion recovery sweep failed"),
+            },
             Err(error) => {
                 tracing::error!(error = %error, "motion artifacts cannot recover without storage");
-                continue;
             }
-        };
-        match motion::sweep_motion(pool, store, motion::DEFAULT_BATCH_LIMIT).await {
-            Ok(report) if report.rendered + report.skipped + report.failed + report.mapped == 0 => {
-            }
+        }
+        match motion::sweep_motion_proposals(pool, &llm, motion::DEFAULT_BATCH_LIMIT).await {
+            Ok(report) if report.recovered + report.failed + report.skipped == 0 => {}
             Ok(report) => tracing::info!(
-                rendered = report.rendered,
-                skipped = report.skipped,
+                recovered = report.recovered,
                 failed = report.failed,
-                mapped = report.mapped,
-                "swept motion recovery work"
+                skipped = report.skipped,
+                "swept motion proposal recovery work"
             ),
-            Err(error) => tracing::error!(error = %error, "motion recovery sweep failed"),
+            Err(error) => tracing::error!(error = %error, "motion proposal sweep failed"),
         }
     }
 }

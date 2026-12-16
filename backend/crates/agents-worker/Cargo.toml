@@ -11,10 +11,14 @@ workspace = true
 
 [dependencies]
 agents-db = { path = "../agents-db" }
+agents-guard = { path = "../agents-guard" }
+agents-llm = { path = "../agents-llm" }
 agents-kb = { path = "../agents-kb" }
 agents-kernel.workspace = true
 agents-motion.workspace = true
 agents-prism.workspace = true
+agents-sandbox.workspace = true
+agents-prompts = { path = "../agents-prompts" }
 agents-storage.workspace = true
 agents-telemetry.workspace = true
 chrono.workspace = true

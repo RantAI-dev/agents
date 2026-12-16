@@ -44,11 +44,7 @@ pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
 
 /// `MOTION_MAX_SCHEMA`: 1 (default) or 2; schema-2 writes stay off until every reader ships.
 pub(super) fn motion_max_schema() -> u8 {
-    std::env::var("MOTION_MAX_SCHEMA")
-        .ok()
-        .and_then(|value| value.trim().parse::<u8>().ok())
-        .filter(|value| matches!(value, 1 | 2))
-        .unwrap_or(1)
+    agents_worker::motion::motion_max_schema()
 }
 
 /// A Motion version body must pass the typed scene validator before it is stored.

@@ -6,20 +6,21 @@ use agents_kernel::{ApiError, ErrorCode};
 use agents_motion::schema::{Scene, Shot};
 use agents_motion::{Operation, apply_operations};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::motion_proposal_scope::{ScopePlan, StoredSelectedThread};
-use super::prism_comment_motion::packaged_fonts;
+use super::packaged_fonts;
+use super::proposal_scope::{ScopePlan, StoredSelectedThread};
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ProposalFlags {
+pub struct ProposalFlags {
     pub allow_duration_change: bool,
     pub allow_asset_replacement: bool,
     pub allow_reparenting: bool,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PreparedCandidate {
+pub struct PreparedCandidate {
     pub candidate_body: String,
     pub operations: Vec<Value>,
     pub duration_delta_frames: i32,
@@ -28,7 +29,7 @@ pub(crate) struct PreparedCandidate {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct CandidateError {
+pub struct CandidateError {
     pub error_code: &'static str,
     pub diagnostics: Vec<String>,
 }
@@ -400,7 +401,7 @@ fn canonical_operations(ops: &[Operation]) -> Result<Vec<Value>, ApiError> {
         .collect()
 }
 
-pub(crate) fn candidate_digest(
+pub fn candidate_digest(
     prism_id: Uuid,
     base_version: i32,
     source_sha256: &str,
@@ -429,10 +430,15 @@ pub(crate) fn candidate_digest(
         "engineFingerprint": agents_motion::ENGINE_FINGERPRINT,
     });
     let text = serde_json::to_string(&payload).map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    Ok(agents_mcp::jcs::sha256_hex(&text))
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+    }
+    Ok(out)
 }
 
-pub(crate) fn check_operation_shapes(
+pub fn check_operation_shapes(
     op_values: &[Value],
     flags: ProposalFlags,
 ) -> Result<(), CandidateError> {
@@ -447,7 +453,7 @@ pub(crate) fn check_operation_shapes(
     clippy::too_many_arguments,
     reason = "candidate preparation needs the base scene, selected scope, approvals, source identity and selected threads"
 )]
-pub(crate) fn prepare_candidate(
+pub fn prepare_candidate(
     base_scene: &Scene,
     op_values: &[Value],
     plan: &ScopePlan,

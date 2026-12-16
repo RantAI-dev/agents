@@ -122,8 +122,7 @@ pub(crate) fn pseudonymize_source(
     placeholders: &mut Placeholders,
     text: &str,
 ) -> String {
-    let findings = policy.scan(text, Direction::Input);
-    placeholders.apply(text, &findings)
+    agents_guard::pseudonymize_with(policy, placeholders, text)
 }
 
 /// Masks one stored history message before it becomes model input on a later turn.

@@ -1,15 +1,14 @@
 //! Authorized replacement-asset existence checks shared by proposal generation and acceptance.
 
-use agents_auth::sessions::ActorRef;
+use agents_db::DbPool;
+use agents_kernel::{TenantId, UserId};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::motion_proposal_validate::CandidateError;
-use super::shared::tenant_tx_for_actor;
-use crate::AppState;
+use super::proposal_validate::CandidateError;
 
-pub(crate) async fn check_in_conn(
+pub async fn check_in_conn(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     op_values: &[Value],
@@ -55,18 +54,20 @@ pub(crate) async fn check_in_conn(
     Ok(())
 }
 
-pub(crate) async fn check_approved_assets(
-    state: &AppState,
-    actor: ActorRef,
+pub async fn check_approved_assets(
+    pool: &DbPool,
+    tenant: TenantId,
+    user: UserId,
     op_values: &[Value],
 ) -> Result<(), CandidateError> {
-    let mut tx = tenant_tx_for_actor(state, &actor)
+    let mut tx = pool
+        .begin_tenant(tenant, Some(user))
         .await
         .map_err(|_| CandidateError {
             error_code: "internal",
             diagnostics: vec!["The approved asset could not be checked.".to_owned()],
         })?;
-    let checked = check_in_conn(tx.conn(), actor.tenant_id.as_uuid(), op_values).await;
+    let checked = check_in_conn(tx.conn(), tenant.as_uuid(), op_values).await;
     let _ = tx.commit().await;
     checked
 }

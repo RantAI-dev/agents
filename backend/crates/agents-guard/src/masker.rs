@@ -123,6 +123,17 @@ pub fn pseudonymize(text: &str, findings: &[Finding]) -> (String, Placeholders) 
     (replaced, placeholders)
 }
 
+/// Replaces input-policy findings in `text` using an existing placeholder table, so a caller can
+/// restore placeholders from the model reply with the same table.
+pub fn pseudonymize_with(
+    policy: &CompiledPolicy,
+    placeholders: &mut Placeholders,
+    text: &str,
+) -> String {
+    let findings = policy.scan(text, Direction::Input);
+    placeholders.apply(text, &findings)
+}
+
 /// Whether `text` carries an `[ENTITY_n]` placeholder for one of `entities`.
 #[must_use]
 pub fn mentions_placeholder(text: &str, entities: &[String]) -> bool {
