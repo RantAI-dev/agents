@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::motion_proposal_validate::{ProposalFlags, check_operation_shapes};
 use super::prism_comment_motion::packaged_fonts;
 use super::prism_save_helpers::motion_max_schema;
+use agents_worker::motion::{ProposalFlags, check_operation_shapes};
 
 fn motion_invalid(code: &str, path: &str) -> ApiError {
     ApiError::new(ErrorCode::MotionInvalid).details(json!({ "code": code, "path": path }))

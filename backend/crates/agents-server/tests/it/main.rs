@@ -42,6 +42,7 @@ mod it_prism_motion_access;
 mod it_prism_motion_anchors;
 mod it_prism_motion_artifacts;
 mod it_prism_motion_comments;
+mod it_prism_motion_proposal_recovery;
 mod it_prism_motion_proposals;
 mod it_prism_motion_races;
 mod it_prism_sandbox;

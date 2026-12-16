@@ -8,18 +8,7 @@ use serde_json::json;
 use super::chat_guard::mask_history_message;
 use crate::AppState;
 
-/// Only literal loopback destinations are operator-explicit test/dev stubs. Every other base URL
-/// goes through the DNS-pinning private-address refusal in `agents-egress`.
-fn is_loopback_base_url(base_url: &str) -> bool {
-    let authority = base_url
-        .strip_prefix("http://")
-        .or_else(|| base_url.strip_prefix("https://"))
-        .unwrap_or(base_url);
-    let authority = authority.split('/').next().unwrap_or(authority);
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
-    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
-}
+use agents_llm::provider::is_loopback_base_url;
 
 /// Resolves semantic UI model aliases (`just-chat`, `knowledge-chat`, `auto`, `nano`,
 /// `swift`/`fast`, `prime`) to concrete TokenHub model IDs while passing explicit catalog IDs

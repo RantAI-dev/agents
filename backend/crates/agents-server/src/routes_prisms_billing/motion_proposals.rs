@@ -24,17 +24,17 @@ use super::motion_proposal_dto::{
     MotionProposalDto, MotionProposalOutcomeDto, MotionProposalThreadRef,
 };
 use super::motion_proposal_generate::{RETRY_AFTER_MS, spawn_generation};
-use super::motion_proposal_scope::{
-    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, PROPOSAL_TTL_HOURS, StoredSelectedThread,
-    build_context, build_scope_plan, load_selected_threads, normalize_scope,
-};
-use super::motion_proposal_validate::{ProposalFlags, prepare_candidate};
 use super::prism_save::content_type_for;
 use super::prism_save_helpers::motion_max_schema;
 use super::shared::{authenticate, authorize, resource_request, tenant_tx};
 use crate::AppState;
 use crate::http::request_id;
 use crate::routes_workspace::common::{ApiResult, internal};
+use agents_worker::motion::{
+    MAX_INSTRUCTION_CHARS, MAX_PROPOSAL_THREADS, PROPOSAL_TTL_HOURS, ProposalFlags,
+    StoredSelectedThread, build_context, build_scope_plan, load_selected_threads, normalize_scope,
+    prepare_candidate,
+};
 
 fn invalid() -> ApiError {
     ApiError::new(ErrorCode::InvalidRequest)
@@ -306,13 +306,24 @@ async fn create_motion_proposal(
             },
         )
         .map_err(|_| internal())?;
+        let thread_refs: Vec<(Uuid, i32, i32)> = req
+            .threads
+            .iter()
+            .map(|reference| {
+                (
+                    reference.root_id,
+                    reference.thread_revision,
+                    reference.placement_revision,
+                )
+            })
+            .collect();
         let selected = load_selected_threads(
             tx.conn(),
             tenant,
             id,
             req.expected_base_version,
             &base_scene,
-            &req.threads,
+            &thread_refs,
         )
         .await?;
         let plan = build_scope_plan(&base_scene, &selected, &scope)?;
@@ -798,7 +809,7 @@ async fn accept_motion_proposal(
                 .message("This proposal has no changes to accept."));
         }
         let op_values: Vec<Value> = raw_ops.iter().map(strip_derived_fields).collect();
-        super::motion_proposal_assets::check_in_conn(tx.conn(), tenant, &op_values)
+        agents_worker::motion::check_in_conn(tx.conn(), tenant, &op_values)
             .await
             .map_err(|_| {
                 ApiError::new(ErrorCode::Conflict)

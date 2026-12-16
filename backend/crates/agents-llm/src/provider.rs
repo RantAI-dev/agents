@@ -24,6 +24,19 @@ impl LlmRequest {
     }
 }
 
+/// Whether a provider base URL names a literal loopback destination (the explicit test/dev stub).
+#[must_use]
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let authority = base_url
+        .strip_prefix("http://")
+        .or_else(|| base_url.strip_prefix("https://"))
+        .unwrap_or(base_url);
+    let authority = authority.split('/').next().unwrap_or(authority);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
 /// Maps a provider base URL to the `usage_events.provider_family` label.
 #[must_use]
 pub fn detect_provider_family(base_url: &str) -> &'static str {

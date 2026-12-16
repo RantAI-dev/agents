@@ -409,10 +409,14 @@ name = "agents-worker"
 version = "0.1.0"
 dependencies = [
  "agents-db",
+ "agents-guard",
  "agents-kb",
  "agents-kernel",
+ "agents-llm",
  "agents-motion",
  "agents-prism",
+ "agents-prompts",
+ "agents-sandbox",
  "agents-storage",
  "agents-telemetry",
  "axum",

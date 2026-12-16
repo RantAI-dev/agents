@@ -30,7 +30,7 @@ fn sse_text(text: &str) -> String {
 
 pub(crate) struct Stub {
     base_url: String,
-    replies: Arc<Mutex<VecDeque<String>>>,
+    replies: Arc<Mutex<VecDeque<(String, u64)>>>,
     captured: Arc<Mutex<Vec<String>>>,
 }
 
@@ -38,7 +38,7 @@ impl Stub {
     pub(crate) async fn spawn() -> TestResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let replies: Arc<Mutex<VecDeque<(String, u64)>>> = Arc::new(Mutex::new(VecDeque::new()));
         let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let (r, c) = (Arc::clone(&replies), Arc::clone(&captured));
         tokio::spawn(async move {
@@ -69,13 +69,16 @@ impl Stub {
                         let _ = stream.flush().await;
                         return;
                     }
-                    let reply = r
+                    let (reply, delay_ms) = r
                         .lock()
                         .ok()
                         .and_then(|mut queue| queue.pop_front())
-                        .unwrap_or_else(|| "{}".to_owned());
+                        .unwrap_or_else(|| ("{}".to_owned(), 0));
                     if let Ok(mut seen) = c.lock() {
                         seen.push(body);
+                    }
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     }
                     let frame = sse_text(&reply);
                     let response = format!(
@@ -95,9 +98,21 @@ impl Stub {
         })
     }
 
+    pub(crate) fn llm_config(&self) -> agents_worker::motion::ProposalLlmConfig {
+        agents_worker::motion::ProposalLlmConfig {
+            base_url: Some(Arc::from(self.base_url.as_str())),
+            api_key: None,
+            deadlines: agents_llm::deadlines::StreamDeadlines::default(),
+        }
+    }
+
     pub(crate) fn enqueue(&self, reply: &str) -> TestResult<()> {
+        self.enqueue_delayed(reply, 0)
+    }
+
+    pub(crate) fn enqueue_delayed(&self, reply: &str, delay_ms: u64) -> TestResult<()> {
         let mut queue = self.replies.lock().map_err(|_| "reply queue lock")?;
-        queue.push_back(reply.to_owned());
+        queue.push_back((reply.to_owned(), delay_ms));
         Ok(())
     }
 

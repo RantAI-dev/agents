@@ -41,7 +41,8 @@ pub use classifier::{
 };
 pub use engine::{CompiledPolicy, Direction, Finding};
 pub use masker::{
-    MAX_HELD, Placeholders, StreamMasker, mask, mentions_placeholder, pseudonymize, utf16_span,
+    MAX_HELD, Placeholders, StreamMasker, mask, mentions_placeholder, pseudonymize,
+    pseudonymize_with, utf16_span,
 };
 pub use output_window::{
     Claim, GuardJob, MAX_PENDING_WINDOWS, Offered, OutputWindow, WINDOW_CHARS,

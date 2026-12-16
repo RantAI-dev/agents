@@ -9,16 +9,14 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::motion_proposal_dto::MotionProposalThreadRef;
-
-pub(crate) const MAX_PROPOSAL_THREADS: usize = 8;
-pub(crate) const MAX_INSTRUCTION_CHARS: usize = 2000;
-pub(crate) const PROPOSAL_TTL_HOURS: i64 = 24;
+pub const MAX_PROPOSAL_THREADS: usize = 8;
+pub const MAX_INSTRUCTION_CHARS: usize = 2000;
+pub const PROPOSAL_TTL_HOURS: i64 = 24;
 
 /// One selected thread as stored on the proposal row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct StoredSelectedThread {
+pub struct StoredSelectedThread {
     pub root_id: Uuid,
     pub thread_revision: i32,
     pub placement_revision: i32,
@@ -31,14 +29,14 @@ pub(crate) struct StoredSelectedThread {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SceneAllowance {
+pub struct SceneAllowance {
     pub all_layers: bool,
     pub layers: BTreeSet<String>,
     pub context_layers: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ThreadScope {
+pub struct ThreadScope {
     pub root_id: Uuid,
     pub scene_id: String,
     pub all_layers: bool,
@@ -46,7 +44,7 @@ pub(crate) struct ThreadScope {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ScopePlan {
+pub struct ScopePlan {
     pub film: bool,
     pub scenes: BTreeMap<String, SceneAllowance>,
     pub threads: Vec<ThreadScope>,
@@ -64,7 +62,7 @@ fn internal() -> ApiError {
     ApiError::new(ErrorCode::Internal)
 }
 
-pub(crate) fn normalize_scope(raw: Option<&str>) -> Result<String, ApiError> {
+pub fn normalize_scope(raw: Option<&str>) -> Result<String, ApiError> {
     match raw.map(str::trim) {
         None | Some("") | Some("target_in_scene") => Ok("target_in_scene".to_owned()),
         Some("film") => Ok("film".to_owned()),
@@ -187,7 +185,7 @@ fn target_for_context(anchor: &Value) -> Value {
     Value::Object(out)
 }
 
-pub(crate) fn build_scope_plan(
+pub fn build_scope_plan(
     scene: &Scene,
     selected: &[StoredSelectedThread],
     scope: &str,
@@ -253,7 +251,7 @@ pub(crate) fn build_scope_plan(
     clippy::too_many_arguments,
     reason = "context assembly needs the localized scene, selected threads, approvals and design snapshot"
 )]
-pub(crate) fn build_context(
+pub fn build_context(
     scene: &Scene,
     base_version: i32,
     selected: &[StoredSelectedThread],
@@ -368,22 +366,22 @@ pub(crate) fn build_context(
 
 /// Validates the selected thread refs and loads each root's current notes, replies and placement
 /// on the proposal's base version. Stale or unplaceable selections are conflicts.
-pub(crate) async fn load_selected_threads(
+pub async fn load_selected_threads(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     prism_id: Uuid,
     base_version: i32,
     scene: &Scene,
-    refs: &[MotionProposalThreadRef],
+    refs: &[(Uuid, i32, i32)],
 ) -> Result<Vec<StoredSelectedThread>, ApiError> {
     let mut seen = BTreeSet::new();
-    for reference in refs {
-        if !seen.insert(reference.root_id) {
+    for (root_id, _, _) in refs {
+        if !seen.insert(*root_id) {
             return Err(invalid());
         }
     }
     let mut out = Vec::with_capacity(refs.len());
-    for reference in refs {
+    for (root_id, thread_revision, expected_placement_revision) in refs {
         let root: Option<(String, Value, String, String, i32)> = sqlx::query_as(
             "SELECT anchor_kind, anchor_json, body, status, revision \
              FROM prism_comments \
@@ -392,7 +390,7 @@ pub(crate) async fn load_selected_threads(
         )
         .bind(tenant_id)
         .bind(prism_id)
-        .bind(reference.root_id)
+        .bind(*root_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(|_| internal())?;
@@ -407,12 +405,12 @@ pub(crate) async fn load_selected_threads(
                 "This thread is resolved. Reopen it before proposing an edit.",
             ));
         }
-        if revision != reference.thread_revision {
+        if revision != *thread_revision {
             return Err(conflict(
                 "A selected thread changed. Refresh and request a new proposal.",
             ));
         }
-        if reference.placement_revision <= 0 || reference.thread_revision <= 0 {
+        if *expected_placement_revision <= 0 || *thread_revision <= 0 {
             return Err(invalid());
         }
         let placement: Option<(Value, String, i32)> = sqlx::query_as(
@@ -422,7 +420,7 @@ pub(crate) async fn load_selected_threads(
         )
         .bind(tenant_id)
         .bind(prism_id)
-        .bind(reference.root_id)
+        .bind(*root_id)
         .bind(base_version)
         .fetch_optional(&mut *conn)
         .await
@@ -437,7 +435,7 @@ pub(crate) async fn load_selected_threads(
                 "A selected thread needs review on this version. Re-pin it or deselect it.",
             ));
         }
-        if placement_revision != reference.placement_revision {
+        if placement_revision != *expected_placement_revision {
             return Err(conflict(
                 "A selected thread placement changed. Refresh and request a new proposal.",
             ));
@@ -466,14 +464,14 @@ pub(crate) async fn load_selected_threads(
         )
         .bind(tenant_id)
         .bind(prism_id)
-        .bind(reference.root_id)
+        .bind(*root_id)
         .fetch_all(&mut *conn)
         .await
         .map_err(|_| internal())?;
         out.push(StoredSelectedThread {
-            root_id: reference.root_id,
-            thread_revision: reference.thread_revision,
-            placement_revision: reference.placement_revision,
+            root_id: *root_id,
+            thread_revision: *thread_revision,
+            placement_revision,
             mapping_state,
             anchor,
             note: body,
