@@ -31,6 +31,7 @@ import { Sidebar } from "./Sidebar";
 import { useAgentSwitch } from "./SwitchAgent";
 import { ViewStage } from "./ViewStage";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { chatArtifactHandlers } from "./chatArtifactHandlers";
 import { useChatContext } from "./chatContext";
 import {
   EMPTY_SIDEBAR,
@@ -517,13 +518,7 @@ export function WorkspaceShell({
             agentGlyph={activeAgent ? agentGlyph(activeAgent) : undefined}
             knowledgeActive={knowledgeActive}
             footer={composer}
-            artifacts={{
-              stateFor: artifacts.stateFor,
-              onOpen: thread.incognito ? undefined : artifacts.open,
-              onReplaceNewer: thread.incognito ? undefined : artifacts.replaceNewer,
-              onKeepIncomplete: thread.incognito ? undefined : artifacts.keepIncomplete,
-              onCloseCanvas: artifacts.close,
-            }}
+            artifacts={chatArtifactHandlers(api, thread, artifacts)}
             canvas={
               artifacts.target ? (
                 <PrismCanvasPane

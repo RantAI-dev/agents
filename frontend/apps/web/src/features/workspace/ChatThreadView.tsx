@@ -1,9 +1,10 @@
 import type { ChatAttachmentDto, McpApprovalRequest } from "@rantai/api-client";
 import { Icon, PixelAgentTile, type PixelGlyph, cx } from "@rantai/ui";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { CitationViewer, type DocumentLoader } from "../knowledge/CitationViewer";
 import { CitedMarkdown, SourcesCard } from "../knowledge/CitedAnswer";
 import { withhold } from "../knowledge/citations";
+import { isStoryboardBody } from "../prisms/motion/storyboard/storyboardModel";
 import { usePrismsEnabled } from "../settings/preferences";
 import { ScoreReasons } from "./AnswerScore";
 import { AnsweredBy, type AnsweredByProps } from "./AnsweredBy";
@@ -94,6 +95,8 @@ export interface ArtifactHandlers {
     | undefined;
   /** Opening a citation closes the canvas so only one side pane shows. */
   onCloseCanvas?: (() => void) | undefined;
+  /** A finished Motion storyboard renders as its saved, editable card instead of an artifact. */
+  storyboard?: ((message: ThreadMessage, ordinal: number) => ReactNode) | undefined;
 }
 
 function AssistantBody({
@@ -131,6 +134,8 @@ function AssistantBody({
         ? parts.map((p, i) =>
             p.type === "markdown" ? (
               markdown(p.text, `md${i}`)
+            ) : artifacts?.storyboard && isFinishedStoryboard(p.artifact) ? (
+              <Fragment key={`sb${p.ordinal}`}>{artifacts.storyboard(message, p.ordinal)}</Fragment>
             ) : (
               <ArtifactCard
                 key={`art${p.ordinal}`}
@@ -165,6 +170,11 @@ function AssistantBody({
       ) : null}
     </>
   );
+}
+
+/** A whole Motion artifact that is a storyboard; while it streams it is still an artifact card. */
+function isFinishedStoryboard(a: ParsedArtifact): boolean {
+  return a.kind === "motion" && !a.streaming && !a.incomplete && isStoryboardBody(a.body);
 }
 
 /** What to say under an answer that is not whole; nothing under one that is. */
