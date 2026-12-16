@@ -35,6 +35,46 @@ export function unfinishedTag(text: string): number {
   return partialSuffix(text, `${NAME} `);
 }
 
+/** The first backtick run on `line` outside every span. */
+function firstOpenRun(line: string, spans: number[][]): { at: number; n: number } | null {
+  // Spans come in order, so one pointer keeps this linear in the line.
+  let q = 0;
+  for (let i = 0; i < line.length; ) {
+    if (line[i] !== "`") {
+      i++;
+      continue;
+    }
+    let n = 0;
+    while (line[i + n] === "`") n++;
+    while ((spans[q]?.[1] ?? Number.POSITIVE_INFINITY) <= i) q++;
+    if ((spans[q]?.[0] ?? Number.POSITIVE_INFINITY) >= i + n) return { at: i, n };
+    i += n;
+  }
+  return null;
+}
+
+/**
+ * Where the next backtick run of exactly `n` starts after `from`, within the paragraph: a blank
+ * line or a fence line ends the search (CommonMark code spans). -1 when there is none.
+ */
+function spanCloseAfter(content: string, from: number, n: number): number {
+  for (let k = from; k < content.length; ) {
+    const c = content[k];
+    if (c === "`") {
+      let m = 0;
+      while (content[k + m] === "`") m++;
+      if (m === n) return k;
+      k += m;
+    } else if (c === "\n") {
+      const nl = content.indexOf("\n", k + 1);
+      const line = content.slice(k + 1, nl < 0 ? content.length : nl);
+      if (line.trim() === "" || FENCE_LINE.test(line)) return -1;
+      k++;
+    } else k++;
+  }
+  return -1;
+}
+
 /** Whether the line before the one starting at `lineStart` is blank (or there is none). */
 function previousLineBlank(content: string, lineStart: number): boolean {
   if (lineStart === 0) return true;
@@ -71,9 +111,19 @@ function findOpen(content: string, from: number): number {
     } else {
       if (lineStart && line.trim() !== "") indentedCode = false;
       const spans = [...line.matchAll(CODE_SPAN)].map((m) => [m.index, m.index + m[0].length]);
+      // A run left open on its line can close later in the paragraph; the tags between are
+      // examples, and the search resumes after the closing run.
+      const open = firstOpenRun(line, spans);
+      const closeRun = open ? spanCloseAfter(content, stop, open.n) : -1;
       // With its line break, so that a name alone on its line counts.
-      for (const m of content.slice(at, stop + 1).matchAll(OPEN_TAG)) {
+      const hayEnd = open && closeRun >= 0 ? at + open.at : stop + 1;
+      for (const m of content.slice(at, hayEnd).matchAll(OPEN_TAG)) {
         if (!spans.some(([a = 0, b = 0]) => m.index > a && m.index < b)) return at + m.index;
+      }
+      if (open && closeRun >= 0) {
+        prevBlank = false;
+        at = closeRun + open.n;
+        continue;
       }
     }
     prevBlank = line.trim() === "";

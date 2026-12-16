@@ -5,8 +5,13 @@ import { type Close, type Skip, type Span, closeInHtml } from "./artifactCloseHt
 export type { Close };
 import {
   type CommentLang,
-  CommentSpans,
+  backtickRun,
+  closeAt,
+  commentTextHasClose,
   isWordApostrophe,
+  lineEnd,
+  lineSpans,
+  openAt,
   skipMdBackticks,
   skipWsAndCommentsFwd,
   startsJsLine,
@@ -16,7 +21,6 @@ import {
 
 type Scan = "js" | "jsx" | "python" | "json" | "html" | "code" | "heuristic";
 
-const OPEN_NAME = "<rantai-artifact";
 const CLOSE_NAME = "</rantai-artifact";
 const ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 const FENCE_LANG = /^\s*(?:`{3,}|~{3,})\s*([\w+-]+)/;
@@ -40,19 +44,6 @@ function scanFor(attrs: string, content: string, bodyStart: number): Scan {
   return (
     scanOf(named, true) ?? scanOf(language, false) ?? (named === "code" ? "code" : "heuristic")
   );
-}
-
-function closeAt(content: string, at: number): number {
-  if (content.slice(at, at + CLOSE_NAME.length).toLowerCase() !== CLOSE_NAME) return -1;
-  let k = at + CLOSE_NAME.length;
-  while (" \t\n\r\f".includes(content[k] ?? "x")) k++;
-  return content[k] === ">" ? k + 1 : -1;
-}
-
-function openAt(content: string, at: number): boolean {
-  if (content.slice(at, at + OPEN_NAME.length).toLowerCase() !== OPEN_NAME) return false;
-  const next = content[at + OPEN_NAME.length];
-  return next !== undefined && " \t\n\r\f>".includes(next);
 }
 
 /** `wrapper` is the length of a still-open backtick fence wrapping a Python body. */
@@ -100,12 +91,9 @@ function hasLaterCloseBeforeOpen(
       c === "#" && (lang === "python" || (lang === "code" && !isJsPrivateIdent(content, i)));
 
     if (isSlashComment || isHashComment) {
-      i += isSlashComment ? 2 : 1;
-      while (i < content.length && content[i] !== "\n") {
-        if (closeAt(content, i) >= 0) return true;
-        if (openAt(content, i)) return false;
-        i++;
-      }
+      const eol = lineEnd(content, i);
+      if (commentTextHasClose(content, i, lineSpans(content, i, eol))) return true;
+      i = eol;
     } else if (isCodeFloorDiv) {
       i += 2;
     } else if (c === "'" && isWordApostrophe(content, i, lang)) {
@@ -127,6 +115,9 @@ function hasLaterCloseBeforeOpen(
     } else if (lang === "python" && (c === '"' || c === "'")) {
       const s = skipLineString(content, i, c);
       i = s.closed ? s.next : i + 1;
+    } else if (c === "`" && backtickRun(content, i) >= 2) {
+      // A JS template never opens with two backticks; this is a Markdown example in prose.
+      i = skipMdBackticks(content, i);
     } else {
       const t = lang !== "python" ? skipJsToken(content, i, scratch) : null;
       if (t) {
@@ -150,25 +141,39 @@ function hasLaterCloseBeforeOpen(
   return false;
 }
 
+/** A candidate inside a backtick span of the comment is an example and never a boundary. */
 function scanLineComment(
   content: string,
   from: number,
   lang: CommentLang,
-  wrapper: number | null = null,
+  wrapper: number | null,
+  protectedSpans: Span[],
 ): Close | number {
-  const spans = new CommentSpans();
+  const eol = lineEnd(content, from);
+  const spans = lineSpans(content, from, eol);
+  // Code spans in a comment are finished literals: recovery must not take a quoted close.
+  protectedSpans.push(...spans);
+  let q = 0;
   let k = from;
-  while (k < content.length && content[k] !== "\n") {
+  while (k < eol) {
+    const span = spans[q];
+    if (span && k >= span[0]) {
+      k = Math.max(span[1], k + 1);
+      q++;
+      continue;
+    }
     const end = closeAt(content, k);
     if (end >= 0) {
-      const resume = spans.afterCandidate(content, end);
-      if (!hasLaterCloseBeforeOpen(content, resume, lang, wrapper)) return { start: k, end };
+      const later =
+        commentTextHasClose(content, end, spans) ||
+        hasLaterCloseBeforeOpen(content, eol, lang, wrapper);
+      if (!later) return { start: k, end };
       k = end;
       continue;
     }
-    k += content[k] === "`" ? spans.feed(content, k) : 1;
+    k++;
   }
-  return k;
+  return eol;
 }
 
 const JS_OP_RE = /=>|[=!]==/y;
@@ -358,7 +363,7 @@ function closeInJs(
     if (!top || top.kind === "expr") {
       const expr = top?.kind === "expr" ? top : rootExpr;
       if (c === "/" && content[i + 1] === "/") {
-        const res = scanLineComment(content, i + 2, "js");
+        const res = scanLineComment(content, i + 2, "js", null, protectedSpans);
         if (typeof res !== "number") return res;
         i = res;
       } else {
@@ -412,7 +417,7 @@ function closeInJs(
         stack[stack.length - 1] = { kind: "text" };
         i++;
       } else if (c === "/" && content[i + 1] === "/") {
-        const res = scanLineComment(content, i + 2, "js");
+        const res = scanLineComment(content, i + 2, "js", null, protectedSpans);
         if (typeof res !== "number") return res;
         i = res;
       } else if (c === "/" && content[i + 1] === "*") {
@@ -461,7 +466,7 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
     if (c === "#") {
       if (isJsPrivateIdent(content, i)) i++;
       else {
-        const res = scanLineComment(content, i + 1, "code");
+        const res = scanLineComment(content, i + 1, "code", null, protectedSpans);
         if (typeof res !== "number") return res;
         i = res;
       }
@@ -469,7 +474,7 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
       FLOOR_DIV_RHS.lastIndex = i + 2;
       if (!lineIsJs && wasFloorLhs && FLOOR_DIV_RHS.test(content)) i += 2;
       else {
-        const res = scanLineComment(content, i + 2, "code");
+        const res = scanLineComment(content, i + 2, "code", null, protectedSpans);
         if (typeof res !== "number") return res;
         i = res;
       }
@@ -507,15 +512,14 @@ function closeInPython(content: string, from: number, protectedSpans: Span[]): C
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
-    const eol =
-      c === "`" && wrapper !== null && fence && i > fence.at
-        ? wrapperCloseEnd(content, i, wrapper)
-        : null;
-    if (eol !== null) {
-      wrapper = null;
-      i = eol;
+    if (c === "`") {
+      const next =
+        wrapper !== null && fence && i > fence.at ? wrapperCloseEnd(content, i, wrapper) : null;
+      if (next !== null) wrapper = null;
+      // One step per run keeps long delimiter runs linear.
+      i = next ?? i + Math.max(1, backtickRun(content, i));
     } else if (c === "#") {
-      const res = scanLineComment(content, i + 1, "python", wrapper);
+      const res = scanLineComment(content, i + 1, "python", wrapper, protectedSpans);
       if (typeof res !== "number") return res;
       protectedSpans.push([i, res]);
       i = res;

@@ -127,9 +127,11 @@ describe("the cases shared with the server", () => {
 
   test("no prefix of a live answer shows a raw tag", () => {
     for (const c of shared.cases.filter((x) => x.artifacts.length > 0)) {
+      // An answer may quote a tag in its prose as an example; only those may show.
+      const quoted = /<rantai-a/i.test(proseOf(splitArtifacts(c.content, { fences: false })));
       for (let n = 0; n <= c.content.length; n++) {
         const parts = splitArtifacts(c.content.slice(0, n), { live: true, fences: false });
-        if (!c.content.includes("```xml")) expect(proseOf(parts)).not.toMatch(/<rantai-a/i);
+        if (!quoted) expect(proseOf(parts)).not.toMatch(/<rantai-a/i);
       }
     }
   });

@@ -3,6 +3,22 @@
 
 export type CommentLang = "js" | "python" | "code";
 
+const OPEN_NAME = "<rantai-artifact";
+const CLOSE_NAME = "</rantai-artifact";
+
+export function closeAt(content: string, at: number): number {
+  if (content.slice(at, at + CLOSE_NAME.length).toLowerCase() !== CLOSE_NAME) return -1;
+  let k = at + CLOSE_NAME.length;
+  while (" \t\n\r\f".includes(content[k] ?? "x")) k++;
+  return content[k] === ">" ? k + 1 : -1;
+}
+
+export function openAt(content: string, at: number): boolean {
+  if (content.slice(at, at + OPEN_NAME.length).toLowerCase() !== OPEN_NAME) return false;
+  const next = content[at + OPEN_NAME.length];
+  return next !== undefined && " \t\n\r\f>".includes(next);
+}
+
 const IDENT_START_RE = /^[\p{L}$_]/u;
 const IDENT_CONT_RE = /^[\p{L}\p{N}$_]/u;
 const WORD_CHAR_RE = /^[\p{L}\p{N}]/u;
@@ -140,7 +156,7 @@ export function startsJsLine(content: string, at: number): boolean {
   return false;
 }
 
-function backtickRun(content: string, at: number): number {
+export function backtickRun(content: string, at: number): number {
   let k = at;
   while (content[k] === "`") k++;
   return k - at;
@@ -193,32 +209,87 @@ export function wrapperFence(content: string, from: number): { at: number; n: nu
   return n >= 3 ? { at, n } : null;
 }
 
-/** The end of the line when `at` starts the closing fence of a `wrapper`-long backtick wrapper. */
+/**
+ * Where the body resumes when `at` starts the closing fence of a `wrapper`-long backtick wrapper:
+ * the end of its line, or a closing tag right after it on the same line.
+ */
 export function wrapperCloseEnd(content: string, at: number, wrapper: number): number | null {
   const n = backtickRun(content, at);
   if (n < wrapper || !fenceIndentOk(content, at)) return null;
-  let eol = content.indexOf("\n", at + n);
-  if (eol < 0) eol = content.length;
-  return /^[ \t\r]*$/.test(content.slice(at + n, eol)) ? eol : null;
+  let k = at + n;
+  while (content[k] === " " || content[k] === "\t" || content[k] === "\r") k++;
+  return k >= content.length || content[k] === "\n" || closeAt(content, k) >= 0 ? k : null;
 }
 
 /**
- * Tracks backtick spans on one comment line so a span opened before a candidate close is closed
- * by the matching run right after it, never by a run in the prose below.
+ * Backtick code spans on the line `[from, eol)`, as `[start, end]` pairs: each run pairs with the
+ * next run of the same length, and an unpaired run is literal. Linear in the line.
  */
-export class CommentSpans {
-  private open: number | null = null;
-
-  /** Feeds the run at `at`; returns its length. */
-  feed(content: string, at: number): number {
-    const n = backtickRun(content, at);
-    if (this.open === n) this.open = null;
-    else if (this.open === null) this.open = n;
-    return n;
+export function lineSpans(content: string, from: number, eol: number): Array<[number, number]> {
+  const runs: Array<[number, number]> = [];
+  for (let k = from; k < eol; ) {
+    if (content[k] === "`") {
+      const n = Math.min(backtickRun(content, k), eol - k);
+      runs.push([k, n]);
+      k += n;
+    } else k++;
   }
-
-  /** Where lookahead starts after a candidate ending at `end`. */
-  afterCandidate(content: string, end: number): number {
-    return this.open !== null && backtickRun(content, end) === this.open ? end + this.open : end;
+  const nextSame: Array<number | undefined> = new Array(runs.length);
+  const last = new Map<number, number>();
+  for (let idx = runs.length - 1; idx >= 0; idx--) {
+    const n = runs[idx]?.[1] ?? 0;
+    nextSame[idx] = last.get(n);
+    last.set(n, idx);
   }
+  const spans: Array<[number, number]> = [];
+  for (let r = 0; r < runs.length; ) {
+    const j = nextSame[r];
+    const open = runs[r];
+    const close = j === undefined ? undefined : runs[j];
+    if (j !== undefined && open && close) {
+      spans.push([open[0], close[0] + close[1]]);
+      r = j + 1;
+    } else r++;
+  }
+  return spans;
+}
+
+/** The end of the line starting the search at `from`. */
+export function lineEnd(content: string, from: number): number {
+  const eol = content.indexOf("\n", from);
+  return eol < 0 ? content.length : eol;
+}
+
+/**
+ * Scans comment text from `from` to the end of its line. A tag inside a backtick span is an
+ * example; an opener is never a boundary and shields the next close on the line (a whole
+ * example). Returns true at any other close, or false at the end of the line.
+ */
+export function commentTextHasClose(
+  content: string,
+  from: number,
+  spans: Array<[number, number]>,
+): boolean {
+  const eol = lineEnd(content, from);
+  let q = spans.findIndex(([, e]) => e > from);
+  if (q < 0) q = spans.length;
+  let opener = false;
+  for (let k = from; k < eol; ) {
+    const span = spans[q];
+    if (span && k >= span[0]) {
+      k = Math.max(span[1], k + 1);
+      q++;
+      continue;
+    }
+    const end = closeAt(content, k);
+    if (end >= 0) {
+      if (!opener) return true;
+      opener = false;
+      k = end;
+    } else {
+      opener ||= openAt(content, k);
+      k++;
+    }
+  }
+  return false;
 }

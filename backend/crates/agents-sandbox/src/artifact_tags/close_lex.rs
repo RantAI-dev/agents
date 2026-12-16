@@ -1,8 +1,8 @@
 //! Identifier and statement recognition for the closing-tag scanners in `close.rs` and for
 //! runtime inference. Mirrors web `artifactCloseLex.ts`.
 
-use super::byte_at;
 use super::skip_ws_and_comments_fwd;
+use super::{byte_at, close_at, open_at};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CommentLang {
@@ -174,7 +174,7 @@ pub(crate) fn starts_js_line(content: &str, at: usize) -> bool {
     }
 }
 
-fn backtick_run(bytes: &[u8], at: usize) -> usize {
+pub(super) fn backtick_run(bytes: &[u8], at: usize) -> usize {
     bytes
         .get(at..)
         .map_or(0, |rest| rest.iter().take_while(|&&b| b == b'`').count())
@@ -262,44 +262,93 @@ pub(super) fn wrapper_fence(bytes: &[u8], from: usize) -> Option<(usize, usize)>
     (n >= 3).then_some((start, n))
 }
 
-/// The end of the line when `at` starts the closing fence of a `wrapper`-long backtick wrapper.
-pub(super) fn wrapper_close_end(bytes: &[u8], at: usize, wrapper: usize) -> Option<usize> {
+/// Where the body resumes when `at` starts the closing fence of a `wrapper`-long backtick
+/// wrapper: the end of its line, or a closing tag right after it on the same line.
+pub(super) fn wrapper_close_end(content: &str, at: usize, wrapper: usize) -> Option<usize> {
+    let bytes = content.as_bytes();
     let n = backtick_run(bytes, at);
     if n < wrapper || !fence_indent_ok(bytes, at) {
         return None;
     }
-    let rest = bytes.get(at + n..).unwrap_or_default();
-    let eol = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
-    rest.get(..eol)
-        .is_some_and(|r| r.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r')))
-        .then_some(at + n + eol)
+    let mut k = at + n;
+    while matches!(byte_at(bytes, k), Some(b' ' | b'\t' | b'\r')) {
+        k += 1;
+    }
+    (matches!(byte_at(bytes, k), None | Some(b'\n')) || close_at(content, k).is_some()).then_some(k)
 }
 
-/// Tracks backtick spans on one comment line so a span opened before a candidate close is closed
-/// by the matching run right after it, never by a run in the prose below.
-#[derive(Default)]
-pub(super) struct CommentSpans {
-    open: Option<usize>,
+/// Backtick code spans on the line `[from, eol)`, as `(start, end)` pairs: each run pairs with the
+/// next run of the same length, and an unpaired run is literal. Linear in the line.
+pub(super) fn line_spans(bytes: &[u8], from: usize, eol: usize) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut k = from;
+    while k < eol {
+        if byte_at(bytes, k) == Some(b'`') {
+            let n = backtick_run(bytes, k).min(eol - k);
+            runs.push((k, n));
+            k += n;
+        } else {
+            k += 1;
+        }
+    }
+    let mut next_same = vec![None; runs.len()];
+    let mut last = std::collections::HashMap::new();
+    for (idx, &(_, n)) in runs.iter().enumerate().rev() {
+        if let Some(slot) = next_same.get_mut(idx) {
+            *slot = last.get(&n).copied();
+        }
+        last.insert(n, idx);
+    }
+    let mut spans = Vec::new();
+    let mut r = 0;
+    while let Some(&(start, _)) = runs.get(r) {
+        match next_same.get(r).copied().flatten() {
+            Some(j) => {
+                let (close, m) = runs.get(j).copied().unwrap_or((start, 0));
+                spans.push((start, close + m));
+                r = j + 1;
+            }
+            None => r += 1,
+        }
+    }
+    spans
 }
 
-impl CommentSpans {
-    /// Feeds the run at `at`; returns its length.
-    pub(super) fn feed(&mut self, bytes: &[u8], at: usize) -> usize {
-        let n = backtick_run(bytes, at);
-        match self.open {
-            Some(m) if m == n => self.open = None,
-            None => self.open = Some(n),
-            Some(_) => {}
-        }
-        n
-    }
+/// The end of the line starting the search at `from`.
+pub(super) fn line_end(bytes: &[u8], from: usize) -> usize {
+    bytes
+        .get(from..)
+        .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
+        .map_or(bytes.len(), |p| from + p)
+}
 
-    /// Where lookahead starts after a candidate ending at `end`: past the run that closes the
-    /// span the candidate sits in, if one follows directly.
-    pub(super) fn after_candidate(&self, bytes: &[u8], end: usize) -> usize {
-        match self.open {
-            Some(n) if backtick_run(bytes, end) == n => end + n,
-            _ => end,
+/// Scans comment text from `from` to the end of its line. A tag inside a backtick span is an
+/// example; an opener is never a boundary and shields the next close on the line (a whole
+/// example). Returns true at any other close, or false at the end of the line.
+pub(super) fn comment_text_has_close(content: &str, from: usize, spans: &[(usize, usize)]) -> bool {
+    let bytes = content.as_bytes();
+    let eol = line_end(bytes, from);
+    let mut spans = spans.iter().skip_while(|&&(_, e)| e <= from).peekable();
+    let mut opener = false;
+    let mut k = from;
+    while k < eol {
+        if let Some(&&(s, e)) = spans.peek()
+            && k >= s
+        {
+            k = e.max(k + 1);
+            spans.next();
+            continue;
+        }
+        if let Some(end) = close_at(content, k) {
+            if !opener {
+                return true;
+            }
+            opener = false;
+            k = end;
+        } else {
+            opener |= open_at(bytes, k);
+            k += 1;
         }
     }
+    false
 }

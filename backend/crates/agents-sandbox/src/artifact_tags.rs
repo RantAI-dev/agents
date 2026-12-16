@@ -98,6 +98,59 @@ fn fence_line(line: &str) -> Option<(String, String)> {
     ))
 }
 
+/// The first backtick run on `line` outside every span, as (offset, length).
+fn first_open_run(line: &str, spans: &[(usize, usize)]) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    // Spans come in order, so one pointer keeps this linear in the line.
+    let mut spans = spans.iter().peekable();
+    let mut i = 0;
+    while i < bytes.len() {
+        if byte_at(bytes, i) != Some(b'`') {
+            i += 1;
+            continue;
+        }
+        let n = bytes
+            .get(i..)
+            .map_or(0, |r| r.iter().take_while(|&&b| b == b'`').count());
+        while spans.next_if(|&&(_, b)| b <= i).is_some() {}
+        if !spans.peek().is_some_and(|&&(a, _)| a < i + n) {
+            return Some((i, n));
+        }
+        i += n;
+    }
+    None
+}
+
+/// Where the next backtick run of exactly `n` starts after `from`, within the paragraph: a blank
+/// line or a fence line ends the search (CommonMark code spans).
+fn span_close_after(content: &str, from: usize, n: usize) -> Option<usize> {
+    let bytes = content.as_bytes();
+    let mut k = from;
+    while k < bytes.len() {
+        match byte_at(bytes, k) {
+            Some(b'`') => {
+                let m = bytes
+                    .get(k..)
+                    .map_or(0, |r| r.iter().take_while(|&&b| b == b'`').count());
+                if m == n {
+                    return Some(k);
+                }
+                k += m;
+            }
+            Some(b'\n') => {
+                let rest = str_slice(content, k + 1..content.len());
+                let line = rest.split('\n').next().unwrap_or_default();
+                if line.trim().is_empty() || fence_line(line).is_some() {
+                    return None;
+                }
+                k += 1;
+            }
+            _ => k += 1,
+        }
+    }
+    None
+}
+
 /// Code spans on one line, mirroring /(`+)(?!`).*?[^`]\1(?!`)/g without a regex engine.
 fn code_spans(line: &str) -> Vec<(usize, usize)> {
     let bytes = line.as_bytes();
@@ -205,8 +258,12 @@ fn find_open_tag(content: &str, from: usize) -> Option<usize> {
                 in_indented_code = false;
             }
             let spans = code_spans(line);
+            // A run left open on its line can close later in the paragraph; the tags between are
+            // examples, and the search resumes after the closing run.
+            let cross = first_open_run(line, &spans)
+                .and_then(|(p, n)| span_close_after(content, stop, n).map(|c| (at + p, c + n)));
             // With its line break, so a name alone on its line counts.
-            let hay_end = (stop + 1).min(content.len());
+            let hay_end = cross.map_or((stop + 1).min(content.len()), |(p, _)| p);
             let hay = str_slice(content, at..hay_end);
             let mut search = 0;
             while let Some(rel) =
@@ -220,6 +277,11 @@ fn find_open_tag(content: &str, from: usize) -> Option<usize> {
                     return Some(at + idx);
                 }
                 search = idx + 1;
+            }
+            if let Some((_, resume)) = cross {
+                prev_blank = false;
+                at = resume;
+                continue;
             }
         }
         prev_blank = line.trim().is_empty();
