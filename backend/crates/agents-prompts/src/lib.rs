@@ -63,6 +63,7 @@ pub enum PromptId {
     EvalJudge,
     PrismRepair,
     PrismMotionProposal,
+    PrismMotionStoryboardBuild,
 }
 
 impl PromptId {
@@ -103,6 +104,7 @@ impl PromptId {
             Self::EvalJudge => "eval_judge",
             Self::PrismRepair => "prism_repair",
             Self::PrismMotionProposal => "prism_motion_proposal",
+            Self::PrismMotionStoryboardBuild => "prism_motion_storyboard_build",
         }
     }
 
@@ -144,6 +146,7 @@ impl PromptId {
             Self::EvalJudge,
             Self::PrismRepair,
             Self::PrismMotionProposal,
+            Self::PrismMotionStoryboardBuild,
         ]
     }
 }
@@ -160,7 +163,7 @@ const KB_TOOLS: Prompt = Prompt {
 };
 const ARTIFACT_CONTRACT: Prompt = Prompt {
     id: PromptId::ArtifactContract,
-    rev: 5,
+    rev: 6,
     text: include_str!("../prompts/chat/artifact_contract.md"),
 };
 const CANVASES_OFF: Prompt = Prompt {
@@ -318,6 +321,11 @@ const PRISM_MOTION_PROPOSAL: Prompt = Prompt {
     rev: 1,
     text: include_str!("../prompts/prism/motion_proposal.md"),
 };
+const PRISM_MOTION_STORYBOARD_BUILD: Prompt = Prompt {
+    id: PromptId::PrismMotionStoryboardBuild,
+    rev: 1,
+    text: include_str!("../prompts/prism/motion_storyboard_build.md"),
+};
 
 /// The prompt registered under `id`, with its current revision.
 #[must_use]
@@ -357,6 +365,7 @@ pub const fn prompt(id: PromptId) -> &'static Prompt {
         PromptId::EvalJudge => &EVAL_JUDGE,
         PromptId::PrismRepair => &PRISM_REPAIR,
         PromptId::PrismMotionProposal => &PRISM_MOTION_PROPOSAL,
+        PromptId::PrismMotionStoryboardBuild => &PRISM_MOTION_STORYBOARD_BUILD,
     }
 }
 

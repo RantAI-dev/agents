@@ -579,7 +579,9 @@ async fn create_prism_version(
     if let Some(expected) = body.expected_base_version
         && expected != latest_version
     {
-        return ApiError::new(ErrorCode::Conflict).into_response(&req_id);
+        return ApiError::new(ErrorCode::PrismConflict)
+            .details(serde_json::json!({ "latestVersion": latest_version }))
+            .into_response(&req_id);
     }
     // The base version under the prism row lock: its body is the only patch base, and its entry
     // file, language and design snapshot are what a version without them inherits.

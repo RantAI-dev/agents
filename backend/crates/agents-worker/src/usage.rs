@@ -27,6 +27,8 @@ pub enum UsagePurpose {
     PrismRepair,
     /// One scoped Motion edit proposal generation call.
     PrismMotionProposal,
+    /// One Motion storyboard Create draft scene generation call.
+    PrismMotionStoryboard,
 }
 
 impl UsagePurpose {
@@ -39,6 +41,7 @@ impl UsagePurpose {
             Self::Eval => "eval",
             Self::PrismRepair => "prism_repair",
             Self::PrismMotionProposal => "prism_motion_proposal",
+            Self::PrismMotionStoryboard => "prism_motion_storyboard",
         }
     }
 }

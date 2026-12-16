@@ -1192,6 +1192,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chats/{id}/motion/storyboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_motion_storyboards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/motion/storyboards/{storyboardId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_storyboard"];
+        put: operations["update_motion_storyboard"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chats/{id}/motion/storyboards/{storyboardId}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_motion_storyboard_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chats/{id}/pin-agent": {
         parameters: {
             query?: never;
@@ -2873,6 +2921,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/motion/proposals/{proposalId}/stills/{assetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_motion_proposal_still"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/preview-url": {
         parameters: {
             query?: never;
@@ -4172,6 +4236,10 @@ export interface components {
             scope?: string | null;
             threads: components["schemas"]["MotionProposalThreadRef"][];
         };
+        CreateMotionStoryboardDraftRequest: {
+            /** Format: int32 */
+            expectedRevision: number;
+        };
         CreateOrgUnitRequest: {
             name: string;
             /** Format: uuid */
@@ -5369,6 +5437,57 @@ export interface components {
             rootId: string;
             /** Format: int32 */
             threadRevision: number;
+        };
+        MotionStoryboardAudio: {
+            /** @description `none` or `licensed`. */
+            choice: string;
+            /** Format: uuid */
+            fileId?: string | null;
+            license?: string | null;
+            title?: string | null;
+        };
+        MotionStoryboardDto: {
+            assumptions: string[];
+            audio: components["schemas"]["MotionStoryboardAudio"];
+            /** Format: uuid */
+            chatId: string;
+            createdAt: string;
+            /** Format: uuid */
+            designSystemId?: string | null;
+            diagnostics: string[];
+            errorCode?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            messageId: string;
+            /** Format: int32 */
+            ordinal: number;
+            /** Format: uuid */
+            prismId?: string | null;
+            /** Format: int64 */
+            retryAfterMs?: number | null;
+            /** Format: int32 */
+            revision: number;
+            shots: components["schemas"]["MotionStoryboardShot"][];
+            /** @description `draft`, `building`, `ready` or `failed`. */
+            state: string;
+            title: string;
+            updatedAt: string;
+            /** Format: int32 */
+            version?: number | null;
+        };
+        MotionStoryboardPage: {
+            data: components["schemas"]["MotionStoryboardDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
+        };
+        MotionStoryboardShot: {
+            assetRefs: string[];
+            copy: string;
+            /** Format: int64 */
+            durationFrames: number;
+            id: string;
+            notes: string;
         };
         MoveChatProjectRequest: {
             /** Format: uuid */
@@ -6716,6 +6835,14 @@ export interface components {
             displayName?: string | null;
             nickname?: string | null;
             workType?: string | null;
+        };
+        UpdateMotionStoryboardRequest: {
+            assumptions: string[];
+            audio: components["schemas"]["MotionStoryboardAudio"];
+            /** Format: int32 */
+            expectedRevision: number;
+            shots: components["schemas"]["MotionStoryboardShot"][];
+            title: string;
         };
         UpdateMyMcpPreferencesRequest: {
             disabledToolIds?: string[] | null;
@@ -10637,6 +10764,190 @@ export interface operations {
                 content?: never;
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_motion_storyboards: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+                messageId?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Chat session UUID v7 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionStoryboardPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_motion_storyboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                storyboardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionStoryboardDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_motion_storyboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                storyboardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMotionStoryboardRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionStoryboardDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_motion_storyboard_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                storyboardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMotionStoryboardDraftRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionStoryboardDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15764,6 +16075,48 @@ export interface operations {
                 content?: never;
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_motion_proposal_still: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                proposalId: string;
+                assetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Normalized PNG still for a candidate asset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

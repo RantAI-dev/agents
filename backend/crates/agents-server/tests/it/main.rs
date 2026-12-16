@@ -45,6 +45,7 @@ mod it_prism_motion_comments;
 mod it_prism_motion_proposal_recovery;
 mod it_prism_motion_proposals;
 mod it_prism_motion_races;
+mod it_prism_motion_storyboard;
 mod it_prism_sandbox;
 mod it_prism_server_save;
 mod it_prism_sota;

@@ -4,7 +4,7 @@
 //! sweep share one implementation, claim protocol and terminal-write fence.
 
 use agents_auth::sessions::ActorRef;
-use agents_worker::motion::{ProposalLlmConfig, generate_motion_proposal};
+use agents_worker::motion::{ProposalLlmConfig, ProposalRunOutcome, generate_motion_proposal};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -32,7 +32,7 @@ pub(crate) fn spawn_generation(
         deadlines: state.llm_deadlines,
     };
     tokio::spawn(async move {
-        if let Err(code) = generate_motion_proposal(
+        match generate_motion_proposal(
             &pool,
             &config,
             actor.tenant_id,
@@ -42,13 +42,24 @@ pub(crate) fn spawn_generation(
         )
         .await
         {
-            tracing::warn!(
-                tenant_id = %actor.tenant_id.as_uuid(),
-                prism_id = %prism_id,
-                proposal_id = %proposal_id,
-                error = code,
-                "motion proposal generation failed"
-            );
+            Ok(ProposalRunOutcome::Ready) => {
+                crate::routes_prisms_billing::prism_motion_post::schedule_proposal_artifacts(
+                    state,
+                    actor.tenant_id.as_uuid(),
+                    prism_id,
+                    proposal_id,
+                );
+            }
+            Ok(_) => {}
+            Err(code) => {
+                tracing::warn!(
+                    tenant_id = %actor.tenant_id.as_uuid(),
+                    prism_id = %prism_id,
+                    proposal_id = %proposal_id,
+                    error = code,
+                    "motion proposal generation failed"
+                );
+            }
         }
     });
 }
