@@ -1392,7 +1392,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["list_files"];
         put?: never;
         post: operations["upload_file"];
         delete?: never;
@@ -2841,6 +2841,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/prisms/{id}/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_motion_exports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/exports/{jobId}": {
         parameters: {
             query?: never;
@@ -3945,7 +3961,7 @@ export interface components {
             filename: string;
             /** Format: uuid */
             id: string;
-            /** @description One of `image`, `pdf`, `document`, `text`. */
+            /** @description One of `image`, `pdf`, `document`, `text`, `audio`. */
             kind: string;
             mimeType: string;
             /** Format: int32 */
@@ -3955,6 +3971,11 @@ export interface components {
              * @description Number of scanned/image PDF pages rendered for Vision models.
              */
             visualPageCount?: number;
+        };
+        ChatAttachmentPage: {
+            data: components["schemas"]["ChatAttachmentDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
         };
         ChatCitationDto: {
             /** @description Whether the reader may open this source now. Worked out for every response and never taken
@@ -5482,6 +5503,11 @@ export interface components {
             details?: unknown;
             message: string;
             requestId: string;
+        };
+        MotionExportPage: {
+            data: components["schemas"]["MotionExportDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
         };
         /** @enum {string} */
         MotionExportProfile: "proof720" | "delivery1080";
@@ -11442,6 +11468,47 @@ export interface operations {
             };
         };
     };
+    list_files: {
+        parameters: {
+            query?: {
+                /** @description Page size (1-100) */
+                limit?: number;
+                /** @description Last attachment id from the previous page */
+                cursor?: string;
+                /** @description Optional kind filter: image, pdf, document, text or audio */
+                kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller-owned unexpired chat attachments, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatAttachmentPage"];
+                };
+            };
+            /** @description Unknown kind or invalid pagination cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     upload_file: {
         parameters: {
             query?: never;
@@ -15860,6 +15927,53 @@ export interface operations {
                 };
             };
             /** @description Missing, ungranted, or cross-tenant prism/version */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_motion_exports: {
+        parameters: {
+            query?: {
+                /** @description Only exports of this saved version */
+                version?: number;
+                /** @description Page size (1-300, default 100) */
+                limit?: number;
+                /** @description Last export id from the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller-visible export jobs, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MotionExportPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

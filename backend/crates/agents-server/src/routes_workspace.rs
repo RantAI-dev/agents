@@ -7,6 +7,7 @@
 mod agent_test;
 pub(crate) mod answer_outcome;
 mod answer_scores;
+mod audio;
 mod chat_cancel;
 pub(crate) mod chat_context;
 pub(crate) mod chat_grounding;

@@ -16,6 +16,8 @@ use agents_worker::motion::sweep_motion_export_cleanup_tenant;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1171,5 +1173,567 @@ async fn motion_export_download_is_private_and_permission_checked() -> Result<()
         .call(Method::GET, &job_path, Some(&fx.tok_owner), None, None)
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+fn test_wav(seconds: u32) -> Vec<u8> {
+    let sample_rate: u32 = 8_000;
+    let channels: u16 = 1;
+    let bits: u16 = 8;
+    let block_align = channels * bits.div_ceil(8);
+    let byte_rate = sample_rate * u32::from(block_align);
+    let data_len = byte_rate * seconds;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.resize(out.len() + data_len as usize, 0);
+    out
+}
+
+fn test_mp3() -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        let mut frame = vec![0xFF, 0xFB, 0x90, 0x00];
+        frame.resize(417, 0);
+        out.extend_from_slice(&frame);
+    }
+    out
+}
+
+fn test_aac() -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        let mut frame = vec![0xFF, 0xF1, 0x4C, 0x80, 0x02, 0x3F, 0xFC];
+        frame.resize(17, 0);
+        out.extend_from_slice(&frame);
+    }
+    out
+}
+
+fn test_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(body.len() + 8).unwrap_or(0).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    out
+}
+
+fn test_m4a() -> Vec<u8> {
+    let mut ftyp_body = Vec::new();
+    ftyp_body.extend_from_slice(b"M4A ");
+    ftyp_body.extend_from_slice(&0_u32.to_be_bytes());
+    ftyp_body.extend_from_slice(b"M4A ");
+    ftyp_body.extend_from_slice(b"isom");
+    let ftyp = test_box(b"ftyp", &ftyp_body);
+    let mut mvhd_body = Vec::new();
+    mvhd_body.extend_from_slice(&[0; 12]);
+    mvhd_body.extend_from_slice(&48_000_u32.to_be_bytes());
+    mvhd_body.extend_from_slice(&96_000_u32.to_be_bytes());
+    let mvhd = test_box(b"mvhd", &mvhd_body);
+    let mut hdlr_body = Vec::new();
+    hdlr_body.extend_from_slice(&[0; 8]);
+    hdlr_body.extend_from_slice(b"soun");
+    hdlr_body.extend_from_slice(&[0; 4]);
+    let mdia = test_box(b"mdia", &test_box(b"hdlr", &hdlr_body));
+    let trak = test_box(b"trak", &mdia);
+    let mut moov_body = Vec::new();
+    moov_body.extend_from_slice(&mvhd);
+    moov_body.extend_from_slice(&trak);
+    let mut out = ftyp;
+    out.extend_from_slice(&test_box(b"moov", &moov_body));
+    out
+}
+
+async fn upload(
+    fx: &Fx,
+    token: &str,
+    name: &str,
+    bytes: &[u8],
+    mime: Option<&str>,
+) -> Result<(StatusCode, Value), Box<dyn Error>> {
+    let mut body = json!({
+        "filename": name,
+        "dataBase64": STANDARD.encode(bytes)
+    });
+    if let Some(mime) = mime
+        && let Some(map) = body.as_object_mut()
+    {
+        map.insert("mimeType".to_owned(), json!(mime));
+    }
+    let (status, value, _) = fx
+        .call(Method::POST, "/v1/files", Some(token), Some(&body), None)
+        .await?;
+    Ok((status, value))
+}
+
+#[tokio::test]
+async fn motion_audio_upload_admits_sniffed_audio_and_enforces_caps() -> Result<(), Box<dyn Error>>
+{
+    let Some(fx) = Fx::new("audio-admit").await? else {
+        return Ok(());
+    };
+    let mut admitted: Vec<Uuid> = Vec::new();
+    for (name, bytes, mime) in [
+        ("bed.wav", test_wav(1), "audio/wav"),
+        ("track.bin", test_wav(1), "audio/wav"),
+        ("bed.mp3", test_mp3(), "audio/mpeg"),
+        ("bed.aac", test_aac(), "audio/aac"),
+        ("bed.m4a", test_m4a(), "audio/mp4"),
+    ] {
+        let (status, file) = upload(&fx, &fx.tok_owner, name, &bytes, None).await?;
+        assert_eq!(status, StatusCode::CREATED, "{name}: {file}");
+        assert_eq!(file.get("kind"), Some(&json!("audio")), "{name}: {file}");
+        assert_eq!(file.get("mimeType"), Some(&json!(mime)), "{name}: {file}");
+        admitted.push(serde_json::from_value(
+            file.get("id").ok_or("missing id")?.clone(),
+        )?);
+    }
+    // Content decides the type; the declared filename or MIME type cannot turn audio into something else.
+    let (status, sniffed) = upload(&fx, &fx.tok_owner, "cover.png", &test_wav(1), None).await?;
+    assert_eq!(status, StatusCode::CREATED, "{sniffed}");
+    assert_eq!(sniffed.get("kind"), Some(&json!("audio")));
+    admitted.push(serde_json::from_value(
+        sniffed.get("id").ok_or("missing id")?.clone(),
+    )?);
+    let (status, boundary) = upload(&fx, &fx.tok_owner, "sixty.wav", &test_wav(60), None).await?;
+    assert_eq!(status, StatusCode::CREATED, "{boundary}");
+    admitted.push(serde_json::from_value(
+        boundary.get("id").ok_or("missing id")?.clone(),
+    )?);
+
+    // Renamed non-audio files and audio-claimed non-audio bytes are refused.
+    let png = b"\x89PNG\r\n\x1a\nnot-an-image-either";
+    let (status, refused) = upload(&fx, &fx.tok_owner, "fake.mp3", png, None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, refused) =
+        upload(&fx, &fx.tok_owner, "fake.wav", b"just plain text", None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, refused) = upload(&fx, &fx.tok_owner, "fake.bin", png, Some("audio/mpeg")).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // Size and duration caps.
+    let (status, refused) = upload(&fx, &fx.tok_owner, "too-long.wav", &test_wav(61), None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let oversized = vec![0_u8; 15 * 1024 * 1024 + 1];
+    let (status, refused) = upload(
+        &fx,
+        &fx.tok_owner,
+        "too-big.wav",
+        &oversized,
+        Some("audio/wav"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // A non-audio attachment still uploads normally but never appears in the audio list.
+    let (status, image) = upload(
+        &fx,
+        &fx.tok_owner,
+        "photo.png",
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{image}");
+    assert_eq!(image.get("kind"), Some(&json!("image")));
+    let image_id: Uuid = serde_json::from_value(image.get("id").ok_or("id")?.clone())?;
+
+    let (status, audio_page, _) = fx
+        .call(
+            Method::GET,
+            "/v1/files?kind=audio",
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{audio_page}");
+    let audio_ids: Vec<Uuid> = audio_page
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("missing data")?
+        .iter()
+        .map(|row| serde_json::from_value::<Uuid>(row.get("id").cloned().unwrap_or(Value::Null)))
+        .collect::<Result<_, _>>()?;
+    for id in &admitted {
+        assert!(audio_ids.contains(id), "missing {id} in {audio_page}");
+    }
+    assert!(!audio_ids.contains(&image_id));
+    let (status, image_page, _) = fx
+        .call(
+            Method::GET,
+            "/v1/files?kind=image",
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{image_page}");
+    assert_eq!(
+        image_page
+            .get("data")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let (status, refused, _) = fx
+        .call(
+            Method::GET,
+            "/v1/files?kind=bogus",
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // Audio listing pages with a stable cursor.
+    let mut seen: Vec<Uuid> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let path = match cursor.as_deref() {
+            Some(cursor) => format!("/v1/files?kind=audio&limit=2&cursor={cursor}"),
+            None => "/v1/files?kind=audio&limit=2".to_owned(),
+        };
+        let (status, page, _) = fx
+            .call(Method::GET, &path, Some(&fx.tok_owner), None, None)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        for row in page
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or("missing data")?
+        {
+            seen.push(serde_json::from_value(row.get("id").ok_or("id")?.clone())?);
+        }
+        cursor = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), admitted.len(), "{seen:?}");
+    for id in &admitted {
+        assert_eq!(seen.iter().filter(|seen| *seen == id).count(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_audio_listing_and_export_respect_tenant_and_owner() -> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new("audio-tenant").await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_prism(1).await?;
+    let (status, mine) = upload(&fx, &fx.tok_owner, "mine.wav", &test_wav(1), None).await?;
+    assert_eq!(status, StatusCode::CREATED, "{mine}");
+    let mine_id: Uuid = serde_json::from_value(mine.get("id").ok_or("id")?.clone())?;
+    let (status, theirs) = upload(&fx, &fx.tok_outsider, "theirs.wav", &test_wav(1), None).await?;
+    assert_eq!(status, StatusCode::CREATED, "{theirs}");
+    let theirs_id: Uuid = serde_json::from_value(theirs.get("id").ok_or("id")?.clone())?;
+
+    let (status, owner_list, _) = fx
+        .call(
+            Method::GET,
+            "/v1/files?kind=audio",
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{owner_list}");
+    let text = owner_list.to_string();
+    assert!(text.contains(&mine_id.to_string()), "{owner_list}");
+    assert!(!text.contains(&theirs_id.to_string()), "{owner_list}");
+    let (status, outsider_list, _) = fx
+        .call(
+            Method::GET,
+            "/v1/files?kind=audio",
+            Some(&fx.tok_outsider),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{outsider_list}");
+    let text = outsider_list.to_string();
+    assert!(text.contains(&theirs_id.to_string()), "{outsider_list}");
+    assert!(!text.contains(&mine_id.to_string()), "{outsider_list}");
+
+    let (status, _, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/files/{theirs_id}/content"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = fx
+        .call(
+            Method::GET,
+            &format!("/v1/files/{mine_id}/content"),
+            Some(&fx.tok_outsider),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let export_path = format!("/v1/prisms/{prism_id}/versions/1/exports");
+    let (status, value, _) = fx
+        .call(
+            Method::POST,
+            &export_path,
+            Some(&fx.tok_owner),
+            Some(&json!({ "format": "mp4", "profile": "proof720", "audioFileId": theirs_id })),
+            Some("k-foreign-audio"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    let (status, created, _) = fx
+        .call(
+            Method::POST,
+            &export_path,
+            Some(&fx.tok_owner),
+            Some(&json!({ "format": "mp4", "profile": "proof720", "audioFileId": mine_id })),
+            Some("k-own-audio"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+    assert_eq!(created.get("hasAudio").and_then(Value::as_bool), Some(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_export_list_is_visible_to_requesters_newest_first_and_paged()
+-> Result<(), Box<dyn Error>> {
+    let Some(fx) = Fx::new("list").await? else {
+        return Ok(());
+    };
+    let prism_id = fx.create_prism(9).await?;
+    fx.grant(prism_id, fx.editor, "edit").await?;
+    fx.grant(prism_id, fx.viewer, "view").await?;
+    let owner_only = fx
+        .seed_export(prism_id, 1, fx.owner, "proof720", "queued", None, None)
+        .await?;
+    let shared_bytes = b"verified-mp4";
+    let shared = fx
+        .seed_export(
+            prism_id,
+            2,
+            fx.owner,
+            "proof720",
+            "succeeded",
+            Some(shared_bytes),
+            Some(3600),
+        )
+        .await?;
+    let editor_only = fx
+        .seed_export(prism_id, 3, fx.editor, "proof720", "queued", None, None)
+        .await?;
+    let editor_cancelled = fx
+        .seed_export(prism_id, 4, fx.editor, "proof720", "queued", None, None)
+        .await?;
+    let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+    sqlx::query(
+        "INSERT INTO prism_motion_export_requests \
+           (tenant_id, prism_id, export_id, requester_user_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(fx.tenant.as_uuid())
+    .bind(prism_id)
+    .bind(shared)
+    .bind(fx.editor.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "UPDATE prism_motion_export_requests SET cancelled_at = now() \
+         WHERE tenant_id = $1 AND export_id = $2 AND requester_user_id = $3",
+    )
+    .bind(fx.tenant.as_uuid())
+    .bind(editor_cancelled)
+    .bind(fx.editor.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+
+    let mut more: Vec<Uuid> = Vec::new();
+    for version in 5..=9 {
+        let id = fx
+            .seed_export(
+                prism_id, version, fx.owner, "proof720", "queued", None, None,
+            )
+            .await?;
+        more.push(id);
+    }
+    let [m0, m1, m2, m3, m4] = more.as_slice() else {
+        return Err("five seeded exports".into());
+    };
+    // Give every row a distinct creation time so newest-first ordering is unambiguous.
+    for (id, seconds_ago) in [
+        (owner_only, 60),
+        (shared, 30),
+        (editor_only, 10),
+        (editor_cancelled, 5),
+        (*m0, 50),
+        (*m1, 40),
+        (*m2, 20),
+        (*m3, 15),
+        (*m4, 1),
+    ] {
+        let mut tx = fx.pool.begin_tenant(fx.tenant, Some(fx.owner)).await?;
+        sqlx::query(
+            "UPDATE prism_motion_exports SET created_at = now() - make_interval(secs => $3) \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(fx.tenant.as_uuid())
+        .bind(id)
+        .bind(seconds_ago)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    let path = format!("/v1/prisms/{prism_id}/exports");
+    let (status, owner_page, _) = fx
+        .call(Method::GET, &path, Some(&fx.tok_owner), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{owner_page}");
+    let owner_ids: Vec<Uuid> = owner_page
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("data")?
+        .iter()
+        .map(|row| serde_json::from_value::<Uuid>(row.get("id").cloned().unwrap_or(Value::Null)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        owner_ids,
+        vec![*m4, *m3, *m2, shared, *m1, *m0, owner_only],
+        "{owner_page}"
+    );
+    let shared_row = owner_page
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id") == Some(&json!(shared)))
+        })
+        .ok_or("shared export missing")?;
+    assert_eq!(shared_row.get("status"), Some(&json!("succeeded")));
+    assert_eq!(
+        shared_row.get("outputSha256"),
+        Some(&json!(sha256_hex(shared_bytes)))
+    );
+    assert!(!owner_ids.contains(&editor_only));
+    assert!(!owner_ids.contains(&editor_cancelled));
+
+    let (status, editor_page, _) = fx
+        .call(Method::GET, &path, Some(&fx.tok_editor), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{editor_page}");
+    let editor_ids: Vec<Uuid> = editor_page
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("data")?
+        .iter()
+        .map(|row| serde_json::from_value::<Uuid>(row.get("id").cloned().unwrap_or(Value::Null)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(editor_ids, vec![editor_only, shared], "{editor_page}");
+
+    let (status, viewer_page, _) = fx
+        .call(Method::GET, &path, Some(&fx.tok_viewer), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{viewer_page}");
+    assert_eq!(
+        viewer_page
+            .get("data")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0)
+    );
+    let (status, value, _) = fx
+        .call(Method::GET, &path, Some(&fx.tok_outsider), None, None)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+
+    // Version filter and invalid version.
+    let (status, version_page, _) = fx
+        .call(
+            Method::GET,
+            &format!("{path}?version=3"),
+            Some(&fx.tok_editor),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{version_page}");
+    let version_ids: Vec<Uuid> = version_page
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("data")?
+        .iter()
+        .map(|row| serde_json::from_value::<Uuid>(row.get("id").cloned().unwrap_or(Value::Null)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(version_ids, vec![editor_only]);
+    let (status, value, _) = fx
+        .call(
+            Method::GET,
+            &format!("{path}?version=0"),
+            Some(&fx.tok_owner),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+
+    // Cursor pagination returns each visible job once, in the same order.
+    let mut paged: Vec<Uuid> = Vec::new();
+    let expected = [*m4, *m3, *m2, shared, *m1, *m0, owner_only];
+    let mut cursor: Option<String> = None;
+    for page_index in 0..10 {
+        let page_path = match cursor.as_deref() {
+            Some(cursor) => format!("{path}?limit=2&cursor={cursor}"),
+            None => format!("{path}?limit=2"),
+        };
+        let (status, page, _) = fx
+            .call(Method::GET, &page_path, Some(&fx.tok_owner), None, None)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let batch: Vec<Uuid> = page
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or("data")?
+            .iter()
+            .map(|row| {
+                serde_json::from_value::<Uuid>(row.get("id").cloned().unwrap_or(Value::Null))
+            })
+            .collect::<Result<_, _>>()?;
+        let expected_batch = expected
+            .get(page_index * 2..(page_index * 2 + 2).min(expected.len()))
+            .unwrap_or(&[]);
+        assert_eq!(batch, expected_batch, "{page}");
+        paged.extend(batch);
+        cursor = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(paged, expected);
     Ok(())
 }
