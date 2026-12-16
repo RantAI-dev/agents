@@ -1,7 +1,7 @@
 // Statement and identifier recognition shared by the closing-tag scanners in `artifactClose.ts`
 // and runtime inference in `artifacts.ts`. Mirrors the helpers in `artifact_tags/close.rs`.
 
-import type { Skip } from "./artifactCloseHtml";
+import type { Skip, Span } from "./artifactCloseHtml";
 
 export type CommentLang = "js" | "python" | "code";
 
@@ -201,37 +201,8 @@ export function backtickRun(content: string, at: number): number {
   return k - at;
 }
 
-/**
- * Skips the Markdown backtick run at `at` the CommonMark way: three or more at a line start open
- * a fence that ends at a closing fence (or the end); fewer open a code span that ends at the next
- * run of the same length within the paragraph. An unmatched run is literal text.
- */
-export function skipMdBackticks(content: string, at: number): number {
-  const n = backtickRun(content, at);
-  const after = at + n;
-  if (n >= 3 && fenceIndentOk(content, at)) {
-    const close = new RegExp(`\\n {0,3}\`{${n},}[ \\t\\r]*(?=\\n|$)`, "g");
-    close.lastIndex = after;
-    const m = close.exec(content);
-    return m ? m.index + m[0].length : content.length;
-  }
-  let k = after;
-  while (k < content.length) {
-    const c = content[k];
-    if (c === "`") {
-      const m = backtickRun(content, k);
-      if (m === n) return k + m;
-      k += m;
-    } else if (c === "\n") {
-      if (/^[ \t\r]*(?:\n|$)/.test(content.slice(k + 1))) break;
-      k++;
-    } else k++;
-  }
-  return after;
-}
-
 /** True when `at` starts a physical line after at most three spaces. Looks back at most four. */
-function fenceIndentOk(content: string, at: number): boolean {
+export function fenceIndentOk(content: string, at: number): boolean {
   for (let back = 1; back <= 4; back++) {
     const c = content[at - back];
     if (c === undefined || c === "\n") return true;
@@ -240,21 +211,31 @@ function fenceIndentOk(content: string, at: number): boolean {
   return false;
 }
 
-/** The position and length of the backtick fence that wraps a body starting at `from`, if any. */
-export function wrapperFence(content: string, from: number): { at: number; n: number } | null {
+export type Wrapper = { marker: string; n: number };
+
+/** The position, marker and length of the fence that wraps a body starting at `from`, if any. */
+export function wrapperFence(content: string, from: number): ({ at: number } & Wrapper) | null {
   let at = from;
   while (/\s/.test(content[at] ?? "x")) at++;
-  const n = backtickRun(content, at);
-  return n >= 3 ? { at, n } : null;
+  const marker = content[at];
+  if (marker !== "`" && marker !== "~") return null;
+  const n = markerRun(content, at, marker);
+  return n >= 3 ? { at, marker, n } : null;
+}
+
+export function markerRun(content: string, at: number, marker: string): number {
+  let k = at;
+  while (content[k] === marker) k++;
+  return k - at;
 }
 
 /**
- * Where the body resumes when `at` starts the closing fence of a `wrapper`-long backtick wrapper:
- * the end of its line, or a closing tag right after it on the same line.
+ * Where the body resumes when `at` starts the closing fence of a wrapper: the end of its line,
+ * or a closing tag right after it on the same line.
  */
-export function wrapperCloseEnd(content: string, at: number, wrapper: number): number | null {
-  const n = backtickRun(content, at);
-  if (n < wrapper || !fenceIndentOk(content, at)) return null;
+export function wrapperCloseEnd(content: string, at: number, wrapper: Wrapper): number | null {
+  const n = markerRun(content, at, wrapper.marker);
+  if (n < wrapper.n || !fenceIndentOk(content, at)) return null;
   let k = at + n;
   while (content[k] === " " || content[k] === "\t" || content[k] === "\r") k++;
   return k >= content.length || content[k] === "\n" || closeAt(content, k) >= 0 ? k : null;
@@ -418,4 +399,92 @@ export function commentTextHasClose(
     }
   }
   return false;
+}
+
+const ASCII_WS = /[ \t\n\r\f]/;
+const IDENT_START_CHAR = /[A-Za-z_$]/;
+const IDENT_CHAR = /[A-Za-z0-9_$]/;
+const JS_OP_RE = /=>|[=!]==/y;
+const FLOOR_DIV_LHS = /[A-Za-z0-9_)\]]/;
+const FLOOR_DIV_RHS = /[ \t]*[A-Za-z0-9_(\-+~=]/y;
+
+export function isJsPrivateIdent(content: string, at: number): boolean {
+  if (at > 0 && content[at - 1] === ".") return true;
+  if (!IDENT_START_CHAR.test(content[at + 1] ?? "")) return false;
+  let k = at + 2;
+  while (k < content.length && IDENT_CHAR.test(content[k] ?? "")) k++;
+  k = skipWsAndCommentsFwd(content, k);
+  const c = content[k] ?? "";
+  return (
+    "=;(},):?.[".includes(c) || (content.startsWith("in", k) && ASCII_WS.test(content[k + 2] ?? ""))
+  );
+}
+
+export function jsOpLength(content: string, at: number): number {
+  JS_OP_RE.lastIndex = at;
+  return JS_OP_RE.exec(content)?.[0].length ?? 0;
+}
+
+export function isFloorDivLhs(c: string): boolean {
+  return FLOOR_DIV_LHS.test(c);
+}
+
+export function isFloorDivRhs(content: string, from: number): boolean {
+  FLOOR_DIV_RHS.lastIndex = from;
+  return FLOOR_DIV_RHS.test(content);
+}
+
+export function skipJsTemplate(content: string, from: number, protectedSpans: Span[]): Skip {
+  let i = from + 1;
+  let inTemplate = true;
+  const braceDepths: number[] = [];
+  const templateStarts: number[] = [from];
+  while (i < content.length) {
+    const c = content[i];
+    if (inTemplate) {
+      if (c === "\\") i += 2;
+      else if (c === "`") {
+        i++;
+        const start = templateStarts.pop() ?? from;
+        if (braceDepths.length === 0) return { next: i, closed: true };
+        protectedSpans.push([start, i]);
+        inTemplate = false;
+      } else if (c === "$" && content[i + 1] === "{") {
+        braceDepths.push(1);
+        inTemplate = false;
+        i += 2;
+      } else i++;
+    } else if (c === "{") {
+      const top = braceDepths.length - 1;
+      if (top >= 0) braceDepths[top] = (braceDepths[top] ?? 0) + 1;
+      i++;
+    } else if (c === "}") {
+      i++;
+      const top = braceDepths.length - 1;
+      if (top >= 0) {
+        const nextDepth = (braceDepths[top] ?? 1) - 1;
+        if (nextDepth === 0) {
+          braceDepths.pop();
+          inTemplate = true;
+        } else braceDepths[top] = nextDepth;
+      }
+    } else if (c === "`") {
+      templateStarts.push(i);
+      inTemplate = true;
+      i++;
+    } else {
+      const token = skipJsNonTemplateToken(content, i);
+      if (token) {
+        if (token.closed) protectedSpans.push([i, token.next]);
+        i = token.next;
+      } else i++;
+    }
+  }
+  return { next: content.length, closed: false };
+}
+
+export function skipJsToken(content: string, from: number, protectedSpans: Span[]): Skip | null {
+  return content[from] === "`"
+    ? skipJsTemplate(content, from, protectedSpans)
+    : skipJsNonTemplateToken(content, from);
 }

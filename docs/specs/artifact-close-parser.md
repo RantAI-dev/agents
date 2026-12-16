@@ -1,13 +1,16 @@
 # Artifact closing tags and runtime selection
 
-[PR 62](https://github.com/RantAI-dev/agents/pull/62) working tree after `4f8ec893388fe79d626ee29e2886b178ff9fecac`. The merge base with `origin/main` is `3dc6aa53f7d793a0cb56e5e7adc5d65e08191fbe`. The previous review also compared `f58efef`.
+[PR 62](https://github.com/RantAI-dev/agents/pull/62) working tree after `fa2db568d9ca80a73dca02ee0211fa781b8b3e97`. The merge base with `origin/main` is `3dc6aa53f7d793a0cb56e5e7adc5d65e08191fbe`. The previous review also compared `f58efef`.
 
-The patch repairs all 12 regressions and follow-up cases found in probes 132–166. Both implementations retain every earlier pass on the shared fixtures and the full probe set. [Verification](#verification-and-next-regression-gate) covers parser output and live Web prose. The [follow-up scope](#follow-up-scope) lists remaining failures on the merge base.
+Both parsers pass all 166 probes, including the 15 that failed in at least one parser at `fa2db56`. The [review results](#review-results) cover the shared fixtures, live Web prose and recovery costs. The [follow-up scope](#follow-up-scope) records the seven repairs and remaining limitations.
 
 | Responsibility | Rust under `backend/crates/agents-sandbox/src/` | Web under `frontend/apps/web/src/features/workspace/` |
 | --- | --- | --- |
 | Answer boundaries, metadata and runtime | `artifact_tags.rs` | `artifactTags.ts` and `artifacts.ts` |
-| Scan dispatch, tokens, lookahead, recovery | `artifact_tags/close.rs` | `artifactClose.ts` |
+| Runtime inference | `artifact_tags/inference.rs` | `artifactInference.ts` |
+| Markdown and outer discovery | `artifact_tags/markdown.rs` and `artifact_tags/outer.rs` | `artifactMarkdown.ts` and `artifactTags.ts` |
+| Scan dispatch, tokens and recovery | `artifact_tags/close.rs` | `artifactClose.ts` and `artifactProtected.ts` |
+| Lookahead after line comments | `artifact_tags/lookahead.rs` | `artifactCloseLookahead.ts` |
 | Words, statements and Markdown runs | `artifact_tags/close_lex.rs` | `artifactCloseLex.ts` |
 | HTML and scripts | `artifact_tags/close_html.rs` | `artifactCloseHtml.ts` |
 | Raw fence classification | `artifact_tags/fences.rs` | `artifacts.ts` |
@@ -41,7 +44,8 @@ Use the first matching column in order, named kind before language hint. Within 
 | jsx | react, jsx, tsx | jsx, tsx |
 | python | python, py | python, py |
 | json | json, deck, slides, presentation | json |
-| html | html, svg, markdown, md, document | html, svg, markdown, md |
+| html | html, svg | html, svg |
+| markdown | markdown, md, document | markdown, md |
 | code | only `kind=code` or `type=code` after both columns miss | — |
 | heuristic | all other misses, including mermaid and no kind | — |
 
@@ -57,7 +61,8 @@ A protected interval includes its delimiters. Keep all completed inner intervals
 | jsx | JS rules in root code and brace expressions. Tags, attribute quotes, type arguments and text use the states below. |
 | python | Single, double and triple quotes, including prefixed strings. `#` starts a line comment. `//` and `//=` are operators. Backticks in comments delimit line-local examples. |
 | json | Double-quoted strings only. No comment, template, single-quote or triple-quote syntax. |
-| html | Markup tag interiors, quoted attributes, `<!-- … -->` and script regions. Markdown document kinds also need Markdown example protection in text. |
+| html | Markup tag interiors, quoted attributes, `<!-- … -->` and script regions. |
+| markdown | HTML rules plus paired code spans and completed backtick or tilde fences in text. Treat the body start as a line start. Preserve completed examples in recovery. An unmatched wrapper permits fallback to an exposed close. |
 | code | JS quotes, templates and block comments plus Python triple quotes. Test triple quotes first. Disambiguate `#` and `//` as below. No JSX state. |
 | heuristic | No language lexer. Use the suffix preference in recovery. |
 
@@ -90,14 +95,14 @@ The same line can end in source text, a literal marker or the actual tag boundar
 1. Carry forward the lexical facts that can already be established before the candidate. These include the enclosing body wrapper, the comment line, and delimiters that opened *before* the candidate. A backtick finishing a quoted example in that comment cannot begin a new Markdown span that crosses the function and its real close. A matching wrapper terminator returns to the tag boundary search. It cannot open a fence to end of input.
 2. Starting just past the candidate, skip complete tokens according to the table below. For prose use the shared Markdown exclusions in the next section. When a same-line run was opened before the candidate and closes directly after it, consume that closing run as part of the comment. A later complete quoted example inside that comment is literal. An unmatched comment quote cannot capture unrelated source on later lines. A fresh prose run can span a soft break subject to the exclusions below.
 3. At an exposed position the first genuine later close answers yes. A real next opener answers no, even on the same line, in a heading or with single-quoted attributes. Do not scan through that opener to borrow its close. Ignore openers in comments, completed strings and examples. An opener quoted as part of a whole example also shields its matching example close.
-4. A subsequent line comment can itself end with the genuine close. Inspect its close candidates. Never discard the entire line solely because it is a comment. Ignore ordinary apostrophes in it. Return no if neither boundary occurs before the end. Lookahead never publishes spans or mutates the main lexer's state. A presentational blank line after a real close must not change which source the card owns.
+4. A subsequent line comment can itself end with the genuine close. Inspect its close candidates. Never discard the entire line solely because it is a comment. Ignore ordinary apostrophes in it. When neither boundary appears, keep the candidate provisional if a later source or comment line contains a quote immediately followed by an opener. This prevents a split inside an example during streaming (fixtures 278–279). Otherwise return no. Lookahead never publishes spans or mutates the main lexer's state. A presentational blank line after a real close must not change which source the card owns.
 
 | Context | Skip during lookahead | Keep visible |
 | --- | --- | --- |
 | js and jsx | Completed JS quotes, templates including interpolations, block comments, and Markdown examples in prose | `//` comment candidates. `#` is ordinary, so `## Next` can precede a real opener. No JSX tag stack is started by this lookahead. |
 | python | Completed single, double and triple strings including prefixes, and Markdown examples in prose | `#` comment candidates. Floor division never hides later quotes. Backticks have no JS template semantics. |
 | code | JS tokens plus triple quotes, Python string prefixes and Markdown examples in prose | Reapply private-name, floor-division and JS-line tests. Inspect both kinds of line comment. Start the suffix without a prior operand or JS evidence and recognize line-start statements again after LF. |
-| json, html, heuristic | No line-comment lookahead | Their own structured rules or heuristic apply. HTML script line comments use the separate script-end rule. |
+| json, html, markdown, heuristic | No line-comment lookahead | Their own structured rules or heuristic apply. HTML script line comments use the separate script-end rule. |
 
 Only **closed** language tokens shield the suffix. For an unclosed attempt advance past the introducer and reconsider later characters. This is different from the main pass, which can reach recovery after consuming an unfinished token.
 
@@ -122,14 +127,15 @@ Use the delimiter rules for [CommonMark fenced blocks](https://spec.commonmark.o
 2. The main scan protects paired spans during recovery. A close inside one is an example. For an exposed close, `suffix_boundary` / `suffixBoundary` inspects the rest of that physical line, skipping paired spans, completed quoted strings and applicable block comments. An exposed close keeps the candidate in the body. A genuine opener commits the candidate immediately, even if the next card ends on a later line. With no boundary, continue language lookahead at LF. A sole ambiguous candidate still favors completion (143).
 3. The distinction between two cards and two markers named in a comment is heuristic. If the opener is followed by horizontal whitespace and descriptive text starting with a letter or underscore, with no further `<` on the line, and the next line resumes recognizable source, retain the marker as comment text. A statement immediately after the opener keeps it eligible as a boundary. A header ending the line and an inline SVG payload both start real cards (132–135, 163–164).
 4. In a **later** line comment, ignore both tag directions inside paired spans. An exposed opening name followed by tag whitespace or `>` sets one flag, even with repeated openers. A close clears a set flag and is skipped, or answers yes if clear. Discard the flag at line end. This allows a whole commented example without borrowing its close (60, 61, 138). The immediate slash form does not set the flag.
-5. On other lines, JS, JSX and generic code use template semantics for multi-backtick runs on recognized source lines. Evidence includes a JS statement, `return`, or an identifier followed by assignment, a call or member access. Generic code also uses its JS operator evidence. A console call mentioned inside prose does not by itself mark the line as source. Elsewhere multi-backtick runs use Markdown matching. Single backticks retain JS template rules. Python tracks the initial wrapper and accepts a matching terminator followed by horizontal whitespace or CR and then LF, end or an artifact close. Advance over the whole delimiter run.
+5. In prose, skip tilde fences, completed HTML comments and indented code after a blank line. Recognizable source, including an indented Python return or call, stays visible to lookahead.
+6. On other lines, JS, JSX and generic code use template semantics for multi-backtick runs on recognized source lines. Evidence includes a JS statement, `return`, or an identifier followed by assignment, a call or member access. Generic code also uses its JS operator evidence. A console call mentioned inside prose does not by itself mark the line as source. Elsewhere multi-backtick runs use Markdown matching. Single backticks retain JS template rules. Python tracks the initial wrapper and accepts a matching terminator followed by horizontal whitespace or CR and then LF, end or an artifact close. Advance over the whole delimiter run.
 
-**Outer discovery.** Pair maximal runs using the same index as for comments. In prose an odd number of preceding backslashes escapes an opening run. Backslashes inside a span are literal. Try the first remaining unpaired run against later lines, stopping at blank lines, fences, ATX headings, blockquotes and nonempty bullet or initial ordered-list items. A heading cannot open a span into the next line. Web removes a terminal CR for fence and heading classification. On a successful soft-break match search for openers only before the run and resume after its partner. General quotes and HTML comments still lack outer protection. Markdown bodies still use HTML rules alone.
+**Outer discovery.** Pair maximal runs using the same index as for comments. In prose an odd number of preceding backslashes escapes an opening run. Backslashes inside a span are literal. Try the first remaining unpaired run against later lines, stopping at blank lines, fences, ATX headings, blockquotes and nonempty bullet or initial ordered-list items. A heading cannot open a span into the next line. Web removes a terminal CR for fence and heading classification. On a successful soft-break match search for openers only before the run and resume after its partner. Skip balanced single- and double-quoted prose examples and HTML comments across lines. Respect escapes and word apostrophes. Stop quote matching at paragraph breaks and keep real headers visible after unmatched quotes (fixtures 256–259, 266, 275–276).
 
 ## Recovery, incomplete answers and saving
 
 1. If a language scan finds no boundary, revisit valid closes in order excluding protected intervals. In heuristic mode start here with no language intervals. Prefer the first candidate whose next character is neither single quote, double quote, backtick nor backslash. End of input qualifies. If every candidate has a suspicious suffix, take the first unprotected one. A later heuristic choice can never override a structured success.
-2. Closed strings, templates, block comments, quoted attributes, HTML comments and finished scripts remain protected during recovery. Retain inner completed tokens in unfinished outer constructs. At this head the Python main pass also records rejected comment lines. JS and generic code protect the paired spans and leave the rest of the line available to recovery. A broken quote with no protected interval can thus recover a genuine close. A completed literal containing the only marker stays incomplete.
+2. Closed strings, templates, block comments, quoted attributes, HTML comments and finished scripts remain protected during recovery. Retain inner completed tokens in unfinished outer constructs. The main pass protects rejected comment candidates, paired spans and complete line strings that start with an artifact opener. Python also protects the rejected comment line. A broken quote with no protected interval can recover a genuine close. A completed literal containing the only marker stays incomplete.
 3. Without a usable close consume the remaining answer, dropping the longest trailing proper case-insensitive prefix of `</rantai-artifact>` from the displayed body. Do not synthesize a closing tag. Web hides a partial opening name while live. A recognized open tag is streaming while live and incomplete when the answer ends. Closed tags are complete even if later prose is still arriving.
 4. For the extracted body normalize CRLF and CR to LF, remove leading blank lines containing spaces/tabs and trim trailing whitespace. Preserve first-line source indentation. Strip one whole-body fence only if its depth first returns to zero on the final line. The wrapper helper counts the first fence and subsequent labeled fences as opens, bare fences as closes, using runs of three or more backticks or tildes. It currently counts depth without comparing marker lengths. Preserve an unclosed wrapper and a document that continues after its first code block.
 5. **No incomplete tag is saveable**, even with valid source, an ID, or a complete inner fence. A closed tag with nonblank normalized body is parser-eligible. Empty and self-closing tags consume an ordinal but cannot save. Rust retains their records and Web omits their cards. Message-level truncation is a separate persistence decision. `keep_incomplete` can lift the truncated-message restriction for a complete artifact. `prism_save.rs` still rejects an incomplete artifact. Draft and other persistence checks remain separate.
@@ -148,11 +154,11 @@ Apply these tests in order.
 3. Select TypeScript for a colon plus optional whitespace and the complete word `string`, `number` or `boolean`, or a line-leading declaration with optional separated `export`, then `interface Name` or `type Name` followed by `=` or `<`. Allow the same separators and identifiers as for statements. The module test alone does not outrank a type declaration.
 4. Otherwise select JavaScript for module evidence, `console.` anywhere, or a line satisfying the shared JS statement recognizer. Default to Python.
 
-At this head Rust `js_module` accepts whitespace after `import` on its own. Web `JS_MODULE` requires whitespace even for compact punctuation and accepts a comma after a default name without checking for a following JS import clause. Rust `pythonish` accepts looser `def` and `from` prefixes than Web. Rust `has_types` checks literal substrings with zero or one space and no right word boundary. Web uses optional whitespace and a boundary. These differences precede the backtick change.
+Both implementations recognize imports across line breaks after bindings, commas and `from`. Require a quoted module after `from` for JS bindings. An import list such as `import os, sys` stays Python. A complete annotation name is required even when spacing varies.
 
 ## Existing acceptance coverage
 
-Numbers below refer to [the shared fixtures](../../tests/fixtures/artifact-tags.json). All 240 tag cases and 8 fence cases pass in Rust and Web. The original 197 tag inputs and expected cards at `4f8ec89` are unchanged. Two fixtures now also declare quoted source ranges. The merge base passes 161 tag fixtures in each parser and 7 Rust / 8 Web fence cases. Revision `4f8ec89` passes 224 Rust and 223 Web tag cases and all fences.
+Numbers below refer to [the shared fixtures](../../tests/fixtures/artifact-tags.json). All 279 tag cases and 8 fence cases pass in Rust and Web. The first 240 tag fixtures and all fence fixtures are unchanged from `fa2db56`. On this corpus the merge base passes 177 tag cases per parser and 7 Rust / 8 Web fence cases. Revision `fa2db56` passes 254 tag cases and 8 fence cases per parser.
 
 | Cases | Requirement or previous review finding |
 | --- | --- |
@@ -173,15 +179,18 @@ Numbers below refer to [the shared fixtures](../../tests/fixtures/artifact-tags.
 | 160–197, round 16 | Probes 11, 25, 26, 29, 32, 60, 61, 77, 90 and 103–131. The 18 failures at `f58efef` cover comment text, multi-backtick prose, outer soft breaks and wrapper termination. |
 | 198–232, round 17 | Probes 132–166 in order. Multiline next cards, quoted prose, templates, CRLF, heading boundaries, escapes and paired controls. |
 | 233–240, review controls | Two raw tags named in one comment, empty templates in calls and assignments, console in prose, heading and bullet boundaries. |
+| 241–255 | Probes 10, 13, 16, 35–37, 40–41, 43, 50, 54–57 and 84. |
+| 256–266 | Quoted examples, comments, tilde fences, incomplete and complete recovery, compact imports and annotation spacing. |
+| 267–279 | Indented source, multiline imports, complete Markdown examples in unfinished answers, body-start fences, unmatched prose quotes and quoted markers in streaming source. |
 | Fence 1–8 | Markdown and SVG ordinals, heading and length criteria, short scripts and output, browser globals, BOM, object-only slides, TSX whitespace and U+2028 heading boundary |
 
 ## Additional acceptance probes
 
 Inputs are escaped JSON strings. Expected results list exact normalized bodies in ordinal order, starting at zero. `py`, `js` and `ts` mean code cards with that runtime. Other names mean that kind with null runtime. `?` means incomplete and unsaveable. All other listed cards are complete and parser-saveable. `[]` means zero cards. The scan column describes the expected scan, with `outer` for a rejected opener.
 
-Rust and Web show working-tree results for kind, runtime, body, incomplete flag, save eligibility and ordinal. Web eligibility follows completeness and nonblank body. Of 166 probes, 151 are shared fixtures. Counts overlap.
+Rust and Web show working-tree results for kind, runtime, body, incomplete flag, save eligibility and ordinal. Web eligibility follows completeness and nonblank body. All 166 probes are shared fixtures. Counts overlap.
 
-**Fixed** means a failure at `4f8ec89` now passes. **PR gain** indicates a pass already present at `4f8ec89` that failed on the merge base. A platform suffix limits a change to that implementation. Blank cells indicate unchanged status.
+**Fixed** means a failure at `fa2db56` now passes. **PR gain** indicates a pass already present at `fa2db56` that failed on the merge base. A platform suffix limits a change to that implementation. Blank cells indicate unchanged status.
 
 ### Python prose and fence boundaries
 
@@ -196,13 +205,13 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 | 7 | `````"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n````xml\n```\n</rantai-artifact>\n````"````` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
 | 8 | ````"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n```xml\n```x\n</rantai-artifact>\n```"```` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
 | 9 | ````"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n```xml\n    ```\n</rantai-artifact>\n```"```` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
-| 10 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n~~~xml\n</rantai-artifact>\n~~~"` | `[py("print(1) # done")]` | python | Fail | Fail |  |
+| 10 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n~~~xml\n</rantai-artifact>\n~~~"` | `[py("print(1) # done")]` | python | Pass | Pass | Fixed |
 | 11 | ``"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n## Using `</rantai-artifact>`"`` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
 | 12 | ``"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n> `</rantai-artifact>`"`` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
-| 13 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n\n    </rantai-artifact>"` | `[py("print(1) # done")]` | python | Fail | Fail |  |
+| 13 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n\n    </rantai-artifact>"` | `[py("print(1) # done")]` | python | Pass | Pass | Fixed |
 | 14 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nThe suffix is \"</rantai-artifact>\"."` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
 | 15 | ``"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nType a ` here."`` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
-| 16 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n<!-- </rantai-artifact> -->"` | `[py("print(1) # done")]` | python | Fail | Fail |  |
+| 16 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n<!-- </rantai-artifact> -->"` | `[py("print(1) # done")]` | python | Pass | Pass | Fixed |
 
 ### Python comments, real closes and adjacent cards
 
@@ -236,15 +245,15 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 
 | ID | Escaped input | Expected artifacts | Scan | Rust | Web | Change |
 | --- | --- | --- | --- | --- | --- | --- |
-| 35 | `"<rantai-artifact kind=code>import math\nprint(math.pi)</rantai-artifact>"` | `[py("import math\nprint(math.pi)")]` | code | Fail | Pass |  |
-| 36 | `"<rantai-artifact kind=code>import os, sys\nprint(sys.platform)</rantai-artifact>"` | `[py("import os, sys\nprint(sys.platform)")]` | code | Fail | Fail |  |
-| 37 | `"<rantai-artifact kind=code>import numpy as np\nprint(np.arange(3))</rantai-artifact>"` | `[py("import numpy as np\nprint(np.arange(3))")]` | code | Fail | Pass |  |
+| 35 | `"<rantai-artifact kind=code>import math\nprint(math.pi)</rantai-artifact>"` | `[py("import math\nprint(math.pi)")]` | code | Pass | Pass | Fixed (Rust) |
+| 36 | `"<rantai-artifact kind=code>import os, sys\nprint(sys.platform)</rantai-artifact>"` | `[py("import os, sys\nprint(sys.platform)")]` | code | Pass | Pass | Fixed |
+| 37 | `"<rantai-artifact kind=code>import numpy as np\nprint(np.arange(3))</rantai-artifact>"` | `[py("import numpy as np\nprint(np.arange(3))")]` | code | Pass | Pass | Fixed (Rust) |
 | 38 | `"<rantai-artifact kind=code>from math import pi\nprint(pi)</rantai-artifact>"` | `[py("from math import pi\nprint(pi)")]` | code | Pass | Pass |  |
 | 39 | `"<rantai-artifact kind=code>import fs from \"node:fs\"</rantai-artifact>"` | `[js("import fs from \"node:fs\"")]` | code | Pass | Pass |  |
-| 40 | `"<rantai-artifact kind=code>function f(x:  number) { return x }</rantai-artifact>"` | `[ts("function f(x:  number) { return x }")]` | code | Fail | Pass |  |
-| 41 | `"<rantai-artifact kind=code>const config = {value: numberOfItems}</rantai-artifact>"` | `[js("const config = {value: numberOfItems}")]` | code | Fail | Pass |  |
+| 40 | `"<rantai-artifact kind=code>function f(x:  number) { return x }</rantai-artifact>"` | `[ts("function f(x:  number) { return x }")]` | code | Pass | Pass | Fixed (Rust) |
+| 41 | `"<rantai-artifact kind=code>const config = {value: numberOfItems}</rantai-artifact>"` | `[js("const config = {value: numberOfItems}")]` | code | Pass | Pass | Fixed (Rust) |
 | 42 | `"<rantai-artifact kind=code>export type Row = { id: string }</rantai-artifact>"` | `[ts("export type Row = { id: string }")]` | code | Pass | Pass |  |
-| 43 | `"<rantai-artifact kind=code>import{readFile}from \"node:fs\"</rantai-artifact>"` | `[js("import{readFile}from \"node:fs\"")]` | code | Pass | Fail |  |
+| 43 | `"<rantai-artifact kind=code>import{readFile}from \"node:fs\"</rantai-artifact>"` | `[js("import{readFile}from \"node:fs\"")]` | code | Pass | Pass | Fixed (Web) |
 | 44 | `"<rantai-artifact kind=code language=py>import math</rantai-artifact>"` | `[py("import math")]` | python | Pass | Pass |  |
 | 45 | `"<rantai-artifact kind=py language=js>x=10//2; s=\"</rantai-artifact>\"</rantai-artifact>"` | `[js("x=10//2; s=\"</rantai-artifact>\"")]` | python | Pass | Pass |  |
 | 46 | `"<rantai-artifact type=js>alert(1)</rantai-artifact>"` | `[js("alert(1)")]` | js | Pass | Pass |  |
@@ -256,14 +265,14 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 | --- | --- | --- | --- | --- | --- | --- |
 | 48 | `"<rantai-artifact kind=json>{\"x\":\"</rantai-artifact>\"}</RANTAI-ARTIFACT \t>"` | `[markdown("{\"x\":\"</rantai-artifact>\"}")]` | json | Pass | Pass |  |
 | 49 | `"<rantai-artifact kind=notes>Use \"</rantai-artifact>\" here.</rantai-artifact>"` | `[markdown("Use \"</rantai-artifact>\" here.")]` | heuristic | Pass | Pass |  |
-| 50 | `"<rantai-artifact kind=notes>İstanbul</rantai-artifact>"` | `[markdown("İstanbul")]` | heuristic | Pass | Fail |  |
+| 50 | `"<rantai-artifact kind=notes>İstanbul</rantai-artifact>"` | `[markdown("İstanbul")]` | heuristic | Pass | Pass | Fixed (Web) |
 | 51 | `"<rantai-artifact kind=js>alert(1)</rantai-art"` | `[js?("alert(1)")]` | js | Pass | Pass |  |
 | 52 | `"<rantai-artifact kind=js>let x = \"oops</rantai-artifact>"` | `[js("let x = \"oops")]` | js | Pass | Pass |  |
 | 53 | `"<rantai-artifact kind=html><a title=\"</rantai-artifact>\">ok</a></rantai-artifact>"` | `[html("<a title=\"</rantai-artifact>\">ok</a>")]` | html | Pass | Pass |  |
-| 54 | ``"<rantai-artifact kind=markdown>Use `</rantai-artifact>`.</rantai-artifact>"`` | ``[markdown("Use `</rantai-artifact>`.")]`` | html | Fail | Fail |  |
-| 55 | ````"<rantai-artifact kind=markdown>Example:\n```xml\n</rantai-artifact>\n```</rantai-artifact>"```` | ````[markdown("Example:\n```xml\n</rantai-artifact>\n```")]```` | html | Fail | Fail |  |
-| 56 | `"Write \"<rantai-artifact kind=svg><svg/></rantai-artifact>\" here."` | `[]` | outer | Fail | Fail |  |
-| 57 | `"<!-- <rantai-artifact kind=svg><svg/></rantai-artifact> -->"` | `[]` | outer | Fail | Fail |  |
+| 54 | ``"<rantai-artifact kind=markdown>Use `</rantai-artifact>`.</rantai-artifact>"`` | ``[markdown("Use `</rantai-artifact>`.")]`` | markdown | Pass | Pass | Fixed |
+| 55 | ````"<rantai-artifact kind=markdown>Example:\n```xml\n</rantai-artifact>\n```</rantai-artifact>"```` | ````[markdown("Example:\n```xml\n</rantai-artifact>\n```")]```` | markdown | Pass | Pass | Fixed |
+| 56 | `"Write \"<rantai-artifact kind=svg><svg/></rantai-artifact>\" here."` | `[]` | outer | Pass | Pass | Fixed |
+| 57 | `"<!-- <rantai-artifact kind=svg><svg/></rantai-artifact> -->"` | `[]` | outer | Pass | Pass | Fixed |
 | 58 | ``"Use `<rantai-artifact kind=svg><svg/></rantai-artifact>` here."`` | `[]` | outer | Pass | Pass |  |
 | 59 | `"<rantai-artifact kind=svg><svg/></rantai-artifact>"` | `[svg("<svg/>")]` | html | Pass | Pass |  |
 
@@ -305,7 +314,7 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 | 81 | `"<rantai-artifact kind=python>print(1) # done"` | `[py?("print(1) # done")]` | python | Pass | Pass |  |
 | 82 | `"<rantai-artifact kind=js>// done</rantai-artifact> Here's <rantai-artifact kind=svg><svg/></rantai-artifact>"` | `[js("// done"), svg("<svg/>")]` | js, html | Pass | Pass | PR gain |
 | 83 | `"<rantai-artifact kind=js>// done</rantai-artifact> <rantai-artifact kind=html>Hi</rantai-artifact>"` | `[js("// done"), html("Hi")]` | js, html | Pass | Pass | PR gain |
-| 84 | `"<rantai-artifact kind=js title=    \"x > y\">alert(1)</rantai-artifact>"` | `[js("alert(1)")]` | js | Pass | Fail |  |
+| 84 | `"<rantai-artifact kind=js title=    \"x > y\">alert(1)</rantai-artifact>"` | `[js("alert(1)")]` | js | Pass | Pass | Fixed (Web) |
 | 85 | `"<rantai-artifact kind=html><scripture>ok</scripture></rantai-artifact>"` | `[html("<scripture>ok</scripture>")]` | html | Pass | Pass |  |
 | 86 | ````"<rantai-artifact kind=code>\n```js\nconst x=\"</rantai-artifact>\";\n```\n</rantai-artifact>"```` | `[js("const x=\"</rantai-artifact>\";")]` | js | Pass | Pass |  |
 | 87 | `"<rantai-artifact kind=code>const a = 1 // done</rantai-artifact>\n## Next <rantai-artifact kind=svg><svg/></rantai-artifact>"` | `[js("const a = 1 // done"), svg("<svg/>")]` | code, html | Pass | Pass |  |
@@ -383,11 +392,11 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 
 | ID | Escaped input | Expected artifacts | Scan | Rust | Web | Change |
 | --- | --- | --- | --- | --- | --- | --- |
-| 132 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact> Here is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>"` | `[py("print(1) # done"), svg("<svg/>")]` | python, html | Pass | Pass | Fixed |
+| 132 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact> Here is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>"` | `[py("print(1) # done"), svg("<svg/>")]` | python, html | Pass | Pass | PR gain |
 | 133 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nHere is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>"` | `[py("print(1) # done"), svg("<svg/>")]` | python, html | Pass | Pass | PR gain |
-| 134 | `"<rantai-artifact kind=js>console.log(1) // done</rantai-artifact> Here is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>"` | `[js("console.log(1) // done"), svg("<svg/>")]` | js, html | Pass | Pass | Fixed |
+| 134 | `"<rantai-artifact kind=js>console.log(1) // done</rantai-artifact> Here is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>"` | `[js("console.log(1) // done"), svg("<svg/>")]` | js, html | Pass | Pass | PR gain |
 | 135 | `"<rantai-artifact kind=js>console.log(1) // done</rantai-artifact>\nHere is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>"` | `[js("console.log(1) // done"), svg("<svg/>")]` | js, html | Pass | Pass | PR gain |
-| 136 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact> The suffix is \"</rantai-artifact>\"."` | `[py("print(1) # done")]` | python | Pass | Pass | Fixed |
+| 136 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact> The suffix is \"</rantai-artifact>\"."` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
 | 137 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nThe suffix is \"</rantai-artifact>\"."` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
 
 ### Quoted examples, CRLF and unfinished comments
@@ -405,10 +414,10 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 
 | ID | Escaped input | Expected artifacts | Scan | Rust | Web | Change |
 | --- | --- | --- | --- | --- | --- | --- |
-| 144 | ```"<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\nUse ``empty``."``` | ```[js("// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);")]``` | js | Pass | Pass | Fixed |
+| 144 | ```"<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\nUse ``empty``."``` | ```[js("// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);")]``` | js | Pass | Pass |  |
 | 145 | ```"<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\n\nUse ``empty``."``` | ```[js("// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);")]``` | js | Pass | Pass |  |
 | 146 | ```"<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\nUse `empty`."``` | ```[js("// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);")]``` | js | Pass | Pass |  |
-| 147 | ````"<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst tag = () => s => s[0];\nconsole.log(tag```<rantai-artifact kind=svg><svg/></rantai-artifact>`);</rantai-artifact>"```` | ````[js("// Strip </rantai-artifact>\nconst tag = () => s => s[0];\nconsole.log(tag```<rantai-artifact kind=svg><svg/></rantai-artifact>`);")]```` | js | Pass | Pass | Fixed |
+| 147 | ````"<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst tag = () => s => s[0];\nconsole.log(tag```<rantai-artifact kind=svg><svg/></rantai-artifact>`);</rantai-artifact>"```` | ````[js("// Strip </rantai-artifact>\nconst tag = () => s => s[0];\nconsole.log(tag```<rantai-artifact kind=svg><svg/></rantai-artifact>`);")]```` | js | Pass | Pass |  |
 
 ### Soft breaks, block boundaries and escaped runs
 
@@ -418,12 +427,12 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 | 149 | ``"Use `example:\r\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here."`` | `[]` | outer | Pass | Pass | PR gain |
 | 150 | ``"Use `example:\n\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here."`` | `[svg("<svg/>")]` | outer | Pass | Pass |  |
 | 151 | ``"Use `example:\r\n \t\r\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here."`` | `[svg("<svg/>")]` | outer | Pass | Pass |  |
-| 152 | ``"Use a backtick (\\`) here.\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass | Fixed |
-| 153 | ``"Use a backtick (`) here.\n## Example\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass | Fixed |
+| 152 | ``"Use a backtick (\\`) here.\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass |  |
+| 153 | ``"Use a backtick (`) here.\n## Example\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass |  |
 | 154 | ``"Use a backtick (`) here.\n\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass |  |
-| 155 | ``"Use a backtick (`) here.\n> Note\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass | Fixed |
+| 155 | ``"Use a backtick (`) here.\n> Note\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"`` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass |  |
 | 156 | ````"Use a backtick (`).\n```text\nsample\n```\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"```` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass |  |
-| 157 | ````"Use a backtick (`).\r\n```text\r\nsample\r\n```\r\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"```` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass | Fixed (Web) |
+| 157 | ````"Use a backtick (`).\r\n```text\r\nsample\r\n```\r\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>"```` | ``[js("const s = `Hi`;")]`` | js | Pass | Pass |  |
 | 158 | ````"Use `example:\n```xml\n<rantai-artifact kind=svg><svg/></rantai-artifact>\n```\nend`."```` | `[]` | outer | Pass | Pass |  |
 | 159 | ````"Use `example:\r\n```xml\r\n<rantai-artifact kind=svg><svg/></rantai-artifact>\r\n```\r\nend`."```` | `[]` | outer | Pass | Pass | PR gain (Web) |
 
@@ -431,9 +440,9 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 
 | ID | Escaped input | Expected artifacts | Scan | Rust | Web | Change |
 | --- | --- | --- | --- | --- | --- | --- |
-| 160 | ```"<rantai-artifact kind=js>// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);</rantai-artifact>\nUse ``strip(text)``."``` | ```[js("// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);")]``` | js | Pass | Pass | Fixed |
-| 161 | ```"<rantai-artifact kind=code>// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);</rantai-artifact>\nUse ``strip(text)``."``` | ```[js("// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);")]``` | code | Pass | Pass | Fixed |
-| 162 | ```"<rantai-artifact kind=react>// Remove </rantai-artifact>\nexport default ({text = ``}) => <p>{text}</p>;</rantai-artifact>\nUse ``<App />``."``` | ```[react("// Remove </rantai-artifact>\nexport default ({text = ``}) => <p>{text}</p>;")]``` | jsx | Pass | Pass | Fixed |
+| 160 | ```"<rantai-artifact kind=js>// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);</rantai-artifact>\nUse ``strip(text)``."``` | ```[js("// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);")]``` | js | Pass | Pass |  |
+| 161 | ```"<rantai-artifact kind=code>// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);</rantai-artifact>\nUse ``strip(text)``."``` | ```[js("// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);")]``` | code | Pass | Pass | PR gain |
+| 162 | ```"<rantai-artifact kind=react>// Remove </rantai-artifact>\nexport default ({text = ``}) => <p>{text}</p>;</rantai-artifact>\nUse ``<App />``."``` | ```[react("// Remove </rantai-artifact>\nexport default ({text = ``}) => <p>{text}</p>;")]``` | jsx | Pass | Pass |  |
 | 163 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact> Now the icon: <rantai-artifact kind=svg><svg/></rantai-artifact>"` | `[py("print(1) # done"), svg("<svg/>")]` | python, html | Pass | Pass | PR gain |
 | 164 | `"<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nNow the icon: <rantai-artifact kind=svg><svg/></rantai-artifact>"` | `[py("print(1) # done"), svg("<svg/>")]` | python, html | Pass | Pass | PR gain |
 | 165 | ``"<rantai-artifact kind=python>print(1) # done</rantai-artifact> The suffix is `</rantai-artifact>`."`` | `[py("print(1) # done")]` | python | Pass | Pass | PR gain |
@@ -446,13 +455,14 @@ Rust and Web show working-tree results for kind, runtime, body, incomplete flag,
 | Merge base `3dc6aa5` | 108 | 108 |
 | `f58efef` | 130 | 130 |
 | `4f8ec89` | 143 | 143 |
-| Working tree | 154 | 155 |
+| `fa2db56` | 154 | 155 |
+| Working tree | 166 | 166 |
 
-Both implementations repair 132, 134, 136, 144, 147, 152, 153, 155 and 160–162. Web also repairs 157, which Rust already passed. Probes 132 and 134 produce separate code and SVG cards. In 136 the quoted suffix remains prose. In 144, 147 and 160–162 the full program survives. The outer discovery cases retain the genuine JS card. No earlier passing probe or fixture fails in the working tree.
+Both implementations repair 10, 13, 16, 36 and 54–57. Rust also repairs 35, 37, 40 and 41. Web also repairs 43, 50 and 84. No earlier passing probe or fixture fails in the working tree.
 
 ### Web streaming assertion
 
-The test checks all 24,467 prefixes of shared answers with expected cards. Only fixture 9 (source range `[7, 24)`) and fixture 161 (`[77, 127)`) allow a quoted opener fragment in prose. Offsets count UTF-16 units. The guard excludes positions inside parsed tags and limits the displayed count to the visible examples inside the declared source ranges. Negative controls inject an additional identical opener and move the allowed range to the real card. Both must fail the guard.
+The test checks all 29,553 prefixes of shared answers with expected cards. Only four fixtures allow opener fragments in prose. They declare ranges `[7, 24)` in 9, `[77, 127)` in 161, `[7, 59)` in 258 and `[5, 55)` in 259. Offsets count UTF-16 units. The guard excludes positions inside parsed tags and limits the displayed count to the visible examples inside the declared source ranges. Negative controls inject an additional identical opener and move the allowed range to the real card. Both must fail the guard.
 
 A provisional card can still appear while the suffix is ambiguous. In fixture 161 the example SVG appears at prefix 127 and disappears at 128. In review probe 147 an SVG appears at prefix 151 before the real outer close arrives. These are transient cards, separate from the raw prose assertion. Final parsing excludes both examples.
 
@@ -465,45 +475,52 @@ Times are median milliseconds per parse in optimized Rust and Bun after ten warm
 | A | `e93f8d1` Rust | 3.454 | 13.575 | 53.643 | 213.150 |
 | A | `f58efef` Rust | 0.117 | 0.246 | 0.509 | 1.058 |
 | A | `4f8ec89` Rust | 0.135 | 0.255 | 0.557 | 1.123 |
-| A | Working tree Rust | 0.400 | 0.755 | 1.619 | 3.229 |
+| A | `fa2db56` Rust | 0.416 | 0.835 | 1.784 | 3.697 |
+| A | Working tree Rust | 0.388 | 0.838 | 1.563 | 3.163 |
 | A | `e93f8d1` Web | 2.391 | 4.870 | 8.743 | 21.766 |
 | A | `f58efef` Web | 2.219 | 4.382 | 6.527 | 14.119 |
 | A | `4f8ec89` Web | 3.448 | 5.787 | 7.414 | 15.878 |
-| A | Working tree Web | 2.568 | 4.588 | 7.112 | 13.857 |
+| A | `fa2db56` Web | 4.564 | 5.909 | 7.576 | 14.137 |
+| A | Working tree Web | 7.690 | 4.990 | 7.588 | 14.538 |
 | B | `3dc6aa5` Rust | 1.676 | 5.952 | 23.693 | 91.706 |
 | B | `f58efef` Rust | 1.713 | 7.054 | 28.106 | 109.826 |
 | B | `4f8ec89` Rust | 1.665 | 8.458 | 27.498 | 108.461 |
-| B | Working tree Rust | 1.621 | 7.055 | 27.543 | 108.857 |
+| B | `fa2db56` Rust | 1.883 | 7.100 | 27.992 | 105.713 |
+| B | Working tree Rust | 0.571 | 1.116 | 2.253 | 4.825 |
 | B | `3dc6aa5` Web | 17.045 | 57.874 | 221.854 | 881.856 |
 | B | `f58efef` Web | 19.932 | 67.704 | 228.490 | 879.598 |
 | B | `4f8ec89` Web | 20.342 | 68.463 | 230.459 | 883.860 |
-| B | Working tree Web | 21.237 | 66.498 | 247.082 | 933.688 |
+| B | `fa2db56` Web | 23.878 | 66.570 | 239.716 | 925.772 |
+| B | Working tree Web | 4.860 | 10.775 | 17.333 | 34.978 |
 | C | `e93f8d1` Rust | 0.038 | 0.070 | 0.146 | 0.307 |
 | C | `f58efef` Rust | 1.128 | 4.385 | 17.322 | 68.595 |
 | C | `4f8ec89` Rust | 0.014 | 0.025 | 0.048 | 0.115 |
-| C | Working tree Rust | 0.014 | 0.025 | 0.047 | 0.112 |
+| C | `fa2db56` Rust | 0.015 | 0.026 | 0.057 | 0.112 |
+| C | Working tree Rust | 0.015 | 0.025 | 0.047 | 0.111 |
 | C | `e93f8d1` Web | 0.781 | 1.546 | 2.760 | 4.179 |
 | C | `f58efef` Web | 5.661 | 25.101 | 75.253 | 304.089 |
 | C | `4f8ec89` Web | 0.096 | 0.295 | 0.125 | 0.220 |
-| C | Working tree Web | 0.152 | 0.468 | 0.226 | 0.453 |
+| C | `fa2db56` Web | 0.113 | 0.286 | 0.132 | 0.249 |
+| C | Working tree Web | 0.104 | 0.215 | 0.139 | 0.296 |
 
-- **A, fixed.** Append n copies of the four characters backtick, `x`, backtick, space on one line after `<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n`. Expect one complete Python card containing `print(1) # done`. Both implementations check indentation only for runs of at least three and inspect at most four preceding units. This removes the repeated search back to LF. The shared run index adds allocation and hashing cost in Rust. The new time at 16,000 is 3.229 ms compared with 1.123 ms at the previous revision.
-- **B, pre-existing P3.** Append n copies of `s="</rantai-artifact>";\n` to `<rantai-artifact kind=js>` with no outer close. Expect one incomplete, unsaveable JavaScript card containing all assignments. Fallback linearly searches the protected intervals per candidate on all measured revisions.
+- **A, fixed.** Append n copies of the four characters backtick, `x`, backtick, space on one line after `<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n`. Expect one complete Python card containing `print(1) # done`. Both implementations check indentation only for runs of at least three and inspect at most four preceding units. This removes the repeated search back to LF. The shared run index adds allocation and hashing cost in Rust. The loop advances over each maximal run once.
+- **B, fixed.** Append n copies of `s="</rantai-artifact>";\n` to `<rantai-artifact kind=js>` with no outer close. Expect one incomplete, unsaveable JavaScript card containing all assignments. Prior revisions searched all protected intervals per candidate. Recovery now records +1 at each interval start and −1 at its exclusive end, then sums once from left to right. Each candidate needs one lookup, even with nested, overlapping or out-of-order intervals. For n input units and p intervals this costs O(n + p) time and O(n) extra space, using 32-bit counters indexed by byte in Rust and UTF-16 unit on Web. With no intervals, skip the full buffer.
+
 - **C, fixed at `4f8ec89`.** Let T be n consecutive backticks. Concatenate `<rantai-artifact kind=python>\n`, T, `python\nprint(1)\n`, T and `\n</rantai-artifact>`. Expect one complete Python card containing `print(1)`. Both main loops now advance by a maximal run, eliminating the parent's repeated count of the remaining opening delimiter. Small Web timings show warmup noise.
 
-For a durable gate count characters and interval visits at n and 2n, including unmatched runs, repeated comments, long lines and unfinished tokens. Bound visits by a constant times input length. Wall-clock timings alone are too machine-dependent for a gate.
+Both suites count interval visits and lookups at 200 and 400 assignments and assert bounds on growth and total work. They also check overlapping intervals. Timing alone does not enforce this property.
 
 ## Follow-up scope
 
-The remaining failures predate the PR.
+All seven items from `fa2db56` now have regression coverage.
 
-1. **P2, document boundaries (54, 55).** Protect Markdown spans and fences in documents.
-2. **P2, outer discovery (56, 57).** Exclude quoted examples and HTML comments.
-3. **P2, prose after code (10, 13, 16).** Recognize tilde fences, indented blocks and HTML comments in Python lookahead.
-4. **P2, Web offsets (50).** Match at original offsets when lowercasing `İ` would expand it.
-5. **P2, runtime parity.** Rust fails 35, 37, 40 and 41, both fail 36 and Web fails 43. Cover Python imports, TypeScript annotation boundaries and compact JS imports.
-6. **P3, Web header parsing (84).** Accept arbitrary whitespace after `=` before a quoted value.
-7. **P3, recovery (B).** Traverse protected intervals monotonically or use an equivalent linear strategy. Preserve the incomplete result at every assignment count.
+1. Markdown document boundaries protect inline spans and fences (54–55).
+2. Outer discovery skips balanced quoted examples and HTML comments (56–57).
+3. Lookahead recognizes tilde fences, indented prose blocks and comments after code (10, 13, 16).
+4. Web matches ASCII markers at their original offsets even after `İ` (50).
+5. Runtime inference agrees on Python imports, TypeScript annotations and JS imports (35–37, 40–41, 43).
+6. Web accepts whitespace before quoted attribute values (84).
+7. Recovery uses linear interval coverage (B). A real final close still completes the card (fixtures 261–262).
 
 ## Accepted P3 limitations
 
@@ -522,4 +539,4 @@ Do not reopen these six exceptions as release blockers without new evidence of i
 
 Run both suites against the same fixtures. Before further parser changes add shared cases for each new failure with its paired control. Compare against the merge base as well as the immediate parent. Verify raw spans and residual prose alongside normalized cards. Keep the work-count check separate.
 
-In the working tree the Web workspace suite passed 500 tests and the Rust sandbox library passed 87. The independent replay used parser sources from each revision, compiling Rust modules with the kind and language enums and running Web under Bun. Tag probes disabled raw fence promotion. Fence fixtures compared kind, language, ordinal and specified titles. Across 406 tag inputs (240 fixtures and 166 probes), original slices, attributes, raw bodies, closed flags and intervening prose differed only in 50 and 84. Both parsers also passed 154 variations of comment delimiters, attribute quoting, templates, Markdown blocks and line endings. No database integration, persistence or artifact execution was exercised.
+The Web workspace passed 541 tests and the Rust sandbox library passed 89. The independent replay compiled the Rust parser modules with the kind and language enums and ran Web under Bun. Tag probes disabled raw fence promotion. Fence fixtures compared kind, language, ordinal and specified titles. Across 445 tag inputs (279 fixtures and 166 probes, including duplicates), original slices, attributes, raw bodies, closed flags and intervening prose agreed. Both implementations also passed 154 earlier variations, 81 follow-up cases and 19 additional review controls. Database integration, persistence and artifact execution were outside this verification.

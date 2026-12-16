@@ -4,6 +4,12 @@ import shared from "../../../../../../tests/fixtures/artifact-tags.json";
 import { DEFAULT_PREFERENCES, applyPreferences } from "../settings/preferences";
 import { ArtifactCard, IDLE_CARD } from "./ArtifactCard";
 import { ChatThreadView } from "./ChatThreadView";
+import {
+  intervalVisits,
+  protectedContains,
+  protectedCoverage,
+  resetIntervalVisits,
+} from "./artifactProtected";
 import { findTagSpans, unfinishedTag } from "./artifactTags";
 import {
   type ParsedArtifact,
@@ -153,6 +159,39 @@ describe("the cases shared with the server", () => {
         const prose = proseOf(parts);
         expect(unexpectedRawTags(prose, c, n), `${c.name} prefix ${n}`).toBe(0);
       }
+    }
+  });
+
+  test("recovery with many protected literal closes is linear", () => {
+    const visited: number[] = [];
+    for (const n of [200, 400]) {
+      const lines = Array.from({ length: n }, () => 's="</rantai-artifact>";');
+      const content = `<rantai-artifact kind=js>${lines.map((line) => `${line}\n`).join("")}`;
+      resetIntervalVisits();
+      const arts = artifactsIn(content, { fences: false });
+      const visits = intervalVisits();
+      expect(arts).toHaveLength(1);
+      expect(arts[0]?.incomplete).toBe(true);
+      expect(arts[0]?.body).toBe(lines.join("\n"));
+      expect(visits).toBeGreaterThanOrEqual(n);
+      expect(visits).toBeLessThanOrEqual(4 * content.length);
+      visited.push(visits);
+    }
+    expect(visited[1] ?? 0).toBeLessThanOrEqual(3 * (visited[0] ?? 1) + 8);
+  });
+
+  test("protected coverage handles nested, overlapping and out-of-order spans", () => {
+    const spans: Array<[number, number]> = [
+      [8, 12],
+      [2, 15],
+      [6, 10],
+      [4, 5],
+    ];
+    resetIntervalVisits();
+    const cover = protectedCoverage(20, spans);
+    for (let position = 0; position < 20; position++) {
+      const expected = spans.some(([start, end]) => position >= start && position < end);
+      expect(protectedContains(cover, position)).toBe(expected);
     }
   });
 

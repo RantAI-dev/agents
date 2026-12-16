@@ -4,13 +4,15 @@
 mod close_html;
 #[path = "close_lex.rs"]
 mod close_lex;
+#[path = "lookahead.rs"]
+mod lookahead;
 
 use close_lex::{
-    CommentLang, SuffixBoundary, backtick_run, comment_text_has_close, is_word_apostrophe,
-    line_end, line_spans, skip_md_backticks, starts_source_line, suffix_boundary,
+    CommentLang, SuffixBoundary, backtick_run, line_end, line_spans, marker_run, suffix_boundary,
     wrapper_close_end, wrapper_fence,
 };
 pub(super) use close_lex::{prose_spans, starts_js_line, starts_ts_decl};
+use lookahead::has_later_close_before_open;
 
 use super::{
     CLOSE, NAME, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
@@ -24,6 +26,7 @@ pub(super) enum CloseScan {
     Python,
     Json,
     Html,
+    Markdown,
     Code,
     Heuristic,
 }
@@ -59,7 +62,8 @@ fn role_from_language(language: &str) -> Option<CloseScan> {
         "javascript" | "js" | "mjs" | "typescript" | "ts" => Some(CloseScan::Js),
         "tsx" | "jsx" => Some(CloseScan::Jsx),
         "json" => Some(CloseScan::Json),
-        "html" | "svg" | "markdown" | "md" => Some(CloseScan::Html),
+        "html" | "svg" => Some(CloseScan::Html),
+        "markdown" | "md" => Some(CloseScan::Markdown),
         _ => None,
     }
 }
@@ -70,12 +74,13 @@ fn role_from_name(named: &str) -> Option<CloseScan> {
         "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
         "python" | "py" => Some(CloseScan::Python),
         "deck" | "slides" | "presentation" | "json" => Some(CloseScan::Json),
-        "html" | "svg" | "markdown" | "md" | "document" => Some(CloseScan::Html),
+        "html" | "svg" => Some(CloseScan::Html),
+        "markdown" | "md" | "document" => Some(CloseScan::Markdown),
         _ => None,
     }
 }
 
-fn close_at(content: &str, at: usize) -> Option<usize> {
+pub(super) fn close_at(content: &str, at: usize) -> Option<usize> {
     let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
     let bytes = content.as_bytes();
     let end_name = at.checked_add(close_name.len())?;
@@ -103,136 +108,6 @@ fn open_at(bytes: &[u8], at: usize) -> bool {
         )
 }
 
-/// Returns true when another closing tag appears after `after_pos` before any next opening tag,
-/// respecting language-specific comments, quoted strings, and word-internal apostrophes.
-/// `wrapper` is the length of a still-open backtick fence wrapping a Python body; its closing
-/// line ends the wrapper rather than opening a new prose fence.
-fn has_later_close_before_open(
-    content: &str,
-    after_pos: usize,
-    lang: CommentLang,
-    mut wrapper: Option<usize>,
-) -> bool {
-    let bytes = content.as_bytes();
-    let len = bytes.len();
-    let mut i = after_pos;
-    let mut scratch = Vec::new();
-    let mut line_is_js = false;
-    let mut code_line = false;
-    let mut at_line_start = false;
-    let mut prev_is_floor_lhs = false;
-    while i < len {
-        if close_at(content, i).is_some() {
-            return true;
-        }
-        if open_at(bytes, i) {
-            return false;
-        }
-        let b = bytes.get(i).copied().unwrap_or(0);
-        if b == b'\n' {
-            line_is_js = false;
-            at_line_start = true;
-            prev_is_floor_lhs = false;
-            i += 1;
-            code_line = lang != CommentLang::Python && starts_source_line(content, i);
-            continue;
-        }
-        if matches!(b, b' ' | b'\t') {
-            i += 1;
-            continue;
-        }
-        let was_line_start = at_line_start;
-        let was_floor_lhs = prev_is_floor_lhs;
-        at_line_start = false;
-        prev_is_floor_lhs = false;
-
-        let is_slash_comment = b == b'/'
-            && byte_at(bytes, i.saturating_add(1)) == Some(b'/')
-            && match lang {
-                CommentLang::Js => true,
-                CommentLang::Python => false,
-                CommentLang::Code => {
-                    !(!line_is_js && was_floor_lhs && has_floor_div_rhs(bytes, i.saturating_add(2)))
-                }
-            };
-        let is_hash_comment = b == b'#'
-            && match lang {
-                CommentLang::Js => false,
-                CommentLang::Python => true,
-                CommentLang::Code => !is_js_private_ident(bytes, i),
-            };
-
-        if is_slash_comment || is_hash_comment {
-            let eol = line_end(bytes, i);
-            if comment_text_has_close(content, i, &line_spans(bytes, i, eol)) {
-                return true;
-            }
-            i = eol;
-        } else if b == b'/'
-            && byte_at(bytes, i.saturating_add(1)) == Some(b'/')
-            && lang == CommentLang::Code
-        {
-            i = i.saturating_add(2);
-        } else if b == b'\'' && is_word_apostrophe(content, i, lang) {
-            i += 1;
-        } else if lang != CommentLang::Js
-            && (b == b'"' || b == b'\'')
-            && byte_at(bytes, i.saturating_add(1)) == Some(b)
-            && byte_at(bytes, i.saturating_add(2)) == Some(b)
-        {
-            let (next, closed) = skip_triple_quoted(bytes, i, b);
-            i = if closed { next } else { i + 1 };
-        } else if lang == CommentLang::Python && (b == b'"' || b == b'\'') {
-            let (next, closed) = skip_line_string(bytes, i, b);
-            i = if closed { next } else { i + 1 };
-        } else if lang == CommentLang::Python && b == b'`' {
-            match wrapper.and_then(|w| wrapper_close_end(content, i, w)) {
-                Some(eol) => {
-                    wrapper = None;
-                    i = eol;
-                }
-                None => i = skip_md_backticks(bytes, i),
-            }
-        } else if b == b'`' {
-            let template = code_line || line_is_js;
-            if !template && backtick_run(bytes, i) >= 2 {
-                // Prose runs of two or more backticks are Markdown examples.
-                i = skip_md_backticks(bytes, i);
-            } else if let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch) {
-                i = if closed { next } else { i + 1 };
-            } else {
-                i += 1;
-            }
-        } else if lang != CommentLang::Python
-            && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
-        {
-            i = if closed { next } else { i + 1 };
-        } else {
-            if lang == CommentLang::Code {
-                if was_line_start && starts_js_line(content, i) {
-                    line_is_js = true;
-                }
-                if b == b'=' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
-                    line_is_js = true;
-                    i = i.saturating_add(2);
-                    continue;
-                }
-                if matches!(b, b'=' | b'!')
-                    && byte_at(bytes, i.saturating_add(1)) == Some(b'=')
-                    && byte_at(bytes, i.saturating_add(2)) == Some(b'=')
-                {
-                    line_is_js = true;
-                    i = i.saturating_add(3);
-                    continue;
-                }
-                prev_is_floor_lhs = b.is_ascii_alphanumeric() || matches!(b, b'_' | b')' | b']');
-            }
-            i += 1;
-        }
-    }
-    false
-}
-
 /// Scans a line comment body starting at `from` until `\n` or EOF.
 /// Returns `Ok((start, end))` if a genuine closing tag (no later close before the next open)
 /// appears on the same line, or `Err(next_pos)` at the end of the line. A candidate inside a
@@ -241,7 +116,7 @@ fn scan_line_comment(
     content: &str,
     from: usize,
     lang: CommentLang,
-    wrapper: Option<usize>,
+    wrapper: Option<(u8, usize)>,
     protected: &mut Vec<(usize, usize)>,
 ) -> Result<(usize, usize), usize> {
     let bytes = content.as_bytes();
@@ -259,6 +134,16 @@ fn scan_line_comment(
             quoted.next();
             continue;
         }
+        if let Some(quote @ (b'\'' | b'"')) = byte_at(bytes, k)
+            && open_at(bytes, k + 1)
+            && let (next, true) = skip_line_string(bytes, k, quote)
+            && next <= eol
+        {
+            protected.push((k, next));
+            k = next;
+            while quoted.next_if(|&&(_, end)| end <= k).is_some() {}
+            continue;
+        }
         if let Some(end) = close_at(content, k) {
             let later = match suffix_boundary(content, end, eol, lang, &spans) {
                 Some(SuffixBoundary::Close) => true,
@@ -268,6 +153,7 @@ fn scan_line_comment(
             if !later {
                 return Ok((k, end));
             }
+            protected.push((k, end));
             k = end;
             continue;
         }
@@ -860,21 +746,33 @@ fn find_close_python(
     let bytes = content.as_bytes();
     let len = bytes.len();
     let (wrapper_at, mut wrapper) =
-        wrapper_fence(bytes, from).map_or((0, None), |(at, n)| (at, Some(n)));
+        wrapper_fence(bytes, from).map_or((0, None), |(at, marker, n)| (at, Some((marker, n))));
     let mut i = from;
     while i < len {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
         let b = bytes.get(i).copied().unwrap_or(0);
-        if b == b'`' {
-            match wrapper.filter(|_| i > wrapper_at) {
-                Some(w) if let Some(next) = wrapper_close_end(content, i, w) => {
-                    wrapper = None;
-                    i = next;
+        if b == b'`' || b == b'~' {
+            let run = marker_run(bytes, i, b).max(1);
+            let closed = if let Some((marker, w)) = wrapper
+                && i > wrapper_at
+                && marker == b
+                && let Some(next) = wrapper_close_end(content, i, marker, w)
+            {
+                wrapper = None;
+                i = next;
+                true
+            } else {
+                false
+            };
+            if !closed {
+                if b == b'`' || wrapper.is_some_and(|(marker, _)| marker == b) {
+                    // One step per run keeps long delimiter runs linear.
+                    i += run;
+                } else {
+                    i += 1;
                 }
-                // One step per run keeps long delimiter runs linear.
-                _ => i += backtick_run(bytes, i).max(1),
             }
         } else if b == b'#' {
             let start = i;
@@ -935,10 +833,53 @@ fn find_close_json(
     None
 }
 
-fn in_protected(pos: usize, protected: &[(usize, usize)]) -> bool {
-    protected
-        .iter()
-        .any(|&(start, end)| pos >= start && pos < end)
+#[cfg(test)]
+thread_local! {
+    static INTERVAL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_visits(count: usize) {
+    INTERVAL_VISITS.with(|visits| visits.set(visits.get().saturating_add(count)));
+}
+
+#[cfg(test)]
+pub(super) fn reset_interval_visits() {
+    INTERVAL_VISITS.with(|visits| visits.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn interval_visits() -> usize {
+    INTERVAL_VISITS.with(|visits| visits.get())
+}
+
+/// Coverage counts for every byte position: O(content + intervals) time and O(content) space,
+/// handling nested, overlapping and out-of-order intervals.
+fn protected_coverage(len: usize, protected: &[(usize, usize)]) -> Vec<i32> {
+    #[cfg(test)]
+    record_visits(protected.len());
+    if protected.is_empty() {
+        return Vec::new();
+    }
+    let mut cover = vec![0_i32; len.saturating_add(1)];
+    for &(start, end) in protected {
+        let start = start.min(len);
+        let end = end.min(len);
+        if start < end {
+            if let Some(slot) = cover.get_mut(start) {
+                *slot = slot.saturating_add(1);
+            }
+            if let Some(slot) = cover.get_mut(end) {
+                *slot = slot.saturating_sub(1);
+            }
+        }
+    }
+    let mut running = 0_i32;
+    for slot in &mut cover {
+        running = running.saturating_add(*slot);
+        *slot = running;
+    }
+    cover
 }
 
 fn find_close_heuristic(
@@ -946,6 +887,7 @@ fn find_close_heuristic(
     from: usize,
     protected: &[(usize, usize)],
 ) -> Option<(usize, usize)> {
+    let cover = protected_coverage(content.len(), protected);
     let mut first: Option<(usize, usize)> = None;
     let mut search = from;
     let close_name = str_slice(CLOSE, 0..CLOSE.len() - 1);
@@ -957,7 +899,9 @@ fn find_close_heuristic(
             search = start + 1;
             continue;
         };
-        if in_protected(start, protected) {
+        #[cfg(test)]
+        record_visits(1);
+        if cover.get(start).copied().unwrap_or(0) > 0 {
             search = end;
             continue;
         }
@@ -983,9 +927,31 @@ pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<
         CloseScan::Jsx => find_close_js(content, from, true, &mut protected),
         CloseScan::Python => find_close_python(content, from, &mut protected),
         CloseScan::Json => find_close_json(content, from, &mut protected),
-        CloseScan::Html => close_html::find_close_html(content, from, &mut protected),
+        CloseScan::Html => close_html::find_close_html(content, from, &mut protected, false),
+        CloseScan::Markdown => close_html::find_close_html(content, from, &mut protected, true),
         CloseScan::Code => find_close_code(content, from, &mut protected),
         CloseScan::Heuristic => None,
     };
     scanned.or_else(|| find_close_heuristic(content, from, &protected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_coverage_handles_nested_overlapping_and_out_of_order_spans() {
+        let spans = [(8, 12), (2, 15), (6, 10), (4, 5)];
+        let cover = protected_coverage(20, &spans);
+        for position in 0..20 {
+            let expected = spans
+                .iter()
+                .any(|&(start, end)| position >= start && position < end);
+            assert_eq!(
+                cover.get(position).copied().unwrap_or(0) > 0,
+                expected,
+                "position {position}"
+            );
+        }
+    }
 }

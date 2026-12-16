@@ -1,5 +1,6 @@
 //! HTML and `<script>` raw-text closing-tag scanner for `<rantai-artifact>`.
 
+use super::super::markdown;
 use super::{byte_at, close_at, skip_js_token};
 
 fn is_script_open(bytes: &[u8], at: usize) -> bool {
@@ -66,10 +67,13 @@ pub(super) fn find_close_html(
     content: &str,
     from: usize,
     protected: &mut Vec<(usize, usize)>,
+    markdown: bool,
 ) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
+    // The body can begin with a fence immediately after the header.
+    let body = content.get(from..)?;
     let mut in_tag = false;
     let mut opening_script = false;
     let mut prev_tag_byte = 0_u8;
@@ -118,6 +122,25 @@ pub(super) fn find_close_html(
                     protected.push((start, i));
                     break;
                 }
+                i += 1;
+            }
+            continue;
+        }
+        if markdown && matches!(b, b'`' | b'~') {
+            let at = i - from;
+            let next = if b == b'`' {
+                Some(markdown::skip_backtick_run(body, at, at))
+            } else {
+                markdown::skip_fence(body, at, at)
+            };
+            // An unmatched wrapper leaves the true close available to recovery.
+            if next == Some(at) {
+                return None;
+            }
+            if let Some(end) = next {
+                protected.push((i, from + end));
+                i = from + end;
+            } else {
                 i += 1;
             }
             continue;

@@ -3415,6 +3415,514 @@
           "language": "javascript"
         }
       ]
+    },
+    {
+      "name": "spec probe 10",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n~~~xml\n</rantai-artifact>\n~~~",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 13",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n\n    </rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 16",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\n<!-- </rantai-artifact> -->",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 35",
+      "content": "<rantai-artifact kind=code>import math\nprint(math.pi)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import math\nprint(math.pi)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 36",
+      "content": "<rantai-artifact kind=code>import os, sys\nprint(sys.platform)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import os, sys\nprint(sys.platform)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 37",
+      "content": "<rantai-artifact kind=code>import numpy as np\nprint(np.arange(3))</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import numpy as np\nprint(np.arange(3))",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 40",
+      "content": "<rantai-artifact kind=code>function f(x:  number) { return x }</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "function f(x:  number) { return x }",
+          "unnamed": true,
+          "language": "typescript"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 41",
+      "content": "<rantai-artifact kind=code>const config = {value: numberOfItems}</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const config = {value: numberOfItems}",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 43",
+      "content": "<rantai-artifact kind=code>import{readFile}from \"node:fs\"</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import{readFile}from \"node:fs\"",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "spec probe 50",
+      "content": "<rantai-artifact kind=notes>İstanbul</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "İstanbul",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "spec probe 54",
+      "content": "<rantai-artifact kind=markdown>Use `</rantai-artifact>`.</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "Use `</rantai-artifact>`.",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "spec probe 55",
+      "content": "<rantai-artifact kind=markdown>Example:\n```xml\n</rantai-artifact>\n```</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "Example:\n```xml\n</rantai-artifact>\n```",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "spec probe 56",
+      "content": "Write \"<rantai-artifact kind=svg><svg/></rantai-artifact>\" here.",
+      "artifacts": []
+    },
+    {
+      "name": "spec probe 57",
+      "content": "<!-- <rantai-artifact kind=svg><svg/></rantai-artifact> -->",
+      "artifacts": []
+    },
+    {
+      "name": "spec probe 84",
+      "content": "<rantai-artifact kind=js title=    \"x > y\">alert(1)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "x > y",
+          "body": "alert(1)",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "outer quotes ignore a tag with single-quoted attributes",
+      "content": "Write \"<rantai-artifact kind=svg title='A > B'><svg/></rantai-artifact>\" here.",
+      "artifacts": []
+    },
+    {
+      "name": "outer single quotes ignore a tag beside an apostrophe",
+      "content": "It's inside '<rantai-artifact kind=svg><svg/></rantai-artifact>' here.",
+      "artifacts": []
+    },
+    {
+      "name": "outer quotes ignore a multiline example and show the next tag",
+      "quotedRanges": [[7, 59]],
+      "content": "Write \"<rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>\" here.\n<rantai-artifact kind=svg><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "outer multiline HTML comment ignores a tag and shows the next tag",
+      "quotedRanges": [[5, 55]],
+      "content": "<!--\n<rantai-artifact kind=svg><svg/></rantai-artifact>\n-->\n<rantai-artifact kind=svg><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "markdown document protects a tilde fence",
+      "content": "<rantai-artifact kind=markdown>Example:\n~~~xml\n</rantai-artifact>\n~~~</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "Example:\n~~~xml\n</rantai-artifact>\n~~~",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "recovery B: many protected literal closes stay in one incomplete script",
+      "content": "<rantai-artifact kind=js>s=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\n",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "s=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";",
+          "unnamed": true,
+          "language": "javascript",
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "recovery B control: the same literal closes end at a real close",
+      "content": "<rantai-artifact kind=js>s=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "s=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";\ns=\"</rantai-artifact>\";",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "inference: compact type import is JavaScript",
+      "content": "<rantai-artifact kind=code>import type{Foo}from\"x\"</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import type{Foo}from\"x\"",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "inference: namespace import with compact from is JavaScript",
+      "content": "<rantai-artifact kind=code>import*as fs from\"node:fs\"</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import*as fs from\"node:fs\"",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "inference: type annotation with many spaces is TypeScript",
+      "content": "<rantai-artifact kind=code>const a:  boolean = true</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const a:  boolean = true",
+          "unnamed": true,
+          "language": "typescript"
+        }
+      ]
+    },
+    {
+      "name": "outer single quotes ignore a contraction inside the example",
+      "content": "'It's <rantai-artifact kind=svg><svg/></rantai-artifact>'",
+      "artifacts": []
+    },
+    {
+      "name": "indented Python return after a blank line",
+      "content": "<rantai-artifact kind=python>def strip(s):\n    # Remove </rantai-artifact>\n\n    return s.strip()</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "def strip(s):\n    # Remove </rantai-artifact>\n\n    return s.strip()",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "indented Python call after a blank line",
+      "content": "<rantai-artifact kind=python>if True:\n    # Ignore </rantai-artifact>\n\n    print(1)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "if True:\n    # Ignore </rantai-artifact>\n\n    print(1)",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "multiline JS named imports",
+      "content": "<rantai-artifact kind=code>import {\n  readFile,\n  writeFile\n} from \"node:fs\"</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import {\n  readFile,\n  writeFile\n} from \"node:fs\"",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "default and named imports split across lines",
+      "content": "<rantai-artifact kind=code>import React,\n{ useState } from \"react\"</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import React,\n{ useState } from \"react\"",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "default import with module on next line",
+      "content": "<rantai-artifact kind=code>import fs from\n\"node:fs\"</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "import fs from\n\"node:fs\"",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "completed example fence in unfinished Markdown",
+      "content": "<rantai-artifact kind=markdown>Example:\n```xml\n</rantai-artifact>\n```",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "Example:\n```xml\n</rantai-artifact>\n```",
+          "language": null,
+          "unnamed": true,
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "Markdown wrapper begins at body start",
+      "content": "<rantai-artifact kind=markdown>```xml\n</rantai-artifact>\n```</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "</rantai-artifact>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "tilde example at body start followed by prose",
+      "content": "<rantai-artifact kind=markdown>~~~xml\n</rantai-artifact>\n~~~\nMore.</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "~~~xml\n</rantai-artifact>\n~~~\nMore.",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "inch mark before a real quoted header",
+      "content": "The height is 12\".\n\n<rantai-artifact kind=\"svg\"><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "unpaired quote cannot cross paragraphs into a header",
+      "content": "Use the double quote (\").\n\n<rantai-artifact kind=\"svg\"><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "complete inline span inside unfinished Markdown",
+      "content": "<rantai-artifact kind=markdown>Use `</rantai-artifact>` here.",
+      "artifacts": [
+        {
+          "slug": "markdown-1",
+          "kind": "markdown",
+          "title": "Document",
+          "body": "Use `</rantai-artifact>` here.",
+          "language": null,
+          "unnamed": true,
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "unfinished Python comment with a quoted example after a literal close",
+      "content": "<rantai-artifact kind=python># Strip </rantai-artifact>\r\n# Example: \"<rantai-artifact kind=svg><svg/></rantai-artifact>\"",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip </rantai-artifact>\n# Example: \"<rantai-artifact kind=svg><svg/></rantai-artifact>\"",
+          "unnamed": true,
+          "language": "python",
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "unfinished JS statement with a quoted example after a literal close",
+      "content": "<rantai-artifact kind=\"js\">// </rantai-artifact>\nconst x = \"<rantai-artifact kind=html>hello</rantai-artifact>\"",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// </rantai-artifact>\nconst x = \"<rantai-artifact kind=html>hello</rantai-artifact>\"",
+          "language": "javascript",
+          "unnamed": true,
+          "incomplete": true
+        }
+      ]
     }
   ],
   "fence_cases": [

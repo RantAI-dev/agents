@@ -1,5 +1,7 @@
 export type Close = { start: number; end: number };
 export type Span = [number, number];
+import { skipBacktickRun, skipFence } from "./artifactMarkdown";
+
 export type Skip = { next: number; closed: boolean };
 
 function isScriptOpen(content: string, at: number): boolean {
@@ -61,8 +63,11 @@ export function closeInHtml(
   protectedSpans: Span[],
   closeAt: (content: string, at: number) => number,
   skipJsToken: (content: string, from: number, protectedSpans: Span[]) => Skip | null,
+  markdown: boolean,
 ): Close | null {
   let i = from;
+  // The body can begin with a fence immediately after the header.
+  const body = markdown ? content.slice(from) : "";
   let inTag = false;
   let openingScript = false;
   let prevTagChar = "";
@@ -92,6 +97,17 @@ export function closeInHtml(
       const stop = content.indexOf("-->", i + 4);
       if (stop >= 0) protectedSpans.push([i, stop + 3]);
       i = stop < 0 ? content.length : stop + 3;
+      continue;
+    }
+    if (markdown && (c === "`" || c === "~")) {
+      const at = i - from;
+      const next = c === "`" ? skipBacktickRun(body, at, -1) : skipFence(body, at, -1);
+      // An unmatched wrapper leaves the true close available to recovery.
+      if (next === -1) return null;
+      if (next !== null) {
+        protectedSpans.push([i, from + next]);
+        i = from + next;
+      } else i++;
       continue;
     }
     const end = closeAt(content, i);

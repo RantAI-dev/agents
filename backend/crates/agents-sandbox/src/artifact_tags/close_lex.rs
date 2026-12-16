@@ -180,65 +180,6 @@ pub(super) fn backtick_run(bytes: &[u8], at: usize) -> usize {
         .map_or(0, |rest| rest.iter().take_while(|&&b| b == b'`').count())
 }
 
-/// Skips the Markdown backtick run at `at` the CommonMark way: three or more at a line start open
-/// a fence that ends at a closing fence (or the end); fewer open a code span that ends at the next
-/// run of the same length within the paragraph. An unmatched run is literal text.
-pub(super) fn skip_md_backticks(bytes: &[u8], at: usize) -> usize {
-    let len = bytes.len();
-    let n = backtick_run(bytes, at);
-    let after = at + n;
-    if n >= 3 && fence_indent_ok(bytes, at) {
-        let mut k = after;
-        while let Some(nl) = bytes
-            .get(k..)
-            .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
-        {
-            let mut j = k + nl + 1;
-            let spaces = bytes
-                .get(j..)
-                .map_or(0, |r| r.iter().take_while(|&&b| b == b' ').count());
-            j += spaces;
-            let m = backtick_run(bytes, j);
-            let eol = bytes
-                .get(j + m..)
-                .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
-                .map_or(len, |p| j + m + p);
-            let rest_blank = bytes
-                .get(j + m..eol)
-                .is_some_and(|r| r.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r')));
-            if spaces <= 3 && m >= n && rest_blank {
-                return eol;
-            }
-            k = j;
-        }
-        return len;
-    }
-    let mut k = after;
-    while k < len {
-        match byte_at(bytes, k) {
-            Some(b'`') => {
-                let m = backtick_run(bytes, k);
-                if m == n {
-                    return k + m;
-                }
-                k += m;
-            }
-            Some(b'\n') => {
-                let blank = bytes
-                    .get(k + 1..)
-                    .map(|rest| rest.iter().find(|&&b| !matches!(b, b' ' | b'\t' | b'\r')))
-                    .is_none_or(|next| matches!(next, None | Some(b'\n')));
-                if blank {
-                    break;
-                }
-                k += 1;
-            }
-            _ => k += 1,
-        }
-    }
-    after
-}
-
 /// True when `at` starts a physical line after at most three spaces. Looks back at most four bytes,
 /// so a line of many backtick runs stays linear.
 fn fence_indent_ok(bytes: &[u8], at: usize) -> bool {
@@ -252,21 +193,36 @@ fn fence_indent_ok(bytes: &[u8], at: usize) -> bool {
     false
 }
 
-/// The position and length of the backtick fence that wraps a body starting at `from`, if any.
-pub(super) fn wrapper_fence(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+pub(super) fn marker_run(bytes: &[u8], at: usize, marker: u8) -> usize {
+    bytes
+        .get(at..)
+        .map_or(0, |rest| rest.iter().take_while(|&&b| b == marker).count())
+}
+
+/// The position, marker and length of the fence that wraps a body starting at `from`, if any.
+pub(super) fn wrapper_fence(bytes: &[u8], from: usize) -> Option<(usize, u8, usize)> {
     let start = from
         + bytes.get(from..).map_or(0, |r| {
             r.iter().take_while(|b| b.is_ascii_whitespace()).count()
         });
-    let n = backtick_run(bytes, start);
-    (n >= 3).then_some((start, n))
+    let marker = byte_at(bytes, start)?;
+    if marker != b'`' && marker != b'~' {
+        return None;
+    }
+    let n = marker_run(bytes, start, marker);
+    (n >= 3).then_some((start, marker, n))
 }
 
-/// Where the body resumes when `at` starts the closing fence of a `wrapper`-long backtick
-/// wrapper: the end of its line, or a closing tag right after it on the same line.
-pub(super) fn wrapper_close_end(content: &str, at: usize, wrapper: usize) -> Option<usize> {
+/// Where the body resumes when `at` starts the closing fence of a wrapper: the end of its line,
+/// or a closing tag right after it on the same line.
+pub(super) fn wrapper_close_end(
+    content: &str,
+    at: usize,
+    marker: u8,
+    wrapper: usize,
+) -> Option<usize> {
     let bytes = content.as_bytes();
-    let n = backtick_run(bytes, at);
+    let n = marker_run(bytes, at, marker);
     if n < wrapper || !fence_indent_ok(bytes, at) {
         return None;
     }
@@ -284,7 +240,7 @@ pub(super) fn line_spans(bytes: &[u8], from: usize, eol: usize) -> Vec<(usize, u
 pub(crate) fn prose_spans(line: &str) -> Vec<(usize, usize)> {
     let bytes = line.as_bytes();
     paired_runs(bytes, 0, bytes.len(), |at| {
-        super::super::backslash_escaped(bytes, at)
+        super::super::markdown::backslash_escaped(bytes, at)
     })
 }
 
