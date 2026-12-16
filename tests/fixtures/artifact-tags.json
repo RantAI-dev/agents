@@ -1050,6 +1050,34 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "python artifact before prose with a code span keeps its own close",
+      "content": "<rantai-artifact kind=\"python\">print(1) # done</rantai-artifact>\n\nUse `</rantai-artifact>` to close the block.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "compact JS return of a quoted opener stays inside the string",
+      "content": "<rantai-artifact kind=\"js\">// </rantai-artifact>\nfunction example(){return'<rantai-artifact kind=svg><svg/></rantai-artifact>'}</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// </rantai-artifact>\nfunction example(){return'<rantai-artifact kind=svg><svg/></rantai-artifact>'}",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [

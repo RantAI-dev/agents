@@ -177,7 +177,7 @@ fn has_later_close_before_open(content: &str, after_pos: usize, lang: CommentLan
         } else if lang == CommentLang::Python && (b == b'"' || b == b'\'') {
             let (next, closed) = skip_line_string(bytes, i, b);
             i = if closed { next } else { i + 1 };
-        } else if lang != CommentLang::Python
+        } else if (lang != CommentLang::Python || b == b'`')
             && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
         {
             i = if closed { next } else { i + 1 };

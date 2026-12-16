@@ -55,7 +55,46 @@ pub(super) fn is_word_apostrophe(content: &str, at: usize, lang: CommentLang) ->
     if lang != CommentLang::Js && is_python_string_prefix(content.as_bytes(), at) {
         return false;
     }
-    true
+    !follows_expr_keyword(content, at)
+}
+
+/// Keywords a string may directly follow (`return'x'`); a quote after them opens a string.
+const EXPR_KEYWORDS: &[&str] = &[
+    "return",
+    "typeof",
+    "case",
+    "in",
+    "of",
+    "yield",
+    "await",
+    "void",
+    "delete",
+    "throw",
+    "else",
+    "do",
+    "instanceof",
+    "new",
+    "and",
+    "or",
+    "not",
+    "if",
+    "elif",
+    "is",
+];
+
+fn follows_expr_keyword(content: &str, at: usize) -> bool {
+    let Some(before) = content.get(..at) else {
+        return false;
+    };
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_ident_continue(c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    before
+        .get(start..)
+        .is_some_and(|w| EXPR_KEYWORDS.contains(&w))
 }
 
 fn read_ident_end(content: &str, from: usize) -> usize {

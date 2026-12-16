@@ -42,7 +42,36 @@ export function isWordApostrophe(content: string, at: number, lang: CommentLang)
   const prev = content[at - 1] ?? "";
   if (!WORD_CHAR_RE.test(prev)) return false;
   if (lang !== "js" && isPythonStringPrefix(content, at)) return false;
-  return true;
+  return !followsExprKeyword(content, at);
+}
+
+/** Keywords a string may directly follow (`return'x'`); a quote after them opens a string. */
+const EXPR_KEYWORDS = new Set([
+  "return",
+  "typeof",
+  "case",
+  "in",
+  "of",
+  "yield",
+  "await",
+  "void",
+  "delete",
+  "throw",
+  "else",
+  "do",
+  "instanceof",
+  "new",
+  "and",
+  "or",
+  "not",
+  "if",
+  "elif",
+  "is",
+]);
+
+function followsExprKeyword(content: string, at: number): boolean {
+  const word = /[\p{L}\p{N}$_]+$/u.exec(content.slice(0, at))?.[0];
+  return word !== undefined && EXPR_KEYWORDS.has(word);
 }
 
 export function skipWsAndCommentsFwd(content: string, from: number): number {

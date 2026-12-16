@@ -111,7 +111,7 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: Commen
       const s = skipLineString(content, i, c);
       i = s.closed ? s.next : i + 1;
     } else {
-      const t = lang !== "python" ? skipJsToken(content, i, scratch) : null;
+      const t = lang !== "python" || c === "`" ? skipJsToken(content, i, scratch) : null;
       if (t) {
         i = t.closed ? t.next : i + 1;
       } else {
