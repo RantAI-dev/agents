@@ -1,7 +1,7 @@
-//! Idempotent post-commit production of Motion stills and poster (§7.5, §7.6).
+//! Idempotent production of Motion stills and poster (§7.5, §7.6).
 //!
-//! The work is detached from the save response. A failed or unavailable child is recorded as
-//! `failed`/`unavailable` and never as `ready`.
+//! Both the API fast path and the recovery sweep claim through [`claim_artifact_render`], and
+//! every terminal write is fenced on that claim so a stale renderer cannot overwrite a newer one.
 
 use std::collections::BTreeMap;
 
@@ -9,12 +9,35 @@ use agents_db::DbPool;
 use agents_kernel::{ErrorCode, TenantId};
 use agents_motion::Stills;
 use agents_prism::{motion_poster_object_key, motion_still_object_key, scene_build_key};
+use agents_storage::ObjectStore;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::prism_motion_render::{RenderFailure, render_prepare};
-use crate::AppState;
+use super::render::{RenderFailure, render_prepare};
+
+/// A `rendering` claim older than this is abandoned and may be reclaimed by the sweep.
+pub const ARTIFACT_CLAIM_LEASE_SECS: i64 = 600;
+/// A `failed` artifact is attempted at most this many times before it waits for a new input.
+pub const ARTIFACT_ATTEMPT_CAP: i32 = 3;
+/// Minimum wait after a failure before the sweep retries it.
+pub const ARTIFACT_RETRY_BACKOFF_SECS: i64 = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderOutcome {
+    Rendered,
+    /// Already claimed, ready for this input, or terminal until the input changes.
+    Skipped,
+    /// A newer claim took the row before this renderer could publish.
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RenderClaim {
+    attempts: i32,
+    claimed_at: DateTime<Utc>,
+}
 
 fn sha256_bytes_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -48,17 +71,18 @@ struct StoredSource {
 
 async fn load_asset_sources(
     pool: &DbPool,
-    state: &AppState,
-    tenant: Uuid,
+    store: &ObjectStore,
+    tenant: TenantId,
     scene: &agents_motion::schema::Scene,
 ) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
     if scene.assets.is_empty() {
         return Ok(Vec::new());
     }
+    let tenant_uuid = tenant.as_uuid();
     let mut stored = Vec::with_capacity(scene.assets.len());
     {
         let mut tx = pool
-            .begin_tenant(TenantId::from_uuid(tenant), None)
+            .begin_tenant(tenant, None)
             .await
             .map_err(|_| "internal")?;
         for asset in &scene.assets {
@@ -67,7 +91,7 @@ async fn load_asset_sources(
                 "SELECT object_key, mime_type, byte_size FROM chat_attachments \
                  WHERE tenant_id = $1 AND id = $2",
             )
-            .bind(tenant)
+            .bind(tenant_uuid)
             .bind(file_id)
             .fetch_optional(tx.conn())
             .await
@@ -83,7 +107,7 @@ async fn load_asset_sources(
                     "SELECT object_key, content_type, size_bytes FROM project_files \
                      WHERE tenant_id = $1 AND id = $2",
                 )
-                .bind(tenant)
+                .bind(tenant_uuid)
                 .bind(file_id)
                 .fetch_optional(tx.conn())
                 .await
@@ -110,7 +134,7 @@ async fn load_asset_sources(
             return Err("asset_unavailable");
         }
         let expected = normalize_declared_hash(&asset.hash).ok_or("asset_unavailable")?;
-        let bytes = state.storage.get(&source.object_key).await.map_err(|err| {
+        let bytes = store.get(&source.object_key).await.map_err(|err| {
             if err.code == ErrorCode::NotFound {
                 "asset_unavailable"
             } else {
@@ -125,24 +149,117 @@ async fn load_asset_sources(
     Ok(out)
 }
 
-async fn mark_failure(pool: &DbPool, tenant: Uuid, prism_id: Uuid, version: i32, code: &str) {
+/// Atomically claims the right to render one version. Returns `None` when another caller holds a
+/// live claim, a ready row already matches this input, or the artifact is terminal until config
+/// changes.
+async fn claim_artifact_render(
+    pool: &DbPool,
+    tenant: TenantId,
+    prism_id: Uuid,
+    version: i32,
+) -> Result<Option<RenderClaim>, &'static str> {
+    let tenant_uuid = tenant.as_uuid();
+    let mut tx = pool
+        .begin_tenant(tenant, None)
+        .await
+        .map_err(|_| "internal")?;
+    let version_row: Option<(String, String)> = sqlx::query_as(
+        "SELECT p.kind, v.content_sha256 \
+         FROM prisms p \
+         JOIN prism_versions v ON v.tenant_id = p.tenant_id AND v.prism_id = p.id \
+           AND v.version = $3 \
+         WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
+    )
+    .bind(tenant_uuid)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| "internal")?;
+    let Some((kind, source_sha)) = version_row else {
+        tx.commit().await.map_err(|_| "internal")?;
+        return Ok(None);
+    };
+    if kind != "motion" {
+        tx.commit().await.map_err(|_| "internal")?;
+        return Ok(None);
+    }
+    // `unavailable` is terminal for this input; a changed source or engine fingerprint retries it.
+    let claimed: Option<(i32, DateTime<Utc>)> = sqlx::query_as(
+        "INSERT INTO prism_motion_artifacts \
+           (tenant_id, prism_id, version, state, source_sha256, engine_fingerprint, \
+            attempts, claimed_at, updated_at) \
+         VALUES ($1, $2, $3, 'rendering', $4, $5, 1, now(), now()) \
+         ON CONFLICT (tenant_id, prism_id, version) DO UPDATE SET \
+           state = 'rendering', source_sha256 = EXCLUDED.source_sha256, \
+           engine_fingerprint = EXCLUDED.engine_fingerprint, build_key = NULL, \
+           poster_sha256 = NULL, poster_width = NULL, poster_height = NULL, \
+           attempts = prism_motion_artifacts.attempts + 1, \
+           claimed_at = now(), error_code = NULL, updated_at = now() \
+         WHERE NOT ( \
+           prism_motion_artifacts.state = 'ready' \
+           AND prism_motion_artifacts.source_sha256 = EXCLUDED.source_sha256 \
+           AND prism_motion_artifacts.engine_fingerprint = EXCLUDED.engine_fingerprint \
+         ) AND ( \
+           prism_motion_artifacts.state = 'pending' \
+           OR (prism_motion_artifacts.state = 'rendering' \
+               AND (prism_motion_artifacts.claimed_at IS NULL \
+                    OR prism_motion_artifacts.claimed_at < now() - make_interval(secs => $6))) \
+           OR (prism_motion_artifacts.state = 'failed' \
+               AND prism_motion_artifacts.attempts < $7 \
+               AND prism_motion_artifacts.updated_at < now() - make_interval(secs => $8)) \
+           OR (prism_motion_artifacts.state IN ('ready', 'unavailable') \
+               AND (prism_motion_artifacts.source_sha256 <> EXCLUDED.source_sha256 \
+                    OR prism_motion_artifacts.engine_fingerprint <> EXCLUDED.engine_fingerprint)) \
+         ) \
+         RETURNING attempts, claimed_at",
+    )
+    .bind(tenant_uuid)
+    .bind(prism_id)
+    .bind(version)
+    .bind(&source_sha)
+    .bind(agents_motion::ENGINE_FINGERPRINT)
+    .bind(ARTIFACT_CLAIM_LEASE_SECS)
+    .bind(ARTIFACT_ATTEMPT_CAP)
+    .bind(ARTIFACT_RETRY_BACKOFF_SECS)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| "internal")?;
+    tx.commit().await.map_err(|_| "internal")?;
+    Ok(claimed.map(|(attempts, claimed_at)| RenderClaim {
+        attempts,
+        claimed_at,
+    }))
+}
+
+async fn mark_failure(
+    pool: &DbPool,
+    tenant: TenantId,
+    prism_id: Uuid,
+    version: i32,
+    claim: RenderClaim,
+    code: &str,
+) {
     let state_name = if code == "sandbox_unavailable" {
         "unavailable"
     } else {
         "failed"
     };
-    let Ok(mut tx) = pool.begin_tenant(TenantId::from_uuid(tenant), None).await else {
+    let Ok(mut tx) = pool.begin_tenant(tenant, None).await else {
         return;
     };
     let _ = sqlx::query(
         "UPDATE prism_motion_artifacts \
-         SET state = $4, error_code = $5, poster_sha256 = NULL, poster_width = NULL, \
+         SET state = $6, error_code = $7, poster_sha256 = NULL, poster_width = NULL, \
              poster_height = NULL, updated_at = now() \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND state = 'rendering' AND attempts = $4 AND claimed_at = $5",
     )
-    .bind(tenant)
+    .bind(tenant.as_uuid())
     .bind(prism_id)
     .bind(version)
+    .bind(claim.attempts)
+    .bind(claim.claimed_at)
     .bind(state_name)
     .bind(code)
     .execute(tx.conn())
@@ -150,21 +267,23 @@ async fn mark_failure(pool: &DbPool, tenant: Uuid, prism_id: Uuid, version: i32,
     let _ = tx.commit().await;
 }
 
-/// Renders and stores one version's poster/stills. Repeated calls are idempotent and skip a
-/// ready artifact for the same source and engine.
-pub(crate) async fn render_motion_artifacts(
-    state: &AppState,
-    tenant: Uuid,
+/// Renders and stores one version's poster/stills. Repeated calls are idempotent and share one
+/// claim function with the recovery sweep.
+pub async fn render_motion_artifacts(
+    pool: &DbPool,
+    store: &ObjectStore,
+    tenant: TenantId,
     prism_id: Uuid,
     version: i32,
-) -> Result<(), &'static str> {
-    let Some(pool) = state.db.as_ref() else {
-        return Err("unavailable");
+) -> Result<RenderOutcome, &'static str> {
+    let Some(claim) = claim_artifact_render(pool, tenant, prism_id, version).await? else {
+        return Ok(RenderOutcome::Skipped);
     };
+    let tenant_uuid = tenant.as_uuid();
     type VersionRow = (String, String, Option<Value>, String);
     let (_kind, body, design_snapshot, _content_sha): VersionRow = {
         let mut tx = pool
-            .begin_tenant(TenantId::from_uuid(tenant), None)
+            .begin_tenant(tenant, None)
             .await
             .map_err(|_| "internal")?;
         let row: Option<VersionRow> = sqlx::query_as(
@@ -174,7 +293,7 @@ pub(crate) async fn render_motion_artifacts(
                AND v.version = $3 \
              WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
         )
-        .bind(tenant)
+        .bind(tenant_uuid)
         .bind(prism_id)
         .bind(version)
         .fetch_optional(tx.conn())
@@ -182,76 +301,12 @@ pub(crate) async fn render_motion_artifacts(
         .map_err(|_| "internal")?;
         let Some(row) = row else {
             tx.commit().await.map_err(|_| "internal")?;
-            return Ok(());
+            return Ok(RenderOutcome::Skipped);
         };
         if row.0 != "motion" {
             tx.commit().await.map_err(|_| "internal")?;
-            return Ok(());
+            return Ok(RenderOutcome::Skipped);
         }
-        let claim_sha = row.3.clone();
-        // Claim only when there is no ready artifact for the same source+engine and no fresh
-        // concurrent render already running. The advisory lock serializes duplicate schedules.
-        let lock_key = format!("motion-artifacts:{tenant}:{prism_id}:{version}");
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(&lock_key)
-            .execute(tx.conn())
-            .await
-            .map_err(|_| "internal")?;
-        let existing: Option<(
-            String,
-            String,
-            String,
-            Option<chrono::DateTime<chrono::Utc>>,
-        )> = sqlx::query_as(
-            "SELECT state, source_sha256, engine_fingerprint, claimed_at \
-                 FROM prism_motion_artifacts \
-                 WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 FOR UPDATE",
-        )
-        .bind(tenant)
-        .bind(prism_id)
-        .bind(version)
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| "internal")?;
-        let now = chrono::Utc::now();
-        let fresh_render = existing
-            .as_ref()
-            .is_some_and(|(state_name, _, _, claimed_at)| {
-                state_name == "rendering"
-                    && claimed_at.is_some_and(|at| {
-                        now.signed_duration_since(at) < chrono::Duration::minutes(15)
-                    })
-            });
-        let ready_same = existing
-            .as_ref()
-            .is_some_and(|(state_name, source, engine, _)| {
-                state_name == "ready"
-                    && *source == claim_sha
-                    && *engine == agents_motion::ENGINE_FINGERPRINT
-            });
-        if fresh_render || ready_same {
-            tx.commit().await.map_err(|_| "internal")?;
-            return Ok(());
-        }
-        sqlx::query(
-            "INSERT INTO prism_motion_artifacts \
-               (tenant_id, prism_id, version, state, source_sha256, engine_fingerprint, \
-                attempts, claimed_at, updated_at) \
-             VALUES ($1, $2, $3, 'rendering', $4, $5, 1, now(), now()) \
-             ON CONFLICT (tenant_id, prism_id, version) DO UPDATE SET \
-               state = 'rendering', source_sha256 = EXCLUDED.source_sha256, \
-               engine_fingerprint = EXCLUDED.engine_fingerprint, \
-               attempts = prism_motion_artifacts.attempts + 1, \
-               claimed_at = now(), error_code = NULL, updated_at = now()",
-        )
-        .bind(tenant)
-        .bind(prism_id)
-        .bind(version)
-        .bind(&claim_sha)
-        .bind(agents_motion::ENGINE_FINGERPRINT)
-        .execute(tx.conn())
-        .await
-        .map_err(|_| "internal")?;
         tx.commit().await.map_err(|_| "internal")?;
         row
     };
@@ -259,30 +314,38 @@ pub(crate) async fn render_motion_artifacts(
     let scene = match agents_prism::validate_scene(body.as_bytes(), options) {
         Ok(scene) => scene,
         Err(_) => {
-            mark_failure(pool, tenant, prism_id, version, "motion_invalid").await;
+            mark_failure(pool, tenant, prism_id, version, claim, "motion_invalid").await;
             return Err("motion_invalid");
         }
     };
     let Some((poster_width, poster_height)) = poster_dimensions(scene.width, scene.height) else {
-        mark_failure(pool, tenant, prism_id, version, "invalid_render_target").await;
+        mark_failure(
+            pool,
+            tenant,
+            prism_id,
+            version,
+            claim,
+            "invalid_render_target",
+        )
+        .await;
         return Err("invalid_render_target");
     };
-    let sources = match load_asset_sources(pool, state, tenant, &scene).await {
+    let sources = match load_asset_sources(pool, store, tenant, &scene).await {
         Ok(sources) => sources,
         Err(code) => {
-            mark_failure(pool, tenant, prism_id, version, code).await;
+            mark_failure(pool, tenant, prism_id, version, claim, code).await;
             return Err(code);
         }
     };
     let prepared = match render_prepare(body.as_bytes(), &sources).await {
         Ok(prepared) => prepared,
         Err(RenderFailure { code }) => {
-            mark_failure(pool, tenant, prism_id, version, code).await;
+            mark_failure(pool, tenant, prism_id, version, claim, code).await;
             return Err(code);
         }
     };
     if prepared.stills.len() != scene.assets.len() {
-        mark_failure(pool, tenant, prism_id, version, "verify_failed").await;
+        mark_failure(pool, tenant, prism_id, version, claim, "verify_failed").await;
         return Err("verify_failed");
     }
     let mut check_stills = Stills::new();
@@ -290,14 +353,14 @@ pub(crate) async fn render_motion_artifacts(
     let mut still_rows = Vec::new();
     for (asset, normalized) in scene.assets.iter().zip(prepared.stills.iter()) {
         if normalized.asset_id != asset.id {
-            mark_failure(pool, tenant, prism_id, version, "verify_failed").await;
+            mark_failure(pool, tenant, prism_id, version, claim, "verify_failed").await;
             return Err("verify_failed");
         }
         if check_stills
             .insert_png(&asset.id, &normalized.png, asset.width, asset.height)
             .is_err()
         {
-            mark_failure(pool, tenant, prism_id, version, "asset_unavailable").await;
+            mark_failure(pool, tenant, prism_id, version, claim, "asset_unavailable").await;
             return Err("asset_unavailable");
         }
         let sha = sha256_bytes_hex(&normalized.png);
@@ -313,14 +376,13 @@ pub(crate) async fn render_motion_artifacts(
         .insert_png("__poster__", &prepared.poster, poster_width, poster_height)
         .is_err()
     {
-        mark_failure(pool, tenant, prism_id, version, "verify_failed").await;
+        mark_failure(pool, tenant, prism_id, version, claim, "verify_failed").await;
         return Err("verify_failed");
     }
     let poster_sha = sha256_bytes_hex(&prepared.poster);
-    let tenant_text = tenant.to_string();
+    let tenant_text = tenant_uuid.to_string();
     for (_, _, sha, png) in &still_rows {
-        if state
-            .storage
+        if store
             .put(
                 &motion_still_object_key(&tenant_text, sha),
                 png,
@@ -329,12 +391,11 @@ pub(crate) async fn render_motion_artifacts(
             .await
             .is_err()
         {
-            mark_failure(pool, tenant, prism_id, version, "internal").await;
+            mark_failure(pool, tenant, prism_id, version, claim, "internal").await;
             return Err("internal");
         }
     }
-    if state
-        .storage
+    if store
         .put(
             &motion_poster_object_key(&tenant_text, &poster_sha),
             &prepared.poster,
@@ -343,7 +404,7 @@ pub(crate) async fn render_motion_artifacts(
         .await
         .is_err()
     {
-        mark_failure(pool, tenant, prism_id, version, "internal").await;
+        mark_failure(pool, tenant, prism_id, version, claim, "internal").await;
         return Err("internal");
     }
     let build_key = scene_build_key(
@@ -353,9 +414,26 @@ pub(crate) async fn render_motion_artifacts(
         design_snapshot.as_ref(),
     );
     let mut tx = pool
-        .begin_tenant(TenantId::from_uuid(tenant), None)
+        .begin_tenant(tenant, None)
         .await
         .map_err(|_| "internal")?;
+    let locked: Option<(String, i32, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT state, attempts, claimed_at FROM prism_motion_artifacts \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 FOR UPDATE",
+    )
+    .bind(tenant_uuid)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| "internal")?;
+    let owns_claim = locked.is_some_and(|(state, attempts, claimed_at)| {
+        state == "rendering" && attempts == claim.attempts && claimed_at == claim.claimed_at
+    });
+    if !owns_claim {
+        tx.rollback().await.map_err(|_| "internal")?;
+        return Ok(RenderOutcome::Superseded);
+    }
     for (asset_id, source_sha, sha, png) in &still_rows {
         let width = scene
             .assets
@@ -377,7 +455,7 @@ pub(crate) async fn render_motion_artifacts(
                width = EXCLUDED.width, height = EXCLUDED.height, \
                byte_size = EXCLUDED.byte_size, updated_at = now()",
         )
-        .bind(tenant)
+        .bind(tenant_uuid)
         .bind(prism_id)
         .bind(version)
         .bind(asset_id)
@@ -390,22 +468,30 @@ pub(crate) async fn render_motion_artifacts(
         .await
         .map_err(|_| "internal")?;
     }
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE prism_motion_artifacts \
-         SET state = 'ready', build_key = $4, poster_sha256 = $5, poster_width = $6, \
-             poster_height = $7, error_code = NULL, updated_at = now() \
-         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+         SET state = 'ready', build_key = $6, poster_sha256 = $7, poster_width = $8, \
+             poster_height = $9, error_code = NULL, updated_at = now() \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
+           AND state = 'rendering' AND attempts = $4 AND claimed_at = $5",
     )
-    .bind(tenant)
+    .bind(tenant_uuid)
     .bind(prism_id)
     .bind(version)
+    .bind(claim.attempts)
+    .bind(claim.claimed_at)
     .bind(&build_key)
     .bind(&poster_sha)
     .bind(i64::from(poster_width))
     .bind(i64::from(poster_height))
     .execute(tx.conn())
     .await
-    .map_err(|_| "internal")?;
+    .map_err(|_| "internal")?
+    .rows_affected();
+    if updated == 0 {
+        tx.rollback().await.map_err(|_| "internal")?;
+        return Ok(RenderOutcome::Superseded);
+    }
     tx.commit().await.map_err(|_| "internal")?;
-    Ok(())
+    Ok(RenderOutcome::Rendered)
 }

@@ -1,0 +1,671 @@
+//! Motion recovery sweep: pending/missing artifacts, stale claims, concurrent ticks and missing
+//! comment placements, each with a negative control.
+
+use std::path::{Path, PathBuf};
+
+use agents_db::DbPool;
+use agents_kernel::{TenantId, UserId};
+use agents_storage::ObjectStore;
+use agents_worker::motion::sweep_motion_tenant;
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{BoxError, seed_tenant, test_urls};
+
+const CHILD_FLAG: &str = "MOTION_SWEEP_TEST_CHILD";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+    }
+    out
+}
+
+fn scene() -> Value {
+    json!({
+        "schema": 1, "width": 1920, "height": 1080, "fps": 30,
+        "durationFrames": 90, "background": "#ffd382", "seed": 819, "assets": [],
+        "scenes": [{
+            "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
+            "layers": [{
+                "id": "dot", "type": "shape", "name": "Dot", "z": 1,
+                "inFrame": 0, "outFrameExclusive": 90, "box": [900, 500, 120, 120],
+                "shape": "ellipse", "fill": "#ff8a00"
+            }]
+        }]
+    })
+}
+
+fn child_binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AGENTS_MOTION_RENDER_BIN").map(PathBuf::from) {
+        return path.is_file().then_some(path);
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().take(8) {
+            candidates.push(ancestor.join("agents-motion-render"));
+            candidates.push(ancestor.join("deps").join("agents-motion-render"));
+        }
+    }
+    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from) {
+        candidates.push(target.join("debug").join("agents-motion-render"));
+    }
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/agents-motion-render"),
+    );
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// Runs the current test as a child with renderer environment variables, or returns `true` when
+/// this process is that child. The wrapper counts renderer invocations for the concurrency proof.
+async fn enter_render_child(test_name: &str) -> Result<bool, BoxError> {
+    if std::env::var(CHILD_FLAG).ok().as_deref() == Some(test_name) {
+        return Ok(true);
+    }
+    if test_urls()?.is_none() {
+        return Ok(false);
+    }
+    let Some(real_bin) = child_binary() else {
+        eprintln!("skipped motion sweep render test: agents-motion-render not built");
+        return Ok(false);
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "motion-sweep-render-{}-{}",
+        Uuid::now_v7().simple(),
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let wrapper = dir.join("render-wrapper.sh");
+    let count_file = dir.join("render-count");
+    std::fs::write(
+        &wrapper,
+        "#!/bin/sh\nprintf 'x\\n' >> \"$MOTION_TEST_COUNT_FILE\"\nexec \"$MOTION_TEST_REAL_BIN\" \"$@\"\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let exe = std::env::current_exe()?;
+    let output = tokio::process::Command::new(exe)
+        .args([test_name, "--nocapture"])
+        .env(CHILD_FLAG, test_name)
+        .env("MOTION_RENDER_BIN", &wrapper)
+        .env("MOTION_TEST_REAL_BIN", &real_bin)
+        .env("MOTION_TEST_COUNT_FILE", &count_file)
+        .env("MOTION_RENDER_SKIP_SELFTEST", "1")
+        .env("MOTION_RENDER_TIMEOUT_MS", "30000")
+        .output()
+        .await?;
+    let status = output.status;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        status.success(),
+        "motion sweep child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    Ok(false)
+}
+
+fn render_count() -> Result<usize, BoxError> {
+    let path = std::env::var("MOTION_TEST_COUNT_FILE")?;
+    Ok(std::fs::read_to_string(path)?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .count())
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ArtifactRow {
+    state: String,
+    attempts: i32,
+    poster_sha256: Option<String>,
+    error_code: Option<String>,
+    claimed_at: Option<DateTime<Utc>>,
+}
+
+struct Fx {
+    app: DbPool,
+    maint: DbPool,
+    tenant: TenantId,
+    user: UserId,
+    store: ObjectStore,
+    storage_root: PathBuf,
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.storage_root);
+    }
+}
+
+impl Fx {
+    async fn new(suffix: &str) -> Result<Option<Self>, BoxError> {
+        let Some((migrator_url, app_url, maint_url)) = test_urls()? else {
+            return Ok(None);
+        };
+        let migrator = DbPool::connect(&migrator_url, 2).await?;
+        migrator.migrate().await?;
+        let app = DbPool::connect(&app_url, 8).await?;
+        let maint = DbPool::connect(&maint_url, 8).await?;
+        let tenant = TenantId::new();
+        let user = UserId::new();
+        seed_tenant(&app, tenant, user, suffix).await?;
+        let storage_root =
+            std::env::temp_dir().join(format!("motion-sweep-store-{}-{}", suffix, tenant));
+        std::fs::create_dir_all(&storage_root)?;
+        let store = ObjectStore::local(&storage_root);
+        Ok(Some(Self {
+            app,
+            maint,
+            tenant,
+            user,
+            store,
+            storage_root,
+        }))
+    }
+
+    async fn create_prism(&self, body: &Value) -> Result<(Uuid, String), BoxError> {
+        let prism_id = Uuid::now_v7();
+        let body_text = body.to_string();
+        let content_sha = sha256_hex(body_text.as_bytes());
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        sqlx::query(
+            "INSERT INTO prisms \
+               (id, tenant_id, owner_user_id, kind, title, latest_version, created_at, updated_at) \
+             VALUES ($1, $2, $3, 'motion', 'Motion Recovery', 1, now(), now())",
+        )
+        .bind(prism_id)
+        .bind(self.tenant.as_uuid())
+        .bind(self.user.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        Self::insert_version(&mut tx, self.tenant, prism_id, 1, &body_text, &content_sha).await?;
+        tx.commit().await?;
+        Ok((prism_id, content_sha))
+    }
+
+    async fn add_version(
+        &self,
+        prism_id: Uuid,
+        version: i32,
+        body: &Value,
+    ) -> Result<String, BoxError> {
+        let body_text = body.to_string();
+        let content_sha = sha256_hex(body_text.as_bytes());
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        Self::insert_version(
+            &mut tx,
+            self.tenant,
+            prism_id,
+            version,
+            &body_text,
+            &content_sha,
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE prisms SET latest_version = greatest(latest_version, $3), updated_at = now() \
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(version)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(content_sha)
+    }
+
+    async fn insert_version(
+        tx: &mut agents_db::TenantTx<'_>,
+        tenant: TenantId,
+        prism_id: Uuid,
+        version: i32,
+        body_text: &str,
+        content_sha: &str,
+    ) -> Result<(), BoxError> {
+        let manifest_key =
+            format!("tenants/{tenant}/prisms/{prism_id}/versions/{version}/manifest.json");
+        sqlx::query(
+            "INSERT INTO prism_versions \
+               (id, tenant_id, prism_id, version, manifest_object_key, content_sha256, body_content, \
+                design_snapshot_json, entry_file, language, saved_by_person, validation_status, origin) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'motion.json', 'json', true, 'pending', 'person')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant.as_uuid())
+        .bind(prism_id)
+        .bind(version)
+        .bind(manifest_key)
+        .bind(content_sha)
+        .bind(body_text)
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per artifact column under test"
+    )]
+    async fn seed_artifact(
+        &self,
+        prism_id: Uuid,
+        version: i32,
+        source_sha: &str,
+        state: &str,
+        attempts: i32,
+        claimed_at: Option<DateTime<Utc>>,
+        updated_at: DateTime<Utc>,
+    ) -> Result<(), BoxError> {
+        let poster_sha = (state == "ready").then(|| "a".repeat(64));
+        let poster_width = poster_sha.as_ref().map(|_| 1280_i32);
+        let poster_height = poster_sha.as_ref().map(|_| 720_i32);
+        let build_key = poster_sha.as_ref().map(|_| "seed-build".to_owned());
+        let error_code = match state {
+            "failed" => Some("internal"),
+            "unavailable" => Some("sandbox_unavailable"),
+            _ => None,
+        };
+        let mut tx = self.app.begin_tenant(self.tenant, None).await?;
+        sqlx::query(
+            "INSERT INTO prism_motion_artifacts \
+               (tenant_id, prism_id, version, state, source_sha256, build_key, poster_sha256, \
+                poster_width, poster_height, engine_fingerprint, error_code, attempts, claimed_at, \
+                created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), $14)",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(version)
+        .bind(state)
+        .bind(source_sha)
+        .bind(build_key)
+        .bind(poster_sha)
+        .bind(poster_width)
+        .bind(poster_height)
+        .bind(agents_motion::ENGINE_FINGERPRINT)
+        .bind(error_code)
+        .bind(attempts)
+        .bind(claimed_at)
+        .bind(updated_at)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn artifact(
+        &self,
+        prism_id: Uuid,
+        version: i32,
+    ) -> Result<Option<ArtifactRow>, BoxError> {
+        let mut tx = self.app.begin_tenant(self.tenant, None).await?;
+        let row = sqlx::query_as(
+            "SELECT state, attempts, poster_sha256, error_code, claimed_at \
+             FROM prism_motion_artifacts \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(version)
+        .fetch_optional(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    async fn set_engine(
+        &self,
+        prism_id: Uuid,
+        version: i32,
+        fingerprint: &str,
+    ) -> Result<(), BoxError> {
+        let mut tx = self.app.begin_tenant(self.tenant, None).await?;
+        sqlx::query(
+            "UPDATE prism_motion_artifacts SET engine_fingerprint = $4 \
+             WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(version)
+        .bind(fingerprint)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn insert_comment(
+        &self,
+        prism_id: Uuid,
+        version: i32,
+        anchor: &Value,
+    ) -> Result<Uuid, BoxError> {
+        let root_id = Uuid::now_v7();
+        let mut tx = self.app.begin_tenant(self.tenant, Some(self.user)).await?;
+        sqlx::query(
+            "INSERT INTO prism_comments \
+               (id, tenant_id, prism_id, version, author_user_id, author_label, anchor_kind, \
+                anchor_json, body, status) \
+             VALUES ($1, $2, $3, $4, $5, 'Reviewer', 'motion', $6, 'keep it upright', 'open')",
+        )
+        .bind(root_id)
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(version)
+        .bind(self.user.as_uuid())
+        .bind(anchor)
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(root_id)
+    }
+
+    async fn placement(
+        &self,
+        prism_id: Uuid,
+        root_id: Uuid,
+        version: i32,
+    ) -> Result<Option<(String, i32)>, BoxError> {
+        let mut tx = self.app.begin_tenant(self.tenant, None).await?;
+        let row = sqlx::query_as(
+            "SELECT mapping_state, placement_revision FROM prism_comment_placements \
+             WHERE tenant_id = $1 AND prism_id = $2 AND root_id = $3 AND version = $4",
+        )
+        .bind(self.tenant.as_uuid())
+        .bind(prism_id)
+        .bind(root_id)
+        .bind(version)
+        .fetch_optional(tx.conn())
+        .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+}
+
+#[tokio::test]
+async fn motion_sweep_renders_pending_and_missing_artifacts() -> Result<(), BoxError> {
+    const NAME: &str = "motion_sweep_renders_pending_and_missing_artifacts";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new("pending").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, _sha1) = fx.create_prism(&body).await?;
+    let sha2 = fx.add_version(prism_id, 2, &body).await?;
+    // v1 has no artifact row; v2 was left `pending` after a crash between commit and render.
+    fx.seed_artifact(prism_id, 2, &sha2, "pending", 0, None, Utc::now())
+        .await?;
+    // Negative control: `unavailable` is terminal for the same input and must not hot-loop.
+    let (unavailable_prism, unavailable_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(
+        unavailable_prism,
+        1,
+        &unavailable_sha,
+        "unavailable",
+        1,
+        Some(Utc::now()),
+        Utc::now(),
+    )
+    .await?;
+
+    let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(report.rendered, 2, "{report:?}");
+    assert_eq!(report.failed, 0, "{report:?}");
+    for version in [1_i32, 2_i32] {
+        let row = fx
+            .artifact(prism_id, version)
+            .await?
+            .ok_or("artifact row missing after sweep")?;
+        assert_eq!(row.state, "ready");
+        assert_eq!(row.attempts, 1);
+        assert_eq!(row.error_code, None);
+        assert!(row.poster_sha256.is_some());
+    }
+    let skipped = fx
+        .artifact(unavailable_prism, 1)
+        .await?
+        .ok_or("unavailable artifact row vanished")?;
+    assert_eq!(skipped.state, "unavailable");
+    assert_eq!(skipped.attempts, 1);
+    assert_eq!(render_count()?, 2, "one renderer run per recovered version");
+
+    // The next tick has nothing left to recover.
+    let again = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(again.rendered, 0, "{again:?}");
+    assert_eq!(render_count()?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_sweep_reclaims_stale_rendering_claim_only() -> Result<(), BoxError> {
+    const NAME: &str = "motion_sweep_reclaims_stale_rendering_claim_only";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new("stale").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (stale_prism, stale_sha) = fx.create_prism(&body).await?;
+    let stale_at = Utc::now() - Duration::minutes(15);
+    fx.seed_artifact(
+        stale_prism,
+        1,
+        &stale_sha,
+        "rendering",
+        1,
+        Some(stale_at),
+        stale_at,
+    )
+    .await?;
+    let (fresh_prism, fresh_sha) = fx.create_prism(&body).await?;
+    let fresh_at = Utc::now();
+    fx.seed_artifact(
+        fresh_prism,
+        1,
+        &fresh_sha,
+        "rendering",
+        1,
+        Some(fresh_at),
+        fresh_at,
+    )
+    .await?;
+
+    let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(report.rendered, 1, "{report:?}");
+    let reclaimed = fx
+        .artifact(stale_prism, 1)
+        .await?
+        .ok_or("stale artifact row missing")?;
+    assert_eq!(reclaimed.state, "ready");
+    assert_eq!(reclaimed.attempts, 2);
+    let live = fx
+        .artifact(fresh_prism, 1)
+        .await?
+        .ok_or("fresh artifact row missing")?;
+    assert_eq!(live.state, "rendering");
+    assert_eq!(live.attempts, 1);
+    assert_eq!(
+        live.claimed_at.map(|at| at.timestamp_millis()),
+        Some(fresh_at.timestamp_millis()),
+        "the live claim's timestamp must be untouched"
+    );
+    assert_eq!(render_count()?, 1, "the live claim must not render again");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_sweep_concurrent_ticks_render_once() -> Result<(), BoxError> {
+    const NAME: &str = "motion_sweep_concurrent_ticks_render_once";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new("concurrent").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(prism_id, 1, &sha, "pending", 0, None, Utc::now())
+        .await?;
+
+    let (first, second) = tokio::join!(
+        sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50),
+        sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50),
+    );
+    let first = first?;
+    let second = second?;
+    assert_eq!(
+        first.rendered + second.rendered,
+        1,
+        "two concurrent ticks rendered more than once: {first:?} {second:?}"
+    );
+    assert_eq!(first.failed + second.failed, 0, "{first:?} {second:?}");
+    let row = fx
+        .artifact(prism_id, 1)
+        .await?
+        .ok_or("artifact row missing after concurrent sweep")?;
+    assert_eq!(row.state, "ready");
+    assert_eq!(row.attempts, 1, "claim was taken twice");
+    assert_eq!(render_count()?, 1, "renderer ran more than once");
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_sweep_retries_failed_and_changed_config_respects_limits() -> Result<(), BoxError> {
+    const NAME: &str = "motion_sweep_retries_failed_and_changed_config_respects_limits";
+    if !enter_render_child(NAME).await? {
+        return Ok(());
+    }
+    let Some(fx) = Fx::new("failed").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let old = Utc::now() - Duration::minutes(10);
+    let (retry_prism, retry_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(retry_prism, 1, &retry_sha, "failed", 1, Some(old), old)
+        .await?;
+    let (fresh_prism, fresh_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(
+        fresh_prism,
+        1,
+        &fresh_sha,
+        "failed",
+        1,
+        Some(Utc::now()),
+        Utc::now(),
+    )
+    .await?;
+    let (capped_prism, capped_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(capped_prism, 1, &capped_sha, "failed", 3, Some(old), old)
+        .await?;
+    let (unavailable_prism, unavailable_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(
+        unavailable_prism,
+        1,
+        &unavailable_sha,
+        "unavailable",
+        1,
+        Some(old),
+        old,
+    )
+    .await?;
+    // A changed engine fingerprint is a configuration change: ready and unavailable retry.
+    let (ready_old_prism, ready_old_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(ready_old_prism, 1, &ready_old_sha, "ready", 1, None, old)
+        .await?;
+    fx.set_engine(ready_old_prism, 1, "motion-engine/old")
+        .await?;
+    let (unavailable_old_prism, unavailable_old_sha) = fx.create_prism(&body).await?;
+    fx.seed_artifact(
+        unavailable_old_prism,
+        1,
+        &unavailable_old_sha,
+        "unavailable",
+        1,
+        Some(old),
+        old,
+    )
+    .await?;
+    fx.set_engine(unavailable_old_prism, 1, "motion-engine/old")
+        .await?;
+
+    let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(report.rendered, 3, "{report:?}");
+    for prism_id in [retry_prism, ready_old_prism, unavailable_old_prism] {
+        let row = fx
+            .artifact(prism_id, 1)
+            .await?
+            .ok_or("recovered artifact row missing")?;
+        assert_eq!(row.state, "ready");
+        assert_eq!(row.attempts, 2);
+        assert!(row.poster_sha256.is_some());
+    }
+    for (prism_id, expected_state, expected_attempts) in [
+        (fresh_prism, "failed", 1),
+        (capped_prism, "failed", 3),
+        (unavailable_prism, "unavailable", 1),
+    ] {
+        let row = fx
+            .artifact(prism_id, 1)
+            .await?
+            .ok_or("negative-control artifact row missing")?;
+        assert_eq!(row.state, expected_state);
+        assert_eq!(row.attempts, expected_attempts);
+    }
+    assert_eq!(render_count()?, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn motion_sweep_maps_missing_comment_placements() -> Result<(), BoxError> {
+    let Some(fx) = Fx::new("mapping").await? else {
+        return Ok(());
+    };
+    let body = scene();
+    let (prism_id, sha1) = fx.create_prism(&body).await?;
+    let sha2 = fx.add_version(prism_id, 2, &body).await?;
+    // Artifacts are already ready, so this tick only has placement work.
+    fx.seed_artifact(prism_id, 1, &sha1, "ready", 1, None, Utc::now())
+        .await?;
+    fx.seed_artifact(prism_id, 2, &sha2, "ready", 1, None, Utc::now())
+        .await?;
+    let anchor = json!({
+        "schema": 1,
+        "sceneId": "reveal",
+        "startFrame": 0,
+        "endFrameExclusive": 1,
+        "referenceFrame": 0,
+        "sceneOffsetFrames": 0,
+        "fps": 30,
+        "target": {"type": "frame"}
+    });
+    let root_id = fx.insert_comment(prism_id, 1, &anchor).await?;
+    assert_eq!(fx.placement(prism_id, root_id, 2).await?, None);
+
+    let report = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(report.mapped, 1, "{report:?}");
+    assert_eq!(report.rendered, 0, "{report:?}");
+    let placement = fx
+        .placement(prism_id, root_id, 2)
+        .await?
+        .ok_or("missing placement was not mapped")?;
+    assert_eq!(placement, ("exact".to_owned(), 1));
+
+    // A second tick is idempotent and keeps the existing placement revision.
+    let again = sweep_motion_tenant(&fx.maint, &fx.store, fx.tenant, 50).await?;
+    assert_eq!(again.mapped, 0, "{again:?}");
+    assert_eq!(
+        fx.placement(prism_id, root_id, 2).await?,
+        Some(("exact".to_owned(), 1))
+    );
+    Ok(())
+}

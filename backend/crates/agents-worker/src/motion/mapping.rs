@@ -3,35 +3,30 @@
 
 use std::collections::BTreeMap;
 
-use agents_kernel::{ErrorCode, TenantId};
+use agents_db::DbPool;
+use agents_kernel::TenantId;
 use agents_prism::motion_mapping::map_motion_anchor;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::AppState;
-
-fn internal() -> agents_kernel::ApiError {
-    agents_kernel::ApiError::new(ErrorCode::Internal)
-}
+use crate::WorkerError;
 
 /// Creates missing placements on `version` for every open motion root of an earlier version.
-/// Existing placements (including a newer manual re-pin) are left untouched.
-pub(crate) async fn map_motion_placements(
-    state: &AppState,
-    tenant: Uuid,
+/// Existing placements (including a newer manual re-pin) are left untouched. Returns how many
+/// placements were inserted.
+///
+/// # Errors
+/// Returns a database error on failure.
+pub async fn map_motion_placements(
+    pool: &DbPool,
+    tenant: TenantId,
     prism_id: Uuid,
     version: i32,
-) -> Result<(), agents_kernel::ApiError> {
-    let Some(pool) = state.db.as_ref() else {
-        return Ok(());
-    };
-    let tenant_id = TenantId::from_uuid(tenant);
+) -> Result<u64, WorkerError> {
+    let tenant_uuid = tenant.as_uuid();
     type RootRow = (Uuid, i32, Value, String);
     let (target_body, root_rows): (String, Vec<RootRow>) = {
-        let mut tx = pool
-            .begin_tenant(tenant_id, None)
-            .await
-            .map_err(|_| internal())?;
+        let mut tx = pool.begin_tenant(tenant, None).await?;
         let target: Option<(String, String)> = sqlx::query_as(
             "SELECT p.kind, v.body_content \
              FROM prisms p \
@@ -39,19 +34,18 @@ pub(crate) async fn map_motion_placements(
                AND v.version = $3 \
              WHERE p.tenant_id = $1 AND p.id = $2 AND p.deleted_at IS NULL",
         )
-        .bind(tenant)
+        .bind(tenant_uuid)
         .bind(prism_id)
         .bind(version)
         .fetch_optional(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+        .await?;
         let Some((kind, target_body)) = target else {
-            tx.commit().await.map_err(|_| internal())?;
-            return Ok(());
+            tx.commit().await?;
+            return Ok(0);
         };
         if kind != "motion" {
-            tx.commit().await.map_err(|_| internal())?;
-            return Ok(());
+            tx.commit().await?;
+            return Ok(0);
         }
         let rows: Vec<RootRow> = sqlx::query_as(
             "SELECT c.id, c.version, c.anchor_json, sv.body_content \
@@ -64,21 +58,20 @@ pub(crate) async fn map_motion_placements(
                AND c.version < $3 \
              ORDER BY c.id ASC",
         )
-        .bind(tenant)
+        .bind(tenant_uuid)
         .bind(prism_id)
         .bind(version)
         .fetch_all(tx.conn())
-        .await
-        .map_err(|_| internal())?;
-        tx.commit().await.map_err(|_| internal())?;
+        .await?;
+        tx.commit().await?;
         (target_body, rows)
     };
     if root_rows.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let options = agents_prism::ValidateOptions { max_schema: 2 };
     let Ok(target_scene) = agents_prism::validate_scene(target_body.as_bytes(), options) else {
-        return Ok(());
+        return Ok(0);
     };
     let mut source_scenes: BTreeMap<i32, Option<agents_prism::Scene>> = BTreeMap::new();
     let mut mapped = Vec::new();
@@ -107,17 +100,15 @@ pub(crate) async fn map_motion_placements(
         );
         mapped.push((root_id, source_version, outcome));
     }
-    let mut tx = pool
-        .begin_tenant(tenant_id, None)
-        .await
-        .map_err(|_| internal())?;
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let mut inserted = 0_u64;
     for (root_id, source_version, outcome) in mapped {
         let provenance = json!({
             "source": "mapped",
             "fromVersion": source_version,
             "reason": outcome.reason,
         });
-        sqlx::query(
+        inserted += sqlx::query(
             "INSERT INTO prism_comment_placements \
                (tenant_id, prism_id, root_id, version, anchor_json, mapping_state, \
                 placement_revision, provenance_json) \
@@ -127,7 +118,7 @@ pub(crate) async fn map_motion_placements(
                AND c.parent_id IS NULL AND c.status = 'open' AND c.version < $4 \
              ON CONFLICT (tenant_id, prism_id, root_id, version) DO NOTHING",
         )
-        .bind(tenant)
+        .bind(tenant_uuid)
         .bind(prism_id)
         .bind(root_id)
         .bind(version)
@@ -135,9 +126,9 @@ pub(crate) async fn map_motion_placements(
         .bind(outcome.state.as_str())
         .bind(&provenance)
         .execute(tx.conn())
-        .await
-        .map_err(|_| internal())?;
+        .await?
+        .rows_affected();
     }
-    tx.commit().await.map_err(|_| internal())?;
-    Ok(())
+    tx.commit().await?;
+    Ok(inserted)
 }

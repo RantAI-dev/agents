@@ -1,12 +1,13 @@
 //! Post-commit Motion version side effects: map open review threads and schedule artifacts.
 //!
 //! Mapping is durable and idempotent; artifact rendering is detached so a save never waits on
-//! the render child or reports a skipped/failed render as success.
+//! the render child or reports a skipped/failed render as success. The worker recovery sweep
+//! retries anything that a crash, failure or lease expiry leaves behind.
 
+use agents_kernel::TenantId;
+use agents_worker::motion::{map_motion_placements, render_motion_artifacts};
 use uuid::Uuid;
 
-use super::prism_motion_artifacts::render_motion_artifacts;
-use super::prism_motion_mapping::map_motion_placements;
 use crate::AppState;
 
 /// Runs immediately after a Motion version transaction committed. Placement errors are logged
@@ -17,12 +18,17 @@ pub(crate) async fn after_motion_version_saved(
     prism_id: Uuid,
     version: i32,
 ) {
-    if let Err(err) = map_motion_placements(state, tenant, prism_id, version).await {
+    let Some(pool) = state.db.as_ref() else {
+        return;
+    };
+    if let Err(error) =
+        map_motion_placements(pool, TenantId::from_uuid(tenant), prism_id, version).await
+    {
         tracing::warn!(
             tenant_id = %tenant,
             prism_id = %prism_id,
             version,
-            code = err.code.as_str(),
+            error = %error,
             "motion placement mapping failed"
         );
     }
@@ -36,8 +42,20 @@ pub(crate) fn schedule_motion_artifacts(
     prism_id: Uuid,
     version: i32,
 ) {
+    let Some(pool) = state.db.clone() else {
+        return;
+    };
+    let storage = state.storage.clone();
     tokio::spawn(async move {
-        if let Err(code) = render_motion_artifacts(&state, tenant, prism_id, version).await {
+        if let Err(code) = render_motion_artifacts(
+            &pool,
+            &storage,
+            TenantId::from_uuid(tenant),
+            prism_id,
+            version,
+        )
+        .await
+        {
             tracing::warn!(
                 tenant_id = %tenant,
                 prism_id = %prism_id,

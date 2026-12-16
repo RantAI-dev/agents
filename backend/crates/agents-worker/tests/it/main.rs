@@ -5,6 +5,7 @@
 
 mod file_deletion;
 mod knowledge;
+mod motion;
 
 use std::collections::HashSet;
 use std::error::Error;

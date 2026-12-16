@@ -1,5 +1,6 @@
 //! Stateless async worker boundary: fair job dequeue, tenant erasure, dead-lease sweeping, the
-//! deletion of files that are gone, and what is still open with `rantai-kb`.
+//! deletion of files that are gone, what is still open with `rantai-kb`, and Motion artifact and
+//! placement recovery.
 //!
 //! The `jobs` table is deliberately global (no RLS); a claimed job is re-authorized with a fresh
 //! tenant transaction by the handler that executes it.
@@ -8,6 +9,7 @@ pub mod erasure;
 pub mod files;
 pub mod kb_deletions;
 pub mod kb_ingest;
+pub mod motion;
 pub mod queue;
 pub mod sweeper;
 
@@ -42,8 +44,11 @@ const FILE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// Somebody may be waiting to see a document become ready.
 const KNOWLEDGE_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Runs the maintenance half of the worker until Ctrl-C: the dead-lease sweep, the file sweep and
-/// the knowledge sweep.
+/// Motion posters and comment placements recover quickly after a crash or failed render.
+const MOTION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Runs the maintenance half of the worker until Ctrl-C: the dead-lease sweep, the file sweep,
+/// the knowledge sweep and the Motion recovery sweep.
 ///
 /// Job handlers are attached by the composition root and call `queue::dequeue_next_fair`
 /// themselves; the worker loop deliberately never executes a claimed job's side effects.
@@ -73,6 +78,7 @@ pub async fn run() -> Result<(), WorkerError> {
         () = sweep_leases(&pool, Duration::from_secs(tick_secs)) => {}
         () = sweep_files(&pool) => {}
         () = sweep_knowledge(&pool) => {}
+        () = sweep_motion(&pool) => {}
     }
     Ok(())
 }
@@ -130,6 +136,35 @@ async fn sweep_files(pool: &agents_db::DbPool) {
                 "swept stored files"
             ),
             Err(error) => tracing::error!(error = %error, "stored files are not being deleted"),
+        }
+    }
+}
+
+/// Motion artifacts and placements are claimed per version, so a missing store only pauses this
+/// loop and leaves the API fast path and other sweeps running.
+async fn sweep_motion(pool: &agents_db::DbPool) {
+    let store = ObjectStore::from_env_explicit().map_err(WorkerError::StoreNotConfigured);
+    let mut ticker = ticker(MOTION_SWEEP_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let store = match &store {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::error!(error = %error, "motion artifacts cannot recover without storage");
+                continue;
+            }
+        };
+        match motion::sweep_motion(pool, store, motion::DEFAULT_BATCH_LIMIT).await {
+            Ok(report) if report.rendered + report.skipped + report.failed + report.mapped == 0 => {
+            }
+            Ok(report) => tracing::info!(
+                rendered = report.rendered,
+                skipped = report.skipped,
+                failed = report.failed,
+                mapped = report.mapped,
+                "swept motion recovery work"
+            ),
+            Err(error) => tracing::error!(error = %error, "motion recovery sweep failed"),
         }
     }
 }
