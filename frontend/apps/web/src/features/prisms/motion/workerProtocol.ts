@@ -12,9 +12,8 @@ export interface FontBytes {
 
 export interface StillBytes {
   assetId: string;
-  /** The asset's bytes as fetched with the user's session; PNG, or an image the worker normalizes. */
+  /** The server's normalized PNG of the asset (§7.5), fetched with the user's session. */
   bytes: Uint8Array;
-  mime: string;
 }
 
 /** Parent → worker. */
@@ -95,7 +94,7 @@ const bytes = (v: unknown) => v instanceof Uint8Array;
 const any = () => true;
 const listOf = (shape: Shape) => (v: unknown) => Array.isArray(v) && v.every((x) => fits(x, shape));
 const fonts = listOf({ name: str, bytes });
-const stills = listOf({ assetId: str, bytes, mime: str });
+const stills = listOf({ assetId: str, bytes });
 
 /** Exactly these keys, each passing its check: an extra or missing field rejects the message. */
 function fits(value: unknown, shape: Shape): boolean {

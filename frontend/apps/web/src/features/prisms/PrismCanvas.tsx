@@ -64,6 +64,11 @@ export interface PrismCanvasProps {
   actions?: ReactNode;
   /** A film's review drawer opened or closed, so the studio can give the film the room. */
   onReviewOpenChange?: ((open: boolean) => void) | undefined;
+  /**
+   * The Prism changed on the server (a version saved here, or a newer one found): fetch it again
+   * and show `select`, or the latest version when it is null.
+   */
+  onVersionsChanged?: ((select: number | null) => void) | undefined;
 }
 
 /** Ascending versions, so the stepper and Diff can find neighbours. */
@@ -96,6 +101,7 @@ export function PrismCanvas({
   fileUrl,
   actions,
   onReviewOpenChange,
+  onVersionsChanged,
 }: PrismCanvasProps) {
   const [tab, setTab] = useState<CanvasTab>(initialTab);
   const [previewMounted, setPreviewMounted] = useState(initialTab === "preview");
@@ -158,6 +164,8 @@ export function PrismCanvas({
     onSelectVersion: onSelect,
     announce: setNotice,
     reveal: () => setCommentsOpen(true),
+    showLatest: () => onVersionsChanged?.(null),
+    saved: (v) => onVersionsChanged?.(v.version),
   });
   const canPinPreview = isFrameKind(kind);
   const previewPins = previewPinsForVersion(cmt.comments, version);

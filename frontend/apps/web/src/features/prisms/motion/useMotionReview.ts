@@ -2,18 +2,20 @@
 // calls back into the canvas (announce, open the review column, switch version).
 
 import type { PrismVersionDto, RantaiApi } from "@rantai/api-client";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PrismCommentsController } from "../usePrismComments";
 import { browserStore } from "./composer";
 import { useMotionEngine } from "./engine";
 import {
+  timers,
   type MotionReview,
-  type ReviewDeps,
-  type ReviewInputs,
-  createReviewStore,
-} from "./reviewStore";
+  type MotionReviewDeps,
+  createMotionReviewStore,
+} from "./motionReview";
+import type { ReviewInputs } from "./reviewStore";
 
-export type { MotionReview, PendingNote, PlayerCommand } from "./reviewStore";
+export type { MotionReview } from "./motionReview";
+export type { PendingNote, PlayerCommand } from "./reviewStore";
 
 interface Options {
   enabled: boolean;
@@ -26,6 +28,10 @@ interface Options {
   announce: (message: string) => void;
   /** Opens the review column when the player starts a comment. */
   reveal: () => void;
+  /** Fetch the Prism again and show its latest version. */
+  showLatest: () => void;
+  /** A version saved from the review column; the canvas shows it. */
+  saved: (version: PrismVersionDto) => void;
 }
 
 const storage = browserStore();
@@ -44,9 +50,12 @@ export function useMotionReview(o: Options): MotionReview {
     engine,
   };
   const make = () => {
-    const deps = (): ReviewDeps => {
+    const deps = (): MotionReviewDeps => {
       const c = latest.current;
       return {
+        showLatest: c.showLatest,
+        saved: c.saved,
+        schedule: timers,
         api: c.api,
         prismId: c.prismId,
         storage,
@@ -59,7 +68,7 @@ export function useMotionReview(o: Options): MotionReview {
         setStatus: c.cmt.setStatus,
       };
     };
-    return { prismId: o.prismId, store: createReviewStore(deps, inputs) };
+    return { prismId: o.prismId, store: createMotionReviewStore(deps, inputs) };
   };
   const [held, setHeld] = useState(make);
   let store = held.store;
@@ -70,5 +79,6 @@ export function useMotionReview(o: Options): MotionReview {
     store = next.store;
   }
   store.sync(inputs);
+  useEffect(() => store.attach(), [store]);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

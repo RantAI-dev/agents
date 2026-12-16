@@ -3,11 +3,11 @@
 
 import type { PrismCommentDto, PrismVersionDto } from "@rantai/api-client";
 import { diskEngine } from "@rantai/motion-engine/testing";
-import { errorEnvelope, json, mockApi } from "../../../lib/testing";
+import { type SeenRequest, errorEnvelope, json, mockApi } from "../../../lib/testing";
 import type { DraftStore } from "./composer";
 import { type EngineState, readyEngine } from "./engine";
 import type { MotionGeometry } from "./geometry";
-import { type ReviewDeps, createReviewStore } from "./reviewStore";
+import { type MotionReviewDeps, createMotionReviewStore } from "./motionReview";
 import type { MotionLayer, MotionScene } from "./scene";
 
 const rect = (
@@ -170,6 +170,8 @@ export function reviewHarness(
     versions?: PrismVersionDto[];
     storage?: DraftStore;
     engine?: EngineState;
+    /** Answers any request it recognises first; the rest falls through to comment posting. */
+    route?: (req: SeenRequest) => Response | Promise<Response> | null;
   } = {},
 ) {
   const versions = opts.versions ?? [versionOf(1)];
@@ -177,7 +179,11 @@ export function reviewHarness(
   const server = { byKey: new Map<string, PrismCommentDto>(), failNext: 0, status: 503 };
   let n = 0;
   const { api, seen } = mockApi((req) => {
-    if (req.method !== "POST") return errorEnvelope(404, "not_found", "x");
+    const routed = opts.route?.(req);
+    if (routed) return routed;
+    if (req.method !== "POST" || !req.path.endsWith("/comments")) {
+      return errorEnvelope(404, "not_found", "x");
+    }
     if (server.failNext > 0) {
       server.failNext -= 1;
       return errorEnvelope(server.status, "internal", "Try again");
@@ -211,8 +217,12 @@ export function reviewHarness(
     version: opts.version ?? 1,
     notices: [] as string[],
     revealed: 0,
+    showLatest: 0,
+    saved: [] as number[],
+    /** Timers the store scheduled, run by the test with `tick()`. */
+    timers: [] as { run: () => void; ms: number }[],
   };
-  const deps = (): ReviewDeps => ({
+  const deps = (): MotionReviewDeps => ({
     api,
     prismId: PRISM_ID,
     storage,
@@ -235,6 +245,19 @@ export function reviewHarness(
     setStatus: async (id, status) => {
       state.comments = state.comments.map((c) => (c.id === id ? { ...c, status } : c));
     },
+    showLatest: () => {
+      state.showLatest += 1;
+    },
+    saved: (v) => {
+      state.saved.push(v.version);
+    },
+    schedule: (run, ms) => {
+      const timer = { run, ms };
+      state.timers.push(timer);
+      return () => {
+        state.timers = state.timers.filter((t) => t !== timer);
+      };
+    },
   });
   const inputs = () => ({
     enabled: true,
@@ -245,10 +268,66 @@ export function reviewHarness(
     canEdit: true,
     engine: opts.engine ?? testEngine(),
   });
-  const store = createReviewStore(deps, inputs());
+  const store = createMotionReviewStore(deps, inputs());
   const snap = () => {
     store.sync(inputs());
     return store.getSnapshot();
   };
-  return { api, store, snap, seen, server, state, storage, versions };
+  /** Runs the timers due now and lets their requests settle. */
+  const tick = async () => {
+    const due = state.timers;
+    state.timers = [];
+    for (const t of due) t.run();
+    await settle();
+  };
+  return { api, store, snap, tick, seen, server, state, storage, versions };
+}
+
+/** Lets pending fetches and their promise chains finish. */
+export async function settle() {
+  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+/** An open root pinned to a layer on `version`, with the revisions the server starts at. */
+export function placedRoot(
+  id: string,
+  body: string,
+  opts: { version?: number; layerId?: string; status?: string; frame?: number } = {},
+): PrismCommentDto {
+  const version = opts.version ?? 1;
+  const frame = opts.frame ?? 60;
+  const anchor = {
+    schema: 1,
+    sceneId: "reveal",
+    startFrame: frame,
+    endFrameExclusive: frame + 1,
+    referenceFrame: frame,
+    sceneOffsetFrames: frame,
+    fps: 30,
+    target: opts.layerId
+      ? { type: "layer", layerId: opts.layerId, local: [0.5, 0.5], stage: [0.5, 0.5] }
+      : { type: "frame" },
+  };
+  return {
+    id,
+    prismId: PRISM_ID,
+    version,
+    anchorKind: "motion",
+    anchor,
+    body,
+    authorLabel: "Jon Bell",
+    status: opts.status ?? "open",
+    createdAt: "2026-12-16T09:00:00.000Z",
+    revision: 1,
+    placements: [
+      {
+        version,
+        anchor,
+        mappingState: "exact",
+        placementRevision: 1,
+        provenance: {},
+        updatedAt: "2026-12-16T09:00:00.000Z",
+      },
+    ],
+  };
 }

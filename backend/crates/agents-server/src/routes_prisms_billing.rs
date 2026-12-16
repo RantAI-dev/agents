@@ -29,6 +29,11 @@ mod motion_proposal_dto;
 mod motion_proposal_generate;
 mod motion_proposal_store;
 mod motion_proposals;
+mod motion_storyboard;
+mod motion_storyboard_dto;
+mod motion_storyboard_generate;
+pub(crate) mod motion_storyboard_turn;
+mod motion_storyboard_validate;
 pub mod prism_checks;
 mod prism_comment_motion;
 mod prism_comment_store;
@@ -59,6 +64,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(prism_comments::router())
         .merge(prism_motion_media::router())
         .merge(motion_proposals::router())
+        .merge(motion_storyboard::router())
         .merge(agents_mcp::router())
         .merge(avatars::router())
         .merge(agent_versions::router())

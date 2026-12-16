@@ -4,7 +4,7 @@
 import { MAX_READ_SCHEMA, engineAssets } from "./engine";
 import { type EngineClient, type WorkerLike, createEngineClient } from "./engineClient";
 import type { MotionScene } from "./scene";
-import { fetchStills, renderSize } from "./useMotionStage";
+import { type MotionMedia, fetchStills, renderSize } from "./useMotionStage";
 
 let client: EngineClient | null = null;
 const cache = new Map<string, Promise<ImageData>>();
@@ -28,13 +28,13 @@ export function renderPoster(
   scene: MotionScene,
   sceneJson: string,
   maxWidth: number,
-  fileUrl: ((fileId: string) => string) | undefined,
+  media: MotionMedia | undefined,
 ): Promise<ImageData> {
   const { width, height } = renderSize(scene.width, scene.height, Math.min(maxWidth, scene.width));
   const key = `${width}:${sceneJson}`;
   const known = cache.get(key);
   if (known) return known;
-  const job = fetchStills(scene, fileUrl)
+  const job = fetchStills(scene, media)
     .then((stills) =>
       shared().still({ sceneJson, maxSchema: MAX_READ_SCHEMA, frame: 0, width, height, stills }),
     )

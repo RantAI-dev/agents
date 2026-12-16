@@ -2,6 +2,8 @@ import { Button, SelectMenu } from "@rantai/ui";
 import { downloadText } from "../canvasFiles";
 import { CanvasGlyph } from "../canvasGlyphs";
 import { MotionComposer } from "./MotionComposer";
+import { MotionInspector } from "./MotionInspector";
+import { MotionReviseBar, MotionRevisePanel } from "./MotionRevisePanel";
 import { MotionThreads } from "./MotionThreads";
 import "./motionReview.css";
 import { rangeLabel } from "./anchor";
@@ -20,8 +22,10 @@ export function MotionReviewPanel({
   filter: ThreadFilter;
   title: string;
 }) {
-  const { draft, version, latest } = review;
+  const { draft, version, latest, revise, editor } = review;
   const behind = version !== latest;
+  // A request or unsaved edits belong to one version; switching away waits until they're done.
+  const locked = revise.stage !== "select" || editor.ops.length > 0;
   const unplaced = needsReviewCount(review.views);
   const fps = draft ? (review.sceneFor(draft.version)?.fps ?? 30) : 30;
   const download = () =>
@@ -45,7 +49,7 @@ export function MotionReviewPanel({
           variant="inline"
           className="mr-panel__version"
           value={behind ? String(version) : LATEST}
-          disabled={review.status.kind === "sending"}
+          disabled={review.status.kind === "sending" || locked}
           options={[
             { value: LATEST, label: `Latest version (v${latest})` },
             ...[...review.versions]
@@ -66,6 +70,19 @@ export function MotionReviewPanel({
           onClick={download}
           disabled={review.views.length === 0}
         />
+        {editor.available ? (
+          <Button
+            size="sm"
+            variant={editor.open ? "secondary" : "ghost"}
+            iconOnly
+            aria-label="Edit"
+            aria-pressed={editor.open}
+            title="Edit text, style and timing directly"
+            icon={<CanvasGlyph name="pencil" size={14} />}
+            disabled={revise.stage !== "select"}
+            onClick={editor.toggleOpen}
+          />
+        ) : null}
         <Button
           size="sm"
           variant="primary"
@@ -115,7 +132,16 @@ export function MotionReviewPanel({
       ) : null}
       {draft && !review.dismissed ? <MotionComposer review={review} /> : null}
 
-      <MotionThreads review={review} filter={filter} />
+      {editor.open ? (
+        <MotionInspector review={review} />
+      ) : revise.stage === "select" ? (
+        <>
+          <MotionThreads review={review} filter={filter} />
+          {revise.available ? <MotionReviseBar review={review} /> : null}
+        </>
+      ) : (
+        <MotionRevisePanel review={review} />
+      )}
     </div>
   );
 }

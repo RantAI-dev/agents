@@ -9,9 +9,10 @@ use agents_kernel::{TenantId, UserId};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::model_call::ProposalLlmConfig;
 use super::proposal_generate::{
-    PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS, ProposalLlmConfig, ProposalRunOutcome,
-    RECOVERY_DIAGNOSTIC, RECOVERY_ERROR_CODE, recover_motion_proposal,
+    PROPOSAL_ATTEMPT_CAP, PROPOSAL_CLAIM_LEASE_SECS, ProposalRunOutcome, RECOVERY_DIAGNOSTIC,
+    RECOVERY_ERROR_CODE, recover_motion_proposal,
 };
 use crate::WorkerError;
 

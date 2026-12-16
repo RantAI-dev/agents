@@ -59,11 +59,12 @@ function LiveCanvas({
     initialDetail ? { kind: "ready", data: initialDetail } : { kind: "loading" },
   );
   const [selected, setSelected] = useState<number | null>(version);
+  const [refetch, setRefetch] = useState(0);
   const shown = useRef<string | null>(initialDetail?.prism.id ?? null);
 
   useEffect(() => setSelected(version), [version]);
   useEffect(() => {
-    if (initialDetail && reloadKey === 0) return;
+    if (initialDetail && reloadKey === 0 && refetch === 0) return;
     let active = true;
     // Switching Prisms shows the skeleton; a refetch of the same one keeps the current view.
     if (shown.current !== prismId) setDetail({ kind: "loading" });
@@ -75,7 +76,7 @@ function LiveCanvas({
     return () => {
       active = false;
     };
-  }, [api, prismId, reloadKey, initialDetail]);
+  }, [api, prismId, reloadKey, refetch, initialDetail]);
 
   if (detail.kind !== "ready") {
     return (
@@ -121,6 +122,11 @@ function LiveCanvas({
       onExpand={onExpand ? () => onExpand(prismId) : undefined}
       onFix={onFix}
       fileUrl={fileUrl}
+      onVersionsChanged={(v) => {
+        setRefetch((n) => n + 1);
+        setSelected(v);
+        if (v !== null) onSelectVersion?.(prismId, v);
+      }}
     />
   );
 }

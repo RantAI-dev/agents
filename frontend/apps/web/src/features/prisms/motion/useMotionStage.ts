@@ -67,25 +67,28 @@ export function paintSize(scene: MotionScene, cssWidth: number, dpr: number, mod
   return renderSize(scene.width, scene.height, max);
 }
 
-/** Each asset's bytes through the app's authorized file URL; any failure is `asset_unavailable`. */
+/** Where a saved version's pixels come from besides the engine: the server's poster and stills. */
+export interface MotionMedia {
+  /** The native engine's poster of the version, shown while the player loads; null for a draft. */
+  posterUrl: string | null;
+  /** One asset as the server's normalized PNG (§7.5): the browser never decodes film pixels. */
+  still: (assetId: string) => Promise<Uint8Array>;
+}
+
+/** Each asset's normalized PNG from the server; any failure is `asset_unavailable`. */
 export async function fetchStills(
   scene: MotionScene,
-  fileUrl: ((fileId: string) => string) | undefined,
+  media: MotionMedia | undefined,
 ): Promise<StillBytes[]> {
   if (scene.assets.length === 0) return [];
-  if (!fileUrl) throw new EngineError("asset_unavailable");
+  if (!media) throw new EngineError("asset_unavailable");
   return Promise.all(
-    scene.assets.map(async (asset) => {
-      const response = await fetch(fileUrl(asset.fileId), { credentials: "same-origin" }).catch(
-        () => null,
-      );
-      if (!response?.ok) throw new EngineError("asset_unavailable");
-      return {
-        assetId: asset.id,
-        mime: asset.mime,
-        bytes: new Uint8Array(await response.arrayBuffer()),
-      };
-    }),
+    scene.assets.map(async (asset) => ({
+      assetId: asset.id,
+      bytes: await media.still(asset.id).catch(() => {
+        throw new EngineError("asset_unavailable");
+      }),
+    })),
   );
 }
 
@@ -99,10 +102,7 @@ interface Binding {
 // its effect by a task and the remount picks it up again.
 const bindings = new WeakMap<HTMLCanvasElement, Binding>();
 
-function bind(
-  canvas: HTMLCanvasElement,
-  fileUrl: () => ((id: string) => string) | undefined,
-): Binding {
+function bind(canvas: HTMLCanvasElement, media: () => MotionMedia | undefined): Binding {
   const known = bindings.get(canvas);
   if (known) {
     if (known.timer) clearTimeout(known.timer);
@@ -118,7 +118,7 @@ function bind(
   client.init(engineAssets(), offscreen);
   const adapter = createMotionAdapter({
     prepare: async (scene) => {
-      const stills = await fetchStills(scene, fileUrl());
+      const stills = await fetchStills(scene, media());
       await client.load(JSON.stringify(scene), MAX_READ_SCHEMA, stills);
     },
     paint: (scene, frame, mode) => {
@@ -157,7 +157,7 @@ export function useMotionStage(
   options: {
     buildKey: string;
     version: number;
-    fileUrl?: ((fileId: string) => string) | undefined;
+    media?: MotionMedia | undefined;
   },
 ): MotionStage {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -173,8 +173,8 @@ export function useMotionStage(
   const generation = useRef(0);
   const last = useRef<Presented | null>(null);
   const waiters = useRef(new Set<(e: AdapterEvent) => void>());
-  const fileUrl = useRef(options.fileUrl);
-  fileUrl.current = options.fileUrl;
+  const media = useRef(options.media);
+  media.current = options.media;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is a new canvas and worker
   useEffect(() => {
@@ -184,7 +184,7 @@ export function useMotionStage(
       setState((s) => ({ ...s, status: "failed", reason: "engine_unavailable" }));
       return;
     }
-    const { adapter: next } = bind(canvas, () => fileUrl.current);
+    const { adapter: next } = bind(canvas, () => media.current);
     const off = next.subscribe((e) => {
       for (const w of [...waiters.current]) w(e);
       if (e.type === "presented") {

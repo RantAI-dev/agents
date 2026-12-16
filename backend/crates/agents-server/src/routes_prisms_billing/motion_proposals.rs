@@ -45,7 +45,7 @@ fn authz_req(user_id: UserId, prism_id: Uuid, action: &str, level: AccessLevel) 
     resource_request(user_id, "prisms", "prism", prism_id, action, level)
 }
 
-async fn require_proposal_editor(
+pub(super) async fn require_proposal_editor(
     tx: &mut agents_db::TenantTx<'_>,
     user_id: UserId,
     prism_id: Uuid,
@@ -93,7 +93,10 @@ fn validate_instruction(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     Ok(Some(text.to_owned()))
 }
 
-fn version_model_or_default(state: &AppState, version_model: Option<&str>) -> Option<String> {
+pub(super) fn version_model_or_default(
+    state: &AppState,
+    version_model: Option<&str>,
+) -> Option<String> {
     let usable = version_model
         .map(str::trim)
         .filter(|model| !model.is_empty() && *model != "local-echo")
@@ -162,7 +165,8 @@ async fn create_motion_proposal(
             return Err(invalid());
         }
         if latest_version != req.expected_base_version {
-            return Err(ApiError::new(ErrorCode::PrismConflict));
+            return Err(ApiError::new(ErrorCode::PrismConflict)
+                .details(json!({ "latestVersion": latest_version })));
         }
         let base: Option<(String, String, Option<Value>, Option<String>)> = sqlx::query_as(
             "SELECT body_content, content_sha256, design_snapshot_json, model \
@@ -176,7 +180,8 @@ async fn create_motion_proposal(
         .await
         .map_err(|_| internal())?;
         let Some((base_body, _, design_snapshot, version_model)) = base else {
-            return Err(ApiError::new(ErrorCode::PrismConflict));
+            return Err(ApiError::new(ErrorCode::PrismConflict)
+                .details(json!({ "latestVersion": latest_version })));
         };
         let base_scene = agents_prism::validate_scene(
             base_body.as_bytes(),
@@ -340,8 +345,18 @@ async fn get_motion_proposal(
             return Err(ApiError::new(ErrorCode::NotFound));
         };
         expire_if_needed(tx.conn(), tenant, &mut row).await?;
+        let schedule_stills =
+            matches!(row.state.as_str(), "ready" | "accepted") && row.candidate_body.is_some();
         let dto = proposal_dto(row)?;
         tx.commit().await.map_err(|_| internal())?;
+        if schedule_stills {
+            super::prism_motion_post::schedule_proposal_artifacts(
+                state.clone(),
+                tenant,
+                id,
+                proposal_id,
+            );
+        }
         Ok(Json(dto).into_response())
     }
     .await;
@@ -519,7 +534,8 @@ async fn accept_motion_proposal(
             return Err(invalid());
         }
         if latest_version != req.expected_base_version {
-            return Err(ApiError::new(ErrorCode::PrismConflict));
+            return Err(ApiError::new(ErrorCode::PrismConflict)
+                .details(json!({ "latestVersion": latest_version })));
         }
         let proposal: Option<AcceptedProposalRow> = sqlx::query_as(
             "SELECT base_version, state, scope, allow_duration_change, allow_asset_replacement, \
@@ -779,7 +795,8 @@ async fn accept_motion_proposal(
         .await
         .map_err(|_| internal())?;
         if updated_prism.rows_affected() != 1 {
-            return Err(ApiError::new(ErrorCode::PrismConflict));
+            return Err(ApiError::new(ErrorCode::PrismConflict)
+                .details(json!({ "latestVersion": latest_version })));
         }
         let updated_proposal = sqlx::query(
             "UPDATE prism_motion_proposals \

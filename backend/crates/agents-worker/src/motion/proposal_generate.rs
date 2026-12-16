@@ -7,8 +7,6 @@
 use std::sync::Arc;
 
 use agents_db::DbPool;
-use agents_db::ai_policy::AiPolicyStore;
-use agents_guard::{CompiledPolicy, Placeholders, pseudonymize_with};
 use agents_kernel::{TenantId, UserId};
 use agents_llm::deadlines::StreamDeadlines;
 use agents_prompts::{PromptId, prompt};
@@ -16,13 +14,14 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::model_call::{CallTurn, JsonCallReply, ProposalLlmConfig, call_json_conversation};
 use super::motion_max_schema;
-use super::proposal_model::ModelSession;
 use super::proposal_reply::{
     ModelOutcome, ReplyValidation, ReplyValidationContext, validate_reply,
 };
 use super::proposal_scope::{StoredSelectedThread, build_scope_plan};
-use super::proposal_validate::{PreparedCandidate, ProposalFlags};
+use super::proposal_validate::{CandidateError, PreparedCandidate, ProposalFlags};
+use crate::usage::UsagePurpose;
 
 const GENERATION_SYSTEM_PROMPT: &str = prompt(PromptId::PrismMotionProposal).text;
 const MAX_REPAIR_PASSES: u8 = 1;
@@ -38,14 +37,6 @@ pub const RETRY_AFTER_MS: i64 = 1_000;
 pub(crate) const RECOVERY_ERROR_CODE: &str = "unavailable";
 pub(crate) const RECOVERY_DIAGNOSTIC: &str =
     "Proposal generation was interrupted. Request a new proposal.";
-
-/// Model endpoint settings passed by the API server or assembled from the worker environment.
-#[derive(Debug, Clone, Default)]
-pub struct ProposalLlmConfig {
-    pub base_url: Option<Arc<str>>,
-    pub api_key: Option<Arc<str>>,
-    pub deadlines: StreamDeadlines,
-}
 
 /// LLM environment resolved once by the server composition root and the worker sweep.
 #[derive(Debug, Clone)]
@@ -544,7 +535,7 @@ async fn generate_claimed(
     work: &WorkRow,
 ) -> GenResult<ProposalRunOutcome> {
     let tenant_uuid = tenant.as_uuid();
-    let (version, ai_policy) = {
+    let version: Option<(String, String)> = {
         let mut tx = pool
             .begin_tenant(tenant, Some(user))
             .await
@@ -559,9 +550,8 @@ async fn generate_claimed(
         .fetch_optional(tx.conn())
         .await
         .map_err(|_| "internal")?;
-        let ai_policy = AiPolicyStore::get(&mut tx).await.ok();
         tx.commit().await.map_err(|_| "internal")?;
-        (version, ai_policy)
+        version
     };
     let Some((base_body, source_sha256)) = version else {
         return Ok(fail_generation(
@@ -576,20 +566,6 @@ async fn generate_claimed(
         )
         .await);
     };
-    let Some(ai_policy) = ai_policy else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "internal",
-            "The workspace privacy policy could not be loaded.",
-        )
-        .await);
-    };
-    let policy = CompiledPolicy::compile(&ai_policy.policy.pii).map_err(|_| "internal")?;
     let selected: Vec<StoredSelectedThread> =
         serde_json::from_value(work.selected_threads_json.clone()).map_err(|_| "internal")?;
     let base_scene = agents_prism::validate_scene(
@@ -612,61 +588,70 @@ async fn generate_claimed(
     let user_prompt = format!(
         "Plan scoped Motion edits from the selected review threads.\n\n<proposal_context>\n{context_text}\n</proposal_context>"
     );
-    let mut placeholders = Placeholders::default();
-    let masked_prompt = pseudonymize_with(&policy, &mut placeholders, &user_prompt);
     let model = work.model.clone().unwrap_or_default();
-    let Some(base_url) = llm.base_url.as_deref() else {
-        return Ok(fail_generation(
-            pool,
-            tenant,
-            user,
-            prism_id,
-            proposal_id,
-            claim,
-            "unavailable",
-            "No model is configured for this workspace.",
-        )
-        .await);
-    };
-    let session = ModelSession::new(llm, base_url, &model);
-    let mut messages = vec![
-        json!({"role": "system", "content": GENERATION_SYSTEM_PROMPT}),
-        json!({"role": "user", "content": masked_prompt}),
-    ];
     let flags = ProposalFlags {
         allow_duration_change: work.allow_duration_change,
         allow_asset_replacement: work.allow_asset_replacement,
         allow_reparenting: work.allow_reparenting,
     };
+    let context = ReplyValidationContext {
+        selected: &selected,
+        base_scene: &base_scene,
+        plan: &plan,
+        flags,
+        pool,
+        tenant,
+        user,
+        prism_id,
+        base_version: work.base_version,
+        source_sha256: &source_sha256,
+    };
+    let mut turns = vec![
+        CallTurn::system(GENERATION_SYSTEM_PROMPT),
+        CallTurn::user(user_prompt),
+    ];
     let mut repair_passes: u8 = 0;
     loop {
-        let Some(text) = session.reply(pool, tenant, user, messages.clone()).await else {
-            return Ok(fail_generation(
-                pool,
-                tenant,
-                user,
-                prism_id,
-                proposal_id,
-                claim,
-                "unavailable",
-                "The model reply was interrupted.",
-            )
-            .await);
-        };
-        let context = ReplyValidationContext {
-            placeholders: &placeholders,
-            selected: &selected,
-            base_scene: &base_scene,
-            plan: &plan,
-            flags,
+        let reply = match call_json_conversation(
             pool,
+            llm,
             tenant,
             user,
-            prism_id,
-            base_version: work.base_version,
-            source_sha256: &source_sha256,
+            UsagePurpose::PrismMotionProposal,
+            &turns,
+            &model,
+        )
+        .await
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                return Ok(fail_generation(
+                    pool,
+                    tenant,
+                    user,
+                    prism_id,
+                    proposal_id,
+                    claim,
+                    error.code,
+                    error.diagnostic,
+                )
+                .await);
+            }
         };
-        match validate_reply(&text, &context).await {
+        let (reply_text, validation) = match reply {
+            JsonCallReply::Parsed { value, text } => {
+                let validation = validate_reply(value, &context).await;
+                (text, validation)
+            }
+            JsonCallReply::Invalid { error, text } => (
+                text,
+                Err(CandidateError {
+                    error_code: error.code,
+                    diagnostics: vec![error.diagnostic.to_owned()],
+                }),
+            ),
+        };
+        match validation {
             Ok(ReplyValidation::Ready {
                 candidate,
                 outcomes,
@@ -700,11 +685,8 @@ async fn generate_claimed(
             }
             Err(error) if error.error_code != "internal" && repair_passes < MAX_REPAIR_PASSES => {
                 repair_passes += 1;
-                messages.push(json!({"role": "assistant", "content": text}));
-                messages.push(json!({
-                    "role": "user",
-                    "content": repair_prompt(&error.diagnostics)
-                }));
+                turns.push(CallTurn::assistant(reply_text));
+                turns.push(CallTurn::user(repair_prompt(&error.diagnostics)));
             }
             Err(error) => {
                 mark_failed(

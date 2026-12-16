@@ -6,11 +6,11 @@ import "./motionReview.css";
 import { MotionMarkers } from "./MotionMarkers";
 import { MotionPins } from "./MotionPins";
 import { startEngine } from "./engine";
-import { capturePin } from "./pins";
+import { type Capture, capturePin } from "./pins";
 import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame } from "./playback";
 import { type MotionScene, shotAt } from "./scene";
 import type { MotionReview } from "./useMotionReview";
-import { screenStyle, useMotionStage } from "./useMotionStage";
+import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
 import type { FailureCode } from "./workerProtocol";
 
 export interface MotionPlayerProps {
@@ -19,7 +19,7 @@ export interface MotionPlayerProps {
   /** Identifies the build the picture belongs to; a new key loads it in place. */
   buildKey: string;
   version: number;
-  fileUrl?: ((fileId: string) => string) | undefined;
+  media?: MotionMedia | undefined;
   /** Review on this version: pins, markers, the C key and click-to-pin. */
   review?: MotionReview | undefined;
 }
@@ -80,10 +80,10 @@ export function MotionPlayer({
   title,
   buildKey,
   version,
-  fileUrl,
+  media,
   review,
 }: MotionPlayerProps) {
-  const stage = useMotionStage(scene, { buildKey, version, fileUrl });
+  const stage = useMotionStage(scene, { buildKey, version, media });
   const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
   const { frame, playing, status } = stage.state;
@@ -153,12 +153,17 @@ export function MotionPlayer({
     const { clientX, clientY } = e;
     const shown = ready ? stage.freeze() : null;
     const at = (frame: number) => ({ version, buildKey, frame });
+    // With the inspector open a click picks the topmost layer to edit instead of starting a pin.
+    const route = (c: Capture) => {
+      if (!r.editor.open) r.capture(c);
+      else if (c.kind === "captured" && c.hits[0]) r.editor.select(c.hits[0].layerId);
+    };
     if (!shown || shown.exact) {
-      r.capture(capturePin(geometry, shown && at(shown.frame), box, clientX, clientY));
+      route(capturePin(geometry, shown && at(shown.frame), box, clientX, clientY));
       return;
     }
     void stage.whenExact(shown.frame).then((exact) => {
-      r.capture(capturePin(geometry, exact && at(exact.frame), box, clientX, clientY));
+      route(capturePin(geometry, exact && at(exact.frame), box, clientX, clientY));
     });
   };
 

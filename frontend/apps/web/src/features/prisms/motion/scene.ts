@@ -1,5 +1,6 @@
-// Motion Prism schema 1: the typed scene a Motion Prism version stores as `motion.json`.
-// Coordinates are composition pixels; every frame number is an integer and ranges are half-open.
+// The scene a Motion Prism version stores as `motion.json` (schema 1 or 2), as the page reads it
+// after the engine validated it. Coordinates are composition pixels; frames are integers and ranges
+// half-open. Schema-2 fields the page only passes through stay loosely typed.
 
 export const TRANSFORM_PROPERTIES = [
   "translateX",
@@ -12,7 +13,9 @@ export const TRANSFORM_PROPERTIES = [
 export type TransformProperty = (typeof TRANSFORM_PROPERTIES)[number];
 
 export const EASES = ["linear", "hold", "outCubic", "inOutCubic"] as const;
-export type Ease = (typeof EASES)[number];
+export type EasePreset = (typeof EASES)[number];
+/** A preset name, or a schema-2 `cubicBezier` / `spring` object. */
+export type Ease = EasePreset | Readonly<Record<string, unknown>>;
 
 export interface MotionKey {
   /** Local to the owning scene. */
@@ -22,7 +25,11 @@ export interface MotionKey {
   ease: Ease;
 }
 
-export type MotionKeys = Partial<Record<TransformProperty, readonly MotionKey[]>>;
+/** Schema 2 adds `blur`; the inspector edits the transform properties. */
+export type MotionKeys = Partial<Record<TransformProperty | "blur", readonly MotionKey[]>>;
+
+/** A flat color, or a schema-2 gradient object. */
+export type Paint = string | Readonly<Record<string, unknown>>;
 
 /** `[left, top, width, height]` in untransformed composition pixels. */
 export type Box = readonly [number, number, number, number];
@@ -36,14 +43,20 @@ interface LayerBase {
   outFrameExclusive: number;
   box: Box;
   keys?: MotionKeys;
+  /** Schema 2: the group this layer belongs to. */
+  parent?: string;
+  /** Schema 2: false keeps a layer out of hit-tests and pins. */
+  selectable?: boolean;
 }
 
 export interface TextStyle {
   font: string;
   size: number;
   weight: number;
-  fill: string;
+  fill: Paint;
   align?: "left" | "center" | "right";
+  lineHeight?: number;
+  letterSpacing?: number;
 }
 
 export interface TextLayer extends LayerBase {
@@ -60,12 +73,19 @@ export interface ImageLayer extends LayerBase {
 export interface ShapeLayer extends LayerBase {
   type: "shape";
   shape: "rect" | "ellipse" | "path";
-  fill: string;
+  fill?: Paint;
   /** SVG path data in box-local pixels; only for `path`. */
   path?: string;
 }
 
-export type MotionLayer = TextLayer | ImageLayer | ShapeLayer;
+/** Schema 2: a transform and clip container; `select: "group"` makes it one target. */
+export interface GroupLayer extends LayerBase {
+  type: "group";
+  clip?: boolean;
+  select?: "group" | "children";
+}
+
+export type MotionLayer = TextLayer | ImageLayer | ShapeLayer | GroupLayer;
 
 export interface MotionShot {
   id: string;
@@ -73,6 +93,8 @@ export interface MotionShot {
   startFrame: number;
   durationFrames: number;
   layers: readonly MotionLayer[];
+  /** Schema 2: the incoming shot's transition (§11.11). */
+  transition?: Readonly<Record<string, unknown>> | null;
 }
 
 export interface MotionAsset {
@@ -87,7 +109,7 @@ export interface MotionAsset {
 }
 
 export interface MotionScene {
-  schema: 1;
+  schema: 1 | 2;
   width: number;
   height: number;
   fps: number;

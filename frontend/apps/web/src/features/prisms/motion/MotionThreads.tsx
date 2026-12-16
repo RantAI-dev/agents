@@ -62,6 +62,29 @@ export function MotionThreads({ review, filter }: { review: MotionReview; filter
   );
 }
 
+/** The explicit choice of this thread for the agent (spec §6); never checked by default. */
+function PickBox({ view, review }: { view: MotionThreadView; review: MotionReview }) {
+  const { revise } = review;
+  if (!revise.available || revise.stage !== "select" || view.root.status !== "open") return null;
+  const id = view.root.id;
+  const checked = revise.chosen.includes(id);
+  const block = checked ? null : revise.blockOf(id);
+  return (
+    <label className="mr-pick" title={block ?? "Include in the agent request"}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={block !== null}
+        onChange={() => revise.toggle(id)}
+      />
+      <span className="sr-only">
+        {`Include ${view.root.authorLabel}'s note${view.time ? ` at ${view.time}` : ""} in the agent request`}
+        {block ? `. ${block}.` : ""}
+      </span>
+    </label>
+  );
+}
+
 function Thread({
   view,
   review,
@@ -121,6 +144,7 @@ function Thread({
         <span className="mr-ver" title={`Posted on version ${root.version}`}>
           v{root.version}
         </span>
+        <PickBox view={view} review={review} />
       </div>
 
       <p className="mr-thread__target">

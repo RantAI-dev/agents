@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use agents_db::DbPool;
-use agents_guard::Placeholders;
 use agents_kernel::{TenantId, UserId};
 use agents_motion::schema::Scene;
 use serde::Deserialize;
@@ -43,7 +42,6 @@ pub(super) enum ReplyValidation {
 }
 
 pub(super) struct ReplyValidationContext<'a> {
-    pub(super) placeholders: &'a Placeholders,
     pub(super) selected: &'a [StoredSelectedThread],
     pub(super) base_scene: &'a Scene,
     pub(super) plan: &'a ScopePlan,
@@ -60,36 +58,6 @@ fn motion_invalid(diagnostic: &str) -> CandidateError {
     CandidateError {
         error_code: "motion_invalid",
         diagnostics: vec![diagnostic.to_owned()],
-    }
-}
-
-fn extract_json_object(reply: &str) -> Option<String> {
-    let unwrapped = agents_sandbox::artifact_tags::unwrap_fence(reply.trim());
-    let trimmed = unwrapped.trim();
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    trimmed.get(start..=end).map(ToOwned::to_owned)
-}
-
-fn restore_value(value: &mut Value, placeholders: &Placeholders) {
-    match value {
-        Value::String(text) => {
-            *text = placeholders.restore(text);
-        }
-        Value::Array(items) => {
-            for item in items {
-                restore_value(item, placeholders);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values_mut() {
-                restore_value(item, placeholders);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -140,20 +108,14 @@ fn validate_outcomes(
         .collect())
 }
 
-/// Parses one reply and validates its outcomes, operations, asset checks and candidate scope.
+/// Validates one restored reply's outcomes, operations, asset checks and candidate scope.
 ///
 /// # Errors
 /// Returns a caller-safe validation failure the repair pass may show back to the model.
 pub(super) async fn validate_reply(
-    text: &str,
+    reply_value: Value,
     context: &ReplyValidationContext<'_>,
 ) -> Result<ReplyValidation, CandidateError> {
-    let Some(raw_json) = extract_json_object(text) else {
-        return Err(motion_invalid("The model did not return a JSON proposal."));
-    };
-    let mut reply_value: Value = serde_json::from_str(&raw_json)
-        .map_err(|_| motion_invalid("The model did not return a valid JSON proposal."))?;
-    restore_value(&mut reply_value, context.placeholders);
     let reply: ModelReply = serde_json::from_value(reply_value)
         .map_err(|_| motion_invalid("The model reply did not match the proposal schema."))?;
     let outcomes = validate_outcomes(reply.outcomes, context.selected)?;

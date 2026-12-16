@@ -1,6 +1,7 @@
-//! Proposal row loading, expiry and wire DTO projection shared by the proposal routes.
+//! Persistence projections and expiry for Motion edit proposals.
 
 use agents_kernel::{ApiError, format_iso_utc};
+use agents_worker::motion::{RETRY_AFTER_MS, StoredSelectedThread};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -8,9 +9,7 @@ use uuid::Uuid;
 use super::motion_proposal_dto::{
     MotionProposalDto, MotionProposalOutcomeDto, MotionProposalThreadRef,
 };
-use super::motion_proposal_generate::RETRY_AFTER_MS;
 use crate::routes_workspace::common::internal;
-use agents_worker::motion::StoredSelectedThread;
 
 #[derive(Debug, sqlx::FromRow)]
 pub(super) struct ProposalRow {

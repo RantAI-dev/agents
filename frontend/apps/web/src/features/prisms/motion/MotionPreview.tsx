@@ -1,58 +1,136 @@
+import { Button } from "@rantai/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasGlyph } from "../canvasGlyphs";
 import "./motionPlayer.css";
+import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
+import { type SceneCheck, checkNow, savedScene, startEngine, useMotionEngine } from "./engine";
 import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
 import type { MotionReview } from "./useMotionReview";
-import { screenStyle } from "./useMotionStage";
-import { type MotionParse, parseMotion } from "./validate";
+import { type MotionMedia, screenStyle } from "./useMotionStage";
 
 export interface MotionPreviewProps {
   body: string;
   title: string;
   prismId?: string | undefined;
   version?: number | undefined;
-  fileUrl?: ((fileId: string) => string) | undefined;
+  media?: MotionMedia | undefined;
   review?: MotionReview | undefined;
 }
 
-/** A saved Motion Prism version: the player when the scene is valid, the reason when it is not. */
+/**
+ * A saved Motion Prism version. The engine judges the scene before anything plays: its validator is
+ * the server's, so a film the server saved (schema 1 or 2) plays and a refused one says why.
+ */
 export function MotionPreview({
   body,
   title,
   prismId,
   version = 0,
-  fileUrl,
+  media,
   review,
 }: MotionPreviewProps) {
-  const parsed = useMemo(() => parseMotion(body), [body]);
-  if (!parsed.ok) return <MotionInvalid result={parsed} />;
+  const engine = useMotionEngine();
+  const r = review && review.version === version ? review : undefined;
+  // Unsaved inspector edits play here first; the engine checks them like any other body.
+  const shown = r?.editor.draftBody ?? body;
+  if (engine.status === "loading") return <MotionWaiting title={title} media={media} />;
+  if (engine.status === "failed") return <MotionUnavailable media={media} />;
+  const checked = engine.check(shown);
+  if (!checked.ok) return <MotionInvalid result={checked} />;
+  const buildKey = `${prismId ?? "draft"}:${version}${shown === body ? "" : ":edit"}`;
+  if (r?.revise.compare) {
+    return (
+      <MotionCompare
+        compare={r.revise.compare}
+        title={title}
+        prismId={prismId ?? "draft"}
+        version={version}
+        media={media}
+      />
+    );
+  }
   return (
     <MotionPlayer
-      scene={parsed.scene}
+      scene={checked.scene}
       title={title}
-      buildKey={`${prismId ?? "draft"}:${version}`}
+      buildKey={buildKey}
       version={version}
-      fileUrl={fileUrl}
+      media={media}
       review={review}
     />
   );
 }
 
+/** The poster while the engine loads: the server drew it, so nothing here decodes the film. */
+function MotionWaiting({ title, media }: { title: string; media: MotionMedia | undefined }) {
+  return (
+    <output className="mp-state" aria-label={`Loading ${title}`}>
+      <PosterFrame media={media} building />
+      <span className="mp-state__title">Loading the player…</span>
+    </output>
+  );
+}
+
+function MotionUnavailable({ media }: { media: MotionMedia | undefined }) {
+  return (
+    <div className="mp-state" role="alert">
+      <PosterFrame media={media} />
+      <span className="mp-state__title">This film can't play in this browser</span>
+      <span className="mp-state__body">The player didn't start. The poster is the saved cut.</span>
+      <Button size="sm" onClick={() => startEngine(true)}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+function PosterFrame({ media, building }: { media: MotionMedia | undefined; building?: boolean }) {
+  const [broken, setBroken] = useState(false);
+  const url = media?.posterUrl;
+  if (url && !broken) {
+    return <img className="mp-state__poster" src={url} alt="" onError={() => setBroken(true)} />;
+  }
+  return (
+    <span
+      className={building ? "mp-state__frame mp-state__frame--building" : "mp-state__frame"}
+      aria-hidden="true"
+    >
+      <CanvasGlyph name="film" size={22} />
+    </span>
+  );
+}
+
 /** Frame 0 drawn by the engine, for cards; the film glyph stands in when it can't be drawn. */
-export function MotionPoster({
+export function MotionPoster({ body, media }: { body: string; media?: MotionMedia | undefined }) {
+  const engine = useMotionEngine();
+  const checked: SceneCheck | null = engine.status === "ready" ? engine.check(body) : null;
+  if (!checked?.ok) {
+    return (
+      <div className="mp-poster">
+        <span className="mp-poster__cover" aria-hidden="true">
+          <CanvasGlyph name="film" size={22} />
+        </span>
+      </div>
+    );
+  }
+  return <PosterCanvas scene={checked.scene} json={body} media={media} />;
+}
+
+function PosterCanvas({
   scene,
-  fileUrl,
+  json,
+  media,
 }: {
   scene: MotionScene;
-  fileUrl?: ((fileId: string) => string) | undefined;
+  json: string;
+  media: MotionMedia | undefined;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(false);
-  const json = useMemo(() => JSON.stringify(scene), [scene]);
-  const url = useRef(fileUrl);
-  url.current = fileUrl;
+  const held = useRef(media);
+  held.current = media;
   useEffect(() => {
     const el = canvas.current;
     if (!el || typeof Worker === "undefined") {
@@ -61,7 +139,7 @@ export function MotionPoster({
     }
     let live = true;
     const width = Math.round((el.clientWidth || 320) * (window.devicePixelRatio || 1));
-    renderPoster(scene, json, width, url.current).then(
+    renderPoster(scene, json, width, held.current).then(
       (image) => {
         if (!live) return;
         el.width = image.width;
@@ -74,6 +152,7 @@ export function MotionPoster({
       live = false;
     };
   }, [json, scene]);
+  const style = useMemo(() => screenStyle(scene), [scene]);
   return (
     <div className="mp-poster">
       {failed ? (
@@ -81,16 +160,17 @@ export function MotionPoster({
           <CanvasGlyph name="film" size={22} />
         </span>
       ) : (
-        <canvas ref={canvas} className="mp-poster__screen" style={screenStyle(scene)} />
+        <canvas ref={canvas} className="mp-poster__screen" style={style} />
       )}
     </div>
   );
 }
 
-/** The poster of a stored body, or null when the body is not a playable scene. */
-export function motionPoster(body: string, fileUrl?: (fileId: string) => string) {
-  const parsed = parseMotion(body);
-  return parsed.ok ? <MotionPoster scene={parsed.scene} fileUrl={fileUrl} /> : null;
+/** The poster of a stored body, or null when the body is not a film the engine would play. */
+export function motionPoster(body: string, media?: MotionMedia) {
+  const known = checkNow(body);
+  if (known ? !known.ok : savedScene(body) === null) return null;
+  return <MotionPoster body={body} media={media} />;
 }
 
 /** While a scene streams in nothing is parsed or drawn: a half-written film is not a film. */
@@ -109,10 +189,11 @@ export function MotionBuilding({ title }: { title: string }) {
 const ERROR_COPY: Record<string, string> = {
   invalid_json: "The scene isn't valid JSON.",
   scene_too_large: "The scene is larger than 512 KiB.",
+  schema_unsupported: "It uses a scene format this player doesn't read.",
 };
 
-/** A scene the validator refused: what failed and where, without drawing any of it. */
-export function MotionInvalid({ result }: { result: Exclude<MotionParse, { ok: true }> }) {
+/** A scene the engine refused: what failed and where, without drawing any of it. */
+export function MotionInvalid({ result }: { result: Extract<SceneCheck, { ok: false }> }) {
   return (
     <div className="mp-state">
       <span className="mp-state__frame" aria-hidden="true">

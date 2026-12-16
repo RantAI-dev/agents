@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::artifacts::{
     ARTIFACT_ATTEMPT_CAP, ARTIFACT_CLAIM_LEASE_SECS, ARTIFACT_RETRY_BACKOFF_SECS, RenderOutcome,
-    render_motion_artifacts,
+    render_motion_artifacts, render_motion_proposal_artifacts,
 };
 use super::mapping::map_motion_placements;
 use crate::WorkerError;
@@ -24,6 +24,9 @@ pub struct MotionSweepReport {
     pub skipped: u64,
     pub failed: u64,
     pub mapped: u64,
+    pub proposal_rendered: u64,
+    pub proposal_skipped: u64,
+    pub proposal_failed: u64,
 }
 
 /// Sweeps all tenants; one tenant's failure is logged and does not stop the others.
@@ -46,6 +49,9 @@ pub async fn sweep_motion(
                 total.skipped += report.skipped;
                 total.failed += report.failed;
                 total.mapped += report.mapped;
+                total.proposal_rendered += report.proposal_rendered;
+                total.proposal_skipped += report.proposal_skipped;
+                total.proposal_failed += report.proposal_failed;
             }
             Err(error) => {
                 tracing::error!(tenant_id = %tenant, error = %error, "motion sweep failed for a tenant");
@@ -96,6 +102,24 @@ pub async fn sweep_motion_tenant(
                     version,
                     error = %error,
                     "motion placement recovery failed; it will be retried"
+                );
+            }
+        }
+    }
+    for (prism_id, proposal_id) in proposal_candidates(pool, tenant, batch_limit).await? {
+        match render_motion_proposal_artifacts(pool, store, tenant, prism_id, proposal_id).await {
+            Ok(RenderOutcome::Rendered) => report.proposal_rendered += 1,
+            Ok(RenderOutcome::Skipped | RenderOutcome::Superseded) => {
+                report.proposal_skipped += 1;
+            }
+            Err(code) => {
+                report.proposal_failed += 1;
+                tracing::warn!(
+                    tenant_id = %tenant,
+                    prism_id = %prism_id,
+                    proposal_id = %proposal_id,
+                    code,
+                    "motion proposal still recovery failed; it will be retried"
                 );
             }
         }
@@ -171,6 +195,47 @@ async fn mapping_candidates(
          LIMIT $2",
     )
     .bind(tenant_uuid)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+async fn proposal_candidates(
+    pool: &DbPool,
+    tenant: TenantId,
+    limit: usize,
+) -> Result<Vec<(Uuid, Uuid)>, WorkerError> {
+    let tenant_uuid = tenant.as_uuid();
+    let mut tx = pool.begin_tenant(tenant, None).await?;
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.prism_id, p.id \
+         FROM prism_motion_proposals p \
+         LEFT JOIN prism_motion_proposal_artifacts a \
+           ON a.tenant_id = p.tenant_id AND a.prism_id = p.prism_id AND a.proposal_id = p.id \
+         WHERE p.tenant_id = $1 AND p.candidate_body IS NOT NULL \
+           AND p.candidate_digest IS NOT NULL AND p.state IN ('ready', 'accepted') \
+           AND ( \
+             a.proposal_id IS NULL \
+             OR a.state = 'pending' \
+             OR (a.state = 'rendering' \
+                 AND (a.claimed_at IS NULL \
+                      OR a.claimed_at < now() - make_interval(secs => $2))) \
+             OR (a.state = 'failed' AND a.attempts < $3 \
+                 AND a.updated_at < now() - make_interval(secs => $4)) \
+             OR (a.state IN ('ready', 'unavailable') \
+                 AND (a.source_sha256 <> p.candidate_digest \
+                      OR a.engine_fingerprint <> $5)) \
+           ) \
+         ORDER BY p.updated_at ASC, p.id ASC \
+         LIMIT $6",
+    )
+    .bind(tenant_uuid)
+    .bind(ARTIFACT_CLAIM_LEASE_SECS)
+    .bind(ARTIFACT_ATTEMPT_CAP)
+    .bind(ARTIFACT_RETRY_BACKOFF_SECS)
+    .bind(agents_motion::ENGINE_FINGERPRINT)
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(tx.conn())
     .await?;

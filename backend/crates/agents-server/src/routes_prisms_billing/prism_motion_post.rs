@@ -5,7 +5,9 @@
 //! retries anything that a crash, failure or lease expiry leaves behind.
 
 use agents_kernel::TenantId;
-use agents_worker::motion::{map_motion_placements, render_motion_artifacts};
+use agents_worker::motion::{
+    map_motion_placements, render_motion_artifacts, render_motion_proposal_artifacts,
+};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -62,6 +64,39 @@ pub(crate) fn schedule_motion_artifacts(
                 version,
                 code,
                 "motion artifacts were not produced"
+            );
+        }
+    });
+}
+
+/// Schedules normalized candidate stills for a ready proposal, idempotently. The worker sweep
+/// retries anything a crash or render failure leaves behind.
+pub(crate) fn schedule_proposal_artifacts(
+    state: AppState,
+    tenant: Uuid,
+    prism_id: Uuid,
+    proposal_id: Uuid,
+) {
+    let Some(pool) = state.db.clone() else {
+        return;
+    };
+    let storage = state.storage.clone();
+    tokio::spawn(async move {
+        if let Err(code) = render_motion_proposal_artifacts(
+            &pool,
+            &storage,
+            TenantId::from_uuid(tenant),
+            prism_id,
+            proposal_id,
+        )
+        .await
+        {
+            tracing::warn!(
+                tenant_id = %tenant,
+                prism_id = %prism_id,
+                proposal_id = %proposal_id,
+                code,
+                "motion proposal candidate stills were not produced"
             );
         }
     });
