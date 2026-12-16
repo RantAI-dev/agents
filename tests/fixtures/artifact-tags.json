@@ -347,6 +347,77 @@
           "language": null
         }
       ]
+    },
+    {
+      "name": "incomplete HTML artifact with close tag inside quoted script attribute stays incomplete",
+      "content": "<rantai-artifact kind=\"html\"><script data-end=\"</rantai-artifact>\">0</script>",
+      "artifacts": [
+        {
+          "slug": "html-1",
+          "kind": "html",
+          "title": "HTML Page",
+          "body": "<script data-end=\"</rantai-artifact>\">0</script>",
+          "language": null,
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete JavaScript artifact with close tag inside string literal stays incomplete",
+      "content": "<rantai-artifact kind=\"code\" language=\"javascript\">const x=\"</rantai-artifact>\";",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const x=\"</rantai-artifact>\";",
+          "language": "javascript",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete Python artifact with close tag inside string literal stays incomplete",
+      "content": "<rantai-artifact id=\"pyi\" kind=\"code\" language=\"python\" title=\"PYI\">x = \"</rantai-artifact>\"",
+      "artifacts": [
+        {
+          "slug": "pyi",
+          "kind": "code",
+          "title": "PYI",
+          "body": "x = \"</rantai-artifact>\"",
+          "language": "python",
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete JSON deck artifact with close tag inside string literal stays incomplete",
+      "content": "<rantai-artifact id=\"dj\" kind=\"deck\" title=\"DJ\">{\"title\":\"</rantai-artifact>\",\"slides\":[]}",
+      "artifacts": [
+        {
+          "slug": "dj",
+          "kind": "deck",
+          "title": "DJ",
+          "body": "{\"title\":\"</rantai-artifact>\",\"slides\":[]}",
+          "language": null,
+          "incomplete": true
+        }
+      ]
+    },
+    {
+      "name": "unbalanced quote on same line as real close still recovers via heuristic",
+      "content": "<rantai-artifact id=\"uq\" kind=\"react\" title=\"UQ\">export default () => <p>It's fine</p></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "uq",
+          "kind": "react",
+          "title": "UQ",
+          "body": "export default () => <p>It's fine</p>",
+          "language": null
+        }
+      ]
     }
   ],
   "fence_cases": [
@@ -429,6 +500,22 @@
       "name": "JSON deck with non-object slide arrays is rejected",
       "content": "```json\n{\"slides\":[[]]}\n```\n\n```json\n{\"title\":\"Deck\",\"slides\":[[]]}\n```",
       "artifacts": []
+    },
+    {
+      "name": "TSX fences with JS Unicode whitespace between export and default keep identical ordinals",
+      "content": "```tsx\nexport\uFEFFdefault function A(){return <p>A</p>}\n```\n\n```tsx\nexport default function B(){return <p>B</p>}\n```",
+      "artifacts": [
+        {
+          "kind": "react",
+          "language": null,
+          "ordinal": 0
+        },
+        {
+          "kind": "react",
+          "language": null,
+          "ordinal": 1
+        }
+      ]
     }
   ]
 }

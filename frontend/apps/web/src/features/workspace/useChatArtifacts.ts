@@ -64,6 +64,15 @@ export interface SeenIdentity {
   kind?: string | null | undefined;
   slug?: string | null | undefined;
   tagId?: string | null | undefined;
+  /** Exact body confirmed for this occurrence in the current session, if known. */
+  body?: string | null | undefined;
+  /** Manifest digest reported by the server registry, when available. */
+  contentSha256?: string | null | undefined;
+}
+
+export interface SeenMatchOptions {
+  /** Require an exact body match for raw-fence artifacts before opening from `registry.seen`. */
+  verifyFence?: boolean | undefined;
 }
 
 interface RegistryState {
@@ -75,14 +84,29 @@ const EMPTY_STATE: RegistryState = { registry: EMPTY_REGISTRY, identities: {} };
 
 /**
  * Verifies a cached `registry.seen` entry matches the clicked artifact before opening it directly.
- * When kind or explicit tag identity disagrees, callers fall through to the save endpoint.
+ * When kind, explicit tag identity, or fence body disagrees, callers fall through to save.
  */
 export function seenMatchesArtifact(
   seen: SeenIdentity | undefined,
-  artifact: Pick<ParsedArtifact, "kind" | "slug" | "unnamed" | "origin">,
+  artifact: Pick<ParsedArtifact, "kind" | "slug" | "unnamed" | "origin"> & {
+    body?: string | undefined;
+    contentSha256?: string | undefined;
+  },
+  options: SeenMatchOptions = {},
 ): boolean {
-  if (!seen) return true;
+  const isFence = artifact.origin === "fence" || artifact.slug.startsWith("fence-");
+  if (!seen) return !(options.verifyFence && isFence);
   if (seen.kind && seen.kind !== artifact.kind) return false;
+  if (
+    seen.contentSha256 &&
+    artifact.contentSha256 &&
+    seen.contentSha256 !== artifact.contentSha256
+  ) {
+    return false;
+  }
+  if (seen.body != null && artifact.body !== undefined && seen.body !== artifact.body) {
+    return false;
+  }
   const recordedId =
     seen.tagId ?? (seen.slug && !seen.slug.startsWith("prism:") ? seen.slug : null);
   if (
@@ -93,13 +117,15 @@ export function seenMatchesArtifact(
   ) {
     return false;
   }
-  if (
-    artifact.origin === "fence" &&
-    recordedId &&
-    !recordedId.startsWith("fence-") &&
-    recordedId !== artifact.slug
-  ) {
-    return false;
+  if (isFence) {
+    if (recordedId && !recordedId.startsWith("fence-") && recordedId !== artifact.slug) {
+      return false;
+    }
+    // Same-kind fences can drift in ordinal; never open directly from registry.seen without
+    // an exact body match from this session—fall through to server digest-checked replay.
+    if (options.verifyFence) {
+      return seen.body != null && artifact.body !== undefined && seen.body === artifact.body;
+    }
   }
   return true;
 }
@@ -127,7 +153,11 @@ async function fetchRegistryState(api: RantaiApi, chatId: string): Promise<Regis
     if (o.outcome === "conflict") registry.conflicts[key] = o.version;
     else {
       registry.seen[key] = occurrenceOf(o);
-      identities[key] = { kind: kindByPrism.get(o.prismId), slug: o.slug };
+      identities[key] = {
+        kind: kindByPrism.get(o.prismId),
+        slug: o.slug,
+        contentSha256: o.contentSha256,
+      };
     }
   }
   return { registry, identities };
@@ -149,6 +179,28 @@ export function turnPrismIntent(
     if (m?.role === "user") return m.prismIntent;
   }
   return undefined;
+}
+
+/** Raw-fence auto-save only applies to explicit `create` turns, matching server `turn_store`. */
+export function allowsFenceAutoSave(
+  messages: ChatThread["messages"],
+  assistantId: string,
+): boolean {
+  const intent = turnPrismIntent(messages, assistantId);
+  return Boolean(intent && "create" in intent);
+}
+
+/** Builds the save choice for replacing a newer Prism version, preserving cut-off confirmation. */
+export function replaceSaveChoice(newer: number | null, keepIncomplete: boolean): SaveChoice {
+  return {
+    ...(newer !== null ? { replace: newer } : {}),
+    ...(keepIncomplete ? { keepIncomplete: true } : {}),
+  };
+}
+
+interface ConflictEntry {
+  latestVersion: number | null;
+  keepIncomplete?: boolean | undefined;
 }
 
 /** The artifacts of an answer that finished, in order, ready to save. */
@@ -199,7 +251,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   /** How often this chat was asked again since it opened or last saved. */
   const [asked, setAsked] = useState(0);
   /** Saves the server held back because the Prism moved on: the head it reported, if any. */
-  const [conflicts, setConflicts] = useState<ReadonlyMap<string, number | null>>(new Map());
+  const [conflicts, setConflicts] = useState<ReadonlyMap<string, ConflictEntry>>(new Map());
   /** Saves the server refused outright, unless the person insists (a cut-off answer). */
   const [unsaved, setUnsaved] = useState<ReadonlyMap<string, UnsavedReason>>(new Map());
   /** Per chat, because a save can end after the person went on to another one. */
@@ -223,7 +275,20 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
         // Without the list the cards still work: opening one asks the server for its version.
         const next = await fetchRegistryState(api, id).catch(() => null);
         if (!next) return;
-        const before = registries.current.get(id)?.registry ?? EMPTY_REGISTRY;
+        const prevState = registries.current.get(id) ?? EMPTY_STATE;
+        const before = prevState.registry;
+        for (const [key, occ] of Object.entries(next.registry.seen)) {
+          const prevOcc = before.seen[key];
+          const prevId = prevState.identities[key];
+          if (
+            prevOcc &&
+            prevId?.body != null &&
+            prevOcc.prismId === occ.prismId &&
+            prevOcc.version === occ.version
+          ) {
+            next.identities[key] = { ...next.identities[key], body: prevId.body };
+          }
+        }
         keep(id, next);
         const changed = changedChecks(before, next.registry);
         if (chatRef.current !== id || changed.length === 0) return;
@@ -299,7 +364,11 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
               registry: r.registry,
               identities: {
                 ...prev.identities,
-                [key]: { kind: item.artifact.kind, slug: item.artifact.slug },
+                [key]: {
+                  kind: item.artifact.kind,
+                  slug: item.artifact.slug,
+                  body: item.artifact.body,
+                },
               },
             });
             last = r.occurrence;
@@ -308,7 +377,13 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
             setUnsaved((m) => dropKey(m, key));
           } catch (err) {
             if (err instanceof NewerVersionError) {
-              setConflicts((m) => withKey(m, key, err.latestVersion));
+              setConflicts((m) => {
+                const keepInc = Boolean(choice.keepIncomplete || m.get(key)?.keepIncomplete);
+                return withKey(m, key, {
+                  latestVersion: err.latestVersion,
+                  ...(keepInc ? { keepIncomplete: true } : {}),
+                });
+              });
             } else if (err instanceof NotSavedError) {
               setUnsaved((m) => withKey(m, key, err.reason));
             } else {
@@ -339,7 +414,10 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
           .flatMap((i) => {
             const key = occurrenceKey(i.messageId, i.ordinal);
             const hit = state.registry.seen[key];
-            return hit && seenMatchesArtifact(state.identities[key], i.artifact) ? [hit] : [];
+            return hit &&
+              seenMatchesArtifact(state.identities[key], i.artifact, { verifyFence: true })
+              ? [hit]
+              : [];
           })
           .at(-1);
         setReloadKey((n) => n + 1);
@@ -353,7 +431,7 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   useEffect(() => {
     for (const m of messages) {
       if (m.role !== "assistant") continue;
-      const fences = Boolean(turnPrismIntent(messages, m.id));
+      const fences = allowsFenceAutoSave(messages, m.id);
       const on = turnPrismsEnabled(messages, m.id, prismsEnabled());
       if (m.status === "streaming") {
         live.current.add(m.id);
@@ -392,12 +470,14 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const heldBack = (messageId: string, ordinal: number) => {
     const key = keyOf(messageId, ordinal);
     const owner = ownerOf(messageId);
-    const conflict = conflicts.has(key) || key in registry.conflicts;
-    const newer = conflicts.get(key) ?? registry.conflicts[key] ?? null;
+    const entry = conflicts.get(key);
+    const conflict = entry !== undefined || key in registry.conflicts;
+    const newer = entry ? entry.latestVersion : (registry.conflicts[key] ?? null);
+    const keepIncompleteAccepted = Boolean(entry?.keepIncomplete);
     const reason: UnsavedReason | undefined = owner?.draftOrdinals?.includes(ordinal)
       ? "draft"
       : (unsaved.get(key) ?? (owner?.cutOff ? "cut-off" : undefined));
-    return { key, conflict, newer, reason };
+    return { key, conflict, newer, keepIncompleteAccepted, reason };
   };
 
   const stateFor = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
@@ -426,7 +506,10 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
   const open = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
     const { key, conflict, reason } = heldBack(messageId, ordinal);
     const rawSeen = registry.seen[key];
-    const seen = rawSeen && seenMatchesArtifact(identities[key], artifact) ? rawSeen : undefined;
+    const seen =
+      rawSeen && seenMatchesArtifact(identities[key], artifact, { verifyFence: true })
+        ? rawSeen
+        : undefined;
     if (seen) {
       setTarget({ type: "prism", prismId: seen.prismId, version: seen.version });
       return;
@@ -453,9 +536,13 @@ export function useChatArtifacts(api: RantaiApi, thread: ChatThread): ChatArtifa
     { messageId: ownerOf(messageId)?.storedId ?? messageId, ordinal, artifact },
   ];
   const replaceNewer = (messageId: string, ordinal: number, artifact: ParsedArtifact) => {
-    const { newer } = heldBack(messageId, ordinal);
+    const { newer, keepIncompleteAccepted } = heldBack(messageId, ordinal);
     // Without the head the server named, nothing can be replaced deliberately: ask it again.
-    persist(pending(messageId, ordinal, artifact), true, newer === null ? {} : { replace: newer });
+    persist(
+      pending(messageId, ordinal, artifact),
+      true,
+      replaceSaveChoice(newer, keepIncompleteAccepted),
+    );
   };
   const keepIncomplete = (messageId: string, ordinal: number, artifact: ParsedArtifact) =>
     persist(pending(messageId, ordinal, artifact), true, { keepIncomplete: true });

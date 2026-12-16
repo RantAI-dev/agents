@@ -646,27 +646,31 @@ async fn save_chat_prism(
             return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
         }
 
-        let artifact = match &body.fence {
+        let (artifact, artifact_total) = match &body.fence {
             Some(fence) => {
                 if fence.body.trim().is_empty() || !content.contains(fence.body.as_str()) {
                     return Err(ApiError::new(ErrorCode::InvalidRequest));
                 }
-                fence_artifact(
-                    fence.kind,
-                    fence.language,
-                    &fence.title,
-                    &fence.body,
-                    body.ordinal,
+                (
+                    fence_artifact(
+                        fence.kind,
+                        fence.language,
+                        &fence.title,
+                        &fence.body,
+                        body.ordinal,
+                    ),
+                    1usize,
                 )
             }
             None => {
                 let parsed = parse_answer_artifacts(&content);
+                let total = parsed.len();
                 match parsed.into_iter().find(|a| a.ordinal == body.ordinal) {
                     Some(mut found) => {
                         if found.title.trim().is_empty() {
                             found.title = default_title(found.kind).to_owned();
                         }
-                        found
+                        (found, total)
                     }
                     None => return Err(ApiError::new(ErrorCode::NotFound)),
                 }
@@ -737,8 +741,23 @@ async fn save_chat_prism(
                 }
                 base.design_snapshot = ctx.design_snapshot.clone();
             }
-            if matches!(&ctx.prism_intent, Some(PrismIntent::Edit(edit)) if edit.restore) {
-                base.explicit_restore = true;
+            if let Some(PrismIntent::Edit(edit)) = &ctx.prism_intent
+                && edit.restore
+                && !artifact.from_fence
+                && artifact_total == 1
+            {
+                let edit_kind: Option<String> = sqlx::query_scalar(
+                    "SELECT kind FROM prisms \
+                     WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+                )
+                .bind(principal.tenant_id.as_uuid())
+                .bind(edit.prism_id)
+                .fetch_optional(tx.conn())
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+                if edit_kind.as_deref() == Some(prism_kind_str(artifact.kind)) {
+                    base.explicit_restore_prism_id = Some(edit.prism_id);
+                }
             }
             if let Some(stored_known) = &ctx.known_prisms {
                 base.known_prisms = Some(

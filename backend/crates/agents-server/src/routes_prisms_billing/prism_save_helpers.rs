@@ -11,7 +11,7 @@ use agents_sandbox::artifact_tags::slugify;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::prism_save::{ArtifactSaveBase, SavedArtifact, content_type_for, language_from_entry};
+use super::prism_save::{ArtifactSaveBase, SavedArtifact};
 use super::prism_sync::resolve_design_snapshot;
 use super::shared::authorize;
 
@@ -327,6 +327,106 @@ pub(super) async fn matches_repaired_predecessor(
     .fetch_one(tx.conn())
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))
+}
+
+pub fn entry_file_for(kind: PrismKind, language: Option<CodeLanguage>) -> String {
+    match kind {
+        PrismKind::Html => "index.html",
+        PrismKind::React => "App.tsx",
+        PrismKind::Svg => "image.svg",
+        PrismKind::Mermaid => "diagram.mmd",
+        PrismKind::Deck => "deck.json",
+        PrismKind::Markdown => "README.md",
+        PrismKind::Code => match language {
+            Some(CodeLanguage::Javascript) => "main.js",
+            Some(CodeLanguage::Typescript) => "main.ts",
+            _ => "main.py",
+        },
+    }
+    .to_owned()
+}
+
+pub fn content_type_for(kind: PrismKind) -> &'static str {
+    match kind {
+        PrismKind::Html => "text/html",
+        PrismKind::React => "text/tsx",
+        PrismKind::Svg => "image/svg+xml",
+        PrismKind::Mermaid => "text/vnd.mermaid",
+        PrismKind::Deck => "application/json",
+        PrismKind::Markdown => "text/markdown",
+        PrismKind::Code => "text/plain",
+    }
+}
+
+pub fn language_from_entry(entry_file: &str) -> Option<CodeLanguage> {
+    let lower = entry_file.to_ascii_lowercase();
+    if lower.ends_with(".ts") || lower.ends_with(".tsx") {
+        Some(CodeLanguage::Typescript)
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        Some(CodeLanguage::Javascript)
+    } else if lower.ends_with(".py") {
+        Some(CodeLanguage::Python)
+    } else {
+        None
+    }
+}
+
+pub fn parse_stored_language(value: Option<&str>) -> Option<CodeLanguage> {
+    match value {
+        Some("python") => Some(CodeLanguage::Python),
+        Some("javascript") => Some(CodeLanguage::Javascript),
+        Some("typescript") => Some(CodeLanguage::Typescript),
+        _ => None,
+    }
+}
+
+/// Moves one chat binding (by tag slug) onto a Prism version, creating the binding
+/// when the answer's tag is new to this chat.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per stored binding column"
+)]
+pub(super) async fn upsert_binding(
+    tx: &mut TenantTx<'_>,
+    principal: &Principal,
+    chat: Uuid,
+    binding_key: &str,
+    prism_id: Uuid,
+    kind: &str,
+    version: i32,
+    sha: &str,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO chat_prism_bindings \
+           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+         ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
+           prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
+           latest_version = EXCLUDED.latest_version, \
+           latest_sha256 = EXCLUDED.latest_sha256, updated_at = now()",
+    )
+    .bind(principal.tenant_id.as_uuid())
+    .bind(chat)
+    .bind(binding_key)
+    .bind(prism_id)
+    .bind(kind)
+    .bind(version)
+    .bind(sha)
+    .execute(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(())
+}
+
+/// The version the prompt showed for the Prism this save is versioning, when the turn knew it.
+pub(super) fn shown_base_version(base: &ArtifactSaveBase, prism_id: Uuid) -> Option<i32> {
+    known_shown_for(base, prism_id)
+        .or_else(|| known_head_for(base, prism_id))
+        .or_else(|| {
+            (base.explicit_prism_id == Some(prism_id))
+                .then_some(base.expected_head)
+                .flatten()
+        })
 }
 
 /// Serialises one save path with the occurrence or binding it changes.

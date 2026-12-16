@@ -6,7 +6,7 @@
 // and quoted attributes. Otherwise, and whenever that scan finds nothing, the first close not
 // followed by a quote or backslash ends it, or else the first close.
 
-type Scan = "js" | "python" | "html" | "heuristic";
+type Scan = "js" | "python" | "json" | "html" | "heuristic";
 
 const CLOSE_NAME = "</rantai-artifact";
 const ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
@@ -22,6 +22,7 @@ const BY_LANGUAGE: Record<string, Scan> = {
   ts: "js",
   tsx: "js",
   jsx: "js",
+  json: "json",
   html: "html",
   svg: "html",
   markdown: "html",
@@ -38,6 +39,10 @@ const BY_KIND: Record<string, Scan> = {
   ts: "js",
   python: "python",
   py: "python",
+  deck: "json",
+  slides: "json",
+  presentation: "json",
+  json: "json",
   html: "html",
   svg: "html",
   markdown: "html",
@@ -80,7 +85,11 @@ function closeAt(content: string, at: number): number {
 }
 
 /** Skips a one-line string from its opening quote; a backslash escapes the next character. */
-function skipLineString(content: string, from: number, quote: string): number {
+function skipLineString(
+  content: string,
+  from: number,
+  quote: string,
+): { next: number; closed: boolean } {
   let i = from + 1;
   while (i < content.length) {
     const c = content[i];
@@ -89,9 +98,10 @@ function skipLineString(content: string, from: number, quote: string): number {
       continue;
     }
     i++;
-    if (c === quote || c === "\n") break;
+    if (c === quote) return { next: i, closed: true };
+    if (c === "\n") return { next: i, closed: false };
   }
-  return i;
+  return { next: i, closed: false };
 }
 
 type Span = readonly [start: number, end: number];
@@ -103,7 +113,7 @@ function inProtected(pos: number, spans: readonly Span[]): boolean {
 /** Advances past a JS string, template literal, or comment at `from`, or returns null. */
 function skipJsToken(content: string, from: number): { next: number; closed: boolean } | null {
   const c = content[from];
-  if (c === '"' || c === "'") return { next: skipLineString(content, from, c), closed: true };
+  if (c === '"' || c === "'") return skipLineString(content, from, c);
   if (c === "`") {
     let i = from + 1;
     while (i < content.length) {
@@ -129,28 +139,37 @@ function skipJsToken(content: string, from: number): { next: number; closed: boo
   return null;
 }
 
-function closeInJs(content: string, from: number): Close | null {
+function closeInJs(content: string, from: number, protectedSpans: Span[]): Close | null {
   let i = from;
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     const token = skipJsToken(content, i);
-    i = token ? token.next : i + 1;
+    if (token) {
+      if (token.closed) protectedSpans.push([i, token.next]);
+      i = token.next;
+    } else {
+      i++;
+    }
   }
   return null;
 }
 
-function closeInPython(content: string, from: number): Close | null {
+function closeInPython(content: string, from: number, protectedSpans: Span[]): Close | null {
   let i = from;
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
     if (c === "#") {
+      const start = i;
       while (i < content.length && content[i] !== "\n") i++;
+      protectedSpans.push([start, i]);
     } else if (c === "'" || c === '"') {
+      const start = i;
       if (content[i + 1] === c && content[i + 2] === c) {
         i += 3;
+        let closed = false;
         while (i < content.length) {
           if (content[i] === "\\") {
             i += 2;
@@ -158,12 +177,35 @@ function closeInPython(content: string, from: number): Close | null {
           }
           if (content.startsWith(c.repeat(3), i)) {
             i += 3;
+            closed = true;
             break;
           }
           i++;
         }
-      } else i = skipLineString(content, i, c);
+        if (closed) protectedSpans.push([start, i]);
+      } else {
+        const str = skipLineString(content, i, c);
+        if (str.closed) protectedSpans.push([start, str.next]);
+        i = str.next;
+      }
     } else i++;
+  }
+  return null;
+}
+
+function closeInJson(content: string, from: number, protectedSpans: Span[]): Close | null {
+  let i = from;
+  while (i < content.length) {
+    const end = closeAt(content, i);
+    if (end >= 0) return { start: i, end };
+    if (content[i] === '"') {
+      const start = i;
+      const str = skipLineString(content, i, '"');
+      if (str.closed) protectedSpans.push([start, str.next]);
+      i = str.next;
+    } else {
+      i++;
+    }
   }
   return null;
 }
@@ -221,10 +263,14 @@ function closeInHtml(content: string, from: number, protectedSpans: Span[]): Clo
   let openingScript = false;
   let prevTagChar = "";
   let quote = "";
+  let quoteStart = -1;
   while (i < content.length) {
     const c = content[i] ?? "";
     if (quote) {
-      if (c === quote) quote = "";
+      if (c === quote) {
+        protectedSpans.push([quoteStart, i + 1]);
+        quote = "";
+      }
       prevTagChar = c;
       i++;
       continue;
@@ -232,6 +278,7 @@ function closeInHtml(content: string, from: number, protectedSpans: Span[]): Clo
     if (inTag) {
       if (c === '"' || c === "'") {
         quote = c;
+        quoteStart = i;
         prevTagChar = c;
         i++;
       } else if (c === ">") {
@@ -302,11 +349,13 @@ export function findClose(content: string, attrs: string, from: number): Close |
   const protectedSpans: Span[] = [];
   const scanned =
     scan === "js"
-      ? closeInJs(content, from)
+      ? closeInJs(content, from, protectedSpans)
       : scan === "python"
-        ? closeInPython(content, from)
-        : scan === "html"
-          ? closeInHtml(content, from, protectedSpans)
-          : null;
+        ? closeInPython(content, from, protectedSpans)
+        : scan === "json"
+          ? closeInJson(content, from, protectedSpans)
+          : scan === "html"
+            ? closeInHtml(content, from, protectedSpans)
+            : null;
   return scanned ?? closeByHeuristic(content, from, protectedSpans);
 }

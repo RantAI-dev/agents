@@ -4,17 +4,40 @@
 use agents_prism::PrismKind;
 
 use super::{
-    ParsedArtifact, default_title, infer_language, is_deck, kind_slug, normalize_language, word_at,
+    ParsedArtifact, default_title, infer_language, is_deck, kind_slug, normalize_language,
 };
 use crate::CodeLanguage;
 
 const SCRIPT_LINES: usize = 15;
 const SHORT_SCRIPT_LINES: usize = 5;
 
-/// JavaScript `String.prototype.trim()` and `\s` strip `U+FEFF` (BOM) in addition to Unicode
-/// `White_Space`, whereas Rust's `char::is_whitespace()` does not.
+/// JavaScript `String.prototype.trim()` and `\s` match ECMAScript `WhiteSpace` and
+/// `LineTerminator` (including `U+FEFF` and `U+00A0`, excluding `U+0085`).
 fn is_js_whitespace(c: char) -> bool {
-    c.is_whitespace() || c == '\u{FEFF}'
+    matches!(
+        c,
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// JavaScript RegExp `\w` (without `/u` or `/i`) is strictly ASCII `[A-Za-z0-9_]`.
+fn is_js_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn js_word_boundary_before(text: &str, at: usize) -> bool {
+    at == 0
+        || text
+            .get(..at)
+            .and_then(|prefix| prefix.chars().next_back())
+            .is_none_or(|c| !is_js_word_char(c))
 }
 
 fn trim_js(s: &str) -> &str {
@@ -60,40 +83,31 @@ fn has_html_marker(text: &str) -> bool {
 }
 
 fn contains_export_default(text: &str) -> bool {
-    let bytes = text.as_bytes();
     let mut from = 0;
     while let Some(rel) = text.get(from..).and_then(|s| s.find("export")) {
         let at = from + rel;
-        let mut i = at + 6;
-        let ws_start = i;
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        if i > ws_start
-            && text
-                .get(i..)
-                .is_some_and(|rest| rest.starts_with("default"))
+        let after_export = text.get(at + "export".len()..).unwrap_or_default();
+        let rest = trim_start_js(after_export);
+        if rest.len() < after_export.len()
+            && let Some(after_default) = rest.strip_prefix("default")
+            && after_default
+                .chars()
+                .next()
+                .is_none_or(|c| !is_js_word_char(c))
         {
-            let end = i + 7;
-            let boundary = text
-                .get(end..)
-                .and_then(|s| s.chars().next())
-                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            if boundary {
-                return true;
-            }
+            return true;
         }
-        from = at + 6;
+        from = at + "export".len();
     }
     false
 }
 
 fn contains_plot_call(text: &str) -> bool {
     text.match_indices("savefig(")
-        .any(|(at, _)| word_at(text, at))
+        .any(|(at, _)| js_word_boundary_before(text, at))
         || text
             .match_indices("plt.show(")
-            .any(|(at, _)| word_at(text, at))
+            .any(|(at, _)| js_word_boundary_before(text, at))
 }
 
 fn contains_console_call(text: &str) -> bool {
@@ -109,7 +123,7 @@ fn contains_console_call(text: &str) -> bool {
         {
             i += 1;
         }
-        if i > name_start && bytes.get(i) == Some(&b'(') && word_at(text, at) {
+        if i > name_start && bytes.get(i) == Some(&b'(') && js_word_boundary_before(text, at) {
             return true;
         }
         from = at + 8;
@@ -130,7 +144,7 @@ fn has_markdown_heading(text: &str) -> bool {
 
 fn contains_py_open_write(text: &str) -> bool {
     text.match_indices("open(").any(|(at, _)| {
-        if !word_at(text, at) {
+        if !js_word_boundary_before(text, at) {
             return false;
         }
         let after = text.get(at.saturating_add(5)..).unwrap_or_default();
@@ -146,17 +160,17 @@ fn contains_py_open_write(text: &str) -> bool {
 
 fn contains_py_output(text: &str) -> bool {
     text.match_indices("print(")
-        .any(|(at, _)| word_at(text, at))
+        .any(|(at, _)| js_word_boundary_before(text, at))
         || text.contains(".to_csv(")
         || contains_py_open_write(text)
 }
 
 fn contains_write_file_call(text: &str) -> bool {
     text.match_indices("writeFile(")
-        .any(|(at, _)| word_at(text, at))
+        .any(|(at, _)| js_word_boundary_before(text, at))
         || text
             .match_indices("writeFileSync(")
-            .any(|(at, _)| word_at(text, at))
+            .any(|(at, _)| js_word_boundary_before(text, at))
 }
 
 fn contains_js_output(text: &str) -> bool {
@@ -165,10 +179,10 @@ fn contains_js_output(text: &str) -> bool {
 
 fn contains_browser_globals(text: &str) -> bool {
     text.match_indices("document.")
-        .any(|(at, _)| word_at(text, at))
+        .any(|(at, _)| js_word_boundary_before(text, at))
         || text
             .match_indices("window.")
-            .any(|(at, _)| word_at(text, at))
+            .any(|(at, _)| js_word_boundary_before(text, at))
 }
 
 fn deck_with_slides(body: &str) -> bool {

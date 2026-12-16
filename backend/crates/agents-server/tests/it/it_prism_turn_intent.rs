@@ -8,8 +8,11 @@ mod history_refresh;
 mod published_head;
 mod r3b_fixes;
 mod r4b_fixes;
+mod r5b_fixes;
 mod repair_guards;
 mod request_context;
+
+static MIGRATION_0062_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
