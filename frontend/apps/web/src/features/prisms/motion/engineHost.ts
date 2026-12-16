@@ -22,6 +22,8 @@ export interface HostDeps {
   normalizeStill?: (still: StillBytes) => Promise<Uint8Array>;
   /** Decodes a PNG for the fast path; absent where there is no canvas. */
   decodeImage?: (png: Uint8Array) => Promise<CanvasImageSource>;
+  /** Whether the canvas can replay draw lists within T3; without it live frames stay exact. */
+  fastPathSupported?: () => boolean;
 }
 
 /** The live engine frames the fast-path decision looks at (spec §4: the last 30). */
@@ -57,6 +59,7 @@ export function createEngineHost(deps: HostDeps) {
   let fonts: MotionFonts | null = null;
   let canvas: OffscreenCanvas | null = null;
   let ctx: Context2D | null = null;
+  let fastPathSupported = false;
   let starting: Promise<void> | null = null;
   let failedInit: string | null = null;
   let current: Loaded | null = null;
@@ -96,6 +99,7 @@ export function createEngineHost(deps: HostDeps) {
       fonts = MotionFonts.fromFiles(m.fonts);
       ctx = canvas ? (canvas.getContext("2d") as Context2D | null) : null;
       if (canvas && !ctx) throw new EngineError("engine_unavailable");
+      fastPathSupported = ctx !== null && (deps.fastPathSupported?.() ?? false);
     } catch (error) {
       failedInit = toEngineError(error).code;
       throw error;
@@ -133,7 +137,7 @@ export function createEngineHost(deps: HostDeps) {
 
   /** Whether this live frame goes through the fast path: on once the engine's p95 is over budget. */
   function useFastPath(film: Loaded, mode: PaintMode): boolean {
-    if (mode !== "live" || !ctx) return false;
+    if (mode !== "live" || !ctx || !fastPathSupported) return false;
     if (!film.fastPath && overBudget(film.liveSamples)) film.fastPath = true;
     return film.fastPath;
   }

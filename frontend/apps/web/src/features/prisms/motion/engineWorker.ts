@@ -4,6 +4,7 @@
 
 import { initEngine } from "@rantai/motion-engine";
 import { createEngineHost } from "./engineHost";
+import { canvasFiltersWork } from "./fastPath";
 
 // The app compiles with the DOM library, where `self` is a Window; here it is the worker scope.
 const scope = self as unknown as {
@@ -25,6 +26,7 @@ const host = createEngineHost({
     return new Uint8Array(await blob.arrayBuffer());
   },
   decodeImage: (png) => createImageBitmap(new Blob([png], { type: "image/png" })),
+  fastPathSupported: canvasFiltersWork,
 });
 
 scope.onmessage = (e) => void host.handle(e.data);

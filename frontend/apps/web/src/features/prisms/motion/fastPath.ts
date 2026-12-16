@@ -322,3 +322,16 @@ export function surfacePool(width: number, height: number) {
     },
   };
 }
+
+/**
+ * Whether this realm's canvas really applies CSS filters. Some engines keep `ctx.filter` but never
+ * draw it, which would silently drop every blur and shadow; there the fast path stays off.
+ */
+export function canvasFiltersWork(): boolean {
+  if (typeof OffscreenCanvas === "undefined") return false;
+  const ctx = new OffscreenCanvas(16, 16).getContext("2d");
+  if (!ctx) return false;
+  ctx.filter = "blur(2px)";
+  ctx.fillRect(6, 6, 4, 4);
+  return (ctx.getImageData(4, 8, 1, 1).data[3] ?? 0) > 0;
+}
