@@ -644,30 +644,10 @@ async fn save_chat_prism(
             return Err(ApiError::new(ErrorCode::PrismDraftNotSaved));
         }
 
-        // Check for an already-saved occurrence before applying new-save truncation/placeholder
-        // eligibility gates: reloading a complete artifact or fence previously kept from a
-        // truncated answer must replay (after `save_answer_artifact` verifies `prism.view` and
-        // fence digest/kind) without requiring `keepIncomplete: true` again. A recorded conflict
-        // stored nothing, so replacing it still follows new-save rules.
-        let already_stored: bool = sqlx::query_scalar(
-            "SELECT EXISTS( \
-               SELECT 1 FROM chat_prism_occurrences o \
-               JOIN prisms p ON p.tenant_id = o.tenant_id AND p.id = o.prism_id \
-                 AND p.deleted_at IS NULL \
-               WHERE o.tenant_id = $1 AND o.chat_id = $2 AND o.message_id = $3 AND o.ordinal = $4 \
-                 AND o.outcome = 'saved')",
-        )
-        .bind(principal.tenant_id.as_uuid())
-        .bind(chat_id)
-        .bind(body.message_id.to_string())
-        .bind(body.ordinal)
-        .fetch_one(tx.conn())
-        .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-
-        if !already_stored && finish.as_deref() == Some("truncated") && !body.keep_incomplete {
-            return Err(ApiError::new(ErrorCode::PrismAnswerTruncated));
-        }
+        // Defer truncation and placeholder gating into `save_answer_artifact` under the
+        // occurrence lock so replay vs. new-save eligibility is a single atomic decision (even if
+        // a previously saved Prism is deleted concurrently).
+        let truncated_blocked = finish.as_deref() == Some("truncated") && !body.keep_incomplete;
 
         let (artifact, artifact_total) = match &body.fence {
             Some(fence) => {
@@ -707,22 +687,18 @@ async fn save_chat_prism(
             }
         };
 
-        let mut repair_policy: Option<Arc<agents_guard::CompiledPolicy>> = None;
-        if !already_stored {
-            let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
-                .await
-                .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-            let rules = crate::routes_workspace::chat_guard::compiled_policy(
-                &state,
-                principal.tenant_id,
-                &ai_policy,
-            )
-            .map_err(|()| ApiError::new(ErrorCode::Internal))?;
-            if agents_guard::mentions_placeholder(&artifact.body, &rules.entity_names()) {
-                return Err(ApiError::new(ErrorCode::PrismPlaceholderUnrestored));
-            }
-            repair_policy = Some(rules);
-        }
+        let ai_policy = agents_db::ai_policy::AiPolicyStore::get(&mut tx)
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+        let rules = crate::routes_workspace::chat_guard::compiled_policy(
+            &state,
+            principal.tenant_id,
+            &ai_policy,
+        )
+        .map_err(|()| ApiError::new(ErrorCode::Internal))?;
+        let placeholder_blocked =
+            agents_guard::mentions_placeholder(&artifact.body, &rules.entity_names());
+        let repair_policy: Option<Arc<agents_guard::CompiledPolicy>> = Some(rules);
 
         let origin_context: Option<Option<Jsonb<StoredRequestContext>>> = sqlx::query_scalar(
             "SELECT request_context FROM chat_messages \
@@ -742,6 +718,8 @@ async fn save_chat_prism(
             design_system_id: body.design_system_id,
             refresh_design: body.refresh_design,
             model: generation_model.or_else(|| Some(state.llm_default_model.as_ref().to_owned())),
+            truncated_blocked,
+            placeholder_blocked,
             ..ArtifactSaveBase::default()
         };
         if let Some(ctx) = &origin_context {

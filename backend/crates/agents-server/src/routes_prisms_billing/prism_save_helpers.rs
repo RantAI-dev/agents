@@ -325,6 +325,30 @@ pub(super) async fn can_view_prism(
     .is_ok()
 }
 
+/// Returns true when the stored `body_content` of `(prism_id, version)` matches `body` after
+/// line-ending normalization (`\r\n` / `\r` -> `\n`), allowing legacy CRLF occurrences saved before
+/// LF normalization to replay while keeping canonical LF for all new saves.
+pub(super) async fn matches_version_normalized_body(
+    tx: &mut TenantTx<'_>,
+    tenant: Uuid,
+    prism_id: Uuid,
+    version: i32,
+    body: &str,
+) -> Result<bool, ApiError> {
+    let stored_body: Option<String> = sqlx::query_scalar(
+        "SELECT body_content FROM prism_versions \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+    )
+    .bind(tenant)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_optional(tx.conn())
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    Ok(stored_body
+        .is_some_and(|stored| normalize_line_endings(&stored) == normalize_line_endings(body)))
+}
+
 /// Returns true only when `body` matches the exact invalid predecessor version that automatic
 /// repair replaced (`repaired_from_version`), never an unrelated earlier version.
 pub(super) async fn matches_repaired_predecessor(
@@ -337,20 +361,7 @@ pub(super) async fn matches_repaired_predecessor(
     let Some(pre_version) = repaired_from_version else {
         return Ok(false);
     };
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS( \
-           SELECT 1 FROM prism_versions \
-           WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-             AND body_content = $4 \
-         )",
-    )
-    .bind(tenant)
-    .bind(prism_id)
-    .bind(pre_version)
-    .bind(body)
-    .fetch_one(tx.conn())
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal))
+    matches_version_normalized_body(tx, tenant, prism_id, pre_version, body).await
 }
 
 pub fn entry_file_for(kind: PrismKind, language: Option<CodeLanguage>) -> String {

@@ -6,6 +6,9 @@
 //! - Finding #6-backend: Replaying a saved raw fence from a truncated answer without
 //!   `keepIncomplete`, and saving/replaying CRLF multiline fences with LF-normalized body
 //! - Finding #7: Manual save restore eligibility counts only saveable non-draft artifacts
+#[path = "r7b_fixes.rs"]
+mod r7b_fixes;
+
 use super::*;
 
 use agents_auth::sessions::{ActorRef, Principal};
@@ -117,180 +120,8 @@ async fn create_collaborator(fx: &Fx, label: &str) -> TestResult<(UserId, String
     Ok((collab, tok_collab))
 }
 
-async fn seed_colliding_legacy_slugs(
-    fx: &Fx,
-    chat: Uuid,
-    tag: &str,
-) -> TestResult<(Uuid, Uuid, Uuid, String, String)> {
-    let p_occ12 = fx
-        .make_prism(&format!("{tag}-occ12"), "<h1>12</h1>")
-        .await?;
-    let p_occ16 = fx
-        .make_prism(&format!("{tag}-occ16"), "<h1>16</h1>")
-        .await?;
-    let p_legacy = fx
-        .make_prism(&format!("{tag}-legacy"), "<h1>L</h1>")
-        .await?;
-    let legacy_slug = format!("Chart:{tag}:{}:0", Uuid::now_v7().simple());
-    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
-    let (cand12, cand16): (String, String) = sqlx::query_as(
-        "SELECT 'chart-' || substr(md5($1::text || ':' || $2), 1, 12), \
-                'chart-' || substr(md5($1::text || ':' || $2), 1, 16)",
-    )
-    .bind(chat)
-    .bind(&legacy_slug)
-    .fetch_one(tx.conn())
-    .await?;
-    sqlx::query(
-        "INSERT INTO chat_prism_bindings \
-           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
-         VALUES ($1, $2, $3, $4, 'html', 1, $5, now()), \
-                ($1, $2, $6, $7, 'html', 1, $8, now()), \
-                ($1, $2, $9, $10, 'html', 1, $11, now())",
-    )
-    .bind(fx.tenant_a.as_uuid())
-    .bind(chat)
-    .bind(&cand12)
-    .bind(p_occ12)
-    .bind(sha256_hex("<h1>12</h1>"))
-    .bind(&cand16)
-    .bind(p_occ16)
-    .bind(sha256_hex("<h1>16</h1>"))
-    .bind(&legacy_slug)
-    .bind(p_legacy)
-    .bind(sha256_hex("<h1>L</h1>"))
-    .execute(tx.conn())
-    .await?;
-    sqlx::query(
-        "INSERT INTO chat_prism_occurrences \
-           (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256, \
-            outcome, actor_user_id) \
-         VALUES ($1, $2, $3, 0, $4, $5, 1, $6, 'saved', $7)",
-    )
-    .bind(fx.tenant_a.as_uuid())
-    .bind(chat)
-    .bind(Uuid::now_v7().to_string())
-    .bind(&legacy_slug)
-    .bind(p_legacy)
-    .bind(sha256_hex("<h1>L</h1>"))
-    .bind(fx.owner.as_uuid())
-    .execute(tx.conn())
-    .await?;
-    tx.commit().await?;
-    Ok((p_occ12, p_occ16, p_legacy, cand12, cand16))
-}
-
-#[tokio::test]
-async fn db_migrate_upgrades_0061_and_0062_to_latest_without_collision_or_checksum_mismatch()
--> TestResult {
-    let Some(fx) = Fx::new().await? else {
-        return Ok(());
-    };
-    let chat_a = fx.chat(&fx.tok_owner, false).await?;
-    let chat_b = fx.chat(&fx.tok_owner, false).await?;
-
-    let _guard = MIGRATION_0062_LOCK.lock().await;
-    let migrator_url = std::env::var("MIGRATOR_DATABASE_URL")?;
-    let migrator = DbPool::connect(&migrator_url, 4).await?;
-
-    // Sequence A: DB at 0061 with occupied 12-char & 16-char candidates + legacy colon slug.
-    let (p_occ12_a, p_occ16_a, p_legacy_a, cand12_a, cand16_a) =
-        seed_colliding_legacy_slugs(&fx, chat_a, "R6b0061").await?;
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 62")
-        .execute(migrator.raw_pool())
-        .await?;
-
-    migrator.migrate().await?;
-
-    let applied_a: Vec<i64> = sqlx::query_scalar(
-        "SELECT version FROM _sqlx_migrations \
-         WHERE version IN (62, 63) AND success = true ORDER BY version",
-    )
-    .fetch_all(migrator.raw_pool())
-    .await?;
-    assert_eq!(applied_a, vec![62, 63], "0061 -> latest must apply 62 & 63");
-
-    {
-        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
-        let binding_slug: String = sqlx::query_scalar(
-            "SELECT slug FROM chat_prism_bindings \
-             WHERE tenant_id = $1 AND chat_id = $2 AND prism_id = $3",
-        )
-        .bind(fx.tenant_a.as_uuid())
-        .bind(chat_a)
-        .bind(p_legacy_a)
-        .fetch_one(tx.conn())
-        .await?;
-        let occ_slug: String = sqlx::query_scalar(
-            "SELECT slug FROM chat_prism_occurrences \
-             WHERE tenant_id = $1 AND chat_id = $2 AND prism_id = $3",
-        )
-        .bind(fx.tenant_a.as_uuid())
-        .bind(chat_a)
-        .bind(p_legacy_a)
-        .fetch_one(tx.conn())
-        .await?;
-        let occ12_slug: String = sqlx::query_scalar(
-            "SELECT slug FROM chat_prism_bindings \
-             WHERE tenant_id = $1 AND chat_id = $2 AND prism_id = $3",
-        )
-        .bind(fx.tenant_a.as_uuid())
-        .bind(chat_a)
-        .bind(p_occ12_a)
-        .fetch_one(tx.conn())
-        .await?;
-        let occ16_slug: String = sqlx::query_scalar(
-            "SELECT slug FROM chat_prism_bindings \
-             WHERE tenant_id = $1 AND chat_id = $2 AND prism_id = $3",
-        )
-        .bind(fx.tenant_a.as_uuid())
-        .bind(chat_a)
-        .bind(p_occ16_a)
-        .fetch_one(tx.conn())
-        .await?;
-        tx.commit().await?;
-
-        assert_eq!(binding_slug, occ_slug);
-        assert!(!binding_slug.contains(':'), "{binding_slug}");
-        assert_ne!(binding_slug, cand12_a);
-        assert_ne!(binding_slug, cand16_a);
-        assert_eq!(occ12_slug, cand12_a);
-        assert_eq!(occ16_slug, cand16_a);
-    }
-
-    // Sequence B: DB already at 0062 (with 0062's published checksum intact) upgrades to 0063.
-    let (_p_occ12_b, _p_occ16_b, p_legacy_b, cand12_b, cand16_b) =
-        seed_colliding_legacy_slugs(&fx, chat_b, "R6b0062").await?;
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 63")
-        .execute(migrator.raw_pool())
-        .await?;
-
-    migrator.migrate().await?;
-
-    let applied_b: Vec<i64> = sqlx::query_scalar(
-        "SELECT version FROM _sqlx_migrations \
-         WHERE version IN (62, 63) AND success = true ORDER BY version",
-    )
-    .fetch_all(migrator.raw_pool())
-    .await?;
-    assert_eq!(applied_b, vec![62, 63], "0062 -> latest must apply 63");
-
-    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
-    let binding_slug_b: String = sqlx::query_scalar(
-        "SELECT slug FROM chat_prism_bindings \
-         WHERE tenant_id = $1 AND chat_id = $2 AND prism_id = $3",
-    )
-    .bind(fx.tenant_a.as_uuid())
-    .bind(chat_b)
-    .bind(p_legacy_b)
-    .fetch_one(tx.conn())
-    .await?;
-    tx.commit().await?;
-    assert!(!binding_slug_b.contains(':'), "{binding_slug_b}");
-    assert_ne!(binding_slug_b, cand12_b);
-    assert_ne!(binding_slug_b, cand16_b);
-    Ok(())
-}
+// Note: The isolated `0061 -> latest` and `0062 -> latest` throwaway-DB upgrade test lives in
+// `r7b_fixes.rs` to keep every Rust test file well under the 1,000-line limit.
 
 #[tokio::test]
 async fn suspended_collaborator_cannot_publish_in_flight_or_stranded_repair() -> TestResult {
@@ -585,75 +416,181 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
         tx.commit().await?;
     }
 
-    let race_barrier = Arc::new(Barrier::new(2));
-    let b1 = Arc::clone(&race_barrier);
-    let b2 = Arc::clone(&race_barrier);
+    // 3a. Deterministic lock-boundary race: `store_repaired` holds `session/message -> prism`
+    // locks first; `DELETE /grants/{collab}` MUST block until `store_repaired` commits v2.
+    let locked_b = Arc::new(Barrier::new(2));
+    let release_b = Arc::new(Barrier::new(2));
     let state_clone = fx.state.clone();
     let collab_principal = Principal::background(ActorRef::new(fx.tenant_a, collab));
-    let msg_str = msg_id.to_string();
     let repaired_svg =
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"12\"/></svg>".to_owned();
-    let repaired_svg_clone = repaired_svg.clone();
-    let repair_task = async move {
-        b1.wait().await;
-        prism_repair::store_repaired_for_test(
-            &state_clone,
-            &collab_principal,
-            collab_chat,
-            msg_str,
-            0,
-            prism_id,
-            1,
-            "svg",
-            "image.svg",
-            &repaired_svg_clone,
-            claimed_at,
-        )
-        .await
-    };
-    let app_race = fx.app.clone();
-    let tok_race = fx.tok_owner.clone();
-    let revoke_task = async move {
-        b2.wait().await;
-        call(
-            &app_race,
-            Method::DELETE,
-            &format!("/v1/prisms/{prism_id}/grants/{collab}"),
-            &tok_race,
-            None,
-        )
-        .await
-        .map(|resp| resp.status())
-    };
-    let (published, revoke_res) = tokio::join!(repair_task, revoke_task);
-    let revoke_status = revoke_res?;
-    assert_eq!(revoke_status, StatusCode::NO_CONTENT);
+    let repair_handle = tokio::spawn({
+        let lb = Arc::clone(&locked_b);
+        let rb = Arc::clone(&release_b);
+        let msg_str = msg_id.to_string();
+        let svg = repaired_svg.clone();
+        async move {
+            prism_repair::store_repaired_with_barriers_for_test(
+                &state_clone,
+                &collab_principal,
+                collab_chat,
+                msg_str,
+                0,
+                prism_id,
+                1,
+                "svg",
+                "image.svg",
+                &svg,
+                claimed_at,
+                Some((lb, rb)),
+            )
+            .await
+        }
+    });
+    locked_b.wait().await;
+    let revoke_handle = tokio::spawn({
+        let app_race = fx.app.clone();
+        let tok_race = fx.tok_owner.clone();
+        async move {
+            call(
+                &app_race,
+                Method::DELETE,
+                &format!("/v1/prisms/{prism_id}/grants/{collab}"),
+                &tok_race,
+                None,
+            )
+            .await
+            .map(|resp| resp.status())
+            .map_err(|e| e.to_string())
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !revoke_handle.is_finished(),
+        "DELETE /grants must block while store_repaired holds prisms FOR UPDATE"
+    );
+    release_b.wait().await;
+    assert!(
+        repair_handle.await?,
+        "store_repaired holding lock first must publish v2"
+    );
+    assert_eq!(revoke_handle.await??, StatusCode::NO_CONTENT);
+    assert_eq!(fx.versions(prism_id).await?.len(), 2);
 
-    let versions_after = fx.versions(prism_id).await?;
-    if published {
-        assert_eq!(versions_after.len(), 2);
-    } else {
-        assert_eq!(versions_after.len(), 1);
-    }
-
-    // After revocation has committed, `store_repaired` MUST ALWAYS refuse.
-    let head_now = i32::try_from(versions_after.len()).unwrap_or(1);
-    let retry_ok = prism_repair::store_repaired_for_test(
-        &fx.state,
-        &Principal::background(ActorRef::new(fx.tenant_a, collab)),
-        collab_chat,
-        msg_id.to_string(),
-        0,
-        prism_id,
-        head_now,
-        "svg",
-        "image.svg",
-        &repaired_svg,
-        claimed_at,
+    // 3b. Deterministic lock-boundary race: revocation holds `prisms FOR UPDATE` first and commits
+    // while `store_repaired` is waiting on the Prism lock -> `store_repaired` MUST return false.
+    let (status, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            &fx.tok_owner,
+            Some(json!({ "principalKind": "user", "principalId": collab, "accessLevel": "edit" })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let mut rev_tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query("SELECT 1 FROM prisms WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_id)
+        .fetch_one(rev_tx.conn())
+        .await?;
+    sqlx::query(
+        "DELETE FROM resource_grants WHERE tenant_id = $1 AND resource_kind = 'prism' \
+         AND resource_id = $2 AND principal_id = $3",
     )
-    .await;
-    assert!(!retry_ok, "committed revocation must never be bypassed");
-    assert_eq!(fx.versions(prism_id).await?.len(), versions_after.len());
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .bind(collab.as_uuid())
+    .execute(rev_tx.conn())
+    .await?;
+    let waiting_repair = tokio::spawn({
+        let st = fx.state.clone();
+        let pr = Principal::background(ActorRef::new(fx.tenant_a, collab));
+        let msg_str = msg_id.to_string();
+        let svg = repaired_svg.clone();
+        async move {
+            prism_repair::store_repaired_for_test(
+                &st,
+                &pr,
+                collab_chat,
+                msg_str,
+                0,
+                prism_id,
+                2,
+                "svg",
+                "image.svg",
+                &svg,
+                claimed_at,
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !waiting_repair.is_finished(),
+        "store_repaired must block on prisms FOR UPDATE"
+    );
+    rev_tx.commit().await?;
+    assert!(
+        !waiting_repair.await?,
+        "revocation committed first must block repair publication"
+    );
+    assert_eq!(fx.versions(prism_id).await?.len(), 2);
+
+    // 3c. Deterministic lock-boundary race: concurrent message withdrawal (`chat_messages` update)
+    // holds the row lock first and commits `'retracted'` -> `store_repaired` MUST return false.
+    let (status, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            &fx.tok_owner,
+            Some(json!({ "principalKind": "user", "principalId": collab, "accessLevel": "edit" })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let mut withdraw_tx = fx.pool.begin_tenant(fx.tenant_a, Some(collab)).await?;
+    sqlx::query(
+        "UPDATE chat_messages SET status = 'retracted' \
+         WHERE tenant_id = $1 AND session_id = $2 AND id = $3",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(collab_chat)
+    .bind(msg_id)
+    .execute(withdraw_tx.conn())
+    .await?;
+    let waiting_withdraw = tokio::spawn({
+        let st = fx.state.clone();
+        let pr = Principal::background(ActorRef::new(fx.tenant_a, collab));
+        let msg_str = msg_id.to_string();
+        let svg = repaired_svg.clone();
+        async move {
+            prism_repair::store_repaired_for_test(
+                &st,
+                &pr,
+                collab_chat,
+                msg_str,
+                0,
+                prism_id,
+                2,
+                "svg",
+                "image.svg",
+                &svg,
+                claimed_at,
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !waiting_withdraw.is_finished(),
+        "store_repaired must block on chat_messages FOR SHARE"
+    );
+    withdraw_tx.commit().await?;
+    assert!(
+        !waiting_withdraw.await?,
+        "committed message withdrawal must block repair publication"
+    );
+    assert_eq!(fx.versions(prism_id).await?.len(), 2);
     Ok(())
 }
 

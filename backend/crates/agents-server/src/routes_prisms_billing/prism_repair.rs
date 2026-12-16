@@ -407,7 +407,8 @@ pub async fn finish_failed_for_test(
     finish_failed(state, principal, &check, claimed_at).await;
 }
 
-/// Test hook for exercising `store_repaired` concurrency races against grant revocation.
+/// Test hook for exercising `store_repaired` concurrency races against grant revocation,
+/// message withdrawal, and follow-up turns.
 #[doc(hidden)]
 #[allow(
     clippy::too_many_arguments,
@@ -425,6 +426,38 @@ pub async fn store_repaired_for_test(
     entry_file: &str,
     candidate: &str,
     claimed_at: DateTime<Utc>,
+) -> bool {
+    store_repaired_with_barriers_for_test(
+        state, principal, chat_id, message_id, ordinal, prism_id, version, kind, entry_file,
+        candidate, claimed_at, None,
+    )
+    .await
+}
+
+/// Test hook for deterministically coordinating `store_repaired` right after it acquires its
+/// `session/message -> prism` locks: `(locked_barrier, release_barrier)` notifies the test once
+/// locks are held and waits until the test releases publication.
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test hook mirroring store_repaired inputs plus lock barriers"
+)]
+pub async fn store_repaired_with_barriers_for_test(
+    state: &AppState,
+    principal: &Principal,
+    chat_id: Uuid,
+    message_id: String,
+    ordinal: i32,
+    prism_id: Uuid,
+    version: i32,
+    kind: &str,
+    entry_file: &str,
+    candidate: &str,
+    claimed_at: DateTime<Utc>,
+    lock_barriers: Option<(
+        std::sync::Arc<tokio::sync::Barrier>,
+        std::sync::Arc<tokio::sync::Barrier>,
+    )>,
 ) -> bool {
     let check = PendingPrismCheck {
         chat_id,
@@ -447,8 +480,15 @@ pub async fn store_repaired_for_test(
         status: "ok",
         diagnostics: Vec::new(),
     };
-    store_repaired(
-        state, principal, &check, &ctx, candidate, &checked, claimed_at,
+    store_repaired_inner(
+        state,
+        principal,
+        &check,
+        &ctx,
+        candidate,
+        &checked,
+        claimed_at,
+        lock_barriers,
     )
     .await
 }
@@ -462,6 +502,29 @@ async fn store_repaired(
     checked: &ValidationOutcome,
     claimed_at: DateTime<Utc>,
 ) -> bool {
+    store_repaired_inner(
+        state, principal, check, ctx, candidate, checked, claimed_at, None,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal helper separating test lock barriers from production store_repaired"
+)]
+async fn store_repaired_inner(
+    state: &AppState,
+    principal: &Principal,
+    check: &PendingPrismCheck,
+    ctx: &RepairContext,
+    candidate: &str,
+    checked: &ValidationOutcome,
+    claimed_at: DateTime<Utc>,
+    lock_barriers: Option<(
+        std::sync::Arc<tokio::sync::Barrier>,
+        std::sync::Arc<tokio::sync::Barrier>,
+    )>,
+) -> bool {
     let tenant = principal.tenant_id.as_uuid();
     let Some(kind) = parse_prism_kind(&ctx.kind) else {
         return false;
@@ -469,46 +532,9 @@ async fn store_repaired(
     let Ok(mut tx) = tenant_tx(state, principal).await else {
         return false;
     };
-    // A newer version saved meanwhile wins; the repair goes nowhere.
-    let head: Option<i32> = sqlx::query_scalar(
-        "SELECT latest_version FROM prisms \
-         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(tenant)
-    .bind(check.prism_id)
-    .fetch_optional(tx.conn())
-    .await
-    .ok()
-    .flatten();
-    let Some(head_version) = head.filter(|head| *head == check.version) else {
-        let _ = tx.rollback().await;
-        return false;
-    };
-    // Reauthorize the originating actor, confirm active tenant membership, and lock the
-    // chat session + message rows (`FOR SHARE`) under the Prism lock so a concurrent grant
-    // revocation, membership suspension, or message withdrawal cannot race with publication.
-    if !is_active_tenant_member(&mut tx, principal.user_id)
-        .await
-        .unwrap_or(false)
-    {
-        let _ = tx.rollback().await;
-        return false;
-    }
-    let edit_req = resource_request(
-        principal.user_id,
-        "prisms",
-        "prism",
-        check.prism_id,
-        "edit",
-        AccessLevel::Edit,
-    );
-    if authorize(&mut tx, &edit_req, ErrorCode::NotFound)
-        .await
-        .is_err()
-    {
-        let _ = tx.rollback().await;
-        return false;
-    }
+    // Acquire `chat_sessions` + `chat_messages` (`FOR SHARE`) FIRST, then `prisms` (`FOR UPDATE`),
+    // matching `turn_store` + `prism_save`'s global `session/message -> prism` lock order so
+    // concurrent follow-up turns and repair publication never deadlock.
     let eligible: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM chat_sessions s \
          JOIN chat_messages m \
@@ -529,6 +555,49 @@ async fn store_repaired(
     .ok()
     .flatten();
     if eligible.is_none() {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    // A newer version saved meanwhile wins; the repair goes nowhere.
+    let head: Option<i32> = sqlx::query_scalar(
+        "SELECT latest_version FROM prisms \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(check.prism_id)
+    .fetch_optional(tx.conn())
+    .await
+    .ok()
+    .flatten();
+    let Some(head_version) = head.filter(|head| *head == check.version) else {
+        let _ = tx.rollback().await;
+        return false;
+    };
+    if let Some((locked_barrier, release_barrier)) = lock_barriers {
+        locked_barrier.wait().await;
+        release_barrier.wait().await;
+    }
+    // Reauthorize the originating actor and confirm active tenant membership under both locks so
+    // a concurrent grant revocation, membership suspension, or message withdrawal cannot race.
+    if !is_active_tenant_member(&mut tx, principal.user_id)
+        .await
+        .unwrap_or(false)
+    {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    let edit_req = resource_request(
+        principal.user_id,
+        "prisms",
+        "prism",
+        check.prism_id,
+        "edit",
+        AccessLevel::Edit,
+    );
+    if authorize(&mut tx, &edit_req, ErrorCode::NotFound)
+        .await
+        .is_err()
+    {
         let _ = tx.rollback().await;
         return false;
     }

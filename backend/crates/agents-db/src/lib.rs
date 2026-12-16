@@ -79,6 +79,25 @@ impl DbPool {
         Ok(())
     }
 
+    /// Runs embedded migrations up to and including `max_version` (test helper for verifying
+    /// real schema upgrades such as `0061 -> latest` and `0062 -> latest` on isolated databases).
+    ///
+    /// # Errors
+    /// Returns `DbError::Migrate` if any migration fails.
+    #[doc(hidden)]
+    pub async fn migrate_up_to(&self, max_version: i64) -> Result<(), DbError> {
+        let mut migrator = sqlx::migrate!("./migrations");
+        let subset: Vec<_> = migrator
+            .migrations
+            .iter()
+            .filter(|m| m.version <= max_version)
+            .cloned()
+            .collect();
+        migrator.migrations = std::borrow::Cow::Owned(subset);
+        migrator.run(&self.pool).await?;
+        Ok(())
+    }
+
     /// Health check (`SELECT 1`).
     ///
     /// # Errors
