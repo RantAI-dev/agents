@@ -526,4 +526,16 @@ describe("preview transition & deck export guards", () => {
       ),
     ).toBe(true);
   });
+
+  test("Quick Edit rejects conflicting language even when title contains a quoted >", () => {
+    const attrReply =
+      '<rantai-artifact title="A > B" kind="code" language="typescript">const x = 1;</rantai-artifact>';
+    expect(extractSource("code", attrReply, "javascript")).toBeNull();
+    const fenceReply =
+      '<rantai-artifact title="A > B" kind="code">\n```typescript\nconst x: number = 1;\n```\n</rantai-artifact>';
+    expect(extractSource("code", fenceReply, "javascript")).toBeNull();
+    const matching =
+      '<rantai-artifact title="A > B" kind="code" language="javascript">const x = 1;</rantai-artifact>';
+    expect(extractSource("code", matching, "javascript")).toBe("const x = 1;");
+  });
 });

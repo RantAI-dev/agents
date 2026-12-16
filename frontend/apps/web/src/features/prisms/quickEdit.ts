@@ -189,12 +189,16 @@ function declaredTagLanguages(reply: string): {
   attrLang: CodeLanguage | null;
   innerFenceLang: string | null;
 } {
-  const match = /<rantai-artifact\b([^>]*)>([\s\S]*?)<\/rantai-artifact>/i.exec(reply);
-  if (!match) return { attrLang: null, innerFenceLang: null };
-  const attrs = parseAttributes(match[1] ?? "");
+  // Match opening-tag attributes while respecting quoted strings (so `title="A > B"` stays inside).
+  const open = /<rantai-artifact\b((?:[^>"']|"[^"]*"|'[^']*')*)>/i.exec(reply);
+  if (!open) return { attrLang: null, innerFenceLang: null };
+  const attrs = parseAttributes(open[1] ?? "");
   const named = (attrs.kind ?? attrs.type ?? "").trim().toLowerCase();
   const attrLang = normalizeLanguage(attrs.language) ?? normalizeLanguage(named);
-  const rawBody = (match[2] ?? "").replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+|\s+$/g, "");
+  const bodyStart = open.index + open[0].length;
+  const closeIdx = reply.toLowerCase().lastIndexOf("</rantai-artifact>");
+  const slice = closeIdx > bodyStart ? reply.slice(bodyStart, closeIdx) : reply.slice(bodyStart);
+  const rawBody = slice.replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+|\s+$/g, "");
   const firstLine = rawBody.split("\n", 1)[0] ?? "";
   const innerFenceLang =
     /^\s*(?:`{3,}|~{3,})\s*([\w+-]+)/.exec(firstLine)?.[1]?.toLowerCase() ?? null;

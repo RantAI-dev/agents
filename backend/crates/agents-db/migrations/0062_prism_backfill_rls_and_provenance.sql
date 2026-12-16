@@ -73,41 +73,24 @@ WHERE p.tenant_id = v.tenant_id
 
 -- 5. Normalize legacy colon-containing binding keys (`slug`) in chat_prism_bindings and
 --    chat_prism_occurrences to parser-compatible, slugify-invariant keys (`^[a-z0-9-]+$`, <= 64).
---    Allocate deterministically per (tenant_id, chat_id, old_slug) while checking existing
---    bindings, occurrences, and already-allocated keys in the same chat, retrying until unique.
-DO $$
-DECLARE
-  rec RECORD;
-  v_prefix TEXT;
-  v_hash TEXT;
-  v_candidate TEXT;
-  v_counter INTEGER;
-  v_suffix TEXT;
-BEGIN
-  DROP TABLE IF EXISTS _legacy_slug_map;
-  CREATE TEMP TABLE _legacy_slug_map (
-    tenant_id UUID NOT NULL,
-    chat_id UUID NOT NULL,
-    old_slug TEXT NOT NULL,
-    new_slug TEXT NOT NULL,
-    PRIMARY KEY (tenant_id, chat_id, old_slug),
-    UNIQUE (tenant_id, chat_id, new_slug)
-  ) ON COMMIT DROP;
-
-  FOR rec IN
-    SELECT DISTINCT tenant_id, chat_id, slug AS old_slug
-    FROM (
-      SELECT tenant_id, chat_id, slug FROM chat_prism_bindings WHERE slug LIKE '%:%'
-      UNION
-      SELECT tenant_id, chat_id, slug FROM chat_prism_occurrences WHERE slug LIKE '%:%'
-    ) s
-    ORDER BY tenant_id, chat_id, old_slug
-  LOOP
-    v_prefix := COALESCE(
+WITH legacy_slugs AS (
+  SELECT DISTINCT tenant_id, chat_id, slug AS old_slug
+  FROM (
+    SELECT tenant_id, chat_id, slug FROM chat_prism_bindings WHERE slug LIKE '%:%'
+    UNION
+    SELECT tenant_id, chat_id, slug FROM chat_prism_occurrences WHERE slug LIKE '%:%'
+  ) s
+),
+normalized AS (
+  SELECT
+    tenant_id,
+    chat_id,
+    old_slug,
+    COALESCE(
       NULLIF(
         btrim(
           left(
-            btrim(regexp_replace(lower(split_part(rec.old_slug, ':', 1)), '[^a-z0-9]+', '-', 'g'), '-'),
+            btrim(regexp_replace(lower(split_part(old_slug, ':', 1)), '[^a-z0-9]+', '-', 'g'), '-'),
             47
           ),
           '-'
@@ -115,62 +98,43 @@ BEGIN
         ''
       ),
       'artifact'
-    );
-    v_hash := md5(rec.chat_id::text || ':' || rec.old_slug);
-    v_counter := 0;
-
-    LOOP
-      IF v_counter = 0 THEN
-        v_candidate := v_prefix || '-' || substr(v_hash, 1, 12);
-      ELSIF v_counter = 1 THEN
-        v_candidate := v_prefix || '-' || substr(v_hash, 1, 16);
-      ELSE
-        v_suffix := substr(v_hash, 1, 12) || '-' || v_counter::text;
-        v_candidate := COALESCE(
-          NULLIF(btrim(left(v_prefix, 64 - 1 - length(v_suffix)), '-'), ''),
-          'artifact'
-        ) || '-' || v_suffix;
-      END IF;
-
-      IF NOT EXISTS (
+    ) AS prefix,
+    substr(md5(chat_id::text || ':' || old_slug), 1, 12) AS hash12,
+    substr(md5(chat_id::text || ':' || old_slug), 1, 16) AS hash16
+  FROM legacy_slugs
+),
+mapped AS (
+  SELECT
+    n.tenant_id,
+    n.chat_id,
+    n.old_slug,
+    CASE
+      WHEN EXISTS (
         SELECT 1 FROM chat_prism_bindings e
-        WHERE e.tenant_id = rec.tenant_id
-          AND e.chat_id = rec.chat_id
-          AND e.slug = v_candidate
-      ) AND NOT EXISTS (
-        SELECT 1 FROM chat_prism_occurrences e
-        WHERE e.tenant_id = rec.tenant_id
-          AND e.chat_id = rec.chat_id
-          AND e.slug = v_candidate
-      ) AND NOT EXISTS (
-        SELECT 1 FROM _legacy_slug_map m
-        WHERE m.tenant_id = rec.tenant_id
-          AND m.chat_id = rec.chat_id
-          AND m.new_slug = v_candidate
-      ) THEN
-        INSERT INTO _legacy_slug_map (tenant_id, chat_id, old_slug, new_slug)
-        VALUES (rec.tenant_id, rec.chat_id, rec.old_slug, v_candidate);
-        EXIT;
-      END IF;
-
-      v_counter := v_counter + 1;
-    END LOOP;
-  END LOOP;
-
+        WHERE e.tenant_id = n.tenant_id
+          AND e.chat_id = n.chat_id
+          AND e.slug = n.prefix || '-' || n.hash12
+      )
+      THEN n.prefix || '-' || n.hash16
+      ELSE n.prefix || '-' || n.hash12
+    END AS new_slug
+  FROM normalized n
+),
+updated_bindings AS (
   UPDATE chat_prism_bindings b
   SET slug = m.new_slug
-  FROM _legacy_slug_map m
+  FROM mapped m
   WHERE b.tenant_id = m.tenant_id
     AND b.chat_id = m.chat_id
-    AND b.slug = m.old_slug;
-
-  UPDATE chat_prism_occurrences o
-  SET slug = m.new_slug
-  FROM _legacy_slug_map m
-  WHERE o.tenant_id = m.tenant_id
-    AND o.chat_id = m.chat_id
-    AND o.slug = m.old_slug;
-END $$;
+    AND b.slug = m.old_slug
+  RETURNING b.tenant_id
+)
+UPDATE chat_prism_occurrences o
+SET slug = m.new_slug
+FROM mapped m
+WHERE o.tenant_id = m.tenant_id
+  AND o.chat_id = m.chat_id
+  AND o.slug = m.old_slug;
 
 -- ALWAYS re-enable + FORCE ROW LEVEL SECURITY on every touched table.
 ALTER TABLE prism_versions ENABLE ROW LEVEL SECURITY;

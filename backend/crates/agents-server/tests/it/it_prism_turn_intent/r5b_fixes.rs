@@ -548,7 +548,7 @@ async fn restore_intent_for_prism_a_does_not_suppress_stale_conflict_for_prism_b
 }
 
 #[tokio::test]
-async fn migration_0062_handles_occupied_12_and_16_char_slug_candidates() -> TestResult {
+async fn migration_0063_handles_occupied_12_and_16_char_slug_candidates() -> TestResult {
     let Some(fx) = Fx::new().await? else {
         return Ok(());
     };
@@ -607,13 +607,13 @@ async fn migration_0062_handles_occupied_12_and_16_char_slug_candidates() -> Tes
         (h12, h16)
     };
 
-    // Execute 0062 as `rantai_migrator` with NO tenant GUC set; must NOT fail with PK violation!
+    // Execute 0063 as `rantai_migrator` with NO tenant GUC set; must NOT fail with PK violation!
     let _migration_guard = MIGRATION_0062_LOCK.lock().await;
     let migrator_url = std::env::var("MIGRATOR_DATABASE_URL")?;
     let migrator = DbPool::connect(&migrator_url, 4).await?;
-    let sql_0062 =
-        include_str!("../../../../agents-db/migrations/0062_prism_backfill_rls_and_provenance.sql");
-    sqlx::raw_sql(sql_0062).execute(migrator.raw_pool()).await?;
+    let sql_0063 =
+        include_str!("../../../../agents-db/migrations/0063_prism_legacy_slug_unique_backfill.sql");
+    sqlx::raw_sql(sql_0063).execute(migrator.raw_pool()).await?;
     drop(_migration_guard);
 
     let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
