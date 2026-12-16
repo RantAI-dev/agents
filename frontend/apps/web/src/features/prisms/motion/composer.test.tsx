@@ -2,12 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MotionComposer } from "./MotionComposer";
 import { sendDraft } from "./composer";
-import { evaluatorGeometry } from "./geometry";
 import { pointerCapture, stageToBox } from "./pins";
-import { PRISM_ID, memoryStorage, reviewFilm, reviewHarness, versionOf } from "./testScenes";
+import {
+  PRISM_ID,
+  memoryStorage,
+  reviewFilm,
+  reviewHarness,
+  testGeometry,
+  versionOf,
+} from "./testScenes";
 
 const film = reviewFilm();
-const geometry = evaluatorGeometry(film);
+const geometry = testGeometry(film);
 const box = { left: 0, top: 0, width: 960, height: 540 };
 const element = { getBoundingClientRect: () => box };
 

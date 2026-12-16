@@ -2,8 +2,11 @@
 // this twelve-second stand-in: three 120-frame shots, a rotating can with a label, a slice, an end.
 
 import type { PrismCommentDto, PrismVersionDto } from "@rantai/api-client";
+import { diskEngine } from "@rantai/motion-engine/testing";
 import { errorEnvelope, json, mockApi } from "../../../lib/testing";
 import type { DraftStore } from "./composer";
+import { type EngineState, readyEngine } from "./engine";
+import type { MotionGeometry } from "./geometry";
 import { type ReviewDeps, createReviewStore } from "./reviewStore";
 import type { MotionLayer, MotionScene } from "./scene";
 
@@ -146,12 +149,28 @@ export function memoryStorage(): DraftStore & { data: Map<string, string> } {
   };
 }
 
+let engine: EngineState | null = null;
+
+/** The committed WebAssembly engine with the packaged fonts, loaded from disk once per process. */
+export function testEngine(): Extract<EngineState, { status: "ready" }> {
+  engine ??= readyEngine(diskEngine().fonts);
+  return engine as Extract<EngineState, { status: "ready" }>;
+}
+
+/** Engine geometry for a scene, as the review store builds it. */
+export const testGeometry = (scene: MotionScene): MotionGeometry => testEngine().geometryOf(scene);
+
 /**
  * A review store over a scripted comments server. The server keeps one comment per
  * `Idempotency-Key` and replays it, like the backend; `failNext` makes the next post fail.
  */
 export function reviewHarness(
-  opts: { version?: number; versions?: PrismVersionDto[]; storage?: DraftStore } = {},
+  opts: {
+    version?: number;
+    versions?: PrismVersionDto[];
+    storage?: DraftStore;
+    engine?: EngineState;
+  } = {},
 ) {
   const versions = opts.versions ?? [versionOf(1)];
   const storage = opts.storage ?? memoryStorage();
@@ -224,6 +243,7 @@ export function reviewHarness(
     comments: state.comments,
     activeId: state.activeId,
     canEdit: true,
+    engine: opts.engine ?? testEngine(),
   });
   const store = createReviewStore(deps, inputs());
   const snap = () => {

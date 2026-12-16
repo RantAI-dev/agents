@@ -431,6 +431,7 @@ mod tests {
 #[cfg(test)]
 mod table_tests {
     use super::*;
+    use sha2::Digest;
     use std::path::Path;
 
     fn within_one_ulp(actual: f64, expected: f64) -> bool {
@@ -457,6 +458,7 @@ mod table_tests {
         )
         .unwrap_or_default();
         let mut count = 0usize;
+        let mut outputs: Vec<u8> = Vec::with_capacity(80_000);
         for line in raw.lines() {
             let mut parts = line.split('\t');
             let kind = parts.next().unwrap_or_default();
@@ -474,8 +476,19 @@ mod table_tests {
                 within_one_ulp(actual, expected),
                 "{kind}({x}) = {actual:?} expected {expected:?}"
             );
+            outputs.extend_from_slice(&actual.to_bits().to_le_bytes());
             count += 1;
         }
         assert_eq!(count, 10_000);
+        // The WebAssembly build must return these exact bits (E02); its test hashes the same way.
+        let digest: String = sha2::Sha256::digest(&outputs)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let recorded = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/detmath-outputs.sha256"),
+        )
+        .unwrap_or_default();
+        assert_eq!(digest, recorded.trim(), "native detmath outputs changed");
     }
 }

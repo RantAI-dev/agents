@@ -1,10 +1,11 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasGlyph } from "../canvasGlyphs";
 import "./motionPlayer.css";
 import { MotionPlayer } from "./MotionPlayer";
+import { renderPoster } from "./posters";
 import type { MotionScene } from "./scene";
 import type { MotionReview } from "./useMotionReview";
-import { screenStyle, useMotionStage } from "./useMotionStage";
+import { screenStyle } from "./useMotionStage";
 import { type MotionParse, parseMotion } from "./validate";
 
 export interface MotionPreviewProps {
@@ -39,7 +40,7 @@ export function MotionPreview({
   );
 }
 
-/** Frame 0 drawn by the player's own painter, for cards. */
+/** Frame 0 drawn by the engine, for cards; the film glyph stands in when it can't be drawn. */
 export function MotionPoster({
   scene,
   fileUrl,
@@ -47,10 +48,41 @@ export function MotionPoster({
   scene: MotionScene;
   fileUrl?: ((fileId: string) => string) | undefined;
 }) {
-  const stage = useMotionStage(scene, { buildKey: "poster", version: 0, fileUrl });
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [failed, setFailed] = useState(false);
+  const json = useMemo(() => JSON.stringify(scene), [scene]);
+  const url = useRef(fileUrl);
+  url.current = fileUrl;
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el || typeof Worker === "undefined") {
+      setFailed(true);
+      return;
+    }
+    let live = true;
+    const width = Math.round((el.clientWidth || 320) * (window.devicePixelRatio || 1));
+    renderPoster(scene, json, width, url.current).then(
+      (image) => {
+        if (!live) return;
+        el.width = image.width;
+        el.height = image.height;
+        el.getContext("2d")?.putImageData(image, 0, 0);
+      },
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [json, scene]);
   return (
     <div className="mp-poster">
-      <canvas ref={stage.canvasRef} className="mp-poster__screen" style={screenStyle(scene)} />
+      {failed ? (
+        <span className="mp-poster__cover" aria-hidden="true">
+          <CanvasGlyph name="film" size={22} />
+        </span>
+      ) : (
+        <canvas ref={canvas} className="mp-poster__screen" style={screenStyle(scene)} />
+      )}
     </div>
   );
 }

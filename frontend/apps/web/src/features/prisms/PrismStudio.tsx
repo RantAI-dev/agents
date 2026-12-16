@@ -1,5 +1,5 @@
 import type { PrismDetailDto, RantaiApi } from "@rantai/api-client";
-import { Badge, Button, Icon, Modal } from "@rantai/ui";
+import { Badge, Button, Icon, Modal, cx } from "@rantai/ui";
 import { useCallback, useEffect, useState } from "react";
 import { type Resource, failureCopy, settle } from "../../lib/resource";
 import "./prismStudio.css";
@@ -43,6 +43,14 @@ export function PrismStudio({
   const [notice, setNotice] = useState<string | null>(null);
   /** The old version the person chose to start over from; a new one drops what came after it. */
   const [restoring, setRestoring] = useState<number | null>(null);
+  // A film under review needs the width (spec §4): on narrow screens the studio column folds to a
+  // rail while the review drawer is open, unless the person opens it again.
+  const [reviewing, setReviewing] = useState(false);
+  const [studioShown, setStudioShown] = useState(false);
+  const onReviewOpenChange = useCallback((open: boolean) => {
+    setReviewing(open);
+    if (!open) setStudioShown(false);
+  }, []);
 
   const load = useCallback(
     () => void settle(() => api.getPrism(prismId)).then(setDetail),
@@ -151,8 +159,29 @@ export function PrismStudio({
         />
       </header>
 
-      <div className="pz-split">
-        <div className="pz-left">
+      <div
+        className={cx(
+          "pz-split",
+          reviewing && "pz-split--reviewing",
+          reviewing && !studioShown && "pz-split--folded",
+        )}
+      >
+        <div className="pz-left" id="pz-studio-column">
+          {reviewing && !studioShown ? (
+            <div className="pz-rail">
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                aria-label="Show Ask agent"
+                title="Show Ask agent"
+                aria-controls="pz-studio-column"
+                aria-expanded={false}
+                icon={<Icon name="sparkle" size={15} />}
+                onClick={() => setStudioShown(true)}
+              />
+            </div>
+          ) : null}
           <div className="pz-tabs" role="tablist" aria-label="Studio">
             {(["ask", "source"] as const).map((t) => (
               <button
@@ -167,6 +196,20 @@ export function PrismStudio({
               </button>
             ))}
           </div>
+          {reviewing && studioShown ? (
+            <Button
+              className="pz-fold"
+              variant="ghost"
+              size="sm"
+              iconOnly
+              aria-label="Hide Ask agent"
+              title="Hide Ask agent"
+              aria-controls="pz-studio-column"
+              aria-expanded
+              icon={<Icon name="chevron-left" size={15} />}
+              onClick={() => setStudioShown(false)}
+            />
+          ) : null}
           <div className="pz-work" role="tabpanel">
             {behind !== null && restoring !== behind ? (
               <div className="pz-behind">
@@ -219,6 +262,7 @@ export function PrismStudio({
             onSelect={setSelected}
             mode="studio"
             onFix={fixWithAi}
+            onReviewOpenChange={onReviewOpenChange}
             {...(initialCanvasTab ? { initialTab: initialCanvasTab } : {})}
           />
         </div>

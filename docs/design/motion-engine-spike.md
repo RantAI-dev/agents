@@ -117,8 +117,56 @@ AGENTS_MOTION_RENDER_BIN=backend/target/debug/agents-motion-render cargo run -p 
   `timingsMs.total: 213396`, `peakRssKiB: 2982292`. The report was written to the child's
   `/out` (`report.json`) and merged with suite timings by `agents-eval`.
 
+## Live playback (E09) and the canvas fast path (E05)
+
+Command: `scripts/motion-bench.sh` (`frontend/apps/web/src/features/prisms/motion/bench/`).
+It builds the bench page and the real engine worker, serves them with the committed
+WebAssembly build, the packaged fonts and `motion-sola.json`, and drives headless Chromium,
+Firefox and WebKit through Playwright. Docker was not available on this machine, so the
+`mcr.microsoft.com/playwright:v1.56.1-noble` image was not used; a local Playwright 1.65.2 ran
+the browsers below. The WebAssembly build has no `simd128` (D5).
+
+Procedure (spec §4): load Sola, render frames 0–29 once, then all 360 frames in order three
+times at 1280 × 720. Each time is the engine worker's own, from receiving `render` to
+`painted`. `engine` renders every frame with the engine (`exact`); `live` is what the player
+does during playback, which turns on the fast path after the engine's p95 over its live frames
+passes 25 ms. The WebKit rows are from a rerun after the filter probe described below.
+
+| Browser (headless) | Path | Frames | Mean ms | p50 | p95 | Max | > 33.3 ms | Fast-path frames | Budget |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Chromium 159.0.8154.6 | engine | 1080 | 463.4 | 441.4 | 806.4 | 1123.7 | 100.00% | 0 | miss |
+| Chromium 159.0.8154.6 | live | 1080 | 36.4 | 33.3 | 70.4 | 96.3 | 48.24% | 1080 | miss |
+| Firefox 159.0 | engine | 1080 | 349.0 | 337.0 | 592.0 | 1491.0 | 100.00% | 0 | miss |
+| Firefox 159.0 | live | 1080 | 46.7 | 43.0 | 82.0 | 96.0 | 100.00% | 1080 | miss |
+| WebKit 27.2 | engine | 1080 | 432.5 | 405.0 | 821.0 | 1499.0 | 100.00% | 0 | miss |
+| WebKit 27.2 | live | 1080 | 410.6 | 402.0 | 715.0 | 876.0 | 100.00% | 0 | miss |
+
+**Decision: the fast path is built.** Engine-only live playback misses the budget
+(p95 ≤ 25 ms, ≤ 1% over 33.3 ms) by more than 20× in every browser, so §4's condition for
+building it holds. The player enables it per playback session as §4 specifies; paused frames,
+seeks, steps, posters and pins stay on the engine.
+
+**Fast-path parity (E05, tier T3, all 360 Sola frames at 1280 × 720):**
+
+| Browser | Frames outside T3 | Worst mean abs diff | Worst share of pixels > 32 apart |
+|---|---:|---:|---:|
+| Chromium 159.0.8154.6 | 0 | 0.423 / 255 (frame 240) | 0.122% (frame 131) |
+| Firefox 159.0 | 0 | 0.219 / 255 (frame 240) | 0.075% (frame 71) |
+| WebKit 27.2 | 356 | 0.992 / 255 (frame 253) | 1.571% (frame 253) |
+
+WebKit keeps `ctx.filter` but never applies it, so every blur and drop shadow is missing. The
+worker probes this once (`canvasFiltersWork`); where filters do not render, it never uses the
+fast path, and live frames stay on the exact engine. That is the WebKit `live` row above.
+
+**Open:** even the fast path misses the live budget here (p95 70 ms in Chromium, 82 ms in
+Firefox). These runs were headless on a laptop (Radeon 890M iGPU); whether the headless canvas used
+the GPU was not checked, and CPU rasterisation of the blurs would explain the gap. The §9 reference desktop and midrange phone with stable Chrome, Safari and Firefox were not
+available, so the measurement that would confirm the budget on real devices is still to run
+with the same script.
+
 ## Remaining checks / not verified here
 
-- Live playback measurement (E09), browser accessibility (M13), aarch64 cross-target
+- Live playback on the §9 reference devices with GPU canvas (E09 above ran headless here),
+  browser accessibility (M13), aarch64 cross-target
   parity, and audio-bed M12 runs are outside this backend milestone-0 work or require the
   partner web package/render image.

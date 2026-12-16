@@ -26,6 +26,7 @@
       "dependencies": {
         "@rantai/api-client": "workspace:*",
         "@rantai/contracts": "workspace:*",
+        "@rantai/motion-engine": "workspace:*",
         "@rantai/ui": "workspace:*",
         "@tanstack/react-router": "1.114.27",
         "react": "19.1.0",
@@ -45,6 +46,9 @@
     },
     "packages/contracts": {
       "name": "@rantai/contracts",
+    },
+    "packages/motion-engine": {
+      "name": "@rantai/motion-engine",
     },
     "packages/ui": {
       "name": "@rantai/ui",
@@ -177,6 +181,8 @@
     "@rantai/contracts": ["@rantai/contracts@workspace:packages/contracts"],
 
     "@rantai/mobile": ["@rantai/mobile@workspace:apps/mobile"],
+
+    "@rantai/motion-engine": ["@rantai/motion-engine@workspace:packages/motion-engine"],
 
     "@rantai/ui": ["@rantai/ui@workspace:packages/ui"],
 

@@ -108,3 +108,11 @@ export type MotionFormat = (typeof MOTION_FORMATS)[number]["id"];
 export const MOTION_FPS = 30;
 export const MIN_FRAMES = 90;
 export const MAX_FRAMES = 1800;
+
+/** The shot that owns a film frame, or null outside the film. */
+export function shotAt(scene: MotionScene, frame: number): MotionShot | null {
+  for (const shot of scene.scenes) {
+    if (frame >= shot.startFrame && frame < shot.startFrame + shot.durationFrames) return shot;
+  }
+  return null;
+}

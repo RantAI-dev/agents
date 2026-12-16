@@ -1,13 +1,23 @@
-// Binds the in-process adapter to a canvas: sizes the backing store to the device, paints with the
-// evaluator, and reports what the adapter confirms. The canvas holds the last picture until ready.
+// Binds a player's canvas to its engine worker: transfers the canvas, sizes each frame to the
+// device, fetches stills with the user's session, and reports what the adapter confirms. The canvas
+// keeps the last picture until the next build is ready.
 
+import { EngineError } from "@rantai/motion-engine";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import { type MotionAdapter, type Presented, createInProcessAdapter } from "./adapter";
-import { type AssetImages, loadAssetImages, loadFonts, paintFrame } from "./draw";
+import {
+  type AdapterEvent,
+  type MotionAdapter,
+  type Presented,
+  createMotionAdapter,
+} from "./adapter";
+import { MAX_READ_SCHEMA, engineAssets } from "./engine";
+import { type WorkerLike, createEngineClient } from "./engineClient";
 import type { MotionScene } from "./scene";
+import type { FailureCode, PaintMode, StillBytes } from "./workerProtocol";
 
 export interface StageState {
   status: "loading" | "ready" | "failed";
+  reason: FailureCode | null;
   /** The last frame the adapter confirmed as painted. */
   frame: number;
   playing: boolean;
@@ -15,6 +25,8 @@ export interface StageState {
 
 export interface MotionStage {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  /** Changes on Retry, so the canvas is replaced: a transferred canvas cannot be taken back. */
+  canvasKey: number;
   adapter: MotionAdapter | null;
   state: StageState;
   /** Seeks with a fresh sequence number, so it supersedes every earlier request. */
@@ -23,7 +35,122 @@ export interface MotionStage {
   presented: () => Presented | null;
   /** Pauses and confirms the picture on screen; a click pins this frame, never a later one. */
   freeze: () => Presented | null;
+  /** The frozen frame once the engine drew it: at once if it did, after the repaint if not. */
+  whenExact: (frame: number) => Promise<Presented | null>;
+  retry: () => void;
 }
+
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+/**
+ * The largest render target no wider than `maxWidth` with exactly the film's aspect ratio, which
+ * the engine requires (`width × H = height × W`, both 16–3840).
+ */
+export function renderSize(filmWidth: number, filmHeight: number, maxWidth: number) {
+  const g = gcd(filmWidth, filmHeight);
+  const uw = filmWidth / g;
+  const uh = filmHeight / g;
+  const least = Math.ceil(16 / Math.min(uw, uh));
+  const most = Math.floor(3840 / Math.max(uw, uh));
+  const n = Math.min(most, Math.max(least, Math.floor(maxWidth / uw)));
+  return { width: n * uw, height: n * uh };
+}
+
+/** Live frames are capped at a 720-pixel short edge; paused ones at the composition size (§4). */
+export function paintSize(scene: MotionScene, cssWidth: number, dpr: number, mode: PaintMode) {
+  const device = Math.round((cssWidth || scene.width) * (dpr || 1));
+  let max = Math.min(device, scene.width);
+  if (mode === "live") {
+    const short = Math.min(scene.width, scene.height);
+    max = Math.min(max, Math.floor((scene.width * 720) / short));
+  }
+  return renderSize(scene.width, scene.height, max);
+}
+
+/** Each asset's bytes through the app's authorized file URL; any failure is `asset_unavailable`. */
+export async function fetchStills(
+  scene: MotionScene,
+  fileUrl: ((fileId: string) => string) | undefined,
+): Promise<StillBytes[]> {
+  if (scene.assets.length === 0) return [];
+  if (!fileUrl) throw new EngineError("asset_unavailable");
+  return Promise.all(
+    scene.assets.map(async (asset) => {
+      const response = await fetch(fileUrl(asset.fileId), { credentials: "same-origin" }).catch(
+        () => null,
+      );
+      if (!response?.ok) throw new EngineError("asset_unavailable");
+      return {
+        assetId: asset.id,
+        mime: asset.mime,
+        bytes: new Uint8Array(await response.arrayBuffer()),
+      };
+    }),
+  );
+}
+
+interface Binding {
+  adapter: MotionAdapter;
+  dispose: () => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+// A canvas can be transferred once. StrictMode unmounts and remounts at once, so a binding outlives
+// its effect by a task and the remount picks it up again.
+const bindings = new WeakMap<HTMLCanvasElement, Binding>();
+
+function bind(
+  canvas: HTMLCanvasElement,
+  fileUrl: () => ((id: string) => string) | undefined,
+): Binding {
+  const known = bindings.get(canvas);
+  if (known) {
+    if (known.timer) clearTimeout(known.timer);
+    known.timer = null;
+    return known;
+  }
+  const offscreen = canvas.transferControlToOffscreen();
+  const worker = new Worker(new URL("./engineWorker.ts", import.meta.url), {
+    type: "module",
+    name: "motion-engine",
+  });
+  const client = createEngineClient(worker as unknown as WorkerLike);
+  client.init(engineAssets(), offscreen);
+  const adapter = createMotionAdapter({
+    prepare: async (scene) => {
+      const stills = await fetchStills(scene, fileUrl());
+      await client.load(JSON.stringify(scene), MAX_READ_SCHEMA, stills);
+    },
+    paint: (scene, frame, mode) => {
+      const { width, height } = paintSize(scene, canvas.clientWidth, window.devicePixelRatio, mode);
+      return client.paint(frame, mode, width, height);
+    },
+    now: () => performance.now(),
+    requestFrame: (cb) => requestAnimationFrame(() => cb()),
+    cancelFrame: (h) => cancelAnimationFrame(h),
+  });
+  const binding: Binding = {
+    adapter,
+    timer: null,
+    dispose: () => {
+      adapter.dispose();
+      client.dispose();
+      bindings.delete(canvas);
+    },
+  };
+  bindings.set(canvas, binding);
+  return binding;
+}
+
+function release(canvas: HTMLCanvasElement) {
+  const b = bindings.get(canvas);
+  if (b) b.timer = setTimeout(b.dispose, 0);
+}
+
+const supported = (canvas: HTMLCanvasElement) =>
+  typeof Worker !== "undefined" &&
+  typeof WebAssembly !== "undefined" &&
+  typeof canvas.transferControlToOffscreen === "function";
 
 export function useMotionStage(
   scene: MotionScene,
@@ -34,63 +161,61 @@ export function useMotionStage(
   },
 ): MotionStage {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [adapter, setAdapter] = useState<MotionAdapter | null>(null);
-  const [state, setState] = useState<StageState>({ status: "loading", frame: 0, playing: false });
+  const [state, setState] = useState<StageState>({
+    status: "loading",
+    reason: null,
+    frame: 0,
+    playing: false,
+  });
   const seq = useRef(0);
   const generation = useRef(0);
   const last = useRef<Presented | null>(null);
+  const waiters = useRef(new Set<(e: AdapterEvent) => void>());
   const fileUrl = useRef(options.fileUrl);
   fileUrl.current = options.fileUrl;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is a new canvas and worker
   useEffect(() => {
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d") ?? null;
-    if (!canvas || !ctx) {
-      setState((s) => ({ ...s, status: "failed" }));
+    if (!canvas) return;
+    if (!supported(canvas)) {
+      setState((s) => ({ ...s, status: "failed", reason: "engine_unavailable" }));
       return;
     }
-    let images: AssetImages = new Map();
-    let shown: MotionScene | null = null;
-    const scale = () => canvas.width / (shown?.width ?? (canvas.width || 1));
-    // The backing store follows the element's size and the device pixel ratio; the frame stays.
-    const fit = () => {
-      if (!shown) return;
-      const dpr = window.devicePixelRatio || 1;
-      const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
-      const height = Math.max(1, Math.round((width * shown.height) / shown.width));
-      if (canvas.width === width && canvas.height === height) return;
-      canvas.width = width;
-      canvas.height = height;
-      if (last.current) paintFrame(ctx, shown, last.current.frame, images, scale());
-    };
-    const next = createInProcessAdapter({
-      paint: (s, frame) => {
-        shown = s;
-        paintFrame(ctx, s, frame, images, scale());
-      },
-      prepare: async (s) => {
-        const url = fileUrl.current;
-        const [loaded] = await Promise.all([
-          url ? loadAssetImages(s, url) : new Map<string, CanvasImageSource | null>(),
-          loadFonts(s),
-        ]);
-        images = loaded;
-        shown = s;
-        fit();
-      },
-      now: () => performance.now(),
-      requestFrame: (cb) => requestAnimationFrame(() => cb()),
-      cancelFrame: (h) => cancelAnimationFrame(h),
-    });
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
-    ro?.observe(canvas);
+    const { adapter: next } = bind(canvas, () => fileUrl.current);
     const off = next.subscribe((e) => {
+      for (const w of [...waiters.current]) w(e);
       if (e.type === "presented") {
-        last.current = { seq: e.seq, frame: e.frame, geometryRevision: e.geometryRevision };
-        setState((s) => ({ ...s, status: "ready", frame: e.frame }));
+        last.current = {
+          seq: e.seq,
+          frame: e.frame,
+          geometryRevision: e.geometryRevision,
+          exact: e.exact,
+        };
+        setState((s) => ({ ...s, status: "ready", reason: null, frame: e.frame }));
       } else if (e.type === "playback") setState((s) => ({ ...s, playing: e.playing }));
-      else if (e.type === "failed") setState((s) => ({ ...s, status: "failed", playing: false }));
+      else if (e.type === "failed") {
+        setState((s) => ({ ...s, status: "failed", reason: e.reason, playing: false }));
+      }
     });
+    // A paused frame follows the element's size and pixel ratio; the frame number stays.
+    let width = canvas.clientWidth;
+    const ro =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            if (canvas.clientWidth === width) return;
+            width = canvas.clientWidth;
+            const shown = last.current;
+            if (shown && !shown.exact) return;
+            if (shown) {
+              seq.current += 1;
+              next.seek(shown.frame, seq.current);
+            }
+          });
+    ro?.observe(canvas);
     const hidden = () => document.hidden && next.pause();
     document.addEventListener("visibilitychange", hidden);
     setAdapter(next);
@@ -98,10 +223,10 @@ export function useMotionStage(
       document.removeEventListener("visibilitychange", hidden);
       ro?.disconnect();
       off();
-      next.dispose();
+      release(canvas);
       setAdapter(null);
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (!adapter) return;
@@ -116,6 +241,7 @@ export function useMotionStage(
 
   return {
     canvasRef,
+    canvasKey: attempt,
     adapter,
     state,
     seek: (frame) => {
@@ -128,6 +254,26 @@ export function useMotionStage(
       const shown = adapter?.freeze(seq.current) ?? null;
       // A picture from the previous build is not the version being reviewed.
       return shown && shown.geometryRevision === generation.current ? shown : null;
+    },
+    whenExact: (frame) => {
+      const shown = last.current;
+      if (shown?.exact && shown.frame === frame) return Promise.resolve(shown);
+      return new Promise((resolve) => {
+        const done = (value: Presented | null) => {
+          waiters.current.delete(wait);
+          resolve(value);
+        };
+        const wait = (e: AdapterEvent) => {
+          if (e.type === "failed") done(null);
+          else if (e.type === "presented" && e.exact) done(e.frame === frame ? e : null);
+        };
+        waiters.current.add(wait);
+      });
+    },
+    retry: () => {
+      last.current = null;
+      setState({ status: "loading", reason: null, frame: state.frame, playing: false });
+      setAttempt((a) => a + 1);
     },
   };
 }

@@ -7,7 +7,6 @@
 node_modules/
 frontend/apps/web/dist/
 frontend/.vite/
-frontend/packages/motion-engine/dist/
 *.tsbuildinfo
 
 # Env & local secrets
