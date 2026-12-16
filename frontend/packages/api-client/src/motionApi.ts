@@ -12,6 +12,12 @@ interface FetchResult<T> {
 
 const key = (idempotencyKey: string) => ({ headers: { "Idempotency-Key": idempotencyKey } });
 
+/** The file name the server put in `Content-Disposition`, or a safe default. */
+function attachmentName(header: string | null, fallback: string): string {
+  const match = header ? /filename="?([^";]+)"?/i.exec(header) : null;
+  return match?.[1]?.trim() || fallback;
+}
+
 /**
  * Motion edit proposals (spec §6) and a version's server-normalized media (§7.5). Creating and
  * accepting a proposal carry an `Idempotency-Key`, so a retried click returns the same outcome.
@@ -66,6 +72,71 @@ export function createMotionMethods(
         headers: { Accept: "image/png" },
       });
       return new Uint8Array(await res.arrayBuffer());
+    },
+
+    // Storyboards: the editable checkpoint a chat turn saves before a film is built (§3).
+    listMotionStoryboards: (chatId: string, messageId: string) =>
+      unwrap(
+        client.GET("/v1/chats/{id}/motion/storyboards", {
+          params: { path: { id: chatId }, query: { messageId } },
+        }),
+      ),
+    getMotionStoryboard: (chatId: string, storyboardId: string) =>
+      unwrap(
+        client.GET("/v1/chats/{id}/motion/storyboards/{storyboardId}", {
+          params: { path: { id: chatId, storyboardId } },
+        }),
+      ),
+    /** Full replacement; `expectedRevision` makes a stale tab fail with `prism_conflict`. */
+    updateMotionStoryboard: (
+      chatId: string,
+      storyboardId: string,
+      body: Schemas["UpdateMotionStoryboardRequest"],
+    ) =>
+      unwrap(
+        client.PUT("/v1/chats/{id}/motion/storyboards/{storyboardId}", {
+          params: { path: { id: chatId, storyboardId } },
+          body,
+        }),
+      ),
+    draftMotionStoryboard: (chatId: string, storyboardId: string, expectedRevision: number) =>
+      unwrap(
+        client.POST("/v1/chats/{id}/motion/storyboards/{storyboardId}/draft", {
+          params: { path: { id: chatId, storyboardId } },
+          body: { expectedRevision },
+        }),
+      ),
+
+    // MP4 export jobs of one saved version (§7). Review marks are never part of the render.
+    createMotionExport: (
+      id: string,
+      version: number,
+      body: Schemas["CreateMotionExportRequest"],
+      idempotencyKey: string,
+    ) =>
+      unwrap(
+        client.POST("/v1/prisms/{id}/versions/{version}/exports", {
+          params: { path: { id, version } },
+          body,
+          ...key(idempotencyKey),
+        }),
+      ),
+    getMotionExport: (id: string, jobId: string) =>
+      unwrap(client.GET("/v1/prisms/{id}/exports/{jobId}", { params: { path: { id, jobId } } })),
+    cancelMotionExport: (id: string, jobId: string) =>
+      unwrapEmpty(
+        client.DELETE("/v1/prisms/{id}/exports/{jobId}", { params: { path: { id, jobId } } }),
+      ),
+    /** The MP4 through the authenticated API: access is checked again on every download. */
+    downloadMotionExport: async (id: string, jobId: string) => {
+      const res = await raw(
+        `/v1/prisms/${encodeURIComponent(id)}/exports/${encodeURIComponent(jobId)}/download`,
+        { headers: { Accept: "video/mp4" } },
+      );
+      return {
+        blob: await res.blob(),
+        filename: attachmentName(res.headers.get("Content-Disposition"), "motion.mp4"),
+      };
     },
   };
 }

@@ -120,7 +120,9 @@ async function unwrap<T>(call: Promise<FetchResult<T>>): Promise<T> {
     if (err instanceof ApiRequestError) throw err;
     throw networkError();
   }
-  if (!result.response.ok) throw errorFromEnvelope(result.response.status, result.error ?? null);
+  if (!result.response.ok) {
+    throw errorFromEnvelope(result.response.status, result.error ?? null, result.response.headers);
+  }
   return result.data as T;
 }
 
