@@ -2,7 +2,7 @@
 // can choose. Pins, anchors and the composer use only this interface; the engine answers it
 // (spec §11.13), and a frame-only stand-in keeps whole-frame comments working when it cannot load.
 
-import type { MotionFilm } from "@rantai/motion-engine";
+import type { Bounds, MotionFilm } from "@rantai/motion-engine";
 import { type MotionLayer, type MotionScene, shotAt } from "./scene";
 
 /** A point on the stage, 0–1 on each axis; outside that range lies in the letterbox. */
@@ -38,6 +38,8 @@ export interface MotionGeometry {
    * not visible or fully transparent. Anchors store this as their stage fallback.
    */
   stageOf(frame: number, layerId: string, local: StagePoint): StagePoint | null;
+  /** A layer's (or group's) box under its world matrix in composition pixels; null when unseen. */
+  bounds(frame: number, layerId: string): Bounds | null;
   /** Visible selectable layers at a frame, topmost first, for choosing one by name. */
   layersAt(frame: number): ChoosableLayer[];
   /** Frames inside a shot transition take no object pins (schema 2; schema 1 has none). */
@@ -78,6 +80,7 @@ export function engineGeometry(film: MotionFilm, scene: MotionScene): MotionGeom
     objects: true,
     hitTest,
     stageOf,
+    bounds: (frame, layerId) => film.bounds(frame, layerId),
     project(frame, layerId, local) {
       const stage = stageOf(frame, layerId, local);
       if (!stage || !inStage(stage)) return null;
@@ -113,6 +116,7 @@ export function frameOnlyGeometry(scene: MotionScene): MotionGeometry {
     objects: false,
     hitTest: () => [],
     stageOf: () => null,
+    bounds: () => null,
     project: () => null,
     layersAt: () => [],
     inTransition: () => false,

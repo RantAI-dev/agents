@@ -138,7 +138,7 @@ describe("M11 valid offline control", () => {
 
   test("a still is accepted as PNG bytes and the film that needs it renders", async () => {
     const { client } = bridge();
-    const stills = [{ assetId: "pack", mime: "image/png", bytes: png(800, 1200) }];
+    const stills = [{ assetId: "pack", bytes: png(800, 1200) }];
     await client.load(JSON.stringify(withStill), 2, stills);
     expect((await client.paint(0, "exact", 320, 180)).exact).toBe(true);
   });
@@ -163,21 +163,17 @@ describe("M11 failures stop safely with a stable code", () => {
 
   test("corrupt, mislabelled and missing stills fail as asset_unavailable", async () => {
     const scene = JSON.stringify(withStill);
-    const notPng = [
-      { assetId: "pack", mime: "image/png", bytes: new TextEncoder().encode("not a png") },
-    ];
+    const notPng = [{ assetId: "pack", bytes: new TextEncoder().encode("not a png") }];
     expect(await codeOf(bridge().client.load(scene, 2, notPng))).toBe("asset_unavailable");
-    const truncated = [{ assetId: "pack", mime: "image/png", bytes: png(800, 1200).slice(0, 64) }];
+    const truncated = [{ assetId: "pack", bytes: png(800, 1200).slice(0, 64) }];
     expect(await codeOf(bridge().client.load(scene, 2, truncated))).toBe("asset_unavailable");
-    const wrongSize = [{ assetId: "pack", mime: "image/png", bytes: png(799, 1200) }];
+    const wrongSize = [{ assetId: "pack", bytes: png(799, 1200) }];
     expect(await codeOf(bridge().client.load(scene, 2, wrongSize))).toBe("asset_unavailable");
     const missing = bridge().client;
     await missing.load(scene, 2, []);
     expect(await codeOf(missing.paint(0, "exact", 320, 180))).toBe("asset_unavailable");
-    // A JPEG with no normalizer is refused rather than guessed at.
-    const jpeg = [
-      { assetId: "pack", mime: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]) },
-    ];
+    // Film pixels come only from the server's normalized PNG (§7.5); a JPEG is never decoded here.
+    const jpeg = [{ assetId: "pack", bytes: new Uint8Array([0xff, 0xd8, 0xff]) }];
     expect(await codeOf(bridge().client.load(scene, 2, jpeg))).toBe("asset_unavailable");
   });
 

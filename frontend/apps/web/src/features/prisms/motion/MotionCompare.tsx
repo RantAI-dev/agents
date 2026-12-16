@@ -1,0 +1,363 @@
+import { Button, Segmented, cx } from "@rantai/ui";
+import { type KeyboardEvent, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { CanvasGlyph } from "../canvasGlyphs";
+import "./motionPlayer.css";
+import "./motionRevise.css";
+import {
+  type CompareSide,
+  type CompareSync,
+  changeRange,
+  changedOutlines,
+  createCompareSync,
+  firstChanged,
+  inFrames,
+} from "./compare";
+import { useMotionEngine } from "./engine";
+import type { MotionGeometry } from "./geometry";
+import { clampFrame, formatTime, keyAction, stepFrame } from "./playback";
+import type { CompareView } from "./reviseStore";
+import { type MotionScene, shotAt } from "./scene";
+import { type MotionMedia, screenStyle, useMotionStage } from "./useMotionStage";
+
+export interface MotionCompareProps {
+  compare: CompareView;
+  title: string;
+  prismId: string;
+  version: number;
+  media?: MotionMedia | undefined;
+}
+
+/** Engine geometry for one side, freed with it; null while the engine can't answer. */
+function useSideGeometry(scene: MotionScene | null): MotionGeometry | null {
+  const engine = useMotionEngine();
+  const geometry = useMemo(() => {
+    if (engine.status !== "ready" || !scene) return null;
+    try {
+      return engine.geometryOf(scene);
+    } catch {
+      return null;
+    }
+  }, [engine, scene]);
+  useEffect(() => () => geometry?.dispose(), [geometry]);
+  return geometry;
+}
+
+/**
+ * Before and After of a proposal on the WebAssembly engine, held on one frame. Changed frames are
+ * marked on the scrubber and changed layers are outlined on the paused picture.
+ */
+export function MotionCompare({ compare, title, prismId, version, media }: MotionCompareProps) {
+  const after = compare.after.ok ? compare.after.scene : null;
+  // A candidate the engine refused never takes the screen; Before is all there is to show.
+  const opening: CompareSide = after ? "after" : "before";
+  const sync = useMemo(() => createCompareSync(opening), [opening]);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const [side, setSide] = useState<CompareSide>(opening);
+  const before = compare.before;
+  const shownScene = side === "after" && after ? after : before;
+  const total = Math.max(before.durationFrames, after?.durationFrames ?? 0);
+  const last = total - 1;
+  const state = sync.state(side);
+  const frame = state.ready ? state.frame : sync.frame;
+  const playing = state.playing;
+  const geometry = { before: useSideGeometry(before), after: useSideGeometry(after) };
+  const opened = useRef(false);
+
+  // Open on the first changed frame, so the edit is on screen without hunting for it.
+  useEffect(() => {
+    if (opened.current) return;
+    opened.current = true;
+    sync.seek(firstChanged(compare.frames));
+    redraw();
+  }, [sync, compare.frames]);
+
+  const seek = (to: number) => {
+    sync.seek(clampFrame(to, total));
+    redraw();
+  };
+  const swap = (to: CompareSide) => {
+    sync.swap(to);
+    setSide(to);
+  };
+  const toggle = () => (playing ? sync.pause() : sync.play(null));
+  const change = changeRange(compare.frames, total);
+  const time = formatTime(frame, before.fps);
+  const shot = shotAt(shownScene, frame);
+  const outlines = playing
+    ? []
+    : changedOutlines(geometry[side], frame, inFrames(compare.frames, frame) ? compare.layers : []);
+  const names = outlines
+    .map((o) => shownScene.scenes.flatMap((s) => s.layers).find((l) => l.id === o.layerId)?.name)
+    .filter(Boolean);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.target instanceof HTMLInputElement && e.key !== " ") return;
+    const action = keyAction(e.key, e.shiftKey);
+    if (!action) return;
+    e.preventDefault();
+    if (action.kind === "toggle") toggle();
+    else if (action.kind === "edge") seek(action.end ? last : 0);
+    else seek(stepFrame(frame, action.delta * (action.seconds ? before.fps : 1), total));
+  };
+
+  return (
+    <section
+      className="mp mc"
+      aria-label={`${title}: compare v${version} with the preview`}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the comparison takes Space and the arrow keys when focused, like the player
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+    >
+      <div className="mc-head">
+        <Segmented
+          label="Cut on screen"
+          className="mc-switch"
+          value={side}
+          onChange={swap}
+          options={[
+            { value: "before", label: `Before · v${version}` },
+            {
+              value: "after",
+              label: `After · v${compare.nextVersion}`,
+              disabled: !after,
+            },
+          ]}
+        />
+        {after ? (
+          <span className="mc-head__hint">Both cuts stay on the same frame.</span>
+        ) : (
+          <span className="mc-head__hint" role="alert">
+            {`The preview can't play (${compare.after.ok ? "" : compare.after.code}). Discard it and ask again.`}
+          </span>
+        )}
+      </div>
+      <div className="mp-stage">
+        <div className="mp-frame mc-frame" style={screenStyle(before)}>
+          <CompareStage
+            side="before"
+            scene={before}
+            label={`Before, v${version}`}
+            buildKey={`${prismId}:${version}`}
+            version={version}
+            media={media}
+            visible={side === "before"}
+            sync={sync}
+            onChange={redraw}
+          />
+          {after ? (
+            <CompareStage
+              side="after"
+              scene={after}
+              label={`After, preview of v${compare.nextVersion}`}
+              buildKey={`${prismId}:proposal:${compare.proposalId}`}
+              version={version}
+              media={media}
+              visible={side === "after"}
+              sync={sync}
+              onChange={redraw}
+            />
+          ) : null}
+          {outlines.length > 0 ? (
+            <svg
+              className="mc-outlines"
+              viewBox={`0 0 ${shownScene.width} ${shownScene.height}`}
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {outlines.map((o) => (
+                <polygon key={o.layerId} points={o.points} />
+              ))}
+            </svg>
+          ) : null}
+        </div>
+        <span className="sr-only" aria-live="polite">
+          {names.length ? `Changed here: ${names.join(", ")}.` : ""}
+        </span>
+      </div>
+      <div className="mp-controls">
+        <fieldset className="mp-bar">
+          <legend className="sr-only">Compare playback</legend>
+          <IconButton
+            glyph={playing ? "pause" : "play"}
+            label={playing ? "Pause" : "Play"}
+            onClick={toggle}
+            disabled={!state.ready}
+          />
+          <IconButton
+            glyph="frame-back"
+            label="Previous frame"
+            onClick={() => seek(frame - 1)}
+            disabled={!state.ready || frame === 0}
+          />
+          <IconButton
+            glyph="frame-next"
+            label="Next frame"
+            onClick={() => seek(frame + 1)}
+            disabled={!state.ready || frame === last}
+          />
+          <span className="mp-time rai-mono">
+            {time}
+            <span className="mp-time__total"> / {formatTime(total, before.fps)}</span>
+            <span className="mp-time__frame"> · f{frame}</span>
+          </span>
+          <span className="mp-grow" />
+          {change ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<CanvasGlyph name="loop" size={13} />}
+              disabled={!state.ready}
+              onClick={() => {
+                sync.seek(change.start);
+                sync.play(change);
+              }}
+            >
+              Play change
+            </Button>
+          ) : null}
+        </fieldset>
+        <div className="mc-track">
+          <input
+            type="range"
+            className="mp-scrub"
+            min={0}
+            max={last}
+            step={1}
+            value={frame}
+            disabled={!state.ready}
+            aria-label="Frame"
+            aria-valuetext={`${shot?.name ?? ""}, ${time}, frame ${frame} of ${last}${
+              inFrames(compare.frames, frame) ? ", changed" : ""
+            }`}
+            onPointerDown={() => sync.pause()}
+            onChange={(e) => seek(Number(e.target.value))}
+          />
+          <div className="mc-bands" aria-hidden="true">
+            {compare.frames.map(([a, b]) => (
+              <span
+                key={`${a}-${b}`}
+                className="mc-band"
+                style={{ left: `${(a / total) * 100}%`, width: `${((b - a) / total) * 100}%` }}
+              />
+            ))}
+          </div>
+        </div>
+        <ol className="mp-shots" aria-label="Shots">
+          {shownScene.scenes.map((s) => (
+            <li key={s.id} style={{ flexGrow: s.durationFrames }}>
+              <button
+                type="button"
+                className={cx("mp-shot", shot?.id === s.id && "mp-shot--current")}
+                aria-current={shot?.id === s.id ? "step" : undefined}
+                disabled={!state.ready}
+                onClick={() => seek(s.startFrame)}
+              >
+                <span className="mp-shot__name">{s.name}</span>
+                <span className="mp-shot__at rai-mono">{formatTime(s.startFrame, before.fps)}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+function IconButton({
+  glyph,
+  label,
+  onClick,
+  disabled,
+}: {
+  glyph: "play" | "pause" | "frame-back" | "frame-next";
+  label: string;
+  onClick: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className="mp-btn"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <CanvasGlyph name={glyph} size={17} />
+    </button>
+  );
+}
+
+/** One cut's engine player, stacked under the other; only the visible one takes the eye. */
+function CompareStage({
+  side,
+  scene,
+  label,
+  buildKey,
+  version,
+  media,
+  visible,
+  sync,
+  onChange,
+}: {
+  side: CompareSide;
+  scene: MotionScene;
+  label: string;
+  buildKey: string;
+  version: number;
+  media: MotionMedia | undefined;
+  visible: boolean;
+  sync: CompareSync;
+  onChange: () => void;
+}) {
+  const stage = useMotionStage(scene, { buildKey, version, media });
+  const { frame, playing, status } = stage.state;
+  const ready = status === "ready";
+  const { adapter } = stage;
+  const seekRef = useRef(stage.seek);
+  seekRef.current = stage.seek;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a handle per adapter, once it has a picture
+  useEffect(() => {
+    if (!adapter || !ready) return;
+    sync.register(side, {
+      seek: (f) => seekRef.current(clampFrame(f, scene.durationFrames)),
+      play: (range) => adapter.play(1, range, false),
+      pause: () => adapter.pause(),
+    });
+    return () => sync.register(side, null);
+  }, [adapter, ready, sync, side]);
+
+  useEffect(() => {
+    sync.report(side, { frame, playing, ready });
+    onChange();
+  }, [sync, side, frame, playing, ready, onChange]);
+
+  return (
+    <>
+      <canvas
+        key={stage.canvasKey}
+        ref={stage.canvasRef}
+        className={cx("mp-screen", "mc-layer", !visible && "mc-layer--hidden")}
+        role="img"
+        aria-label={`${label}, at ${formatTime(frame, scene.fps)}`}
+        aria-hidden={!visible}
+      />
+      {visible && status === "loading" ? (
+        <output className="mp-note">
+          <span className="mp-note__dot" aria-hidden="true" />
+          Loading {side === "after" ? "the preview" : "this version"}…
+        </output>
+      ) : null}
+      {visible && status === "failed" ? (
+        <div className="mp-fail" role="alert">
+          <span className="mp-fail__title">This side can't play right now</span>
+          <Button size="sm" onClick={stage.retry}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}

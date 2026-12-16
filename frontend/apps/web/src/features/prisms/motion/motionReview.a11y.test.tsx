@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MotionCompare } from "./MotionCompare";
 import { MotionPlayer } from "./MotionPlayer";
 import { MotionReviewPanel } from "./MotionReviewPanel";
+import { MotionRevisePanel } from "./MotionRevisePanel";
 import { type AdapterEvent, createMotionAdapter } from "./adapter";
 import { keyAction, reviewKeyAction, stepFrame } from "./playback";
-import { memoryStorage, reviewFilm, reviewHarness } from "./testScenes";
+import { compareView, proposalOf, proposalRoute } from "./testProposals";
+import { memoryStorage, placedRoot, reviewFilm, reviewHarness, versionOf } from "./testScenes";
 
 const film = reviewFilm();
 const css = readFileSync(new URL("./motionReview.css", import.meta.url), "utf8");
+const reviseCss = readFileSync(new URL("./motionRevise.css", import.meta.url), "utf8");
 
 /** A keyboard-only reviewer: keys go through the player's own key maps, nothing is clicked. */
 function keyboard(h: ReturnType<typeof reviewHarness>) {
@@ -233,5 +237,74 @@ describe("M13 names, states and layout", () => {
     expect(css).toMatch(
       /max-width: 780px\) \{\s*\.pc-stage-wrap--motion \{\s*flex-direction: column;/,
     );
+  });
+});
+
+describe("revise, compare and accept by keyboard", () => {
+  function revising() {
+    const h = reviewHarness({
+      versions: [versionOf(1), versionOf(2)],
+      version: 2,
+      route: proposalRoute({ polls: [proposalOf("ready")] }),
+    });
+    h.state.comments = [
+      placedRoot("r1", "Say it warmer", { version: 2, layerId: "reveal_headline" }),
+      placedRoot("done", "Old", { version: 2, status: "resolved" }),
+    ];
+    return h;
+  }
+
+  test("each open note has a named native checkbox; a blocked one says why to a screen reader", () => {
+    const h = revising();
+    h.state.version = 1;
+    const html = renderToStaticMarkup(
+      <MotionReviewPanel review={h.snap()} filter="all" title="Sola" />,
+    );
+    const boxes = html.match(/<label class="mr-pick"[\s\S]*?<\/label>/g) ?? [];
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]).toContain('type="checkbox"');
+    expect(boxes[0]).toContain("in the agent request. Edits start from the latest version.");
+    expect(boxes[0]).toContain("disabled");
+    expect(html).not.toMatch(/tabindex="[1-9]/);
+    expect(reviseCss).toMatch(/\.mr-pick \{[^}]*width: 32px;/);
+    expect(reviseCss).toMatch(/\.mr-pick::before \{[^}]*inset: -6px;/);
+  });
+
+  test("the confirmation is a form: grouped radios and checkboxes, Enter submits", () => {
+    const h = revising();
+    h.snap().revise.toggle("r1");
+    h.snap().revise.review();
+    const html = renderToStaticMarkup(<MotionRevisePanel review={h.snap()} />);
+    expect(html).toContain("<form");
+    expect(html).toMatch(/<fieldset[^>]*><legend[^>]*>What it may change<\/legend>/);
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html).toMatch(/<button type="submit"[^>]*aria-describedby="mr-revise-summary"/);
+  });
+
+  test("the comparison takes the player's keys; its cut switch and scrubber are native", () => {
+    const html = renderToStaticMarkup(
+      <MotionCompare compare={compareView()} title="Sola" prismId="p" version={2} />,
+    );
+    expect(html).toMatch(
+      /<section[^>]*aria-label="Sola: compare v2 with the preview"[^>]*tabindex="0"/,
+    );
+    expect(html).toMatch(/<legend class="sr-only">Cut on screen<\/legend>/);
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html).toMatch(/<input type="range"[^>]*aria-label="Frame"/);
+    expect(html).toContain('aria-live="polite"');
+  });
+
+  test("accepting is a button, and each addressed note's resolve box is named", async () => {
+    const h = revising();
+    const off = h.store.attach();
+    h.snap().revise.toggle("r1");
+    h.snap().revise.review();
+    await h.snap().revise.submit();
+    await h.tick();
+    off();
+    const html = renderToStaticMarkup(<MotionRevisePanel review={h.snap()} />);
+    expect(html).toMatch(/<button type="button"[^>]*>Accept as v3<\/button>/);
+    expect(html).toMatch(/<button type="button"[^>]*>Discard<\/button>/);
+    expect(html).toContain('aria-label="Resolve Jon Bell&#x27;s note when accepting"');
   });
 });

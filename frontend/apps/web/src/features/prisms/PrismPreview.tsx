@@ -8,6 +8,7 @@ import { CodeView } from "./SourceViews";
 import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
 import { MotionPreview } from "./motion/MotionPreview";
+import { motionMedia } from "./motion/media";
 import type { MotionReview } from "./motion/useMotionReview";
 import type { PendingAnchor, PreviewPin } from "./prismComments";
 import {
@@ -69,14 +70,13 @@ export function PrismPreview(props: PrismPreviewProps) {
     );
   }
   if (kind === "motion") {
-    const assetUrl = props.fileUrl ?? (api ? (id: string) => api.fileContentUrl(id) : undefined);
     return (
       <MotionPreview
         body={body}
         title={title}
         prismId={prismId}
         version={version}
-        fileUrl={assetUrl}
+        media={live ? motionMedia(api, prismId, version) : undefined}
         review={props.motionReview}
       />
     );

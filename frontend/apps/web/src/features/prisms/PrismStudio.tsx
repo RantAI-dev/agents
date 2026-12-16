@@ -263,6 +263,10 @@ export function PrismStudio({
             mode="studio"
             onFix={fixWithAi}
             onReviewOpenChange={onReviewOpenChange}
+            onVersionsChanged={(v) => {
+              load();
+              setSelected(v);
+            }}
             {...(initialCanvasTab ? { initialTab: initialCanvasTab } : {})}
           />
         </div>
