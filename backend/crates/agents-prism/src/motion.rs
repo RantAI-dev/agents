@@ -167,7 +167,7 @@ pub fn validate_scene(bytes: &[u8]) -> Result<Scene, MotionError> {
         return Err(MotionError::new("scene_too_large", ""));
     }
     let value: Value =
-        serde_json::from_slice(bytes).map_err(|_| MotionError::new("unknown_field", ""))?;
+        serde_json::from_slice(bytes).map_err(|_| MotionError::new("invalid_json", ""))?;
     let scene: Scene =
         serde_json::from_value(value.clone()).map_err(|err| map_serde_error(&value, &err))?;
     validate(&scene)?;
@@ -668,6 +668,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_is_invalid_json() {
+        assert_eq!(
+            validate_scene(b"{\"schema\":1,").map(|_| ()),
+            Err(MotionError::new("invalid_json", ""))
+        );
     }
 
     #[test]
