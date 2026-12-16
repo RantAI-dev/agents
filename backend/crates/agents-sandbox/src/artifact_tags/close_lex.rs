@@ -277,9 +277,25 @@ pub(super) fn wrapper_close_end(content: &str, at: usize, wrapper: usize) -> Opt
     (matches!(byte_at(bytes, k), None | Some(b'\n')) || close_at(content, k).is_some()).then_some(k)
 }
 
+pub(super) fn line_spans(bytes: &[u8], from: usize, eol: usize) -> Vec<(usize, usize)> {
+    paired_runs(bytes, from, eol, |_| false)
+}
+
+pub(crate) fn prose_spans(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    paired_runs(bytes, 0, bytes.len(), |at| {
+        super::super::backslash_escaped(bytes, at)
+    })
+}
+
 /// Backtick code spans on the line `[from, eol)`, as `(start, end)` pairs: each run pairs with the
 /// next run of the same length, and an unpaired run is literal. Linear in the line.
-pub(super) fn line_spans(bytes: &[u8], from: usize, eol: usize) -> Vec<(usize, usize)> {
+fn paired_runs(
+    bytes: &[u8],
+    from: usize,
+    eol: usize,
+    escaped: impl Fn(usize) -> bool,
+) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
     let mut k = from;
     while k < eol {
@@ -302,6 +318,11 @@ pub(super) fn line_spans(bytes: &[u8], from: usize, eol: usize) -> Vec<(usize, u
     let mut spans = Vec::new();
     let mut r = 0;
     while let Some(&(start, _)) = runs.get(r) {
+        // Backslashes only escape opening runs. Inside a span they are literal.
+        if escaped(start) {
+            r += 1;
+            continue;
+        }
         match next_same.get(r).copied().flatten() {
             Some(j) => {
                 let (close, m) = runs.get(j).copied().unwrap_or((start, 0));
@@ -320,6 +341,118 @@ pub(super) fn line_end(bytes: &[u8], from: usize) -> usize {
         .get(from..)
         .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
         .map_or(bytes.len(), |p| from + p)
+}
+
+/// Inspect only the statement prefix. A console call inside a prose example is not evidence.
+pub(super) fn starts_source_line(content: &str, line_start: usize) -> bool {
+    let line = content
+        .get(line_start..)
+        .unwrap_or_default()
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_start();
+    if starts_js_line(line, 0) {
+        return true;
+    }
+    if !line.chars().next().is_some_and(is_ident_start) {
+        return false;
+    }
+    let end = read_ident_end(line, 0);
+    let tail = line.get(end..).unwrap_or_default().trim_start();
+    line.get(..end) == Some("return")
+        || tail.starts_with(['=', '('])
+        || tail
+            .strip_prefix('.')
+            .and_then(|s| s.chars().next())
+            .is_some_and(is_ident_start)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuffixBoundary {
+    Close,
+    Open,
+}
+
+fn skip_suffix_token(
+    content: &str,
+    bytes: &[u8],
+    at: usize,
+    eol: usize,
+    lang: CommentLang,
+) -> Option<usize> {
+    match byte_at(bytes, at)? {
+        b'\'' | b'"' => {
+            let b = byte_at(bytes, at)?;
+            if b == b'\'' && is_word_apostrophe(content, at, lang) {
+                return None;
+            }
+            if lang != CommentLang::Js
+                && byte_at(bytes, at + 1) == Some(b)
+                && byte_at(bytes, at + 2) == Some(b)
+            {
+                let (next, closed) = super::skip_triple_quoted(bytes.get(..eol)?, at, b);
+                return (closed && next <= eol).then_some(next);
+            }
+            let (next, closed) = super::skip_line_string(bytes, at, b);
+            (closed && next <= eol).then_some(next)
+        }
+        b'/' if lang != CommentLang::Python && byte_at(bytes, at + 1) == Some(b'*') => {
+            let (next, closed) = super::skip_js_non_template_token(bytes.get(..eol)?, at)?;
+            (closed && next <= eol).then_some(next)
+        }
+        _ => None,
+    }
+}
+
+/// Classifies the first exposed boundary on the rest of a comment line after a candidate close.
+pub(super) fn suffix_boundary(
+    content: &str,
+    from: usize,
+    eol: usize,
+    lang: CommentLang,
+    spans: &[(usize, usize)],
+) -> Option<SuffixBoundary> {
+    let bytes = content.as_bytes();
+    let mut i = from;
+    let mut q = spans
+        .iter()
+        .position(|&(_, end)| end > from)
+        .unwrap_or(spans.len());
+    while i < eol {
+        while spans.get(q).is_some_and(|&(_, end)| end <= i) {
+            q += 1;
+        }
+        if let Some(&(start, end)) = spans.get(q)
+            && i >= start
+            && i < end
+        {
+            i = end.max(i + 1);
+            continue;
+        }
+        if super::close_at(content, i).is_some() {
+            return Some(SuffixBoundary::Close);
+        }
+        if super::open_at(bytes, i) {
+            // A marker surrounded by comment prose can precede the next statement in the same program.
+            if let Some((_, tail)) = content.get(i..eol)?.split_once('>')
+                && tail.starts_with([' ', '\t'])
+                && tail
+                    .trim_start_matches([' ', '\t'])
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && !tail.contains('<')
+                && !starts_source_line(tail, 0)
+                && starts_source_line(content, eol + 1)
+            {
+                return None;
+            }
+            return Some(SuffixBoundary::Open);
+        }
+        i = skip_suffix_token(content, bytes, i, eol, lang).unwrap_or(i + 1);
+    }
+    None
 }
 
 /// Scans comment text from `from` to the end of its line. A tag inside a backtick span is an

@@ -6,10 +6,11 @@ mod close_html;
 mod close_lex;
 
 use close_lex::{
-    CommentLang, backtick_run, comment_text_has_close, is_word_apostrophe, line_end, line_spans,
-    skip_md_backticks, wrapper_close_end, wrapper_fence,
+    CommentLang, SuffixBoundary, backtick_run, comment_text_has_close, is_word_apostrophe,
+    line_end, line_spans, skip_md_backticks, starts_source_line, suffix_boundary,
+    wrapper_close_end, wrapper_fence,
 };
-pub(super) use close_lex::{starts_js_line, starts_ts_decl};
+pub(super) use close_lex::{prose_spans, starts_js_line, starts_ts_decl};
 
 use super::{
     CLOSE, NAME, byte_at, fence_language, find_ascii_case_insensitive, parse_attributes, str_slice,
@@ -117,6 +118,7 @@ fn has_later_close_before_open(
     let mut i = after_pos;
     let mut scratch = Vec::new();
     let mut line_is_js = false;
+    let mut code_line = false;
     let mut at_line_start = false;
     let mut prev_is_floor_lhs = false;
     while i < len {
@@ -132,6 +134,7 @@ fn has_later_close_before_open(
             at_line_start = true;
             prev_is_floor_lhs = false;
             i += 1;
+            code_line = lang != CommentLang::Python && starts_source_line(content, i);
             continue;
         }
         if matches!(b, b' ' | b'\t') {
@@ -190,9 +193,16 @@ fn has_later_close_before_open(
                 }
                 None => i = skip_md_backticks(bytes, i),
             }
-        } else if b == b'`' && backtick_run(bytes, i) >= 2 {
-            // A JS template never opens with two backticks; this is a Markdown example in prose.
-            i = skip_md_backticks(bytes, i);
+        } else if b == b'`' {
+            let template = code_line || line_is_js;
+            if !template && backtick_run(bytes, i) >= 2 {
+                // Prose runs of two or more backticks are Markdown examples.
+                i = skip_md_backticks(bytes, i);
+            } else if let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch) {
+                i = if closed { next } else { i + 1 };
+            } else {
+                i += 1;
+            }
         } else if lang != CommentLang::Python
             && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
         {
@@ -250,8 +260,11 @@ fn scan_line_comment(
             continue;
         }
         if let Some(end) = close_at(content, k) {
-            let later = comment_text_has_close(content, end, &spans)
-                || has_later_close_before_open(content, eol, lang, wrapper);
+            let later = match suffix_boundary(content, end, eol, lang, &spans) {
+                Some(SuffixBoundary::Close) => true,
+                Some(SuffixBoundary::Open) => false,
+                None => has_later_close_before_open(content, eol, lang, wrapper),
+            };
             if !later {
                 return Ok((k, end));
             }

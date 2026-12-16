@@ -12,9 +12,14 @@ import {
   lineEnd,
   lineSpans,
   openAt,
+  skipJsNonTemplateToken,
+  skipLineString,
   skipMdBackticks,
+  skipTripleQuoted,
   skipWsAndCommentsFwd,
   startsJsLine,
+  startsSourceLine,
+  suffixBoundary,
   wrapperCloseEnd,
   wrapperFence,
 } from "./artifactCloseLex";
@@ -57,6 +62,7 @@ function hasLaterCloseBeforeOpen(
   let i = afterPos;
   const scratch: Span[] = [];
   let lineIsJs = false;
+  let codeLine = false;
   let atLineStart = false;
   let prevFloorLhs = false;
   while (i < content.length) {
@@ -67,6 +73,7 @@ function hasLaterCloseBeforeOpen(
       lineIsJs = prevFloorLhs = false;
       atLineStart = true;
       i++;
+      codeLine = lang !== "python" && startsSourceLine(content, i);
       continue;
     }
     if (c === " " || c === "\t") {
@@ -115,9 +122,15 @@ function hasLaterCloseBeforeOpen(
     } else if (lang === "python" && (c === '"' || c === "'")) {
       const s = skipLineString(content, i, c);
       i = s.closed ? s.next : i + 1;
-    } else if (c === "`" && backtickRun(content, i) >= 2) {
-      // A JS template never opens with two backticks; this is a Markdown example in prose.
-      i = skipMdBackticks(content, i);
+    } else if (c === "`") {
+      const template = codeLine || lineIsJs;
+      if (!template && backtickRun(content, i) >= 2) {
+        // Prose runs of two or more backticks are Markdown examples.
+        i = skipMdBackticks(content, i);
+      } else {
+        const t = skipJsToken(content, i, scratch);
+        i = t?.closed ? t.next : i + 1;
+      }
     } else {
       const t = lang !== "python" ? skipJsToken(content, i, scratch) : null;
       if (t) {
@@ -164,9 +177,10 @@ function scanLineComment(
     }
     const end = closeAt(content, k);
     if (end >= 0) {
+      const boundary = suffixBoundary(content, end, eol, lang, spans);
       const later =
-        commentTextHasClose(content, end, spans) ||
-        hasLaterCloseBeforeOpen(content, eol, lang, wrapper);
+        boundary === "close" ||
+        (boundary === null && hasLaterCloseBeforeOpen(content, eol, lang, wrapper));
       if (!later) return { start: k, end };
       k = end;
       continue;
@@ -192,17 +206,6 @@ function isJsPrivateIdent(content: string, at: number): boolean {
   );
 }
 
-function skipTripleQuoted(content: string, from: number, quote: string): Skip {
-  let i = from + 3;
-  const delim = quote.repeat(3);
-  while (i < content.length) {
-    if (content[i] === "\\") i += 2;
-    else if (content.startsWith(delim, i)) return { next: i + 3, closed: true };
-    else i++;
-  }
-  return { next: Math.min(i, content.length), closed: false };
-}
-
 function skipTsTypeArgs(content: string, from: number, protectedSpans?: Span[]): number {
   if (content[from] !== "<") return -1;
   let k = from;
@@ -224,32 +227,6 @@ function skipTsTypeArgs(content: string, from: number, protectedSpans?: Span[]):
     } else k++;
   }
   return -1;
-}
-
-function skipLineString(content: string, from: number, quote: string): Skip {
-  let i = from + 1;
-  while (i < content.length) {
-    const c = content[i];
-    if (c === "\\") i += 2;
-    else if (c === quote || c === "\n") return { next: i + 1, closed: c === quote };
-    else i++;
-  }
-  return { next: Math.min(i, content.length), closed: false };
-}
-
-function skipJsNonTemplateToken(content: string, from: number): Skip | null {
-  const c = content[from];
-  if (c === '"' || c === "'") return skipLineString(content, from, c);
-  if (c === "/" && content[from + 1] === "/") {
-    let i = from + 2;
-    while (i < content.length && content[i] !== "\n") i++;
-    return { next: i, closed: false };
-  }
-  if (c === "/" && content[from + 1] === "*") {
-    const stop = content.indexOf("*/", from + 2);
-    return stop < 0 ? { next: content.length, closed: false } : { next: stop + 2, closed: true };
-  }
-  return null;
 }
 
 function skipJsTemplate(content: string, from: number, protectedSpans: Span[]): Skip {

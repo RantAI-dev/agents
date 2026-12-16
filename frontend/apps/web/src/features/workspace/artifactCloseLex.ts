@@ -1,6 +1,8 @@
 // Statement and identifier recognition shared by the closing-tag scanners in `artifactClose.ts`
 // and runtime inference in `artifacts.ts`. Mirrors the helpers in `artifact_tags/close.rs`.
 
+import type { Skip } from "./artifactCloseHtml";
+
 export type CommentLang = "js" | "python" | "code";
 
 const OPEN_NAME = "<rantai-artifact";
@@ -99,6 +101,43 @@ export function skipWsAndCommentsFwd(content: string, from: number): number {
     if (stop < 0) return k;
     k = stop + 2;
   }
+}
+
+export function skipTripleQuoted(content: string, from: number, quote: string): Skip {
+  let i = from + 3;
+  const delim = quote.repeat(3);
+  while (i < content.length) {
+    if (content[i] === "\\") i += 2;
+    else if (content.startsWith(delim, i)) return { next: i + 3, closed: true };
+    else i++;
+  }
+  return { next: Math.min(i, content.length), closed: false };
+}
+
+export function skipLineString(content: string, from: number, quote: string): Skip {
+  let i = from + 1;
+  while (i < content.length) {
+    const c = content[i];
+    if (c === "\\") i += 2;
+    else if (c === quote || c === "\n") return { next: i + 1, closed: c === quote };
+    else i++;
+  }
+  return { next: Math.min(i, content.length), closed: false };
+}
+
+export function skipJsNonTemplateToken(content: string, from: number): Skip | null {
+  const c = content[from];
+  if (c === '"' || c === "'") return skipLineString(content, from, c);
+  if (c === "/" && content[from + 1] === "/") {
+    let i = from + 2;
+    while (i < content.length && content[i] !== "\n") i++;
+    return { next: i, closed: false };
+  }
+  if (c === "/" && content[from + 1] === "*") {
+    const stop = content.indexOf("*/", from + 2);
+    return stop < 0 ? { next: content.length, closed: false } : { next: stop + 2, closed: true };
+  }
+  return null;
 }
 
 export function startsTsDecl(content: string, at: number): boolean {
@@ -225,7 +264,12 @@ export function wrapperCloseEnd(content: string, at: number, wrapper: number): n
  * Backtick code spans on the line `[from, eol)`, as `[start, end]` pairs: each run pairs with the
  * next run of the same length, and an unpaired run is literal. Linear in the line.
  */
-export function lineSpans(content: string, from: number, eol: number): Array<[number, number]> {
+export function lineSpans(
+  content: string,
+  from: number,
+  eol: number,
+  escaped?: (line: string, at: number) => boolean,
+): Array<[number, number]> {
   const runs: Array<[number, number]> = [];
   for (let k = from; k < eol; ) {
     if (content[k] === "`") {
@@ -246,7 +290,8 @@ export function lineSpans(content: string, from: number, eol: number): Array<[nu
     const j = nextSame[r];
     const open = runs[r];
     const close = j === undefined ? undefined : runs[j];
-    if (j !== undefined && open && close) {
+    // Backslashes only escape opening runs. Inside a span they are literal.
+    if (j !== undefined && open && close && !escaped?.(content, open[0])) {
       spans.push([open[0], close[0] + close[1]]);
       r = j + 1;
     } else r++;
@@ -258,6 +303,87 @@ export function lineSpans(content: string, from: number, eol: number): Array<[nu
 export function lineEnd(content: string, from: number): number {
   const eol = content.indexOf("\n", from);
   return eol < 0 ? content.length : eol;
+}
+
+/** Inspect only the statement prefix. A console call inside a prose example is not evidence. */
+export function startsSourceLine(content: string, lineStart: number): boolean {
+  const line = content.slice(lineStart, lineEnd(content, lineStart)).trimStart();
+  if (startsJsLine(line, 0)) return true;
+  if (!isIdentStartAt(line, 0)) return false;
+  const end = readIdentEnd(line, 0);
+  const tail = line.slice(end).trimStart();
+  return (
+    line.slice(0, end) === "return" ||
+    /^[=(]/.test(tail) ||
+    (tail[0] === "." && isIdentStartAt(tail, 1))
+  );
+}
+
+export type SuffixBoundary = "close" | "open";
+
+function skipSuffixToken(
+  content: string,
+  at: number,
+  eol: number,
+  lang: CommentLang,
+): number | null {
+  const c = content[at] ?? "";
+  if (c === "`") return null;
+  if (c === '"' || c === "'") {
+    if (c === "'" && isWordApostrophe(content, at, lang)) return null;
+    if (lang !== "js" && content[at + 1] === c && content[at + 2] === c) {
+      const s = skipTripleQuoted(content.slice(0, eol), at, c);
+      return s.closed && s.next <= eol ? s.next : null;
+    }
+    const s = skipLineString(content, at, c);
+    return s.closed && s.next <= eol ? s.next : null;
+  }
+  if (c === "/" && lang !== "python" && content[at + 1] === "*") {
+    const s = skipJsNonTemplateToken(content.slice(0, eol), at);
+    return s?.closed && s.next <= eol ? s.next : null;
+  }
+  return null;
+}
+
+/** Classifies the first exposed boundary on the rest of a comment line after a candidate close. */
+export function suffixBoundary(
+  content: string,
+  from: number,
+  eol: number,
+  lang: CommentLang,
+  spans: ReadonlyArray<readonly [number, number]>,
+): SuffixBoundary | null {
+  let q = spans.findIndex(([, end]) => end > from);
+  if (q < 0) q = spans.length;
+  for (let i = from; i < eol; ) {
+    for (;;) {
+      const end = spans[q]?.[1];
+      if (end === undefined || end > i) break;
+      q++;
+    }
+    const span = spans[q];
+    if (span && i >= span[0] && i < span[1]) {
+      i = Math.max(span[1], i + 1);
+      continue;
+    }
+    if (closeAt(content, i) >= 0) return "close";
+    if (openAt(content, i)) {
+      // A marker surrounded by comment prose can precede the next statement in the same program.
+      const end = content.slice(0, eol).indexOf(">", i);
+      if (
+        end >= 0 &&
+        end < eol &&
+        /^[ \t]+[\p{L}_][^<]*$/u.test(content.slice(end + 1, eol)) &&
+        !startsSourceLine(content, end + 1) &&
+        startsSourceLine(content, eol + 1)
+      )
+        return null;
+      return "open";
+    }
+    const next = skipSuffixToken(content, i, eol, lang);
+    i = next ?? i + 1;
+  }
+  return null;
 }
 
 /**

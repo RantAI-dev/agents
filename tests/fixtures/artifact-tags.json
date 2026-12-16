@@ -84,6 +84,7 @@
     {
       "name": "a real document after a fenced example",
       "content": "```xml\n<rantai-artifact>\n```\n<rantai-artifact id=\"real\" kind=\"markdown\" title=\"R\">yes</rantai-artifact>",
+      "quotedRanges": [[7, 24]],
       "artifacts": [
         {
           "slug": "real",
@@ -2276,6 +2277,7 @@
     {
       "name": "spec probe 25",
       "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nUse `example:\n<rantai-artifact kind=svg><svg/></rantai-artifact>`.\n<rantai-artifact kind=svg><svg/></rantai-artifact>",
+      "quotedRanges": [[77, 127]],
       "artifacts": [
         {
           "slug": "code-1",
@@ -2796,6 +2798,621 @@
           "body": "# Strip </rantai-artifact>\nprint(1)",
           "unnamed": true,
           "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 132",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact> Here is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 133",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nHere is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 134",
+      "content": "<rantai-artifact kind=js>console.log(1) // done</rantai-artifact> Here is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "console.log(1) // done",
+          "unnamed": true,
+          "language": "javascript"
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 135",
+      "content": "<rantai-artifact kind=js>console.log(1) // done</rantai-artifact>\nHere is the icon: <rantai-artifact kind=svg>\n<svg/>\n</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "console.log(1) // done",
+          "unnamed": true,
+          "language": "javascript"
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 136",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact> The suffix is \"</rantai-artifact>\".",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 137",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nThe suffix is \"</rantai-artifact>\".",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 138",
+      "content": "<rantai-artifact kind=python># Strip </rantai-artifact>\r\n# Example: \"<rantai-artifact kind=svg><svg/></rantai-artifact>\"\r\nprint(1)</rantai-artifact>\r\nUse `print`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip </rantai-artifact>\n# Example: \"<rantai-artifact kind=svg><svg/></rantai-artifact>\"\nprint(1)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 139",
+      "content": "<rantai-artifact kind=python># Strip </rantai-artifact>\r\n# Opening tag: \"<rantai-artifact kind=svg>\"\r\nprint(1)</rantai-artifact>\r\nUse `print`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip </rantai-artifact>\n# Opening tag: \"<rantai-artifact kind=svg>\"\nprint(1)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 140",
+      "content": "<rantai-artifact kind=python># Ignore ``</rantai-artifact>`\r\nprint(1)</rantai-artifact>\r\nUse `print`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Ignore ``</rantai-artifact>`\nprint(1)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 141",
+      "content": "<rantai-artifact kind=python># Ignore `x``</rantai-artifact>`\r\nprint(1)</rantai-artifact>\r\nUse `print`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Ignore `x``</rantai-artifact>`\nprint(1)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 142",
+      "content": "<rantai-artifact kind=python># Strip `</rantai-artifact>`\nprint(1)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip `</rantai-artifact>`\nprint(1)",
+          "unnamed": true,
+          "incomplete": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 143",
+      "content": "<rantai-artifact kind=python># Strip ``</rantai-artifact>`\nprint(1)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip ``",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 144",
+      "content": "<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\nUse ``empty``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 145",
+      "content": "<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\n\nUse ``empty``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 146",
+      "content": "<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);</rantai-artifact>\nUse `empty`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Strip </rantai-artifact>\nconst empty = ``;\nconsole.log(empty);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 147",
+      "content": "<rantai-artifact kind=js>// Strip </rantai-artifact>\nconst tag = () => s => s[0];\nconsole.log(tag```<rantai-artifact kind=svg><svg/></rantai-artifact>`);</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Strip </rantai-artifact>\nconst tag = () => s => s[0];\nconsole.log(tag```<rantai-artifact kind=svg><svg/></rantai-artifact>`);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 148",
+      "content": "Use `example:\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here.",
+      "artifacts": []
+    },
+    {
+      "name": "review probe 149",
+      "content": "Use `example:\r\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here.",
+      "artifacts": []
+    },
+    {
+      "name": "review probe 150",
+      "content": "Use `example:\n\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here.",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 151",
+      "content": "Use `example:\r\n \t\r\n<rantai-artifact kind=svg><svg/></rantai-artifact>` here.",
+      "artifacts": [
+        {
+          "slug": "svg-1",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 152",
+      "content": "Use a backtick (\\`) here.\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 153",
+      "content": "Use a backtick (`) here.\n## Example\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 154",
+      "content": "Use a backtick (`) here.\n\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 155",
+      "content": "Use a backtick (`) here.\n> Note\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 156",
+      "content": "Use a backtick (`).\n```text\nsample\n```\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 157",
+      "content": "Use a backtick (`).\r\n```text\r\nsample\r\n```\r\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 158",
+      "content": "Use `example:\n```xml\n<rantai-artifact kind=svg><svg/></rantai-artifact>\n```\nend`.",
+      "artifacts": []
+    },
+    {
+      "name": "review probe 159",
+      "content": "Use `example:\r\n```xml\r\n<rantai-artifact kind=svg><svg/></rantai-artifact>\r\n```\r\nend`.",
+      "artifacts": []
+    },
+    {
+      "name": "review probe 160",
+      "content": "<rantai-artifact kind=js>// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);</rantai-artifact>\nUse ``strip(text)``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 161",
+      "content": "<rantai-artifact kind=code>// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);</rantai-artifact>\nUse ``strip(text)``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Remove </rantai-artifact>\nconst strip = s => s.replaceAll(\"</rantai-artifact>\", ``);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "review probe 162",
+      "content": "<rantai-artifact kind=react>// Remove </rantai-artifact>\nexport default ({text = ``}) => <p>{text}</p>;</rantai-artifact>\nUse ``<App />``.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "// Remove </rantai-artifact>\nexport default ({text = ``}) => <p>{text}</p>;",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 163",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact> Now the icon: <rantai-artifact kind=svg><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 164",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nNow the icon: <rantai-artifact kind=svg><svg/></rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        },
+        {
+          "slug": "svg-2",
+          "kind": "svg",
+          "title": "SVG Graphic",
+          "body": "<svg/>",
+          "unnamed": true,
+          "language": null
+        }
+      ]
+    },
+    {
+      "name": "review probe 165",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact> The suffix is `</rantai-artifact>`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "review probe 166",
+      "content": "<rantai-artifact kind=python>print(1) # done</rantai-artifact>\nThe suffix is `</rantai-artifact>`.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "Python comment naming both tags before a call",
+      "content": "<rantai-artifact kind=python># Strip </rantai-artifact> and <rantai-artifact> from input\nprint(1)</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# Strip </rantai-artifact> and <rantai-artifact> from input\nprint(1)",
+          "unnamed": true,
+          "language": "python"
+        }
+      ]
+    },
+    {
+      "name": "JS comment naming both tags before a call",
+      "content": "<rantai-artifact kind=js>// Strip </rantai-artifact> and <rantai-artifact kind=svg> from input\nconsole.log(1);</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Strip </rantai-artifact> and <rantai-artifact kind=svg> from input\nconsole.log(1);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "empty template assigned outside a declaration",
+      "content": "<rantai-artifact kind=js>// Remove </rantai-artifact>\ns = ``;</rantai-artifact>\nUse ``s``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Remove </rantai-artifact>\ns = ``;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "empty template in a function call",
+      "content": "<rantai-artifact kind=js>// Remove </rantai-artifact>\nrender(``);</rantai-artifact>\nUse ``s``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Remove </rantai-artifact>\nrender(``);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "console in prose does not turn an example into a template",
+      "content": "<rantai-artifact kind=js>console.log(1) // done</rantai-artifact>\nRun ``</rantai-artifact>`` in the console.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "console.log(1) // done",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "generic console call with empty template",
+      "content": "<rantai-artifact kind=code>// Remove </rantai-artifact>\nconsole.log(``);</rantai-artifact>\nUse ``s``.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// Remove </rantai-artifact>\nconsole.log(``);",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "a heading cannot open a span into a program",
+      "content": "## Using a backtick (`)\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
+        }
+      ]
+    },
+    {
+      "name": "a bullet interrupts the paragraph before the program",
+      "content": "Use a backtick (`).\n- Example\n<rantai-artifact kind=js>const s = `Hi`;</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const s = `Hi`;",
+          "unnamed": true,
+          "language": "javascript"
         }
       ]
     }

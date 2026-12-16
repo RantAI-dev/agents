@@ -2,6 +2,7 @@
 // both run the cases in `tests/fixtures/artifact-tags.json`.
 
 import { findClose } from "./artifactClose";
+import { lineSpans } from "./artifactCloseLex";
 
 export interface TagSpan {
   /** Where the tag starts, and where the prose goes on after it. */
@@ -18,9 +19,20 @@ const CLOSE = "</rantai-artifact>";
 /** At the very end the name may still grow into another one; live answers hide it as unfinished. */
 const OPEN_TAG = /<rantai-artifact(?=[\s/>])/gi;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const CODE_SPAN = /(`+)(?!`).*?[^`]\1(?!`)/g;
 const BLOCKQUOTE = /^ {0,3}>/;
+const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const LIST_ITEM = /^ {0,3}(?:[-+*]|1[.)])[ \t]+\S/;
 const INDENTED = /^(\t| {4})/;
+
+function isEscaped(line: string, at: number): boolean {
+  let count = 0;
+  for (let k = at; k > 0 && line[k - 1] === "\\"; k--) count++;
+  return count % 2 === 1;
+}
+
+function lineWithoutCr(line: string): string {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
 
 /** Length of the longest suffix of `text` that is a proper prefix of `token`. */
 export function partialSuffix(text: string, token: string): number {
@@ -46,6 +58,10 @@ function firstOpenRun(line: string, spans: number[][]): { at: number; n: number 
     }
     let n = 0;
     while (line[i + n] === "`") n++;
+    if (isEscaped(line, i)) {
+      i += n;
+      continue;
+    }
     while ((spans[q]?.[1] ?? Number.POSITIVE_INFINITY) <= i) q++;
     if ((spans[q]?.[0] ?? Number.POSITIVE_INFINITY) >= i + n) return { at: i, n };
     i += n;
@@ -67,8 +83,16 @@ function spanCloseAfter(content: string, from: number, n: number): number {
       k += m;
     } else if (c === "\n") {
       const nl = content.indexOf("\n", k + 1);
-      const line = content.slice(k + 1, nl < 0 ? content.length : nl);
-      if (line.trim() === "" || FENCE_LINE.test(line)) return -1;
+      const line = lineWithoutCr(content.slice(k + 1, nl < 0 ? content.length : nl));
+      if (
+        line.trim() === "" ||
+        FENCE_LINE.test(line) ||
+        HEADING.test(line) ||
+        LIST_ITEM.test(line) ||
+        BLOCKQUOTE.test(line)
+      ) {
+        return -1;
+      }
       k++;
     } else k++;
   }
@@ -97,7 +121,7 @@ function findOpen(content: string, from: number): number {
     const line = content.slice(at, stop);
     // A tag can end mid-line; what follows it on that line never opens a fence.
     const lineStart = at === 0 || content[at - 1] === "\n";
-    const mark = lineStart ? FENCE_LINE.exec(line) : null;
+    const mark = lineStart ? FENCE_LINE.exec(lineWithoutCr(line)) : null;
     const run = mark?.[1] ?? "";
     if (fence !== null) {
       if (run.startsWith(fence) && mark?.[2]?.trim() === "") fence = null;
@@ -110,15 +134,18 @@ function findOpen(content: string, from: number): number {
       indentedCode = true;
     } else {
       if (lineStart && line.trim() !== "") indentedCode = false;
-      const spans = [...line.matchAll(CODE_SPAN)].map((m) => [m.index, m.index + m[0].length]);
+      const spans = lineSpans(line, 0, line.length, isEscaped);
       // A run left open on its line can close later in the paragraph; the tags between are
       // examples, and the search resumes after the closing run.
-      const open = firstOpenRun(line, spans);
+      const open =
+        lineStart && HEADING.test(lineWithoutCr(line)) ? null : firstOpenRun(line, spans);
       const closeRun = open ? spanCloseAfter(content, stop, open.n) : -1;
       // With its line break, so that a name alone on its line counts.
       const hayEnd = open && closeRun >= 0 ? at + open.at : stop + 1;
+      let q = 0;
       for (const m of content.slice(at, hayEnd).matchAll(OPEN_TAG)) {
-        if (!spans.some(([a = 0, b = 0]) => m.index > a && m.index < b)) return at + m.index;
+        while ((spans[q]?.[1] ?? Number.POSITIVE_INFINITY) <= m.index) q++;
+        if ((spans[q]?.[0] ?? Number.POSITIVE_INFINITY) >= m.index) return at + m.index;
       }
       if (open && closeRun >= 0) {
         prevBlank = false;

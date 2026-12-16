@@ -4,6 +4,7 @@ import shared from "../../../../../../tests/fixtures/artifact-tags.json";
 import { DEFAULT_PREFERENCES, applyPreferences } from "../settings/preferences";
 import { ArtifactCard, IDLE_CARD } from "./ArtifactCard";
 import { ChatThreadView } from "./ChatThreadView";
+import { findTagSpans, unfinishedTag } from "./artifactTags";
 import {
   type ParsedArtifact,
   artifactSubtitle,
@@ -19,6 +20,26 @@ import { completedArtifacts, streamingArtifact } from "./useChatArtifacts";
 
 const APP = "export default function App() {\n  return <button onClick={() => 1}>Hi</button>;\n}";
 const TAGGED = `Here is the counter.\n\n<rantai-artifact id="counter-app" kind="react" title="Counter">\n${APP}\n</rantai-artifact>\n\nClick it!`;
+
+type QuotedCase = { content: string; quotedRanges?: number[][] };
+const RAW_TAG_FRAGMENT = /<rantai-a/gi;
+
+function unexpectedRawTags(prose: string, c: QuotedCase, prefixLength: number): number {
+  const shown = [...prose.matchAll(RAW_TAG_FRAGMENT)].length;
+  if (!shown || !c.quotedRanges) return shown;
+  const prefix = c.content.slice(0, prefixLength);
+  const visible = prefix.slice(0, prefix.length - unfinishedTag(prefix));
+  const tags = findTagSpans(visible);
+  let allowed = 0;
+  for (const match of visible.matchAll(RAW_TAG_FRAGMENT)) {
+    const pos = match.index;
+    if (tags.some(({ start, end }) => start <= pos && pos < end)) continue;
+    if (c.quotedRanges.some(([a = 0, b = 0]) => a <= pos && pos + match[0].length <= b)) {
+      allowed++;
+    }
+  }
+  return Math.max(0, shown - allowed);
+}
 
 describe("rantai-artifact parsing", () => {
   test("a completed block becomes one artifact between two Markdown runs", () => {
@@ -125,15 +146,27 @@ describe("the cases shared with the server", () => {
     });
   }
 
-  test("no prefix of a live answer shows a raw tag", () => {
+  test("no prefix of a live answer shows a raw tag outside a declared example", () => {
     for (const c of shared.cases.filter((x) => x.artifacts.length > 0)) {
-      // An answer may quote a tag in its prose as an example; only those may show.
-      const quoted = /<rantai-a/i.test(proseOf(splitArtifacts(c.content, { fences: false })));
       for (let n = 0; n <= c.content.length; n++) {
         const parts = splitArtifacts(c.content.slice(0, n), { live: true, fences: false });
-        if (!quoted) expect(proseOf(parts)).not.toMatch(/<rantai-a/i);
+        const prose = proseOf(parts);
+        expect(unexpectedRawTags(prose, c, n), `${c.name} prefix ${n}`).toBe(0);
       }
     }
+  });
+
+  test("the prefix guard rejects a second identical opener outside the declared example", () => {
+    const c: QuotedCase | undefined = shared.cases.find((x) => x.name === "spec probe 25");
+    if (!c) throw new Error("Missing repeated SVG example");
+    expect(c.quotedRanges).toEqual([[77, 127]]);
+    const prose = proseOf(splitArtifacts(c.content, { fences: false }));
+    expect(unexpectedRawTags(prose, c, c.content.length)).toBe(0);
+    const leaked = `${prose}<rantai-artifact kind=svg>`;
+    expect(unexpectedRawTags(leaked, c, c.content.length)).toBe(1);
+    // The same count at the wrong source position must also fail.
+    const swapped = { ...c, quotedRanges: [[130, 180]] };
+    expect(unexpectedRawTags(prose, swapped, c.content.length)).toBe(1);
   });
 
   for (const c of shared.fence_cases) {

@@ -98,6 +98,41 @@ fn fence_line(line: &str) -> Option<(String, String)> {
     ))
 }
 
+fn backslash_escaped(bytes: &[u8], at: usize) -> bool {
+    let mut count = 0;
+    let mut k = at;
+    while k > 0 && byte_at(bytes, k - 1) == Some(b'\\') {
+        count += 1;
+        k -= 1;
+    }
+    count % 2 == 1
+}
+
+fn is_heading_line(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < 3 && byte_at(bytes, i) == Some(b' ') {
+        i += 1;
+    }
+    let mut hashes = 0;
+    while byte_at(bytes, i) == Some(b'#') {
+        hashes += 1;
+        i += 1;
+    }
+    (1..=6).contains(&hashes) && matches!(byte_at(bytes, i), None | Some(b' ' | b'\t' | b'\r'))
+}
+
+fn starts_list_item(line: &str) -> bool {
+    let text = line.trim_start_matches(' ');
+    if line.len() - text.len() > 3 {
+        return false;
+    }
+    ["-", "+", "*", "1.", "1)"].iter().any(|mark| {
+        text.strip_prefix(mark)
+            .is_some_and(|rest| rest.starts_with([' ', '\t']) && !rest.trim().is_empty())
+    })
+}
+
 /// The first backtick run on `line` outside every span, as (offset, length).
 fn first_open_run(line: &str, spans: &[(usize, usize)]) -> Option<(usize, usize)> {
     let bytes = line.as_bytes();
@@ -112,6 +147,10 @@ fn first_open_run(line: &str, spans: &[(usize, usize)]) -> Option<(usize, usize)
         let n = bytes
             .get(i..)
             .map_or(0, |r| r.iter().take_while(|&&b| b == b'`').count());
+        if backslash_escaped(bytes, i) {
+            i += n;
+            continue;
+        }
         while spans.next_if(|&&(_, b)| b <= i).is_some() {}
         if !spans.peek().is_some_and(|&&(a, _)| a < i + n) {
             return Some((i, n));
@@ -140,7 +179,12 @@ fn span_close_after(content: &str, from: usize, n: usize) -> Option<usize> {
             Some(b'\n') => {
                 let rest = str_slice(content, k + 1..content.len());
                 let line = rest.split('\n').next().unwrap_or_default();
-                if line.trim().is_empty() || fence_line(line).is_some() {
+                if line.trim().is_empty()
+                    || fence_line(line).is_some()
+                    || is_heading_line(line)
+                    || starts_list_item(line)
+                    || is_blockquote_line(line)
+                {
                     return None;
                 }
                 k += 1;
@@ -149,57 +193,6 @@ fn span_close_after(content: &str, from: usize, n: usize) -> Option<usize> {
         }
     }
     None
-}
-
-/// Code spans on one line, mirroring /(`+)(?!`).*?[^`]\1(?!`)/g without a regex engine.
-fn code_spans(line: &str) -> Vec<(usize, usize)> {
-    let bytes = line.as_bytes();
-    let mut spans = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if byte_at(bytes, i) != Some(b'`') {
-            i += 1;
-            continue;
-        }
-        let run_start = i;
-        while byte_at(bytes, i) == Some(b'`') {
-            i += 1;
-        }
-        let run_len = i - run_start;
-        let content_start = i;
-        let mut found = None;
-        let mut j = content_start;
-        while j < bytes.len() {
-            if byte_at(bytes, j) == Some(b'`') {
-                let close_start = j;
-                let mut k = j;
-                while byte_at(bytes, k) == Some(b'`') {
-                    k += 1;
-                }
-                if k - close_start == run_len
-                    && close_start > content_start
-                    && byte_at(bytes, close_start - 1) != Some(b'`')
-                {
-                    found = Some((run_start, k));
-                    break;
-                }
-                j = k;
-            } else {
-                j += 1;
-            }
-        }
-        match found {
-            Some(span) => {
-                i = span.1;
-                spans.push(span);
-            }
-            None => {
-                // No match from here: the regex engine advances one char and may match a later run.
-                i = run_start + 1;
-            }
-        }
-    }
-    spans
 }
 
 fn is_blockquote_line(line: &str) -> bool {
@@ -257,15 +250,17 @@ fn find_open_tag(content: &str, from: usize) -> Option<usize> {
             if line_start && !line.trim().is_empty() {
                 in_indented_code = false;
             }
-            let spans = code_spans(line);
+            let spans = close::prose_spans(line);
             // A run left open on its line can close later in the paragraph; the tags between are
             // examples, and the search resumes after the closing run.
             let cross = first_open_run(line, &spans)
+                .filter(|_| !line_start || !is_heading_line(line))
                 .and_then(|(p, n)| span_close_after(content, stop, n).map(|c| (at + p, c + n)));
             // With its line break, so a name alone on its line counts.
             let hay_end = cross.map_or((stop + 1).min(content.len()), |(p, _)| p);
             let hay = str_slice(content, at..hay_end);
             let mut search = 0;
+            let mut quoted = spans.iter().peekable();
             while let Some(rel) =
                 find_ascii_case_insensitive(str_slice(hay, search..hay.len()), NAME)
             {
@@ -273,7 +268,8 @@ fn find_open_tag(content: &str, from: usize) -> Option<usize> {
                 let after = hay.get(idx + NAME.len()..).and_then(|s| s.chars().next());
                 let boundary =
                     matches!(after, Some(c) if c.is_whitespace() || c == '/' || c == '>');
-                if boundary && !spans.iter().any(|&(a, b)| idx > a && idx < b) {
+                while quoted.next_if(|&&(_, end)| end <= idx).is_some() {}
+                if boundary && !quoted.peek().is_some_and(|&&(start, _)| start < idx) {
                     return Some(at + idx);
                 }
                 search = idx + 1;
