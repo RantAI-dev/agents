@@ -3923,7 +3923,10 @@
           "incomplete": true
         }
       ]
-    }
+    },
+    {"name": "motion tag keeps its JSON scene", "content": "Here.\n\n<rantai-artifact id=\"launch\" kind=\"motion\" title=\"Launch\">\n{\"schema\":1,\"width\":1920,\"height\":1080,\"fps\":30,\"durationFrames\":90,\"background\":\"#ffd382\",\"seed\":1,\"assets\":[],\"scenes\":[{\"id\":\"a\",\"name\":\"A\",\"startFrame\":0,\"durationFrames\":90,\"layers\":[]}]}\n</rantai-artifact>\n\nDone.", "artifacts": [{"slug": "launch", "kind": "motion", "title": "Launch", "body": "{\"schema\":1,\"width\":1920,\"height\":1080,\"fps\":30,\"durationFrames\":90,\"background\":\"#ffd382\",\"seed\":1,\"assets\":[],\"scenes\":[{\"id\":\"a\",\"name\":\"A\",\"startFrame\":0,\"durationFrames\":90,\"layers\":[]}]}", "language": null}]},
+    {"name": "motion tag with a close tag inside a JSON string stays incomplete", "content": "<rantai-artifact id=\"m\" kind=\"motion\" title=\"M\">{\"name\":\"</rantai-artifact>\",\"scenes\":[]}", "artifacts": [{"slug": "m", "kind": "motion", "title": "M", "body": "{\"name\":\"</rantai-artifact>\",\"scenes\":[]}", "language": null, "incomplete": true}]},
+    {"name": "motion-shaped JSON under an html tag stays html", "content": "<rantai-artifact id=\"h\" kind=\"html\" title=\"H\">\n{\"schema\":1,\"width\":1920,\"height\":1080,\"fps\":30,\"durationFrames\":90,\"background\":\"#ffd382\",\"seed\":1,\"assets\":[],\"scenes\":[{\"id\":\"a\",\"name\":\"A\",\"startFrame\":0,\"durationFrames\":90,\"layers\":[]}]}\n</rantai-artifact>", "artifacts": [{"slug": "h", "kind": "html", "title": "H", "body": "{\"schema\":1,\"width\":1920,\"height\":1080,\"fps\":30,\"durationFrames\":90,\"background\":\"#ffd382\",\"seed\":1,\"assets\":[],\"scenes\":[{\"id\":\"a\",\"name\":\"A\",\"startFrame\":0,\"durationFrames\":90,\"layers\":[]}]}", "language": null}]}
   ],
   "fence_cases": [
     {

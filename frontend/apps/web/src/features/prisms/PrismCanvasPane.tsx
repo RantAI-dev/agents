@@ -6,6 +6,7 @@ import { type ParsedArtifact, artifactSubtitle } from "../workspace/artifacts";
 import { PrismCanvas } from "./PrismCanvas";
 import { CodeView } from "./SourceViews";
 import { CanvasGlyph, KIND_GLYPHS } from "./canvasGlyphs";
+import { MotionBuilding } from "./motion/MotionPreview";
 import type { FixRequest } from "./prismRuntime";
 
 /** What the chat's split pane shows: a saved Prism version, or an artifact still streaming. */
@@ -172,8 +173,15 @@ export function DraftCanvas({
         />
       </header>
       <div className="pc-body">
-        <CodeView body={artifact.body || " "} label={`${artifact.title} source`} />
-        <div ref={end} />
+        {artifact.kind === "motion" ? (
+          // A scene is never parsed or drawn until its tag has closed and it is saved.
+          <MotionBuilding title={artifact.title} />
+        ) : (
+          <>
+            <CodeView body={artifact.body || " "} label={`${artifact.title} source`} />
+            <div ref={end} />
+          </>
+        )}
       </div>
     </section>
   );

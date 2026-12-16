@@ -212,6 +212,9 @@ async fn create_prism(
         return ApiError::new(ErrorCode::InvalidRequest).into_response(&req_id);
     }
     let stored_body = body.body_content.clone().unwrap_or_default();
+    if let Err(err) = super::prism_save_helpers::validate_motion_body(body.kind, &stored_body) {
+        return err.into_response(&req_id);
+    }
     if body.kind == PrismKind::Code
         && let Err(err) =
             super::prism_save::check_language_conflict(&body.entry_file, body.language)
@@ -615,6 +618,7 @@ async fn create_prism_version(
             PrismKind::Svg => "graphic.svg".to_owned(),
             PrismKind::Mermaid => "diagram.mmd".to_owned(),
             PrismKind::Deck => "deck.json".to_owned(),
+            PrismKind::Motion => "motion.json".to_owned(),
             PrismKind::Markdown => "document.md".to_owned(),
             PrismKind::Code => super::prism_save::entry_file_for(kind, None),
         })
@@ -697,6 +701,9 @@ async fn create_prism_version(
         None => head_snapshot,
     };
     let body_content = body_content.unwrap_or_default();
+    if let Err(err) = super::prism_save_helpers::validate_motion_body(kind, &body_content) {
+        return err.into_response(&req_id);
+    }
     let resolved_theme =
         agents_sandbox::ResolvedDesignPalette::from_snapshot(design_snapshot.as_ref()).to_var_map();
     let version_id = Uuid::now_v7();

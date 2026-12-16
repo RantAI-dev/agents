@@ -51,7 +51,8 @@ function scanOf(name: string, isKind: boolean): Scan | undefined {
   if (/^(?:tsx|jsx)$/.test(name) || (isKind && name === "react")) return "jsx";
   if (/^(?:javascript|js|typescript|ts)$/.test(name) || (!isKind && name === "mjs")) return "js";
   if (name === "python" || name === "py") return "python";
-  if (name === "json" || (isKind && /^(?:deck|slides|presentation)$/.test(name))) return "json";
+  if (name === "json" || (isKind && /^(?:deck|slides|presentation|motion)$/.test(name)))
+    return "json";
   if (/^(?:html|svg)$/.test(name)) return "html";
   if (/^(?:markdown|md)$/.test(name) || (isKind && name === "document")) return "markdown";
   return undefined;

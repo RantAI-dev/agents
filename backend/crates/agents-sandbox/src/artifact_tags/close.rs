@@ -73,7 +73,7 @@ fn role_from_name(named: &str) -> Option<CloseScan> {
         "react" | "tsx" | "jsx" => Some(CloseScan::Jsx),
         "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
         "python" | "py" => Some(CloseScan::Python),
-        "deck" | "slides" | "presentation" | "json" => Some(CloseScan::Json),
+        "deck" | "slides" | "presentation" | "json" | "motion" => Some(CloseScan::Json),
         "html" | "svg" => Some(CloseScan::Html),
         "markdown" | "md" | "document" => Some(CloseScan::Markdown),
         _ => None,

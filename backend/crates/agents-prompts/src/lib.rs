@@ -157,7 +157,7 @@ const KB_TOOLS: Prompt = Prompt {
 };
 const ARTIFACT_CONTRACT: Prompt = Prompt {
     id: PromptId::ArtifactContract,
-    rev: 4,
+    rev: 5,
     text: include_str!("../prompts/chat/artifact_contract.md"),
 };
 const CANVASES_OFF: Prompt = Prompt {

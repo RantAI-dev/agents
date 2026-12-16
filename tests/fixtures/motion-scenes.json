@@ -1,0 +1,8747 @@
+{
+ "_doc": "Motion Prism scene contract. Shared by the Rust validator (agents-prism) and the web evaluator. Each invalid case has exactly one defect; the validator must report exactly `error`. `evaluate` cases run against the first case's scene; frames are film frames, values within 1e-6.",
+ "validation": [
+  {
+   "name": "minimal three-layer film",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "two contiguous scenes",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 180,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     },
+     {
+      "id": "endcard",
+      "name": "End card",
+      "startFrame": 90,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "logo",
+        "type": "shape",
+        "name": "Logo",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         860,
+         440,
+         200,
+         200
+        ],
+        "shape": "path",
+        "path": "M0 0 L200 0 L100 200 Z",
+        "fill": "#952311"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "9:16 portrait",
+   "scene": {
+    "schema": 1,
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "1:1 square",
+   "scene": {
+    "schema": 1,
+    "width": 1080,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "upper duration bound 1800",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 1800,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 1800,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": true
+  },
+  {
+   "name": "schema 2",
+   "scene": {
+    "schema": 2,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "schema_unsupported"
+  },
+  {
+   "name": "60 fps",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "fps_unsupported"
+  },
+  {
+   "name": "89 frames",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 89,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 89,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 89,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 89,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "duration_out_of_range"
+  },
+  {
+   "name": "1801 frames",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 1801,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 1801,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "duration_out_of_range"
+  },
+  {
+   "name": "4:3 size",
+   "scene": {
+    "schema": 1,
+    "width": 1440,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "size_unsupported"
+  },
+  {
+   "name": "scene gap",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 180,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     },
+     {
+      "id": "endcard",
+      "name": "End card",
+      "startFrame": 91,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "logo",
+        "type": "shape",
+        "name": "Logo",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         860,
+         440,
+         200,
+         200
+        ],
+        "shape": "path",
+        "path": "M0 0 L200 0 L100 200 Z",
+        "fill": "#952311"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "scenes_not_contiguous"
+  },
+  {
+   "name": "scenes short of duration",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 120,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "scenes_not_contiguous"
+  },
+  {
+   "name": "25 scenes",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 750,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "s0",
+      "name": "S0",
+      "startFrame": 0,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s1",
+      "name": "S1",
+      "startFrame": 30,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s2",
+      "name": "S2",
+      "startFrame": 60,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s3",
+      "name": "S3",
+      "startFrame": 90,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s4",
+      "name": "S4",
+      "startFrame": 120,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s5",
+      "name": "S5",
+      "startFrame": 150,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s6",
+      "name": "S6",
+      "startFrame": 180,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s7",
+      "name": "S7",
+      "startFrame": 210,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s8",
+      "name": "S8",
+      "startFrame": 240,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s9",
+      "name": "S9",
+      "startFrame": 270,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s10",
+      "name": "S10",
+      "startFrame": 300,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s11",
+      "name": "S11",
+      "startFrame": 330,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s12",
+      "name": "S12",
+      "startFrame": 360,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s13",
+      "name": "S13",
+      "startFrame": 390,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s14",
+      "name": "S14",
+      "startFrame": 420,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s15",
+      "name": "S15",
+      "startFrame": 450,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s16",
+      "name": "S16",
+      "startFrame": 480,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s17",
+      "name": "S17",
+      "startFrame": 510,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s18",
+      "name": "S18",
+      "startFrame": 540,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s19",
+      "name": "S19",
+      "startFrame": 570,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s20",
+      "name": "S20",
+      "startFrame": 600,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s21",
+      "name": "S21",
+      "startFrame": 630,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s22",
+      "name": "S22",
+      "startFrame": 660,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s23",
+      "name": "S23",
+      "startFrame": 690,
+      "durationFrames": 30,
+      "layers": []
+     },
+     {
+      "id": "s24",
+      "name": "S24",
+      "startFrame": 720,
+      "durationFrames": 30,
+      "layers": []
+     }
+    ]
+   },
+   "valid": false,
+   "error": "too_many_scenes"
+  },
+  {
+   "name": "201 layers",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "l0",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l1",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l2",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l3",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l4",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l5",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l6",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l7",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l8",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l9",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l10",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l11",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l12",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l13",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l14",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l15",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l16",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l17",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l18",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l19",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l20",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l21",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l22",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l23",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l24",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l25",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l26",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l27",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l28",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l29",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l30",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l31",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l32",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l33",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l34",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l35",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l36",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l37",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l38",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l39",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l40",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l41",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l42",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l43",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l44",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l45",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l46",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l47",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l48",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l49",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l50",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l51",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l52",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l53",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l54",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l55",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l56",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l57",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l58",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l59",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l60",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l61",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l62",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l63",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l64",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l65",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l66",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l67",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l68",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l69",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l70",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l71",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l72",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l73",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l74",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l75",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l76",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l77",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l78",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l79",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l80",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l81",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l82",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l83",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l84",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l85",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l86",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l87",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l88",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l89",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l90",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l91",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l92",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l93",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l94",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l95",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l96",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l97",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l98",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l99",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l100",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l101",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l102",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l103",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l104",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l105",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l106",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l107",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l108",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l109",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l110",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l111",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l112",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l113",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l114",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l115",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l116",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l117",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l118",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l119",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l120",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l121",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l122",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l123",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l124",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l125",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l126",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l127",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l128",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l129",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l130",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l131",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l132",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l133",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l134",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l135",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l136",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l137",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l138",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l139",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l140",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l141",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l142",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l143",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l144",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l145",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l146",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l147",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l148",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l149",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l150",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l151",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l152",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l153",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l154",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l155",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l156",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l157",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l158",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l159",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l160",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l161",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l162",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l163",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l164",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l165",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l166",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l167",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l168",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l169",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l170",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l171",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l172",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l173",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l174",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l175",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l176",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l177",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l178",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l179",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l180",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l181",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l182",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l183",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l184",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l185",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l186",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l187",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l188",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l189",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l190",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l191",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l192",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l193",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l194",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l195",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l196",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l197",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l198",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l199",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       },
+       {
+        "id": "l200",
+        "type": "shape",
+        "name": "L",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         10,
+         10
+        ],
+        "shape": "rect",
+        "fill": "#000000"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "too_many_layers"
+  },
+  {
+   "name": "129 keys on one property",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 1800,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 1800,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00",
+        "keys": {
+         "translateX": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 1,
+           "value": 1,
+           "ease": "linear"
+          },
+          {
+           "frame": 2,
+           "value": 2,
+           "ease": "linear"
+          },
+          {
+           "frame": 3,
+           "value": 3,
+           "ease": "linear"
+          },
+          {
+           "frame": 4,
+           "value": 4,
+           "ease": "linear"
+          },
+          {
+           "frame": 5,
+           "value": 5,
+           "ease": "linear"
+          },
+          {
+           "frame": 6,
+           "value": 6,
+           "ease": "linear"
+          },
+          {
+           "frame": 7,
+           "value": 7,
+           "ease": "linear"
+          },
+          {
+           "frame": 8,
+           "value": 8,
+           "ease": "linear"
+          },
+          {
+           "frame": 9,
+           "value": 9,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 10,
+           "ease": "linear"
+          },
+          {
+           "frame": 11,
+           "value": 11,
+           "ease": "linear"
+          },
+          {
+           "frame": 12,
+           "value": 12,
+           "ease": "linear"
+          },
+          {
+           "frame": 13,
+           "value": 13,
+           "ease": "linear"
+          },
+          {
+           "frame": 14,
+           "value": 14,
+           "ease": "linear"
+          },
+          {
+           "frame": 15,
+           "value": 15,
+           "ease": "linear"
+          },
+          {
+           "frame": 16,
+           "value": 16,
+           "ease": "linear"
+          },
+          {
+           "frame": 17,
+           "value": 17,
+           "ease": "linear"
+          },
+          {
+           "frame": 18,
+           "value": 18,
+           "ease": "linear"
+          },
+          {
+           "frame": 19,
+           "value": 19,
+           "ease": "linear"
+          },
+          {
+           "frame": 20,
+           "value": 20,
+           "ease": "linear"
+          },
+          {
+           "frame": 21,
+           "value": 21,
+           "ease": "linear"
+          },
+          {
+           "frame": 22,
+           "value": 22,
+           "ease": "linear"
+          },
+          {
+           "frame": 23,
+           "value": 23,
+           "ease": "linear"
+          },
+          {
+           "frame": 24,
+           "value": 24,
+           "ease": "linear"
+          },
+          {
+           "frame": 25,
+           "value": 25,
+           "ease": "linear"
+          },
+          {
+           "frame": 26,
+           "value": 26,
+           "ease": "linear"
+          },
+          {
+           "frame": 27,
+           "value": 27,
+           "ease": "linear"
+          },
+          {
+           "frame": 28,
+           "value": 28,
+           "ease": "linear"
+          },
+          {
+           "frame": 29,
+           "value": 29,
+           "ease": "linear"
+          },
+          {
+           "frame": 30,
+           "value": 30,
+           "ease": "linear"
+          },
+          {
+           "frame": 31,
+           "value": 31,
+           "ease": "linear"
+          },
+          {
+           "frame": 32,
+           "value": 32,
+           "ease": "linear"
+          },
+          {
+           "frame": 33,
+           "value": 33,
+           "ease": "linear"
+          },
+          {
+           "frame": 34,
+           "value": 34,
+           "ease": "linear"
+          },
+          {
+           "frame": 35,
+           "value": 35,
+           "ease": "linear"
+          },
+          {
+           "frame": 36,
+           "value": 36,
+           "ease": "linear"
+          },
+          {
+           "frame": 37,
+           "value": 37,
+           "ease": "linear"
+          },
+          {
+           "frame": 38,
+           "value": 38,
+           "ease": "linear"
+          },
+          {
+           "frame": 39,
+           "value": 39,
+           "ease": "linear"
+          },
+          {
+           "frame": 40,
+           "value": 40,
+           "ease": "linear"
+          },
+          {
+           "frame": 41,
+           "value": 41,
+           "ease": "linear"
+          },
+          {
+           "frame": 42,
+           "value": 42,
+           "ease": "linear"
+          },
+          {
+           "frame": 43,
+           "value": 43,
+           "ease": "linear"
+          },
+          {
+           "frame": 44,
+           "value": 44,
+           "ease": "linear"
+          },
+          {
+           "frame": 45,
+           "value": 45,
+           "ease": "linear"
+          },
+          {
+           "frame": 46,
+           "value": 46,
+           "ease": "linear"
+          },
+          {
+           "frame": 47,
+           "value": 47,
+           "ease": "linear"
+          },
+          {
+           "frame": 48,
+           "value": 48,
+           "ease": "linear"
+          },
+          {
+           "frame": 49,
+           "value": 49,
+           "ease": "linear"
+          },
+          {
+           "frame": 50,
+           "value": 50,
+           "ease": "linear"
+          },
+          {
+           "frame": 51,
+           "value": 51,
+           "ease": "linear"
+          },
+          {
+           "frame": 52,
+           "value": 52,
+           "ease": "linear"
+          },
+          {
+           "frame": 53,
+           "value": 53,
+           "ease": "linear"
+          },
+          {
+           "frame": 54,
+           "value": 54,
+           "ease": "linear"
+          },
+          {
+           "frame": 55,
+           "value": 55,
+           "ease": "linear"
+          },
+          {
+           "frame": 56,
+           "value": 56,
+           "ease": "linear"
+          },
+          {
+           "frame": 57,
+           "value": 57,
+           "ease": "linear"
+          },
+          {
+           "frame": 58,
+           "value": 58,
+           "ease": "linear"
+          },
+          {
+           "frame": 59,
+           "value": 59,
+           "ease": "linear"
+          },
+          {
+           "frame": 60,
+           "value": 60,
+           "ease": "linear"
+          },
+          {
+           "frame": 61,
+           "value": 61,
+           "ease": "linear"
+          },
+          {
+           "frame": 62,
+           "value": 62,
+           "ease": "linear"
+          },
+          {
+           "frame": 63,
+           "value": 63,
+           "ease": "linear"
+          },
+          {
+           "frame": 64,
+           "value": 64,
+           "ease": "linear"
+          },
+          {
+           "frame": 65,
+           "value": 65,
+           "ease": "linear"
+          },
+          {
+           "frame": 66,
+           "value": 66,
+           "ease": "linear"
+          },
+          {
+           "frame": 67,
+           "value": 67,
+           "ease": "linear"
+          },
+          {
+           "frame": 68,
+           "value": 68,
+           "ease": "linear"
+          },
+          {
+           "frame": 69,
+           "value": 69,
+           "ease": "linear"
+          },
+          {
+           "frame": 70,
+           "value": 70,
+           "ease": "linear"
+          },
+          {
+           "frame": 71,
+           "value": 71,
+           "ease": "linear"
+          },
+          {
+           "frame": 72,
+           "value": 72,
+           "ease": "linear"
+          },
+          {
+           "frame": 73,
+           "value": 73,
+           "ease": "linear"
+          },
+          {
+           "frame": 74,
+           "value": 74,
+           "ease": "linear"
+          },
+          {
+           "frame": 75,
+           "value": 75,
+           "ease": "linear"
+          },
+          {
+           "frame": 76,
+           "value": 76,
+           "ease": "linear"
+          },
+          {
+           "frame": 77,
+           "value": 77,
+           "ease": "linear"
+          },
+          {
+           "frame": 78,
+           "value": 78,
+           "ease": "linear"
+          },
+          {
+           "frame": 79,
+           "value": 79,
+           "ease": "linear"
+          },
+          {
+           "frame": 80,
+           "value": 80,
+           "ease": "linear"
+          },
+          {
+           "frame": 81,
+           "value": 81,
+           "ease": "linear"
+          },
+          {
+           "frame": 82,
+           "value": 82,
+           "ease": "linear"
+          },
+          {
+           "frame": 83,
+           "value": 83,
+           "ease": "linear"
+          },
+          {
+           "frame": 84,
+           "value": 84,
+           "ease": "linear"
+          },
+          {
+           "frame": 85,
+           "value": 85,
+           "ease": "linear"
+          },
+          {
+           "frame": 86,
+           "value": 86,
+           "ease": "linear"
+          },
+          {
+           "frame": 87,
+           "value": 87,
+           "ease": "linear"
+          },
+          {
+           "frame": 88,
+           "value": 88,
+           "ease": "linear"
+          },
+          {
+           "frame": 89,
+           "value": 89,
+           "ease": "linear"
+          },
+          {
+           "frame": 90,
+           "value": 90,
+           "ease": "linear"
+          },
+          {
+           "frame": 91,
+           "value": 91,
+           "ease": "linear"
+          },
+          {
+           "frame": 92,
+           "value": 92,
+           "ease": "linear"
+          },
+          {
+           "frame": 93,
+           "value": 93,
+           "ease": "linear"
+          },
+          {
+           "frame": 94,
+           "value": 94,
+           "ease": "linear"
+          },
+          {
+           "frame": 95,
+           "value": 95,
+           "ease": "linear"
+          },
+          {
+           "frame": 96,
+           "value": 96,
+           "ease": "linear"
+          },
+          {
+           "frame": 97,
+           "value": 97,
+           "ease": "linear"
+          },
+          {
+           "frame": 98,
+           "value": 98,
+           "ease": "linear"
+          },
+          {
+           "frame": 99,
+           "value": 99,
+           "ease": "linear"
+          },
+          {
+           "frame": 100,
+           "value": 100,
+           "ease": "linear"
+          },
+          {
+           "frame": 101,
+           "value": 101,
+           "ease": "linear"
+          },
+          {
+           "frame": 102,
+           "value": 102,
+           "ease": "linear"
+          },
+          {
+           "frame": 103,
+           "value": 103,
+           "ease": "linear"
+          },
+          {
+           "frame": 104,
+           "value": 104,
+           "ease": "linear"
+          },
+          {
+           "frame": 105,
+           "value": 105,
+           "ease": "linear"
+          },
+          {
+           "frame": 106,
+           "value": 106,
+           "ease": "linear"
+          },
+          {
+           "frame": 107,
+           "value": 107,
+           "ease": "linear"
+          },
+          {
+           "frame": 108,
+           "value": 108,
+           "ease": "linear"
+          },
+          {
+           "frame": 109,
+           "value": 109,
+           "ease": "linear"
+          },
+          {
+           "frame": 110,
+           "value": 110,
+           "ease": "linear"
+          },
+          {
+           "frame": 111,
+           "value": 111,
+           "ease": "linear"
+          },
+          {
+           "frame": 112,
+           "value": 112,
+           "ease": "linear"
+          },
+          {
+           "frame": 113,
+           "value": 113,
+           "ease": "linear"
+          },
+          {
+           "frame": 114,
+           "value": 114,
+           "ease": "linear"
+          },
+          {
+           "frame": 115,
+           "value": 115,
+           "ease": "linear"
+          },
+          {
+           "frame": 116,
+           "value": 116,
+           "ease": "linear"
+          },
+          {
+           "frame": 117,
+           "value": 117,
+           "ease": "linear"
+          },
+          {
+           "frame": 118,
+           "value": 118,
+           "ease": "linear"
+          },
+          {
+           "frame": 119,
+           "value": 119,
+           "ease": "linear"
+          },
+          {
+           "frame": 120,
+           "value": 120,
+           "ease": "linear"
+          },
+          {
+           "frame": 121,
+           "value": 121,
+           "ease": "linear"
+          },
+          {
+           "frame": 122,
+           "value": 122,
+           "ease": "linear"
+          },
+          {
+           "frame": 123,
+           "value": 123,
+           "ease": "linear"
+          },
+          {
+           "frame": 124,
+           "value": 124,
+           "ease": "linear"
+          },
+          {
+           "frame": 125,
+           "value": 125,
+           "ease": "linear"
+          },
+          {
+           "frame": 126,
+           "value": 126,
+           "ease": "linear"
+          },
+          {
+           "frame": 127,
+           "value": 127,
+           "ease": "linear"
+          },
+          {
+           "frame": 128,
+           "value": 128,
+           "ease": "linear"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "too_many_keys"
+  },
+  {
+   "name": "uppercase id",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "Headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "invalid_id"
+  },
+  {
+   "name": "id starts with digit",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "1reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "invalid_id"
+  },
+  {
+   "name": "duplicate layer id",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "duplicate_id"
+  },
+  {
+   "name": "duplicate layer id across scenes",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 180,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     },
+     {
+      "id": "endcard",
+      "name": "End card",
+      "startFrame": 90,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "can",
+        "type": "shape",
+        "name": "Logo",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         860,
+         440,
+         200,
+         200
+        ],
+        "shape": "path",
+        "path": "M0 0 L200 0 L100 200 Z",
+        "fill": "#952311"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "duplicate_id"
+  },
+  {
+   "name": "layer ends past its scene",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 91,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "layer_outside_scene"
+  },
+  {
+   "name": "layer empty interval",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 30,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "layer_outside_scene"
+  },
+  {
+   "name": "key after scene end",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          },
+          {
+           "frame": 90,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "layer_outside_scene"
+  },
+  {
+   "name": "keys not increasing",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "keys_not_increasing"
+  },
+  {
+   "name": "skew property",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ],
+         "skewX": [
+          {
+           "frame": 0,
+           "value": 1,
+           "ease": "linear"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "unknown_property"
+  },
+  {
+   "name": "bounce ease",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "bounce"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "unknown_ease"
+  },
+  {
+   "name": "onclick field on layer",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        },
+        "onclick": "alert(1)"
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "unknown_field"
+  },
+  {
+   "name": "html field at root",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ],
+    "html": "<script>alert(1)</script>"
+   },
+   "valid": false,
+   "error": "unknown_field"
+  },
+  {
+   "name": "url in asset",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200,
+      "url": "https://evil.example/a.png"
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "unknown_field"
+  },
+  {
+   "name": "opacity above one",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1.5,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "opacity_out_of_range"
+  },
+  {
+   "name": "zero width box",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         0,
+         0,
+         0,
+         10
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "invalid_box"
+  },
+  {
+   "name": "zero scale on selectable layer",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ],
+         "scaleX": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "invalid_transform"
+  },
+  {
+   "name": "video layer type",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "video",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "unknown_layer_type"
+  },
+  {
+   "name": "image references missing asset",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "nope",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "asset_not_found"
+  },
+  {
+   "name": "svg mime asset",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/svg+xml",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "asset_unsupported"
+  },
+  {
+   "name": "named color",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "red",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "invalid_color"
+  },
+  {
+   "name": "path with script-ish text",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 180,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "ellipse",
+        "fill": "#ff8a00"
+       }
+      ]
+     },
+     {
+      "id": "endcard",
+      "name": "End card",
+      "startFrame": 90,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "logo",
+        "type": "shape",
+        "name": "Logo",
+        "z": 0,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         860,
+         440,
+         200,
+         200
+        ],
+        "shape": "path",
+        "path": "M0 0 javascript:alert(1)",
+        "fill": "#952311"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "invalid_path"
+  },
+  {
+   "name": "nested rect shape typo",
+   "scene": {
+    "schema": 1,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "durationFrames": 90,
+    "background": "#ffd382",
+    "seed": 819,
+    "assets": [
+     {
+      "id": "pack",
+      "fileId": "00000000-0000-4000-8000-000000000001",
+      "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mime": "image/png",
+      "bytes": 20480,
+      "width": 800,
+      "height": 1200
+     }
+    ],
+    "scenes": [
+     {
+      "id": "reveal",
+      "name": "Reveal",
+      "startFrame": 0,
+      "durationFrames": 90,
+      "layers": [
+       {
+        "id": "headline",
+        "type": "text",
+        "name": "Headline",
+        "z": 1,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         120,
+         320,
+         1040,
+         240
+        ],
+        "text": "Bright by nature.",
+        "style": {
+         "font": "brand-sans",
+         "size": 108,
+         "weight": 800,
+         "fill": "#952311"
+        },
+        "keys": {
+         "translateY": [
+          {
+           "frame": 0,
+           "value": 40,
+           "ease": "outCubic"
+          },
+          {
+           "frame": 18,
+           "value": 0,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "can",
+        "type": "image",
+        "name": "Can",
+        "z": 2,
+        "inFrame": 0,
+        "outFrameExclusive": 90,
+        "box": [
+         1300,
+         200,
+         400,
+         600
+        ],
+        "asset": "pack",
+        "keys": {
+         "rotation": [
+          {
+           "frame": 0,
+           "value": -12,
+           "ease": "inOutCubic"
+          },
+          {
+           "frame": 30,
+           "value": 0,
+           "ease": "linear"
+          }
+         ],
+         "opacity": [
+          {
+           "frame": 0,
+           "value": 0,
+           "ease": "linear"
+          },
+          {
+           "frame": 10,
+           "value": 1,
+           "ease": "hold"
+          }
+         ]
+        }
+       },
+       {
+        "id": "dot",
+        "type": "shape",
+        "name": "Dot",
+        "z": 0,
+        "inFrame": 30,
+        "outFrameExclusive": 60,
+        "box": [
+         900,
+         800,
+         120,
+         120
+        ],
+        "shape": "star",
+        "fill": "#ff8a00"
+       }
+      ]
+     }
+    ]
+   },
+   "valid": false,
+   "error": "unknown_shape"
+  }
+ ],
+ "evaluate": [
+  {
+   "layer": "headline",
+   "frame": 0,
+   "expect": {
+    "translateX": 0,
+    "translateY": 40,
+    "scaleX": 1,
+    "scaleY": 1,
+    "rotation": 0,
+    "opacity": 1
+   }
+  },
+  {
+   "layer": "headline",
+   "frame": 9,
+   "expect": {
+    "translateY": 5
+   }
+  },
+  {
+   "layer": "headline",
+   "frame": 18,
+   "expect": {
+    "translateY": 0
+   }
+  },
+  {
+   "layer": "headline",
+   "frame": 89,
+   "expect": {
+    "translateY": 0
+   }
+  },
+  {
+   "layer": "can",
+   "frame": 15,
+   "expect": {
+    "rotation": -6,
+    "opacity": 1
+   }
+  },
+  {
+   "layer": "can",
+   "frame": 5,
+   "expect": {
+    "opacity": 0.5
+   }
+  },
+  {
+   "layer": "can",
+   "frame": 45,
+   "expect": {
+    "rotation": 0
+   }
+  },
+  {
+   "layer": "dot",
+   "frame": 29,
+   "expect": {
+    "visible": false
+   }
+  },
+  {
+   "layer": "dot",
+   "frame": 30,
+   "expect": {
+    "visible": true
+   }
+  },
+  {
+   "layer": "dot",
+   "frame": 60,
+   "expect": {
+    "visible": false
+   }
+  }
+ ]
+}

@@ -26,6 +26,41 @@ fn deck_tag(id: &str, body: &str) -> String {
     format!("<rantai-artifact id=\"{id}\" kind=\"deck\" title=\"Deck\">{body}</rantai-artifact>")
 }
 
+fn motion_scene(fps: u32) -> String {
+    json!({
+        "schema": 1,
+        "width": 1920,
+        "height": 1080,
+        "fps": fps,
+        "durationFrames": 90,
+        "background": "#ffd382",
+        "seed": 819,
+        "assets": [],
+        "scenes": [{
+            "id": "reveal",
+            "name": "Reveal",
+            "startFrame": 0,
+            "durationFrames": 90,
+            "layers": [{
+                "id": "dot",
+                "type": "shape",
+                "name": "Dot",
+                "z": 0,
+                "inFrame": 0,
+                "outFrameExclusive": 90,
+                "box": [900, 800, 120, 120],
+                "shape": "ellipse",
+                "fill": "#ff8a00"
+            }]
+        }]
+    })
+    .to_string()
+}
+
+fn motion_tag(id: &str, body: &str) -> String {
+    format!("<rantai-artifact id=\"{id}\" kind=\"motion\" title=\"Film\">{body}</rantai-artifact>")
+}
+
 impl Fx {
     async fn create_deck(&self, title: &str, body: &str) -> TestResult<Uuid> {
         let (status, value) = self
@@ -754,5 +789,73 @@ async fn saving_an_answer_through_the_endpoint_repairs_once_and_replay_costs_not
         count
     };
     assert_eq!(paid_after, 1, "replay cost nothing");
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_motion_scene_in_a_turn_is_saved_invalid_unpublished_and_repair_fails() -> TestResult
+{
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(&motion_tag("film", &motion_scene(60)))?;
+    // The one automatic repair reply is still invalid, so no corrected version is stored.
+    fx.stub.enqueue("not a motion scene")?;
+    fx.turn(chat, json!({ "content": "make a film" })).await?;
+
+    let reg = fx.registry(chat).await?;
+    let prism: Uuid = serde_json::from_value(
+        reg.pointer("/occurrences/0/prismId")
+            .cloned()
+            .ok_or("prism id missing")?,
+    )?;
+    let occ = fx.wait_repair(chat, "failed").await?;
+    assert_eq!(
+        occ.get("validationStatus").and_then(Value::as_str),
+        Some("invalid"),
+        "{occ}"
+    );
+    let detail = fx.wait_version(prism, 1, "invalid").await?;
+    let full = fx.detail_json(prism).await?;
+    assert_eq!(
+        full.pointer("/prism/publishedVersion")
+            .and_then(Value::as_i64),
+        None,
+        "{full}"
+    );
+    assert_eq!(detail.get("version").and_then(Value::as_i64), Some(1));
+    assert_eq!(fx.versions(prism).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn valid_motion_scene_in_a_turn_is_checked_ok_and_published() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let chat = fx.chat(&fx.tok_owner, false).await?;
+    fx.stub.enqueue(&motion_tag("film", &motion_scene(30)))?;
+    fx.turn(chat, json!({ "content": "make a film" })).await?;
+
+    let reg = fx.registry(chat).await?;
+    let prism: Uuid = serde_json::from_value(
+        reg.pointer("/occurrences/0/prismId")
+            .cloned()
+            .ok_or("prism id missing")?,
+    )?;
+    let _row = fx.wait_version(prism, 1, "ok").await?;
+    let detail = fx.detail_json(prism).await?;
+    assert_eq!(
+        detail
+            .pointer("/prism/publishedVersion")
+            .and_then(Value::as_i64),
+        Some(1),
+        "{detail}"
+    );
+    assert_eq!(
+        detail.pointer("/prism/kind").and_then(Value::as_str),
+        Some("motion")
+    );
     Ok(())
 }

@@ -22,7 +22,7 @@ use crate::stats::{WilsonInterval, wilson_95};
 pub const SCENARIOS_PER_CATEGORY: usize = 15;
 /// Prism carries its own count: one scenario per production rule, plus the
 /// recorded-answer replays (one good answer per kind, plus the bad ones).
-pub const PRISM_SCENARIOS_PER_CATEGORY: usize = 50;
+pub const PRISM_SCENARIOS_PER_CATEGORY: usize = 51;
 pub const NIGHTLY_SCENARIO_COUNT: usize = SCENARIOS_PER_CATEGORY * 3 + PRISM_SCENARIOS_PER_CATEGORY;
 
 /// The four nightly scenario families.
@@ -172,8 +172,8 @@ mod tests {
             assert_eq!(count, category.scenario_count(), "category {category:?}");
         }
         assert_eq!(SCENARIOS_PER_CATEGORY, 15);
-        assert_eq!(PRISM_SCENARIOS_PER_CATEGORY, 50);
-        assert_eq!(NIGHTLY_SCENARIO_COUNT, 95);
+        assert_eq!(PRISM_SCENARIOS_PER_CATEGORY, 51);
+        assert_eq!(NIGHTLY_SCENARIO_COUNT, 96);
     }
 
     #[tokio::test]
