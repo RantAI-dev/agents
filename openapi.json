@@ -10324,6 +10324,33 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -10515,6 +10542,88 @@
             "description": ""
           },
           "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/prisms/{id}/comments/{rootId}/placements/{version}": {
+      "put": {
+        "tags": [
+          "prisms"
+        ],
+        "operationId": "put_prism_comment_placement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "rootId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPrismCommentPlacementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrismCommentPlacementDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
             "description": ""
           }
         },
@@ -20522,6 +20631,12 @@
             ],
             "format": "uuid"
           },
+          "placements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrismCommentPlacementDto"
+            }
+          },
           "prismId": {
             "type": "string",
             "format": "uuid"
@@ -20533,7 +20648,42 @@
             ],
             "format": "int32"
           },
+          "revision": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Revision of the thread root covering replies, edits, resolution, reopening and deletion."
+          },
           "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PrismCommentPlacementDto": {
+        "type": "object",
+        "required": [
+          "version",
+          "anchor",
+          "mappingState",
+          "placementRevision",
+          "provenance",
+          "updatedAt"
+        ],
+        "properties": {
+          "anchor": {},
+          "mappingState": {
+            "type": "string"
+          },
+          "placementRevision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "provenance": {},
+          "updatedAt": {
             "type": "string"
           },
           "version": {
@@ -20558,6 +20708,13 @@
             "items": {
               "$ref": "#/components/schemas/PrismCommentDto"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -21502,6 +21659,20 @@
           },
           "satisfied": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PutPrismCommentPlacementRequest": {
+        "type": "object",
+        "properties": {
+          "anchor": {},
+          "expectedPlacementRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         },
         "additionalProperties": false

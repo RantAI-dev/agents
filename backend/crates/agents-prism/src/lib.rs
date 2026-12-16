@@ -14,7 +14,7 @@ pub use content_origin::{
 };
 pub use design_system::{DesignSystemSpec, compile_design_prompt};
 pub use manifest::{ManifestFileEntry, PrismVersionManifest, build_manifest, manifest_object_key};
-pub use motion::{MotionError, Scene, validate_scene};
+pub use motion::{MotionError, Pose, Scene, evaluate_layer, local_to_stage, validate_scene};
 pub use patching::{
     CommentBridgeHandshake, PatchOptions, RidPatchOp, apply_data_rid_patches,
     apply_data_rid_patches_with_options, verify_bridge_message,

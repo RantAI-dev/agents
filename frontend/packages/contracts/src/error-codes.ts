@@ -30,6 +30,8 @@ export const ERROR_CODES = {
   prism_answer_truncated: { status: 409, message: "This answer was cut off at the output limit. Save the incomplete part to keep it." },
   prism_placeholder_unrestored: { status: 400, message: "This Prism contains a placeholder whose original value is no longer available." },
   motion_invalid: { status: 400, message: "The Motion Prism scene is not valid." },
+  idempotency_key_required: { status: 400, message: "An Idempotency-Key header is required for this request." },
+  idempotency_conflict: { status: 409, message: "This Idempotency-Key was already used with a different request." },
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

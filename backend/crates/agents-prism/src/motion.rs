@@ -158,6 +158,213 @@ pub struct Key {
     pub ease: String,
 }
 
+/// One layer's evaluated transform at a frame. Matches `frontend/.../motion/evaluate.ts`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    pub translate_x: f64,
+    pub translate_y: f64,
+    pub scale_x: f64,
+    pub scale_y: f64,
+    /// Clockwise degrees.
+    pub rotation: f64,
+    pub opacity: f64,
+    /// Inside the layer's `[inFrame, outFrameExclusive)` within its shot.
+    pub visible: bool,
+}
+
+/// A 2D affine matrix in canvas order: x' = a*x + c*y + e, y' = b*x + d*y + f.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Matrix {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+const POSE_DEFAULTS: [(&str, f64); 6] = [
+    ("translateX", 0.0),
+    ("translateY", 0.0),
+    ("scaleX", 1.0),
+    ("scaleY", 1.0),
+    ("rotation", 0.0),
+    ("opacity", 1.0),
+];
+
+fn ease(kind: &str, t: f64) -> f64 {
+    match kind {
+        "linear" => t,
+        "hold" => 0.0,
+        "outCubic" => 1.0 - (1.0 - t).powi(3),
+        "inOutCubic" => {
+            if t < 0.5 {
+                4.0 * t.powi(3)
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+            }
+        }
+        _ => t,
+    }
+}
+
+/// The value of one property at a shot-local frame; endpoints hold outside the keyed interval.
+fn value_at(keys: Option<&[Key]>, frame: i64, fallback: f64) -> f64 {
+    let Some(keys) = keys else {
+        return fallback;
+    };
+    let Some(first) = keys.first() else {
+        return fallback;
+    };
+    if frame <= first.frame {
+        return first.value;
+    }
+    for pair in keys.windows(2) {
+        let Some(from) = pair.first() else {
+            continue;
+        };
+        let Some(to) = pair.get(1) else {
+            continue;
+        };
+        if frame < to.frame {
+            let span = (to.frame - from.frame) as f64;
+            let t = if span == 0.0 {
+                0.0
+            } else {
+                (frame - from.frame) as f64 / span
+            };
+            return from.value + (to.value - from.value) * ease(&from.ease, t);
+        }
+    }
+    keys.last().map_or(fallback, |key| key.value)
+}
+
+fn key_value(keys: Option<&Keys>, property: &str, local_frame: i64, fallback: f64) -> f64 {
+    let Some(keys) = keys else {
+        return fallback;
+    };
+    let values = match property {
+        "translateX" => keys.translate_x.as_deref(),
+        "translateY" => keys.translate_y.as_deref(),
+        "scaleX" => keys.scale_x.as_deref(),
+        "scaleY" => keys.scale_y.as_deref(),
+        "rotation" => keys.rotation.as_deref(),
+        "opacity" => keys.opacity.as_deref(),
+        _ => None,
+    };
+    value_at(values, local_frame, fallback)
+}
+
+fn pose_at(layer: &Layer, local_frame: i64) -> Pose {
+    let keys = layer.keys.as_ref();
+    let mut values = [0.0_f64; 6];
+    for (slot, (property, fallback)) in values.iter_mut().zip(POSE_DEFAULTS) {
+        *slot = key_value(keys, property, local_frame, fallback);
+    }
+    let [
+        translate_x,
+        translate_y,
+        scale_x,
+        scale_y,
+        rotation,
+        opacity,
+    ] = values;
+    Pose {
+        translate_x,
+        translate_y,
+        scale_x,
+        scale_y,
+        rotation,
+        opacity: opacity.clamp(0.0, 1.0),
+        visible: local_frame >= layer.in_frame && local_frame < layer.out_frame_exclusive,
+    }
+}
+
+fn layer_matrix(layer: &Layer, pose: Pose) -> Option<Matrix> {
+    let [left, top, width, height] = layer.box_rect.as_slice() else {
+        return None;
+    };
+    let cx = left + width / 2.0;
+    let cy = top + height / 2.0;
+    let radians = pose.rotation * std::f64::consts::PI / 180.0;
+    let cos = radians.cos();
+    let sin = radians.sin();
+    let a = cos * pose.scale_x;
+    let b = sin * pose.scale_x;
+    let c = -sin * pose.scale_y;
+    let d = cos * pose.scale_y;
+    Some(Matrix {
+        a,
+        b,
+        c,
+        d,
+        e: cx + pose.translate_x - (a * cx + c * cy),
+        f: cy + pose.translate_y - (b * cx + d * cy),
+    })
+}
+
+fn apply(m: Matrix, p: Point) -> Point {
+    Point {
+        x: m.a * p.x + m.c * p.y + m.e,
+        y: m.b * p.x + m.d * p.y + m.f,
+    }
+}
+
+fn find_layer<'a>(scene: &'a Scene, layer_id: &str) -> Option<(&'a Shot, &'a Layer)> {
+    for shot in &scene.scenes {
+        if let Some(layer) = shot.layers.iter().find(|layer| layer.id == layer_id) {
+            return Some((shot, layer));
+        }
+    }
+    None
+}
+
+/// Pose of a layer at a film frame; not visible when its shot is not on screen.
+#[must_use]
+pub fn evaluate_layer(scene: &Scene, frame: i64, layer_id: &str) -> Option<Pose> {
+    let (shot, layer) = find_layer(scene, layer_id)?;
+    let local = frame - shot.start_frame;
+    let mut pose = pose_at(layer, local);
+    let on_screen = local >= 0 && local < shot.duration_frames;
+    pose.visible = pose.visible && on_screen;
+    Some(pose)
+}
+
+/// Maps a point in the layer's untransformed box (`0..=1` per axis) to normalized stage pixels.
+#[must_use]
+pub fn local_to_stage(
+    scene: &Scene,
+    frame: i64,
+    layer_id: &str,
+    local: [f64; 2],
+) -> Option<[f64; 2]> {
+    let (shot, layer) = find_layer(scene, layer_id)?;
+    let pose = pose_at(layer, frame - shot.start_frame);
+    let matrix = layer_matrix(layer, pose)?;
+    let [left, top, width, height] = layer.box_rect.as_slice() else {
+        return None;
+    };
+    let point = apply(
+        matrix,
+        Point {
+            x: left + local[0] * width,
+            y: top + local[1] * height,
+        },
+    );
+    let stage_width = scene.width as f64;
+    let stage_height = scene.height as f64;
+    if stage_width <= 0.0 || stage_height <= 0.0 {
+        return None;
+    }
+    Some([point.x / stage_width, point.y / stage_height])
+}
+
 /// Validates a Motion schema-1 scene JSON body.
 ///
 /// # Errors
@@ -668,6 +875,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn motion_fixture_evaluate_cases_match_the_web_evaluator() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/motion-scenes.json");
+        let raw = std::fs::read_to_string(&path).unwrap_or_default();
+        let doc: Value = serde_json::from_str(&raw).unwrap_or_default();
+        let scene_value = doc
+            .pointer("/validation/0/scene")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let scene: Scene = serde_json::from_value(scene_value).unwrap_or_else(|_| Scene {
+            schema: 1,
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_frames: 90,
+            background: String::new(),
+            seed: 0,
+            assets: Vec::new(),
+            scenes: Vec::new(),
+        });
+        let cases = doc
+            .get("evaluate")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(!cases.is_empty());
+        for case in &cases {
+            let layer = case.get("layer").and_then(Value::as_str).unwrap_or("");
+            let frame = case.get("frame").and_then(Value::as_i64).unwrap_or(-1);
+            let pose = evaluate_layer(&scene, frame, layer);
+            assert!(pose.is_some(), "case {layer}@{frame}: layer missing");
+            let Some(pose) = pose else {
+                continue;
+            };
+            let expect = case.get("expect").and_then(Value::as_object);
+            assert!(expect.is_some(), "case {layer}@{frame}: missing expect");
+            let Some(expect) = expect else {
+                continue;
+            };
+            for (field, expected) in expect {
+                match field.as_str() {
+                    "translateX" => assert_close(pose.translate_x, expected, layer, frame),
+                    "translateY" => assert_close(pose.translate_y, expected, layer, frame),
+                    "scaleX" => assert_close(pose.scale_x, expected, layer, frame),
+                    "scaleY" => assert_close(pose.scale_y, expected, layer, frame),
+                    "rotation" => assert_close(pose.rotation, expected, layer, frame),
+                    "opacity" => assert_close(pose.opacity, expected, layer, frame),
+                    "visible" => assert_eq!(
+                        pose.visible,
+                        expected.as_bool().unwrap_or(false),
+                        "case {layer}@{frame} visible"
+                    ),
+                    other => assert_eq!(other, "__unexpected", "case {layer}@{frame}"),
+                }
+            }
+        }
+    }
+
+    fn assert_close(actual: f64, expected: &Value, layer: &str, frame: i64) {
+        let expected = expected.as_f64().unwrap_or(f64::NAN);
+        assert!(
+            (actual - expected).abs() <= 1e-6,
+            "case {layer}@{frame}: expected {expected}, got {actual}"
+        );
     }
 
     #[test]
