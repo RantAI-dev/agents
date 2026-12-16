@@ -64,6 +64,26 @@ pub(crate) fn comment_scope(
     })
 }
 
+pub(crate) async fn require_live_prism(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    prism_id: Uuid,
+) -> Result<(), ApiError> {
+    let live: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM prisms WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    if live.is_some() {
+        Ok(())
+    } else {
+        Err(ApiError::new(ErrorCode::NotFound))
+    }
+}
+
 pub(crate) async fn member_author(
     conn: &mut PgConnection,
     user_id: Uuid,

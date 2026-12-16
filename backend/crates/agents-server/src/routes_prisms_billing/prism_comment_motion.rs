@@ -1,6 +1,6 @@
-//! Motion comment anchor validation against a stored scene.
+//! Motion comment anchor validation against a stored scene, with a bounded prepared-film cache.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use agents_kernel::{ApiError, ErrorCode};
 use agents_motion::{Film, Fonts};
@@ -10,8 +10,12 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::AppState;
+
 /// Packaged faces parsed once per process; anchor validation must not rebuild them per request.
 static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+pub(crate) const FILM_CACHE_CAPACITY: usize = 32;
 
 fn packaged_fonts() -> &'static Fonts {
     FONTS.get_or_init(Fonts::packaged)
@@ -53,18 +57,42 @@ fn valid_coords(pair: [f64; 2]) -> bool {
         .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
 }
 
-/// Loads the saved Motion scene for a version; rejects a non-Motion Prism or invalid scene.
-pub(crate) async fn load_version_scene(
+fn cached_film(state: &AppState, key: &str) -> Option<Arc<Film>> {
+    let mut guard = state.motion_film_cache.lock().ok()?;
+    let position = guard.iter().position(|(cached, _)| cached == key)?;
+    let entry = guard.remove(position);
+    let film = Arc::clone(&entry.1);
+    guard.insert(0, entry);
+    Some(film)
+}
+
+fn cache_film(state: &AppState, key: String, film: Arc<Film>) {
+    let Ok(mut guard) = state.motion_film_cache.lock() else {
+        return;
+    };
+    if let Some(position) = guard.iter().position(|(cached, _)| *cached == key) {
+        guard.remove(position);
+    }
+    if guard.len() >= FILM_CACHE_CAPACITY {
+        guard.pop();
+    }
+    guard.insert(0, (key, film));
+}
+
+/// Loads and prepares the saved Motion scene for a version; a non-Motion or invalid scene is
+/// rejected. Prepared films are cached under the version's build key (bounded LRU).
+pub(crate) async fn load_version_film(
+    state: &AppState,
     conn: &mut PgConnection,
     tenant_id: Uuid,
     prism_id: Uuid,
     version: i32,
-) -> Result<Scene, ApiError> {
+) -> Result<Arc<Film>, ApiError> {
     if version <= 0 {
         return Err(invalid());
     }
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT p.kind, v.body_content \
+    let row: Option<(String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT p.kind, v.body_content, v.design_snapshot_json \
          FROM prisms p \
          JOIN prism_versions v \
            ON v.tenant_id = p.tenant_id AND v.prism_id = p.id AND v.version = $3 \
@@ -76,28 +104,81 @@ pub(crate) async fn load_version_scene(
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let Some((kind, body)) = row else {
+    let Some((kind, body, design_snapshot)) = row else {
         return Err(ApiError::new(ErrorCode::NotFound));
     };
     if kind != "motion" {
         return Err(invalid());
     }
-    agents_prism::validate_scene(
+    let scene: Scene = agents_prism::validate_scene(
         body.as_bytes(),
         agents_prism::ValidateOptions {
             max_schema: super::prism_save_helpers::motion_max_schema(),
         },
     )
-    .map_err(|_| invalid())
+    .map_err(|_| invalid())?;
+    let still_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT asset_id, sha256 FROM prism_motion_stills \
+         WHERE tenant_id = $1 AND prism_id = $2 AND version = $3",
+    )
+    .bind(tenant_id)
+    .bind(prism_id)
+    .bind(version)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?;
+    let still_hashes: std::collections::BTreeMap<String, String> = still_rows.into_iter().collect();
+    let build_key = agents_prism::scene_build_key(
+        &scene,
+        body.as_bytes(),
+        &still_hashes,
+        design_snapshot.as_ref(),
+    );
+    if let Some(cached) = cached_film(state, &build_key) {
+        return Ok(cached);
+    }
+    let film = Film::prepare(scene, packaged_fonts()).map_err(|_| invalid())?;
+    let film = Arc::new(film);
+    cache_film(state, build_key, Arc::clone(&film));
+    Ok(film)
 }
 
-/// Validates a wire anchor against the saved scene and returns the server-authoritative JSON.
-pub(crate) fn validate_motion_anchor(scene: Scene, raw: &Value) -> Result<Value, ApiError> {
+fn layer_in_shot<'a>(
+    shot: &'a agents_motion::schema::Shot,
+    layer_id: &str,
+) -> Option<&'a agents_motion::schema::Layer> {
+    shot.layers.iter().find(|layer| layer.id == layer_id)
+}
+
+fn effective_target_id(
+    shot: &agents_motion::schema::Shot,
+    layer: &agents_motion::schema::Layer,
+) -> String {
+    let mut reported = layer.id.clone();
+    let mut current = layer.parent.as_deref();
+    let mut guard = 0;
+    while let Some(parent_id) = current {
+        guard += 1;
+        if guard > 16 {
+            break;
+        }
+        let Some(parent) = layer_in_shot(shot, parent_id) else {
+            break;
+        };
+        if parent.layer_type == "group" && parent.selects_group() {
+            reported = parent.id.clone();
+        }
+        current = parent.parent.as_deref();
+    }
+    reported
+}
+
+/// Validates a wire anchor against the saved film and returns the server-authoritative JSON.
+pub(crate) fn validate_motion_anchor(film: &Film, raw: &Value) -> Result<Value, ApiError> {
     let input: AnchorInput = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
     if input.schema != 1 {
         return Err(invalid());
     }
-    let film = Film::prepare(scene, packaged_fonts()).map_err(|_| invalid())?;
     let scene = film.scene();
     let start = input.start_frame;
     let reference = input.reference_frame.unwrap_or(start);
@@ -133,12 +214,26 @@ pub(crate) fn validate_motion_anchor(scene: Scene, raw: &Value) -> Result<Value,
             if !valid_coords(local) || !valid_coords(stage) {
                 return Err(invalid());
             }
-            if !shot.layers.iter().any(|layer| layer.id == layer_id) {
+            let layer = layer_in_shot(shot, &layer_id).ok_or_else(invalid)?;
+            // A group is a target only when it selects as one unit; non-selectable layers are
+            // decoration and cannot anchor a pin. A descendant of a select:"group" group resolves
+            // to that group, so it cannot be named as its own stable target.
+            if layer.layer_type == "group" {
+                if !layer.selects_group() {
+                    return Err(invalid());
+                }
+            } else if !layer.is_selectable() {
+                return Err(invalid());
+            }
+            if effective_target_id(shot, layer) != layer_id {
                 return Err(invalid());
             }
             let frame = u32::try_from(reference).map_err(|_| invalid())?;
+            if film.transition_at(frame).is_some() {
+                return Err(invalid());
+            }
             let pose = film.pose(frame, &layer_id).ok_or_else(invalid)?;
-            if !pose.visible || pose.opacity <= 0.0 {
+            if !pose.visible || pose.effective_opacity <= 0.0 {
                 return Err(invalid());
             }
             let computed = film.project(frame, &layer_id, local).ok_or_else(invalid)?;
@@ -190,4 +285,35 @@ pub(crate) fn validate_motion_anchor(scene: Scene, raw: &Value) -> Result<Value,
         "fps": scene.fps,
         "target": target,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn film() -> Result<Arc<Film>, Box<dyn std::error::Error>> {
+        let body = r##"{"schema":1,"width":1920,"height":1080,"fps":30,"durationFrames":90,"background":"#ffd382","seed":819,"assets":[],"scenes":[{"id":"reveal","name":"Reveal","startFrame":0,"durationFrames":90,"layers":[{"id":"dot","type":"shape","name":"Dot","z":1,"inFrame":0,"outFrameExclusive":90,"box":[100,100,120,120],"shape":"ellipse","fill":"#ff8a00"}]}]}"##;
+        let scene = agents_prism::validate_scene(
+            body.as_bytes(),
+            agents_prism::ValidateOptions { max_schema: 1 },
+        )?;
+        Ok(Arc::new(Film::prepare(scene, packaged_fonts())?))
+    }
+
+    #[test]
+    fn anchor_validation_film_cache_is_bounded() -> Result<(), Box<dyn std::error::Error>> {
+        let state = AppState::default();
+        let film = film()?;
+        for index in 0..(FILM_CACHE_CAPACITY + 4) {
+            cache_film(&state, format!("key-{index}"), Arc::clone(&film));
+        }
+        let lock = state.motion_film_cache.lock();
+        assert!(lock.is_ok());
+        if let Ok(guard) = lock {
+            assert_eq!(guard.len(), FILM_CACHE_CAPACITY);
+            assert!(guard.iter().any(|(key, _)| key == "key-35"));
+            assert!(!guard.iter().any(|(key, _)| key == "key-0"));
+        }
+        Ok(())
+    }
 }
