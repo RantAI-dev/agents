@@ -1,6 +1,7 @@
 //! Standalone deterministic PR replay & nightly live eval CLI.
 //! Never depended on by `agents-server`.
 
+pub mod motion_render;
 pub mod nightly;
 pub mod stats;
 pub mod stubs;

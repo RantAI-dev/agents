@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 agents-kernel.workspace = true
 agents-prism.workspace = true
+agents-motion.workspace = true
 agents-runtime.workspace = true
 agents-sandbox.workspace = true
 chrono.workspace = true
