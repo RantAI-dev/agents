@@ -17,6 +17,7 @@ import {
   type ReviseScope,
   affectedFrames,
   affectedLayers,
+  endedOutcomes,
   isWorking,
   selectionBlock,
   threadRef,
@@ -203,7 +204,8 @@ export function createReviseStore(depsOf: () => ReviseDeps, initial: ReviseInput
       set({ ...INITIAL, problem: null });
       deps().showLatest();
     } else {
-      set({ proposal, stage: "ended" });
+      // An ended run keeps only what can still be true of it; nothing it planned was applied.
+      set({ proposal: { ...proposal, outcomes: endedOutcomes(proposal) }, stage: "ended" });
     }
     return false;
   };

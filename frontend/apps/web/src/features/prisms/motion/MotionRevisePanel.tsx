@@ -1,3 +1,4 @@
+import type { MotionProposalOutcomeDto } from "@rantai/api-client";
 import { Button } from "@rantai/ui";
 import type { ReactNode } from "react";
 import "./motionRevise.css";
@@ -9,6 +10,7 @@ import {
   PROGRESS_COPY,
   changeViews,
   durationDelta,
+  endedOutcomes,
 } from "./reviseModel";
 import type { MotionRevise, ReviseProblem } from "./reviseStore";
 import type { MotionReview } from "./useMotionReview";
@@ -262,6 +264,7 @@ function Ended({ review }: { review: MotionReview }) {
   const { revise } = review;
   const p = revise.proposal;
   const copy = ENDED_COPY[p?.state ?? "failed"] ?? ENDED_COPY.failed;
+  const outcomes = p ? endedOutcomes(p) : [];
   return (
     <Section label="Agent result">
       <div className="mr-revise__body">
@@ -269,7 +272,9 @@ function Ended({ review }: { review: MotionReview }) {
           <h3 className="mr-revise__title">{copy?.title}</h3>
           <p className="mr-revise__lede">{copy?.body}</p>
         </div>
-        {p && p.outcomes.length > 0 ? <Outcomes review={review} selectable={false} /> : null}
+        {outcomes.length > 0 ? (
+          <Outcomes review={review} outcomes={outcomes} selectable={false} />
+        ) : null}
         {p && p.diagnostics.length > 0 ? (
           <details className="mr-details">
             <summary>Details</summary>
@@ -314,7 +319,7 @@ function Result({ review }: { review: MotionReview }) {
           </p>
         </header>
 
-        <Outcomes review={review} selectable={!accepting} />
+        <Outcomes review={review} outcomes={p.outcomes} selectable={!accepting} />
 
         <div>
           <p className="mr-revise__label">
@@ -362,9 +367,16 @@ function Result({ review }: { review: MotionReview }) {
 }
 
 /** Per-note results; addressed notes can be resolved by the accept. */
-function Outcomes({ review, selectable }: { review: MotionReview; selectable: boolean }) {
+function Outcomes({
+  review,
+  outcomes,
+  selectable,
+}: {
+  review: MotionReview;
+  outcomes: readonly MotionProposalOutcomeDto[];
+  selectable: boolean;
+}) {
   const { revise } = review;
-  const outcomes = revise.proposal?.outcomes ?? [];
   const author = (id: string) =>
     review.views.find((v) => v.root.id === id)?.root.authorLabel ?? "A note";
   return (

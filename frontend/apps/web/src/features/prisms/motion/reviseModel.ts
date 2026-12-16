@@ -1,7 +1,11 @@
 // Pure rules for asking the agent to revise a film (spec §6): which threads may be selected and
 // why not, the observed revisions sent with them, and plain-language views of what came back.
 
-import type { MotionProposalDto, MotionProposalThreadRef } from "@rantai/api-client";
+import type {
+  MotionProposalDto,
+  MotionProposalOutcomeDto,
+  MotionProposalThreadRef,
+} from "@rantai/api-client";
 import { rangeLabel } from "./anchor";
 import type { MotionThreadView } from "./reviewModel";
 import type { MotionScene } from "./scene";
@@ -87,6 +91,14 @@ export const ENDED_COPY: Record<string, { title: string; body: string }> = {
   },
   discarded: { title: "Preview discarded", body: "The film is unchanged." },
 };
+
+/**
+ * Per-note results worth showing on a proposal that ended without a preview. Only "needs input"
+ * has any: a failed, stale or expired run changed nothing, so no note was addressed by it.
+ */
+export function endedOutcomes(p: { state: string; outcomes: readonly MotionProposalOutcomeDto[] }) {
+  return p.state === "needs_input" ? p.outcomes.filter((o) => o.result !== "addressed") : [];
+}
 
 export const OUTCOME_LABELS: Record<string, string> = {
   addressed: "Addressed",

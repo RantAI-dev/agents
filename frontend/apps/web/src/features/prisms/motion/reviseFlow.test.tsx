@@ -154,6 +154,30 @@ describe("the request and its preview", () => {
     expect(h.snap().revise.chosen).toEqual(["r1"]);
   });
 
+  test("a failed run never shows a stale outcome as Addressed; needs input keeps its questions", async () => {
+    const stale = [
+      { rootId: "r1", result: "addressed", summary: "Reworded the headline." },
+      { rootId: "r2", result: "clarify", summary: "Which blue? Two are in the brand kit." },
+    ];
+    for (const [state, kept] of [
+      ["failed", false],
+      ["needs_input", true],
+    ] as const) {
+      const h = revising({ polls: [proposalOf(state, { outcomes: stale })] });
+      h.snap().revise.toggle("r1");
+      h.snap().revise.review();
+      await h.snap().revise.submit();
+      const off = h.store.attach();
+      await h.tick();
+      off();
+      const html = panel(h);
+      expect(html).not.toContain("Addressed");
+      expect(html).not.toContain("Reworded the headline.");
+      expect(html.includes("Which blue?")).toBe(kept);
+      expect(h.snap().revise.proposal?.outcomes.length).toBe(kept ? 1 : 0);
+    }
+  });
+
   test("a lost connection while creating retries with the same key", async () => {
     let fail = true;
     const route = proposalRoute({ polls: [proposalOf("ready")] });
