@@ -32,6 +32,8 @@ pub enum ErrorCode {
     PrismAnswerTruncated,
     PrismPlaceholderUnrestored,
     MotionInvalid,
+    IdempotencyKeyRequired,
+    IdempotencyConflict,
 }
 
 #[rustfmt::skip]
@@ -65,6 +67,8 @@ impl ErrorCode {
         ErrorCode::PrismAnswerTruncated,
         ErrorCode::PrismPlaceholderUnrestored,
         ErrorCode::MotionInvalid,
+        ErrorCode::IdempotencyKeyRequired,
+        ErrorCode::IdempotencyConflict,
     ];
 
     /// The string sent to clients.
@@ -98,6 +102,8 @@ impl ErrorCode {
             Self::PrismAnswerTruncated => "prism_answer_truncated",
             Self::PrismPlaceholderUnrestored => "prism_placeholder_unrestored",
             Self::MotionInvalid => "motion_invalid",
+            Self::IdempotencyKeyRequired => "idempotency_key_required",
+            Self::IdempotencyConflict => "idempotency_conflict",
         }
     }
 
@@ -133,6 +139,8 @@ impl ErrorCode {
             Self::PrismAnswerTruncated => 409,
             Self::PrismPlaceholderUnrestored => 400,
             Self::MotionInvalid => 400,
+            Self::IdempotencyKeyRequired => 400,
+            Self::IdempotencyConflict => 409,
         }
     }
 
@@ -168,6 +176,8 @@ impl ErrorCode {
             Self::PrismAnswerTruncated => "This answer was cut off at the output limit. Save the incomplete part to keep it.",
             Self::PrismPlaceholderUnrestored => "This Prism contains a placeholder whose original value is no longer available.",
             Self::MotionInvalid => "The Motion Prism scene is not valid.",
+            Self::IdempotencyKeyRequired => "An Idempotency-Key header is required for this request.",
+            Self::IdempotencyConflict => "This Idempotency-Key was already used with a different request.",
         }
     }
 }

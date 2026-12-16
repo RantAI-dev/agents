@@ -370,6 +370,17 @@ pub struct UpsertPrismGrantRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismCommentPlacementDto {
+    pub version: i32,
+    pub anchor: serde_json::Value,
+    pub mapping_state: String,
+    pub placement_revision: i32,
+    pub provenance: serde_json::Value,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrismCommentDto {
     pub id: Uuid,
     pub prism_id: Uuid,
@@ -388,6 +399,11 @@ pub struct PrismCommentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_in_version: Option<i32>,
     pub created_at: String,
+    /// Revision of the thread root covering replies, edits, resolution, reopening and deletion.
+    #[serde(default)]
+    pub revision: i32,
+    #[serde(default)]
+    pub placements: Vec<PrismCommentPlacementDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -395,6 +411,25 @@ pub struct PrismCommentDto {
 pub struct PrismCommentsResponse {
     pub can_resolve: bool,
     pub data: Vec<PrismCommentDto>,
+    #[serde(default)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrismCommentsQuery {
+    pub version: Option<i32>,
+    pub cursor: Option<Uuid>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PutPrismCommentPlacementRequest {
+    #[serde(default)]
+    pub anchor: Option<serde_json::Value>,
+    #[serde(default)]
+    pub expected_placement_revision: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -38,6 +38,7 @@ mod it_pipelines_hardening;
 mod it_pipelines_wave3;
 mod it_pod_kill_sse;
 mod it_prism_invite_scope;
+mod it_prism_motion_comments;
 mod it_prism_sandbox;
 mod it_prism_server_save;
 mod it_prism_sota;
