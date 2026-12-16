@@ -849,133 +849,105 @@ fn main() {
 mod tests {
     use super::*;
 
+    const SILENT_TEMPLATE: &str = "-hide_banner -nostdin -nostats -loglevel error -y \
+        -f rawvideo -pix_fmt rgba -video_size {W}x{H} -framerate 30 -i pipe:0 \
+        -map 0:v:0 \
+        -vf scale=in_range=full:out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p \
+        -c:v libx264 -preset {PRESET} -crf {CRF} -profile:v high -g 60 -keyint_min 60 -sc_threshold 0 -threads {THREADS} \
+        -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv \
+        -fps_mode cfr -r 30 -frames:v {N} \
+        -map_metadata -1 -map_chapters -1 -fflags +bitexact -flags:v +bitexact \
+        -movflags +faststart -f mp4 /out/film.mp4";
+
+    const AUDIO_TEMPLATE: &str = "-hide_banner -nostdin -nostats -loglevel error -y \
+        -f rawvideo -pix_fmt rgba -video_size {W}x{H} -framerate 30 -i pipe:0 -i /in/audio.wav \
+        -map 0:v:0 -map 1:a:0 \
+        -vf scale=in_range=full:out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p \
+        -c:v libx264 -preset {PRESET} -crf {CRF} -profile:v high -g 60 -keyint_min 60 -sc_threshold 0 -threads {THREADS} \
+        -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv \
+        -fps_mode cfr -r 30 -frames:v {N} \
+        -af apad=whole_len={SAMPLES},atrim=end_sample={SAMPLES} -c:a aac -b:a 192k -ar 48000 -ac 2 -flags:a +bitexact \
+        -map_metadata -1 -map_chapters -1 -fflags +bitexact -flags:v +bitexact \
+        -movflags +faststart -f mp4 /out/film.mp4";
+
+    fn template_names(
+        template: &str,
+        width: &str,
+        height: &str,
+        preset: &str,
+        crf: &str,
+        threads: &str,
+        frames: &str,
+    ) -> Vec<String> {
+        let samples = frames.parse::<u64>().unwrap_or(0) * 1_600;
+        template
+            .replace("{W}", width)
+            .replace("{H}", height)
+            .replace("{PRESET}", preset)
+            .replace("{CRF}", crf)
+            .replace("{THREADS}", threads)
+            .replace("{N}", frames)
+            .replace("{SAMPLES}", &samples.to_string())
+            .split_whitespace()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
     #[test]
-    fn ffmpeg_video_vectors_match_section_7_8() {
-        let silent = ffmpeg_video_args(
-            Profile::Proof720,
-            1280,
-            720,
-            360,
-            4,
-            false,
-            Encoder::X264,
-            "/in/audio.wav",
-            "/out/film.mp4",
-        );
-        let expected_silent = vec![
-            "-hide_banner",
-            "-nostdin",
-            "-nostats",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba",
-            "-video_size",
-            "1280x720",
-            "-framerate",
-            "30",
-            "-i",
-            "pipe:0",
-            "-map",
-            "0:v:0",
-            "-vf",
-            "scale=in_range=full:out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-profile:v",
-            "high",
-            "-g",
-            "60",
-            "-keyint_min",
-            "60",
-            "-sc_threshold",
-            "0",
-            "-threads",
-            "4",
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-colorspace",
-            "bt709",
-            "-color_range",
-            "tv",
-            "-fps_mode",
-            "cfr",
-            "-r",
-            "30",
-            "-frames:v",
-            "360",
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-            "-fflags",
-            "+bitexact",
-            "-flags:v",
-            "+bitexact",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
-            "/out/film.mp4",
-        ];
-        assert_eq!(silent, expected_silent);
-        let delivery = ffmpeg_video_args(
-            Profile::Delivery1080,
-            1920,
-            1080,
-            360,
-            4,
-            false,
-            Encoder::X264,
-            "/in/audio.wav",
-            "/out/film.mp4",
-        );
-        assert!(delivery.contains(&"medium".to_owned()));
-        assert!(delivery.contains(&"18".to_owned()));
-        let with_audio = ffmpeg_video_args(
-            Profile::Proof720,
-            1280,
-            720,
-            360,
-            4,
-            true,
-            Encoder::X264,
-            "/in/audio.wav",
-            "/out/film.mp4",
-        );
-        let audio_index = with_audio
-            .iter()
-            .position(|value| value == "/in/audio.wav")
-            .unwrap_or(usize::MAX);
-        let map_index = with_audio
-            .iter()
-            .position(|value| value == "-map")
-            .unwrap_or(usize::MAX);
-        assert!(audio_index < map_index);
-        assert!(with_audio.windows(2).any(|pair| pair == ["-map", "1:a:0"]));
-        assert!(
-            with_audio
-                .windows(2)
-                .any(|pair| pair == ["-af", "apad=whole_len=576000,atrim=end_sample=576000",])
-        );
-        assert!(with_audio.windows(2).any(|pair| pair == ["-c:a", "aac"]));
-        assert!(with_audio.windows(2).any(|pair| pair == ["-b:a", "192k"]));
-        assert!(with_audio.windows(2).any(|pair| pair == ["-ar", "48000"]));
-        assert!(with_audio.windows(2).any(|pair| pair == ["-ac", "2"]));
-        assert!(
-            with_audio
-                .windows(2)
-                .any(|pair| pair == ["-flags:a", "+bitexact"])
-        );
+    fn ffmpeg_video_vectors_match_section_7_8_for_all_four_combinations() {
+        for (profile, width, height, preset, crf) in [
+            (Profile::Proof720, 1280, 720, "veryfast", "23"),
+            (Profile::Delivery1080, 1920, 1080, "medium", "18"),
+        ] {
+            let silent = ffmpeg_video_args(
+                profile,
+                width,
+                height,
+                360,
+                4,
+                false,
+                Encoder::X264,
+                "/in/audio.wav",
+                "/out/film.mp4",
+            );
+            assert_eq!(
+                silent,
+                template_names(
+                    SILENT_TEMPLATE,
+                    &width.to_string(),
+                    &height.to_string(),
+                    preset,
+                    crf,
+                    "4",
+                    "360"
+                ),
+                "silent {profile:?}"
+            );
+            let audio = ffmpeg_video_args(
+                profile,
+                width,
+                height,
+                360,
+                4,
+                true,
+                Encoder::X264,
+                "/in/audio.wav",
+                "/out/film.mp4",
+            );
+            assert_eq!(
+                audio,
+                template_names(
+                    AUDIO_TEMPLATE,
+                    &width.to_string(),
+                    &height.to_string(),
+                    preset,
+                    crf,
+                    "4",
+                    "360"
+                ),
+                "audio {profile:?}"
+            );
+        }
         let openh264 = ffmpeg_video_args(
             Profile::Delivery1080,
             1920,

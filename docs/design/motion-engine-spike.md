@@ -103,6 +103,7 @@ AGENTS_MOTION_RENDER_BIN=backend/target/debug/agents-motion-render cargo run -p 
   path. A hardened-container run was not available here; the suite then re-ran the child
   locally with `MOTION_RENDER_SKIP_SELFTEST=1` (test-only override; the supervisor never
   sets it) to exercise rendering/verification. The suite records `isolationSelfTestExit: 3`.
+- **Encoder configuration:** `MOTION_ENCODER` selects `libx264` (hosted default) or `libopenh264` (shipped images, Appendix B item 4) with the same §7.8 argument templates; no request field reaches the encoder flag.
 - **Output:** `delivery1080` H.264 MP4, 1920×1080, `yuv420p`, 360 frames, no audio stream,
   3,592,815 bytes (3.43 MiB); FFmpeg decoded raw video byte count exactly
   `360 × 1920 × 1080 × 4 = 2,985,984,000`, and every frame met the ≥38 dB quarter-luma
