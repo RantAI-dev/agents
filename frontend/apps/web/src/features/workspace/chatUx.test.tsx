@@ -15,11 +15,11 @@ import { ChatThreadView } from "./ChatThreadView";
 import { Composer } from "./Composer";
 import { MessageActions } from "./MessageActions";
 import { PlusMenu, type PlusMenuProps } from "./PlusMenu";
+import { EMPTY_REGISTRY, saveArtifact } from "./artifactSync";
 import { MAX_ATTACH_FILES, addAttachments, parseAttachments, withAttachments } from "./attachments";
 import { type ContextCatalog, shortStamp } from "./chatContext";
 import {
   type ChatThread,
-  type ThreadAction,
   type ThreadMessage,
   emptyThread,
   intentOf,
@@ -30,7 +30,13 @@ import {
 import { contextFields, persistedMessageId, retryExtras, runChatTurn } from "./chatTurn";
 import { grownHeight, isUploadShortcut } from "./composerInput";
 import { findPrismBlock } from "./openInPrism";
-import { completedArtifacts, streamingArtifact, turnPrismIntent } from "./useChatArtifacts";
+import {
+  allowsFenceAutoSave,
+  completedArtifacts,
+  replaceSaveChoice,
+  streamingArtifact,
+  turnPrismIntent,
+} from "./useChatArtifacts";
 import { isNearBottom } from "./useStickToBottom";
 
 const T = "2026-11-27T08:30:00.000Z";
@@ -77,40 +83,31 @@ const CATALOG: ContextCatalog = {
   prisms: [prism("p1", "Launch page", "html"), prism("p2", "Q3 review", "deck")],
 };
 
-function plus(over: Partial<PlusMenuProps> = {}): string {
-  return renderToStaticMarkup(
-    <PlusMenu
-      incognito={false}
-      catalog={CATALOG}
-      loading={false}
-      open
-      onOpenChange={() => 0}
-      onUpload={() => 0}
-      kbIds={[]}
-      onToggleKb={() => 0}
-      designSystemId={null}
-      onPickDesignSystem={() => 0}
-      toolIds={[]}
-      onToggleTool={() => 0}
-      useMemory
-      onToggleMemory={() => 0}
-      {...over}
-    />,
-  );
-}
+const noop = () => 0;
+const PLUS_BASE: PlusMenuProps = {
+  incognito: false,
+  catalog: CATALOG,
+  loading: false,
+  open: true,
+  onOpenChange: noop,
+  onUpload: noop,
+  kbIds: [],
+  onToggleKb: noop,
+  designSystemId: null,
+  onPickDesignSystem: noop,
+  toolIds: [],
+  onToggleTool: noop,
+  useMemory: true,
+  onToggleMemory: noop,
+};
+const plus = (over: Partial<PlusMenuProps> = {}) =>
+  renderToStaticMarkup(<PlusMenu {...PLUS_BASE} {...over} />);
 
 describe("composer + menu", () => {
   test("lists Upload, Knowledge, Design system, Plugins and Memory, and nothing else", () => {
     const html = plus();
-    for (const label of [
-      "Upload or add files",
-      "Knowledge",
-      "Design system",
-      "Plugins",
-      "Memory",
-    ]) {
-      expect(html).toContain(`<span>${label}</span>`);
-    }
+    const labels = ["Upload or add files", "Knowledge", "Design system", "Plugins", "Memory"];
+    for (const label of labels) expect(html).toContain(`<span>${label}</span>`);
     for (const absent of ["Devices", "Research", "Google Drive"])
       expect(html).not.toContain(absent);
     expect(html).toContain("Ctrl+U");
@@ -232,15 +229,10 @@ describe("multi-file attachments", () => {
 
   test("user turns show attached files as cards, never raw fences", () => {
     const content = withAttachments("Summarize", [{ name: "q3.csv", size: 7, text: "a,b\n1,2" }]);
-    const html = renderToStaticMarkup(
-      <ChatThreadView
-        thread={{
-          ...emptyThread(),
-          messages: [{ id: "u1", role: "user", content, status: "done" }],
-        }}
-        onEdit={() => 0}
-      />,
-    );
+    const html = view({
+      thread: thread([{ id: "u1", role: "user", content, status: "done" }]),
+      onEdit: () => 0,
+    });
     expect(html).toContain('class="msg-file__name">q3.csv</span>');
     expect(html).toContain("CSV · 7 B");
     expect(html).toContain('<div class="msg__body">Summarize</div>');
@@ -256,41 +248,30 @@ const thread = (messages: ThreadMessage[], over: Partial<ChatThread> = {}): Chat
   messages,
   ...over,
 });
+const view = (p: Parameters<typeof ChatThreadView>[0]) =>
+  renderToStaticMarkup(<ChatThreadView {...p} />);
+const composer = (p: Partial<Parameters<typeof Composer>[0]> = {}) =>
+  renderToStaticMarkup(
+    <Composer incognito={false} firstName="Ana" model="auto" onModelChange={() => 0} {...p} />,
+  );
 
 describe("stop generating", () => {
   test("while busy, Send becomes an active Stop button", () => {
     let stopped = 0;
-    const html = renderToStaticMarkup(
-      <Composer
-        incognito={false}
-        firstName="Ana"
-        model="auto"
-        onModelChange={() => 0}
-        busy
-        docked
-        onStop={() => {
-          stopped += 1;
-        }}
-      />,
-    );
+    const html = composer({
+      busy: true,
+      docked: true,
+      onStop: () => {
+        stopped += 1;
+      },
+    });
     expect(html).toContain('aria-label="Stop generating"');
     expect(html).not.toContain('aria-label="Send"');
     expect(stopped).toBe(0);
   });
 
   test("once pressed, Stop waits for the server", () => {
-    const html = renderToStaticMarkup(
-      <Composer
-        incognito={false}
-        firstName="Ana"
-        model="auto"
-        onModelChange={() => 0}
-        busy
-        stopping
-        docked
-        onStop={() => undefined}
-      />,
-    );
+    const html = composer({ busy: true, stopping: true, docked: true, onStop: () => undefined });
     expect(html).toMatch(/<button[^>]*aria-label="Stopping"[^>]*disabled/);
   });
 
@@ -448,22 +429,68 @@ describe("context forwarding", () => {
     expect(retryExtras([local], "hi", [], "u-local-9")).not.toHaveProperty("prismsEnabled");
   });
 
-  test("explicit fenced creation lifecycle honors turn prismIntent", () => {
+  test("explicit fenced creation lifecycle honors create intent only, not edit intent", () => {
     const openFence = "```html\n<!doctype html><html><body><h1>Draft</h1>";
     const closedFence = `${openFence}</body></html>\n\`\`\``;
-    expect(streamingArtifact(openFence)).toBeNull();
-    expect(streamingArtifact(openFence, { fences: true })?.kind).toBe("html");
-    expect(completedArtifacts("m1", closedFence)).toHaveLength(0);
-    expect(completedArtifacts("m1", closedFence, { fences: true })).toHaveLength(1);
+    const createIntent = { create: { kind: "html" as const } };
+    const createMsgs: ThreadMessage[] = [
+      { ...user, id: "u-c", prismsEnabled: false, prismIntent: createIntent },
+      { id: "a-c", role: "assistant", content: closedFence, status: "done" },
+    ];
+    const editMsgs: ThreadMessage[] = [
+      {
+        ...user,
+        id: "u-e",
+        prismsEnabled: false,
+        prismIntent: { edit: { prismId: "p1", version: 1 } },
+      },
+      { id: "a-e", role: "assistant", content: closedFence, status: "done" },
+    ];
+    const createOn = allowsFenceAutoSave(createMsgs, "a-c");
+    const editOn = allowsFenceAutoSave(editMsgs, "a-e");
+    expect(turnPrismIntent(createMsgs, "a-c")).toEqual(createIntent);
+    expect([createOn, editOn]).toEqual([true, false]);
+    expect(streamingArtifact(openFence, { fences: editOn })).toBeNull();
+    expect(completedArtifacts("m1", closedFence, { fences: editOn })).toHaveLength(0);
+    expect(streamingArtifact(openFence, { fences: createOn })?.kind).toBe("html");
+    expect(completedArtifacts("m1", closedFence, { fences: createOn })).toHaveLength(1);
     expect(completedArtifacts("m1", `${closedFence}\n${closedFence}`, { fences: true })).toEqual(
       [],
     );
-    const intent = { create: { kind: "html" as const } };
-    const msgs: ThreadMessage[] = [
-      { ...user, id: "u-c", prismsEnabled: false, prismIntent: intent },
-      { id: "a-c", role: "assistant", content: closedFence, status: "done" },
-    ];
-    expect(turnPrismIntent(msgs, "a-c")).toEqual(intent);
+  });
+
+  test("cut-off conflict replacement preserves keepIncomplete with replaceNewer and expectedVersion", async () => {
+    const occ = {
+      messageId: "m1",
+      ordinal: 0,
+      slug: "dash",
+      bindingKey: "dash",
+      prismId: "p1",
+      version: 4,
+      contentSha256: "abc",
+      outcome: "saved",
+    };
+    const { api, seen } = mockApi(() => json({ prismId: "p1", occurrence: occ }));
+    const choice = replaceSaveChoice(3, true);
+    expect(choice).toEqual({ replace: 3, keepIncomplete: true });
+    expect(replaceSaveChoice(3, false)).toEqual({ replace: 3 });
+    const art = {
+      slug: "dash",
+      kind: "html" as const,
+      title: "Dash",
+      body: "<h1>Hi</h1>",
+      streaming: false,
+      origin: "tag" as const,
+      language: null,
+    };
+    await saveArtifact(api, EMPTY_REGISTRY, "c1", "m1", 0, art, choice);
+    expect(seen[0]?.body).toMatchObject({
+      messageId: "m1",
+      ordinal: 0,
+      replaceNewer: true,
+      expectedVersion: 3,
+      keepIncomplete: true,
+    });
   });
 
   test("Incognito never sends knowledge or memory; empty lists are omitted", () => {
@@ -483,40 +510,14 @@ describe("context forwarding", () => {
 });
 
 describe("opening questions", () => {
-  const agent = (openingQuestions: string[]): AgentDto => ({
-    id: "ag1",
-    name: "Contract reviewer",
-    description: "",
-    intendedPurpose: "",
-    riskTier: "low",
-    systemPrompt: "",
-    modelId: "auto",
-    openingQuestions,
-    citeSources: false,
-    onlyFromSources: false,
-    memoryEnabled: true,
-    answerLength: "balanced",
-    refusedTopics: "",
-    status: "published",
-    kbIds: [],
-    toolIds: [],
-    version: 1,
-    createdAt: T,
-  });
-  const home = (a: AgentDto) =>
-    renderToStaticMarkup(
-      <Composer
-        incognito={false}
-        firstName="Ana"
-        model="auto"
-        onModelChange={() => 0}
-        agents={[a]}
-        selectedAgentId="ag1"
-      />,
-    );
+  const agent = (openingQuestions: string[]) =>
+    ({ id: "ag1", name: "Contract reviewer", openingQuestions, createdAt: T }) as AgentDto;
 
   test("home composer stays clean without suggestion chips even when an agent defines opening questions", () => {
-    const html = home(agent(["Review this NDA", "Flag risky clauses"]));
+    const html = composer({
+      agents: [agent(["Review this NDA", "Flag risky clauses"])],
+      selectedAgentId: "ag1",
+    });
     expect(html).not.toContain('class="sugg"');
     expect(html).not.toContain("Start a task");
     expect(html).not.toContain("Review this NDA");
@@ -530,38 +531,29 @@ describe("thread polish", () => {
   );
 
   test("before the first token a calm status replaces the caret", () => {
-    const plain = renderToStaticMarkup(<ChatThreadView thread={streaming} />);
+    const plain = view({ thread: streaming });
     expect(plain).toContain("Thinking…");
     expect(plain).not.toContain("msg__caret");
-    const kbOn = renderToStaticMarkup(<ChatThreadView thread={streaming} knowledgeActive />);
-    expect(kbOn).toContain("Searching knowledge…");
+    expect(view({ thread: streaming, knowledgeActive: true })).toContain("Searching knowledge…");
   });
 
   test("Answered by uses the agent's glyph, and the spy in Incognito", () => {
     const tile = (glyph: "globe" | "spy") =>
       renderToStaticMarkup(<PixelAgentTile glyph={glyph} size="sm" />);
     const done = thread([user, { id: "a1", role: "assistant", content: "ok", status: "done" }]);
-    expect(renderToStaticMarkup(<ChatThreadView thread={done} agentGlyph="globe" />)).toContain(
-      tile("globe"),
-    );
-    const incog = renderToStaticMarkup(
-      <ChatThreadView thread={{ ...done, incognito: true }} agentGlyph="globe" />,
-    );
+    expect(view({ thread: done, agentGlyph: "globe" })).toContain(tile("globe"));
+    const incog = view({ thread: { ...done, incognito: true }, agentGlyph: "globe" });
     expect(incog).toContain(tile("spy"));
     expect(incog).toContain("Incognito · not saved");
   });
 
   test("the header bar shows the title and project badge", () => {
-    const html = renderToStaticMarkup(
-      <ChatThreadView thread={thread([user])} chatTitle="NDA review" projectName="Legal" />,
-    );
+    const html = view({ thread: thread([user]), chatTitle: "NDA review", projectName: "Legal" });
     expect(html).toContain(
       '<header class="thread__head"><h2 class="thread__title">NDA review</h2>',
     );
     expect(html).toContain('aria-label="Project: Legal"');
-    expect(renderToStaticMarkup(<ChatThreadView thread={thread([user])} />)).not.toContain(
-      "thread__head",
-    );
+    expect(view({ thread: thread([user]) })).not.toContain("thread__head");
   });
 
   test("Open in Prism appears only for html, svg or mermaid blocks with a handler", () => {

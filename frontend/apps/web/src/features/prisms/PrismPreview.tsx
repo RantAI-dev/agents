@@ -122,11 +122,52 @@ interface FramePreviewProps {
   initialHtml?: string;
 }
 
-interface LoadedDoc {
+export interface LoadedDoc {
   prismId: string;
   version: number;
   buildGen: number;
   html: string;
+  built: boolean;
+}
+
+export interface FetchGenTracker {
+  prismId: string;
+  version: number;
+  reloadToken: number;
+  buildGen: number;
+}
+
+/** Assigns a fresh `buildGen` on every target/version switch or forced reload. */
+export function nextFetchGen(
+  prev: FetchGenTracker,
+  prismId: string,
+  version: number,
+  reloadToken: number,
+): FetchGenTracker {
+  if (prev.prismId === prismId && prev.version === version && prev.reloadToken === reloadToken) {
+    return prev;
+  }
+  return { prismId, version, reloadToken, buildGen: prev.buildGen + 1 };
+}
+
+/** Resolves the active document for `target`, never reusing a stale or failed prior generation. */
+export function resolveCurrentDoc(
+  loadedDoc: LoadedDoc | null,
+  syncHtml: string | null,
+  target: { prismId: string; version: number; buildGen: number },
+): LoadedDoc | null {
+  if (
+    loadedDoc &&
+    loadedDoc.prismId === target.prismId &&
+    loadedDoc.version === target.version &&
+    loadedDoc.buildGen === target.buildGen
+  ) {
+    return loadedDoc;
+  }
+  if (syncHtml !== null) {
+    return { ...target, html: syncHtml, built: true };
+  }
+  return null;
 }
 
 export interface FrameIdentity {
@@ -183,14 +224,22 @@ export function FramePreview({
   onErrorsChange,
   initialHtml,
 }: FramePreviewProps) {
-  const [buildGen, setBuildGen] = useState(0);
+  const [reloadToken, setReloadToken] = useState(0);
+  const genTrackerRef = useRef<FetchGenTracker>({
+    prismId,
+    version,
+    reloadToken,
+    buildGen: 0,
+  });
+  genTrackerRef.current = nextFetchGen(genTrackerRef.current, prismId, version, reloadToken);
+  const { buildGen } = genTrackerRef.current;
   const docKey = `${prismId}:${version}:${buildGen}`;
   const syncHtml = initialHtml ?? peekRenderedHtml(prismId, version);
   const [loadedDoc, setLoadedDoc] = useState<LoadedDoc | null>(() =>
-    syncHtml !== null ? { prismId, version, buildGen: 0, html: syncHtml } : null,
+    syncHtml !== null ? { prismId, version, buildGen: 0, html: syncHtml, built: true } : null,
   );
   const [lastGood, setLastGood] = useState<LoadedDoc | null>(() =>
-    syncHtml !== null ? { prismId, version, buildGen: 0, html: syncHtml } : null,
+    syncHtml !== null ? { prismId, version, buildGen: 0, html: syncHtml, built: true } : null,
   );
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
@@ -210,15 +259,11 @@ export function FramePreview({
   targetDocRef.current = { prismId, version, buildGen };
   commentModeRef.current = commentMode;
 
-  const currentDoc: LoadedDoc | null =
-    loadedDoc &&
-    loadedDoc.prismId === prismId &&
-    loadedDoc.version === version &&
-    loadedDoc.buildGen === buildGen
-      ? loadedDoc
-      : syncHtml !== null
-        ? { prismId, version, buildGen, html: syncHtml }
-        : null;
+  const currentDoc: LoadedDoc | null = resolveCurrentDoc(loadedDoc, syncHtml, {
+    prismId,
+    version,
+    buildGen,
+  });
   const fallbackDoc: LoadedDoc | null = lastGood && lastGood.prismId === prismId ? lastGood : null;
   const displayedDoc: LoadedDoc | null = currentDoc ?? fallbackDoc;
   const failed = failedKey === docKey && currentDoc === null;
@@ -254,7 +299,7 @@ export function FramePreview({
     dispatchLog({ key: docKey, msg: "reset" });
     const syncHit = peekRenderedHtml(prismId, version);
     if (syncHit !== null) {
-      const next: LoadedDoc = { prismId, version, buildGen, html: syncHit };
+      const next: LoadedDoc = { prismId, version, buildGen, html: syncHit, built: true };
       setLoadedDoc(next);
       setLastGood(next);
       setFailedKey((k) => (k === docKey ? null : k));
@@ -265,7 +310,13 @@ export function FramePreview({
     loadRenderedPage(api, prismId, version).then(
       (page) => {
         if (!active) return;
-        const next: LoadedDoc = { prismId, version, buildGen, html: page.html };
+        const next: LoadedDoc = {
+          prismId,
+          version,
+          buildGen,
+          html: page.html,
+          built: page.built,
+        };
         setLoadedDoc(next);
         setLastGood((prev) => nextLastGood(prev, next, page.built));
       },
@@ -315,12 +366,13 @@ export function FramePreview({
   }, []);
 
   const reload = () => {
-    // A page that reported errors may be the server's build report, which a new build replaces.
-    const nextGen = failed || visibleLog.errors.length > 0 ? buildGen + 1 : buildGen;
-    if (nextGen !== buildGen) {
+    // A page that reported errors or failed to build may be a diagnostic that a new build replaces.
+    const shouldRefetch = failed || visibleLog.errors.length > 0 || currentDoc?.built === false;
+    const nextGen = shouldRefetch ? buildGen + 1 : buildGen;
+    if (shouldRefetch) {
       forgetRenderedHtml(prismId, version);
       setLoadedDoc((d) => (d && d.prismId === prismId && d.version === version ? null : d));
-      setBuildGen(nextGen);
+      setReloadToken((n) => n + 1);
     }
     dispatchLog({ key: `${prismId}:${version}:${nextGen}`, msg: "reset" });
     setReloads((n) => n + 1);

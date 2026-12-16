@@ -5,7 +5,7 @@ import { errorEnvelope, json, mockApi, sse } from "../../lib/testing";
 import { seenMatchesArtifact } from "../workspace/useChatArtifacts";
 import { exportDeckHtml } from "./DeckPlayer";
 import { DesignSystemsPanel } from "./DesignSystemsPanel";
-import { acceptFrameMessage, nextLastGood } from "./PrismPreview";
+import { acceptFrameMessage, nextFetchGen, nextLastGood, resolveCurrentDoc } from "./PrismPreview";
 import { PrismsGallery } from "./PrismsGallery";
 import { SharePanel } from "./StudioPanels";
 import {
@@ -267,6 +267,28 @@ describe("ask agent to edit", () => {
     expect(
       extractSource("code", "```\nHere is a plain explanation.\n```", "javascript"),
     ).toBeNull();
+    // Explicit runtime labels on inner fences inside `<rantai-artifact kind="code">` are enforced.
+    expect(
+      extractSource(
+        "code",
+        '<rantai-artifact kind="code">\n```typescript\nconst x: number = 1;\n```\n</rantai-artifact>',
+        "javascript",
+      ),
+    ).toBeNull();
+    expect(
+      extractSource(
+        "code",
+        '<rantai-artifact kind="code">\n```javascript\nalert(1);\n```\n</rantai-artifact>',
+        "python",
+      ),
+    ).toBeNull();
+    expect(
+      extractSource(
+        "code",
+        '<rantai-artifact kind="code">\n```python\nprint(1)\n```\n</rantai-artifact>',
+        "python",
+      ),
+    ).toBe("print(1)");
   });
 
   test("a document with its own code blocks comes back whole", () => {
@@ -443,8 +465,65 @@ describe("preview transition & deck export guards", () => {
     expect(seenMatchesArtifact({ kind: "svg", slug: "dash" }, htmlArt)).toBe(false);
     expect(seenMatchesArtifact({ kind: "html", slug: "other" }, htmlArt)).toBe(false);
     expect(seenMatchesArtifact({ kind: "html", slug: "prism:p1" }, htmlArt)).toBe(true);
-    const fenceArt = { kind: "html" as const, slug: "fence-html-1", origin: "fence" as const };
+    const fenceArt = {
+      kind: "html" as const,
+      slug: "fence-html-1",
+      origin: "fence" as const,
+      body: "<h1>Fence A</h1>",
+    };
     expect(seenMatchesArtifact({ kind: "html", slug: "dash" }, fenceArt)).toBe(false);
     expect(seenMatchesArtifact({ kind: "html", slug: "fence-html-1" }, fenceArt)).toBe(true);
+    expect(
+      seenMatchesArtifact({ kind: "html", slug: "fence-html-1" }, fenceArt, { verifyFence: true }),
+    ).toBe(false);
+    expect(
+      seenMatchesArtifact(
+        { kind: "html", slug: "fence-html-1", body: "<h1>Fence B</h1>" },
+        fenceArt,
+      ),
+    ).toBe(false);
+    expect(
+      seenMatchesArtifact(
+        { kind: "html", slug: "fence-html-1", body: "<h1>Fence A</h1>" },
+        fenceArt,
+        { verifyFence: true },
+      ),
+    ).toBe(true);
+  });
+
+  test("revisiting a failed v1 assigns a fresh buildGen and rejects stale generation bridge errors", () => {
+    const start = { prismId: ID, version: 1, reloadToken: 0, buildGen: 0 };
+    const failedV1 = {
+      prismId: ID,
+      version: 1,
+      buildGen: start.buildGen,
+      html: "<h1>Diagnostic</h1>",
+      built: false,
+    };
+    expect(resolveCurrentDoc(failedV1, null, { prismId: ID, version: 1, buildGen: 0 })).toBe(
+      failedV1,
+    );
+    // Switch to uncached v2, then return to v1 before v2 resolves.
+    const onV2 = nextFetchGen(start, ID, 2, 0);
+    expect(onV2.buildGen).toBe(1);
+    const backToV1 = nextFetchGen(onV2, ID, 1, 0);
+    expect(backToV1.buildGen).toBe(2);
+    // Old failed v1 diagnostic must NOT mount as current for the new v1 fetch generation.
+    expect(
+      resolveCurrentDoc(failedV1, null, { prismId: ID, version: 1, buildGen: backToV1.buildGen }),
+    ).toBeNull();
+    // Bridge errors from the previous failed buildGen (0) are rejected under the fresh gen (2).
+    expect(
+      acceptFrameMessage(
+        { prismId: ID, version: 1, buildGen: failedV1.buildGen },
+        { prismId: ID, version: 1, buildGen: backToV1.buildGen },
+      ),
+    ).toBe(false);
+    expect(
+      acceptFrameMessage(
+        { prismId: ID, version: 1, buildGen: backToV1.buildGen },
+        { prismId: ID, version: 1, buildGen: backToV1.buildGen },
+      ),
+    ).toBe(true);
   });
 });

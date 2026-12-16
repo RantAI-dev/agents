@@ -184,13 +184,21 @@ function languageFromEntryFile(entryFile?: string | null): CodeLanguage | null {
   return LANG_FROM_EXT[ext] ?? null;
 }
 
-/** Explicit language declared on `<rantai-artifact ...>`, never inferred from body text. */
-function declaredTagLanguage(reply: string): CodeLanguage | null {
-  const open = /<rantai-artifact\b([^>]*)>/i.exec(reply);
-  if (!open) return null;
-  const attrs = parseAttributes(open[1] ?? "");
+/** Explicit languages declared on `<rantai-artifact ...>` attributes or its inner code fence. */
+function declaredTagLanguages(reply: string): {
+  attrLang: CodeLanguage | null;
+  innerFenceLang: string | null;
+} {
+  const match = /<rantai-artifact\b([^>]*)>([\s\S]*?)<\/rantai-artifact>/i.exec(reply);
+  if (!match) return { attrLang: null, innerFenceLang: null };
+  const attrs = parseAttributes(match[1] ?? "");
   const named = (attrs.kind ?? attrs.type ?? "").trim().toLowerCase();
-  return normalizeLanguage(attrs.language) ?? normalizeLanguage(named);
+  const attrLang = normalizeLanguage(attrs.language) ?? normalizeLanguage(named);
+  const rawBody = (match[2] ?? "").replace(/\r\n?/g, "\n").replace(/^(?:[ \t]*\n)+|\s+$/g, "");
+  const firstLine = rawBody.split("\n", 1)[0] ?? "";
+  const innerFenceLang =
+    /^\s*(?:`{3,}|~{3,})\s*([\w+-]+)/.exec(firstLine)?.[1]?.toLowerCase() ?? null;
+  return { attrLang, innerFenceLang };
 }
 
 function modelOf(value: unknown): string | null {
@@ -210,8 +218,10 @@ export function extractSource(
   if (tag) {
     if (tags.length !== 1 || tag.incomplete || tag.kind !== kind || !tag.body.trim()) return null;
     if (kind === "code") {
-      const declared = declaredTagLanguage(reply);
-      if (language && declared && declared !== language) return null;
+      const { attrLang, innerFenceLang } = declaredTagLanguages(reply);
+      if (language && attrLang && attrLang !== language) return null;
+      if (innerFenceLang && !langFits("code", innerFenceLang, language ?? attrLang)) return null;
+      const declared = attrLang ?? (innerFenceLang ? normalizeLanguage(innerFenceLang) : null);
       if (!looksLikeCode(tag.body, language ?? declared)) return null;
     }
     return isKind(kind, tag.body) ? tag.body : null;
