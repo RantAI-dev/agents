@@ -52,10 +52,7 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number): boolean {
     if (closeAt(content, i) >= 0) return true;
     if (openAt(content, i)) return false;
     const c = content[i] ?? "";
-    if (c === "/" && content[i + 1] === "/") {
-      i += 2;
-      while (i < content.length && content[i] !== "\n") i++;
-    } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
+    if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
       const s = skipTripleQuoted(content, i, c);
       i = s.closed ? s.next : i + 1;
     } else {
@@ -94,7 +91,7 @@ function skipWsAndCommentsFwd(content: string, from: number): number {
 function skipWsAndCommentsBack(content: string, from: number): number {
   let pos = from;
   for (;;) {
-    while (pos > 0 && (content[pos - 1] === " " || content[pos - 1] === "\t")) pos--;
+    while (pos > 0 && ASCII_WS.test(content[pos - 1] ?? "")) pos--;
     if (pos < 4 || content[pos - 1] !== "/" || content[pos - 2] !== "*") return pos;
     const open = content.lastIndexOf("/*", pos - 4);
     if (open < 0) return pos;
@@ -102,7 +99,12 @@ function skipWsAndCommentsBack(content: string, from: number): number {
   }
 }
 
+const JS_LINE_RE =
+  /^(?:const|let|var|function|export|class|interface|type|throw|switch|case)[ \t]|=>|===|!==/;
+
 function isPythonFloorDiv(content: string, from: number, at: number): boolean {
+  const lineStart = Math.max(from, content.lastIndexOf("\n", at - 1) + 1);
+  if (JS_LINE_RE.test(content.slice(lineStart, at).trimStart())) return false;
   let prev = at;
   while (prev > from && (content[prev - 1] === " " || content[prev - 1] === "\t")) prev--;
   if (prev <= from || !/[A-Za-z0-9_)\]]/.test(content[prev - 1] ?? "")) return false;

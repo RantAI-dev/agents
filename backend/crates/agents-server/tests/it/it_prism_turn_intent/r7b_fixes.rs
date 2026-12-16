@@ -286,6 +286,11 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
     let msg_artifact = format!(
         "<rantai-artifact id=\"lock-svg\" kind=\"svg\" title=\"LockOrderSvg\">{v1_svg}</rantai-artifact>"
     );
+    let unsaved_msg_id = Uuid::now_v7();
+    let manual_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"20\"/></svg>";
+    let unsaved_artifact = format!(
+        "<rantai-artifact id=\"lock-svg\" kind=\"svg\" title=\"LockOrderSvg\">{manual_svg}</rantai-artifact>"
+    );
     let claimed_at = chrono::Utc::now();
     {
         let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
@@ -297,6 +302,20 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         .bind(fx.tenant_a.as_uuid())
         .bind(chat)
         .bind(&msg_artifact)
+        .execute(tx.conn())
+        .await?;
+        // Seed a second, unsaved truncated assistant message targeting the same named binding
+        // (`lock-svg`) so the concurrent manual save genuinely traverses the binding-lock and
+        // `prisms FOR UPDATE` path instead of short-circuiting through occurrence replay.
+        sqlx::query(
+            "INSERT INTO chat_messages \
+               (id, tenant_id, session_id, seq, role, content, status, finish_outcome) \
+             VALUES ($1, $2, $3, 2, 'assistant', to_jsonb($4::text), 'active', 'truncated')",
+        )
+        .bind(unsaved_msg_id)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(chat)
+        .bind(&unsaved_artifact)
         .execute(tx.conn())
         .await?;
         sqlx::query(
@@ -375,7 +394,11 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
                 Method::POST,
                 &format!("/v1/chats/{chat}/prisms/save"),
                 &tok,
-                json!({ "messageId": msg_id, "ordinal": 0 }),
+                json!({
+                    "messageId": unsaved_msg_id,
+                    "ordinal": 0,
+                    "keepIncomplete": true
+                }),
             )
             .map_err(|e| e.to_string())?;
             send(&app, req).await.map_err(|e| e.to_string())
@@ -397,7 +420,38 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         }
     });
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Poll `pg_locks` until real row-lock contention on `chat_sessions` is observed while repair
+    // is parked at `AfterSessionLock`.
+    let mut contended = false;
+    for _ in 0..200 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                 SELECT 1 \
+                 FROM pg_locks waiter \
+                 JOIN pg_locks holder \
+                   ON holder.locktype = waiter.locktype \
+                  AND holder.transactionid = waiter.transactionid \
+                 JOIN pg_locks sess_lock \
+                   ON sess_lock.pid = holder.pid \
+                  AND sess_lock.relation = 'chat_sessions'::regclass \
+                  AND sess_lock.granted \
+                 WHERE holder.granted \
+                   AND waiter.locktype = 'transactionid' \
+                   AND NOT waiter.granted \
+             )",
+        )
+        .fetch_one(fx.pool.raw_pool())
+        .await?;
+        if waiting {
+            contended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        contended,
+        "manual save must visibly block on repair's chat_sessions FOR UPDATE lock in pg_locks"
+    );
     assert!(
         !manual_save_handle.is_finished(),
         "manual save must block on chat_sessions FOR UPDATE before touching bindings/prisms"
@@ -411,9 +465,17 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         published,
         "repair holding session lock first should publish v2"
     );
-    assert!(
-        save_status.is_success() || save_status == StatusCode::CONFLICT,
-        "manual save must finish cleanly without deadlock or 5xx: {save_status} {save_body}"
+    assert_eq!(
+        save_status,
+        StatusCode::OK,
+        "concurrent manual save of unsaved message must succeed without deadlock: {save_body}"
+    );
+    let save_json: Value = serde_json::from_str(&save_body)?;
+    let saved_prism_id: Uuid =
+        serde_json::from_value(save_json.get("prismId").cloned().ok_or("prismId missing")?)?;
+    assert_eq!(
+        saved_prism_id, prism_id,
+        "manual save must version the same named-binding Prism, not fork a new one: {save_json}"
     );
     assert_eq!(
         turn_status,
@@ -424,7 +486,11 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         !turn_body.contains("deadlock") && !save_body.contains("deadlock"),
         "no Postgres deadlock may occur: turn={turn_body}, save={save_body}"
     );
-    assert!(fx.versions(prism_id).await?.len() >= 2);
+    assert_eq!(
+        fx.versions(prism_id).await?.len(),
+        4,
+        "initial v1 + repair + concurrent unsaved manual save + follow-up turn must all version the same Prism"
+    );
     Ok(())
 }
 
@@ -581,13 +647,17 @@ async fn deleted_truncated_prism_rejects_replay_without_keep_incomplete() -> Tes
     let prism_id: Uuid =
         serde_json::from_value(kept.get("prismId").cloned().ok_or("prismId missing")?)?;
 
-    // 2. Hold the chat session lock so the replay request is genuinely in-flight while the Prism
-    // is concurrently deleted mid-replay, then release the session lock.
+    // 2. Acquire the exact occurrence advisory lock on a separate transaction so the replay
+    // request acquires `chat_sessions FOR UPDATE`, passes all pre-occurrence-lock checks, and
+    // blocks right at the occurrence advisory lock while the Prism is concurrently deleted.
+    let occ_key = format!("{}:{chat}:{msg_id}:0", fx.tenant_a.as_uuid());
     let mut gate_tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
-    sqlx::query("SELECT 1 FROM chat_sessions WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
-        .bind(fx.tenant_a.as_uuid())
-        .bind(chat)
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(gate_tx.conn())
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&occ_key)
+        .execute(gate_tx.conn())
         .await?;
 
     let replay_handle = tokio::spawn({
@@ -610,10 +680,40 @@ async fn deleted_truncated_prism_rejects_replay_without_keep_incomplete() -> Tes
             send(&app, req).await.map_err(|e| e.to_string())
         }
     });
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    let mut waiting_on_advisory = false;
+    for _ in 0..200 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                 SELECT 1 \
+                 FROM pg_locks waiter \
+                 JOIN pg_locks holder \
+                   ON holder.database = waiter.database \
+                  AND holder.locktype = waiter.locktype \
+                  AND holder.classid = waiter.classid \
+                  AND holder.objid = waiter.objid \
+                  AND holder.objsubid = waiter.objsubid \
+                 WHERE holder.pid = $1 \
+                   AND holder.granted \
+                   AND waiter.locktype = 'advisory' \
+                   AND NOT waiter.granted \
+             )",
+        )
+        .bind(gate_pid)
+        .fetch_one(fx.pool.raw_pool())
+        .await?;
+        if waiting {
+            waiting_on_advisory = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        waiting_on_advisory,
+        "replay must be confirmed waiting on the occurrence advisory lock in pg_locks"
+    );
     assert!(
         !replay_handle.is_finished(),
-        "replay must be in-flight waiting on chat_sessions FOR UPDATE"
+        "replay must be in-flight waiting on the occurrence advisory lock"
     );
 
     let (del_status, del_body) = fx
@@ -627,7 +727,7 @@ async fn deleted_truncated_prism_rejects_replay_without_keep_incomplete() -> Tes
     assert_eq!(del_status, StatusCode::NO_CONTENT, "{del_body}");
     assert!(
         !replay_handle.is_finished(),
-        "replay must remain parked until gate_tx releases chat_sessions"
+        "replay must remain parked until gate_tx releases the occurrence advisory lock"
     );
     gate_tx.commit().await?;
 

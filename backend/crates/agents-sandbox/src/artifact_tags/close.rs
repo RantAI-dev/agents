@@ -98,7 +98,7 @@ fn open_at(bytes: &[u8], at: usize) -> bool {
 }
 
 /// Returns true when another closing tag appears after `after_pos` before any next opening tag,
-/// ignoring quoted strings and comments.
+/// ignoring quoted strings and block comments.
 fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
     let bytes = content.as_bytes();
     let len = bytes.len();
@@ -112,12 +112,7 @@ fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
             return false;
         }
         let b = bytes.get(i).copied().unwrap_or(0);
-        if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-            i = i.saturating_add(2);
-            while i < len && byte_at(bytes, i) != Some(b'\n') {
-                i += 1;
-            }
-        } else if (b == b'"' || b == b'\'')
+        if (b == b'"' || b == b'\'')
             && byte_at(bytes, i.saturating_add(1)) == Some(b)
             && byte_at(bytes, i.saturating_add(2)) == Some(b)
         {
@@ -170,7 +165,7 @@ fn skip_ws_and_comments_fwd(bytes: &[u8], mut k: usize) -> usize {
 
 fn skip_ws_and_comments_back(bytes: &[u8], mut pos: usize) -> usize {
     loop {
-        while pos > 0 && matches!(byte_at(bytes, pos - 1), Some(b' ' | b'\t')) {
+        while pos > 0 && byte_at(bytes, pos - 1).is_some_and(|b| b.is_ascii_whitespace()) {
             pos -= 1;
         }
         if pos >= 4
@@ -195,6 +190,35 @@ fn skip_ws_and_comments_back(bytes: &[u8], mut pos: usize) -> usize {
 }
 
 fn is_python_floor_div(bytes: &[u8], from: usize, at: usize) -> bool {
+    let mut line_start = at;
+    while line_start > from && byte_at(bytes, line_start - 1) != Some(b'\n') {
+        line_start -= 1;
+    }
+    let line = bytes
+        .get(line_start..at)
+        .unwrap_or_default()
+        .trim_ascii_start();
+    const JS_KW: &[&[u8]] = &[
+        b"const",
+        b"let",
+        b"var",
+        b"function",
+        b"export",
+        b"class",
+        b"interface",
+        b"type",
+        b"throw",
+        b"switch",
+        b"case",
+    ];
+    if JS_KW
+        .iter()
+        .any(|kw| line.starts_with(kw) && matches!(line.get(kw.len()), Some(b' ' | b'\t')))
+        || line.windows(2).any(|w| w == b"=>")
+        || line.windows(3).any(|w| w == b"===" || w == b"!==")
+    {
+        return false;
+    }
     let mut prev = at;
     while prev > from && matches!(byte_at(bytes, prev - 1), Some(b' ' | b'\t')) {
         prev -= 1;

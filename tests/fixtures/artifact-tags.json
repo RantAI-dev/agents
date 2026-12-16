@@ -721,6 +721,62 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "line comment lookahead sees genuine closing tag inside later JS line comment",
+      "content": "<rantai-artifact kind=\"js\">// </rantai-artifact>\nconst x = 1; // done</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// </rantai-artifact>\nconst x = 1; // done",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "line comment lookahead sees genuine closing tag after later Python floor division",
+      "content": "<rantai-artifact kind=\"python\"># </rantai-artifact>\nx = 10 // 2</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "# </rantai-artifact>\nx = 10 // 2",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "semicolon-free JS with line comment apostrophe is not misclassified as Python floor division",
+      "content": "<rantai-artifact kind=\"code\">const a = 1 // don't lose me</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "const a = 1 // don't lose me",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "multiline TSX generic call with block comment before <string> protects string close tag",
+      "content": "<rantai-artifact kind=\"react\">export default () => { const [v] = useState /* ok */\n<string>(\"</rantai-artifact>\"); return <p>{v}</p>; }</rantai-artifact>",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => { const [v] = useState /* ok */\n<string>(\"</rantai-artifact>\"); return <p>{v}</p>; }",
+          "language": null,
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [
