@@ -15,6 +15,10 @@ export interface PrismCommentsController {
   create: (text: string, anchor: PendingAnchor | null, parentId?: string) => Promise<boolean>;
   setStatus: (commentId: string, status: "open" | "resolved") => Promise<void>;
   remove: (commentId: string) => Promise<void>;
+  /** Adds or replaces one comment the caller already saved (motion roots and replies). */
+  accept: (comment: PrismCommentDto) => void;
+  /** Loads the list again, after a conflict or someone else's change. */
+  reload: () => Promise<void>;
 }
 
 /** Loads and mutates Prism collaborative/AI-fix comments with optimistic state updates. */
@@ -51,6 +55,23 @@ export function usePrismComments(
       active = false;
     };
   }, [api, prismId]);
+
+  const reload = async () => {
+    const res = await api.listPrismComments(prismId).catch(() => null);
+    if (!res) {
+      onNotice("Couldn't refresh comments.");
+      return;
+    }
+    setComments(res.data);
+    setCanResolve(res.canResolve);
+  };
+
+  const accept = (comment: PrismCommentDto) =>
+    setComments((list) =>
+      list.some((c) => c.id === comment.id)
+        ? list.map((c) => (c.id === comment.id ? comment : c))
+        : [...list, comment],
+    );
 
   const create = async (
     text: string,
@@ -119,5 +140,7 @@ export function usePrismComments(
     create,
     setStatus,
     remove,
+    accept,
+    reload,
   };
 }

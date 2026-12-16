@@ -2761,6 +2761,22 @@ export interface paths {
         patch: operations["update_prism_comment"];
         trace?: never;
     };
+    "/v1/prisms/{id}/comments/{rootId}/placements/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_prism_comment_placement"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/prisms/{id}/duplicate": {
         parameters: {
             query?: never;
@@ -5462,17 +5478,35 @@ export interface components {
             id: string;
             /** Format: uuid */
             parentId?: string | null;
+            placements?: components["schemas"]["PrismCommentPlacementDto"][];
             /** Format: uuid */
             prismId: string;
             /** Format: int32 */
             resolvedInVersion?: number | null;
+            /**
+             * Format: int32
+             * @description Revision of the thread root covering replies, edits, resolution, reopening and deletion.
+             */
+            revision?: number;
             status: string;
+            /** Format: int32 */
+            version: number;
+        };
+        PrismCommentPlacementDto: {
+            anchor: unknown;
+            mappingState: string;
+            /** Format: int32 */
+            placementRevision: number;
+            provenance: unknown;
+            updatedAt: string;
             /** Format: int32 */
             version: number;
         };
         PrismCommentsResponse: {
             canResolve: boolean;
             data: components["schemas"]["PrismCommentDto"][];
+            /** Format: uuid */
+            nextCursor?: string | null;
         };
         PrismCreateIntent: {
             kind?: null | components["schemas"]["PrismKind"];
@@ -5749,6 +5783,11 @@ export interface components {
         PublishCheckDto: {
             reason: string;
             satisfied: boolean;
+        };
+        PutPrismCommentPlacementRequest: {
+            anchor?: unknown;
+            /** Format: int32 */
+            expectedPlacementRevision?: number | null;
         };
         RefreshTokenRequest: {
             refreshToken: string;
@@ -15015,7 +15054,11 @@ export interface operations {
     };
     list_prism_comments: {
         parameters: {
-            query?: never;
+            query?: {
+                version?: number;
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -15170,6 +15213,63 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_prism_comment_placement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                rootId: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutPrismCommentPlacementRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrismCommentPlacementDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

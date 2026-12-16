@@ -1,10 +1,15 @@
 import { SelectMenu, cx } from "@rantai/ui";
-import { type KeyboardEvent, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from "react";
 import { CanvasGlyph, type CanvasGlyphName } from "../canvasGlyphs";
 import "./motionPlayer.css";
+import "./motionReview.css";
+import { MotionMarkers } from "./MotionMarkers";
+import { MotionPins } from "./MotionPins";
 import { shotAt } from "./evaluate";
-import { SPEEDS, clampFrame, formatTime, keyAction, stepFrame } from "./playback";
+import { pointerCapture } from "./pins";
+import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame } from "./playback";
 import type { MotionScene } from "./scene";
+import type { MotionReview } from "./useMotionReview";
 import { screenStyle, useMotionStage } from "./useMotionStage";
 
 export interface MotionPlayerProps {
@@ -14,6 +19,8 @@ export interface MotionPlayerProps {
   buildKey: string;
   version: number;
   fileUrl?: ((fileId: string) => string) | undefined;
+  /** Review on this version: pins, markers, the C key and click-to-pin. */
+  review?: MotionReview | undefined;
 }
 
 function ToolButton({
@@ -60,7 +67,14 @@ function ownsKey(target: EventTarget, key: string, shift: boolean): boolean {
  * A frame-clocked film player. It starts paused on frame 0, draws only from the evaluator, and
  * every control works by keyboard or a single tap.
  */
-export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: MotionPlayerProps) {
+export function MotionPlayer({
+  scene,
+  title,
+  buildKey,
+  version,
+  fileUrl,
+  review,
+}: MotionPlayerProps) {
   const stage = useMotionStage(scene, { buildKey, version, fileUrl });
   const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
@@ -70,6 +84,34 @@ export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: Motio
   const ready = status === "ready";
   const shot = shotAt(scene, frame);
   const time = formatTime(frame, scene.fps);
+  const r = review && review.version === version && review.geometry ? review : null;
+  const range = r?.loopRange ?? null;
+  const draft = r?.draft && !r.dismissed && r.draft.version === version ? r.draft : null;
+  const frameBox = useRef<HTMLDivElement>(null);
+  const size = useBoxSize(frameBox);
+  const describedBy = useId();
+  const ran = useRef(0);
+
+  const freeze = () => {
+    const shown = ready ? stage.freeze() : null;
+    return shown ? { version, buildKey, frame: shown.frame } : null;
+  };
+  useEffect(() => {
+    r?.bindFreeze(freeze);
+    return () => r?.bindFreeze(null);
+  });
+  const command = r?.command ?? null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per command, when its version is ready
+  useEffect(() => {
+    if (!command || command.nonce === ran.current || command.version !== version || !ready) return;
+    ran.current = command.nonce;
+    stage.adapter?.pause();
+    if (command.kind === "seek") stage.seek(command.frame);
+    if (command.kind === "range") {
+      stage.seek(command.range.start);
+      stage.adapter?.play(rate, command.range, true);
+    }
+  }, [command, version, ready]);
 
   const seek = (to: number) => {
     stage.adapter?.pause();
@@ -78,14 +120,33 @@ export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: Motio
   const toggle = () => {
     if (!stage.adapter || !ready) return;
     if (playing) stage.adapter.pause();
-    else stage.adapter.play(rate, null, loop);
+    else stage.adapter.play(rate, range, loop || range !== null);
   };
   const restart = (nextRate: number, nextLoop: boolean) => {
-    if (playing) stage.adapter?.play(nextRate, null, nextLoop);
+    if (playing) stage.adapter?.play(nextRate, range, nextLoop || range !== null);
+  };
+
+  const reviewKey = (e: KeyboardEvent<HTMLElement>): boolean => {
+    if (!r) return false;
+    const onFilm = e.target instanceof HTMLCanvasElement;
+    const action = reviewKeyAction(e.key, { onFilm, draftOpen: draft !== null });
+    if (action === "escape") return r.onEscape();
+    if (action === "compose") r.compose(freeze());
+    else if (action) r.mark(action, frame);
+    return action !== null;
+  };
+
+  const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!r?.geometry || e.button !== 0) return;
+    r.capture(pointerCapture(r.geometry, freeze(), e.currentTarget, e.clientX, e.clientY));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.ctrlKey || e.altKey || e.metaKey || ownsKey(e.target, e.key, e.shiftKey)) return;
+    if (reviewKey(e)) {
+      e.preventDefault();
+      return;
+    }
     const action = keyAction(e.key, e.shiftKey);
     if (!action) return;
     e.preventDefault();
@@ -105,13 +166,40 @@ export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: Motio
       data-status={status}
     >
       <div className="mp-stage">
-        <canvas
-          ref={stage.canvasRef}
-          className="mp-screen"
-          style={screenStyle(scene)}
-          role="img"
-          aria-label={`${title}, ${shot?.name ?? "film"} at ${time}`}
-        />
+        <div ref={frameBox} className="mp-frame" style={screenStyle(scene)}>
+          <canvas
+            ref={stage.canvasRef}
+            className={cx(
+              "mp-screen",
+              r && "mp-screen--review",
+              r?.relocating && "mp-screen--pick",
+            )}
+            {...(r
+              ? {
+                  tabIndex: 0,
+                  role: "button",
+                  "aria-label": "Pause to comment on an object, or press Enter to choose a layer",
+                  "aria-describedby": describedBy,
+                  onPointerDown,
+                }
+              : { role: "img", "aria-label": `${title}, ${shot?.name ?? "film"} at ${time}` })}
+          />
+          {r?.geometry && (r.pinsOn || draft) ? (
+            <MotionPins
+              geometry={r.geometry}
+              pins={r.pinsOn ? r.pins : r.pins.filter((p) => p.draft)}
+              frame={frame}
+              size={size}
+              activeId={r.activeId}
+              onSelect={(id) => (id.startsWith("draft:") ? r.resume() : r.select(id))}
+            />
+          ) : null}
+        </div>
+        {r ? (
+          <span id={describedBy} className="sr-only">
+            {`${title}, ${shot?.name ?? "film"} at ${time}, frame ${frame}.`}
+          </span>
+        ) : null}
         {status === "loading" ? (
           <output className="mp-note">
             <span className="mp-note__dot" aria-hidden="true" />
@@ -184,15 +272,33 @@ export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: Motio
               restart(next, loop);
             }}
           />
-          <ToolButton
-            glyph="loop"
-            label="Loop"
-            pressed={loop}
-            onClick={() => {
-              setLoop(!loop);
-              restart(rate, !loop);
-            }}
-          />
+          {r ? (
+            <ToolButton
+              glyph="pin"
+              label="Show comment pins"
+              pressed={r.pinsOn}
+              onClick={r.togglePins}
+            />
+          ) : null}
+          {range ? (
+            <ToolButton
+              glyph="loop"
+              label="Exit range loop"
+              shortcut="Esc"
+              pressed
+              onClick={() => r?.exitRange()}
+            />
+          ) : (
+            <ToolButton
+              glyph="loop"
+              label="Loop"
+              pressed={loop}
+              onClick={() => {
+                setLoop(!loop);
+                restart(rate, !loop);
+              }}
+            />
+          )}
         </fieldset>
         <input
           type="range"
@@ -207,6 +313,17 @@ export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: Motio
           onPointerDown={() => stage.adapter?.pause()}
           onChange={(e) => seek(Number(e.target.value))}
         />
+        {r ? (
+          <MotionMarkers
+            pins={r.pins}
+            durationFrames={total}
+            fps={scene.fps}
+            activeId={r.activeId}
+            draft={draft ? draft.range : null}
+            onSelect={(id) => (id.startsWith("draft:") ? r.resume() : r.select(id))}
+            onDraftBounds={r.setBounds}
+          />
+        ) : null}
         <ol className="mp-shots" aria-label="Shots">
           {scene.scenes.map((s) => {
             const current = shot?.id === s.id;
@@ -231,4 +348,19 @@ export function MotionPlayer({ scene, title, buildKey, version, fileUrl }: Motio
       </div>
     </section>
   );
+}
+
+/** The CSS size of an element, kept current through resizes. */
+function useBoxSize(ref: React.RefObject<HTMLElement | null>) {
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => setSize({ width: el.clientWidth, height: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return size;
 }

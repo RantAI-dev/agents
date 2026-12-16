@@ -7,6 +7,7 @@ import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
 import { createFeedbackMethods } from "./feedbackApi";
 import type { ApiClientConfig } from "./index";
+import { createPrismCommentMethods } from "./prismCommentApi";
 import { createProjectMethods } from "./projectApi";
 import { createRoutingMethods } from "./routingApi";
 import { readSseStream } from "./sse";
@@ -518,27 +519,7 @@ export function createRantaiApi(config: ApiClientConfig) {
           params: { path: { id, principalId } },
         }),
       ),
-    listPrismComments: (id: string) =>
-      unwrap(client.GET("/v1/prisms/{id}/comments", { params: { path: { id } } })),
-    createPrismComment: (id: string, body: PrismTypes.CreatePrismCommentRequest) =>
-      unwrap(client.POST("/v1/prisms/{id}/comments", { params: { path: { id } }, body })),
-    updatePrismComment: (
-      id: string,
-      commentId: string,
-      body: PrismTypes.UpdatePrismCommentRequest,
-    ) =>
-      unwrap(
-        client.PATCH("/v1/prisms/{id}/comments/{comment_id}", {
-          params: { path: { id, comment_id: commentId } },
-          body,
-        }),
-      ),
-    deletePrismComment: (id: string, commentId: string) =>
-      unwrapEmpty(
-        client.DELETE("/v1/prisms/{id}/comments/{comment_id}", {
-          params: { path: { id, comment_id: commentId } },
-        }),
-      ),
+    ...createPrismCommentMethods(client, unwrap, unwrapEmpty),
     deletePrism: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/prisms/{id}", { params: { path: { id } } })),
     listBillingPlans: () => unwrap(client.GET("/v1/billing/plans")),
