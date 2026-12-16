@@ -1,0 +1,3820 @@
+{
+ "_doc": "Sola launch film: the 12-second, 360-frame, three-shot film of docs/design/mockups/prism-motion.html as a schema-2 scene drawn with shapes, gradients and packaged fonts only (no assets). Used by reference tests M02, M03, M04 and M12 in docs/specs/prism-motion.md. `scene` must validate with maxSchema 2. `seek` lists the owning shot of boundary frames. `anchors` are the review notes of the mockup in the section 5 wire format; each layer anchor's `stage` is the local point projected at its reference frame, rounded to 4 decimals, and hit-testing that stage point at that frame returns the layer first.",
+ "scene": {
+  "schema": 2,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "durationFrames": 360,
+  "background": "#ffd382",
+  "seed": 819,
+  "assets": [],
+  "scenes": [
+   {
+    "id": "reveal",
+    "name": "Reveal",
+    "startFrame": 0,
+    "durationFrames": 120,
+    "layers": [
+     {
+      "id": "reveal_bg",
+      "type": "shape",
+      "name": "Background",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       0,
+       0,
+       1920,
+       1080
+      ],
+      "shape": "rect",
+      "selectable": false,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.13,
+        0.0
+       ],
+       "to": [
+        0.8,
+        1.0
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#ffedb7"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ffd382"
+        },
+        {
+         "offset": 1.0,
+         "color": "#ff9c4e"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_glow",
+      "type": "shape",
+      "name": "Glow",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       299,
+       -482,
+       1830,
+       1830
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.5,
+        0.5
+       ],
+       "radius": 0.5,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fffddcbb"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff4db00"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_leaf_far",
+      "type": "shape",
+      "name": "Far leaf",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1450,
+       130,
+       400,
+       208
+      ],
+      "shape": "path",
+      "path": "M8 142C71 -20 268 5 392 62C299 110 248 265 8 142Z",
+      "selectable": false,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.15,
+        0.17
+       ],
+       "to": [
+        0.43,
+        0.8
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#92b840"
+        },
+        {
+         "offset": 0.5,
+         "color": "#467216"
+        },
+        {
+         "offset": 1.0,
+         "color": "#124021"
+        }
+       ]
+      },
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -30,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": -24,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": -30,
+         "ease": "linear"
+        }
+       ],
+       "blur": [
+        {
+         "frame": 0,
+         "value": 6,
+         "ease": "hold"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_bubble_a",
+      "type": "shape",
+      "name": "Bubble",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1000,
+       820,
+       34,
+       34
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.7,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fffddebe"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ffffff28"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff7c400"
+        }
+       ]
+      },
+      "keys": {
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": -260,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_bubble_b",
+      "type": "shape",
+      "name": "Bubble",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1600,
+       900,
+       22,
+       22
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.7,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fffddebe"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ffffff28"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff7c400"
+        }
+       ]
+      },
+      "keys": {
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": -340,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_star_a",
+      "type": "shape",
+      "name": "Sparkle",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1630,
+       430,
+       44,
+       44
+      ],
+      "shape": "path",
+      "path": "M22 0Q23 20 44 22Q23 24 22 44Q21 24 0 22Q21 20 22 0Z",
+      "fill": "#fffae6",
+      "selectable": false,
+      "keys": {
+       "scaleX": [
+        {
+         "frame": 0,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 1.344,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 1.344,
+         "ease": "linear"
+        }
+       ],
+       "scaleY": [
+        {
+         "frame": 0,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 1.344,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 1.344,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_star_b",
+      "type": "shape",
+      "name": "Sparkle",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1030,
+       610,
+       44,
+       44
+      ],
+      "shape": "path",
+      "path": "M22 0Q23 20 44 22Q23 24 22 44Q21 24 0 22Q21 20 22 0Z",
+      "fill": "#fffae6",
+      "selectable": false,
+      "keys": {
+       "scaleX": [
+        {
+         "frame": 0,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 0.68,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0.68,
+         "ease": "linear"
+        }
+       ],
+       "scaleY": [
+        {
+         "frame": 0,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 0.68,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0.68,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_slice",
+      "type": "group",
+      "name": "Orange slice",
+      "z": 18,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1560,
+       560,
+       360,
+       360
+      ],
+      "select": "group",
+      "keys": {
+       "translateX": [
+        {
+         "frame": 0,
+         "value": 345,
+         "ease": {
+          "cubicBezier": [
+           0.16,
+           1,
+           0.3,
+           1
+          ]
+         }
+        },
+        {
+         "frame": 30,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": -40,
+         "ease": "linear"
+        }
+       ],
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": 60,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0,
+         "ease": "linear"
+        }
+       ],
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 48,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": 258,
+         "ease": "linear"
+        }
+       ]
+      },
+      "shadow": {
+       "color": "#9b2c0040",
+       "offsetX": 0,
+       "offsetY": 22,
+       "blur": 18
+      }
+     },
+     {
+      "id": "reveal_slice_rind",
+      "type": "shape",
+      "name": "Rind",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1560,
+       560,
+       360,
+       360
+      ],
+      "parent": "reveal_slice",
+      "shape": "ellipse",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.75,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#ffdb5d"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ff8320"
+        },
+        {
+         "offset": 1.0,
+         "color": "#de3504"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_slice_pith",
+      "type": "shape",
+      "name": "Pith",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1574.4,
+       574.4,
+       331.2,
+       331.2
+      ],
+      "parent": "reveal_slice",
+      "shape": "ellipse",
+      "fill": "#fff2c1"
+     },
+     {
+      "id": "reveal_slice_flesh",
+      "type": "shape",
+      "name": "Flesh",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1592.4,
+       592.4,
+       295.20000000000005,
+       295.20000000000005
+      ],
+      "parent": "reveal_slice",
+      "shape": "ellipse",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.5,
+        0.5
+       ],
+       "radius": 0.5,
+       "stops": [
+        {
+         "offset": 0,
+         "color": "#ffd39b"
+        },
+        {
+         "offset": 0.35,
+         "color": "#fd8938"
+        },
+        {
+         "offset": 0.8,
+         "color": "#e93f19"
+        },
+        {
+         "offset": 1,
+         "color": "#ca2716"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_slice_segments",
+      "type": "shape",
+      "name": "Segments",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1560,
+       560,
+       360,
+       360
+      ],
+      "parent": "reveal_slice",
+      "shape": "path",
+      "path": "M205.2 180.0L324.0 180.0M201.2 193.6L301.1 257.9M190.5 202.9L239.8 311.0M176.4 204.9L159.5 322.5M163.5 199.0L85.7 288.8M155.8 187.1L41.8 220.6M155.8 172.9L41.8 139.4M163.5 161.0L85.7 71.2M176.4 155.1L159.5 37.5M190.5 157.1L239.8 49.0M201.2 166.4L301.1 102.1",
+      "stroke": {
+       "color": "#fff2c1",
+       "width": 6.0,
+       "cap": "round",
+       "join": "round"
+      }
+     },
+     {
+      "id": "reveal_slice_core",
+      "type": "shape",
+      "name": "Core",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1725.6,
+       725.6,
+       28.799999999999986,
+       28.799999999999986
+      ],
+      "parent": "reveal_slice",
+      "shape": "ellipse",
+      "fill": "#fff1c3"
+     },
+     {
+      "id": "reveal_can",
+      "type": "group",
+      "name": "Can",
+      "z": 20,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1153,
+       100,
+       400,
+       880
+      ],
+      "select": "group",
+      "keys": {
+       "translateX": [
+        {
+         "frame": 0,
+         "value": 60,
+         "ease": {
+          "spring": {
+           "stiffness": 140,
+           "damping": 16,
+           "mass": 1
+          }
+         }
+        },
+        {
+         "frame": 40,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 106,
+         "value": 0,
+         "ease": {
+          "cubicBezier": [
+           0.5,
+           0,
+           0.75,
+           0
+          ]
+         }
+        },
+        {
+         "frame": 119,
+         "value": 180,
+         "ease": "linear"
+        }
+       ],
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 160,
+         "ease": {
+          "spring": {
+           "stiffness": 140,
+           "damping": 16,
+           "mass": 1
+          }
+         }
+        },
+        {
+         "frame": 45,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 90,
+         "value": -18,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0,
+         "ease": "linear"
+        }
+       ],
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 26,
+         "ease": {
+          "cubicBezier": [
+           0.16,
+           1,
+           0.3,
+           1
+          ]
+         }
+        },
+        {
+         "frame": 30,
+         "value": 12,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 16,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 106,
+         "value": 14,
+         "ease": {
+          "cubicBezier": [
+           0.5,
+           0,
+           0.75,
+           0
+          ]
+         }
+        },
+        {
+         "frame": 119,
+         "value": 36,
+         "ease": "linear"
+        }
+       ]
+      },
+      "shadow": {
+       "color": "#7615005c",
+       "offsetX": 0,
+       "offsetY": 30,
+       "blur": 24
+      }
+     },
+     {
+      "id": "reveal_can_body",
+      "type": "shape",
+      "name": "Can body",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1153,
+       100,
+       400,
+       880
+      ],
+      "parent": "reveal_can",
+      "shape": "rect",
+      "radius": [
+       56,
+       56,
+       44,
+       44
+      ],
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.5
+       ],
+       "to": [
+        1.0,
+        0.5
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#7f7370"
+        },
+        {
+         "offset": 0.1667,
+         "color": "#f9fffe"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ffffff"
+        },
+        {
+         "offset": 0.5,
+         "color": "#919694"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#e7e6df"
+        },
+        {
+         "offset": 0.8333,
+         "color": "#939191"
+        },
+        {
+         "offset": 1.0,
+         "color": "#504544"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_can_mask",
+      "type": "shape",
+      "name": "Can label mask",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1159,
+       140,
+       388,
+       800
+      ],
+      "parent": "reveal_can",
+      "shape": "rect",
+      "radius": 36,
+      "fill": "#000000",
+      "selectable": false
+     },
+     {
+      "id": "reveal_can_label",
+      "type": "shape",
+      "name": "Can label",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1153,
+       140,
+       400,
+       800
+      ],
+      "parent": "reveal_can",
+      "shape": "rect",
+      "mask": {
+       "layer": "reveal_can_mask",
+       "mode": "alpha"
+      },
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.45
+       ],
+       "to": [
+        1.0,
+        0.55
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#f83f0d"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ff6223"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#ff5611"
+        },
+        {
+         "offset": 1.0,
+         "color": "#f73b03"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_can_wave",
+      "type": "shape",
+      "name": "Can wave",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1153,
+       580,
+       400,
+       360
+      ],
+      "parent": "reveal_can",
+      "shape": "path",
+      "mask": {
+       "layer": "reveal_can_mask",
+       "mode": "alpha"
+      },
+      "path": "M0 60Q100 0 200 60T400 40L400 360L0 360Z",
+      "fill": "#ffac14"
+     },
+     {
+      "id": "reveal_can_wave_low",
+      "type": "shape",
+      "name": "Can lower wave",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1153,
+       580,
+       400,
+       360
+      ],
+      "parent": "reveal_can",
+      "shape": "path",
+      "mask": {
+       "layer": "reveal_can_mask",
+       "mode": "alpha"
+      },
+      "path": "M0 120Q110 50 220 120T400 100L400 360L0 360Z",
+      "fill": "#ee3e0d"
+     },
+     {
+      "id": "reveal_can_word",
+      "type": "text",
+      "name": "Can wordmark",
+      "z": 5,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1013,
+       440,
+       680,
+       200
+      ],
+      "parent": "reveal_can",
+      "text": "Sola",
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -90,
+         "ease": "hold"
+        }
+       ]
+      },
+      "style": {
+       "font": "brand-sans",
+       "size": 200,
+       "weight": 800,
+       "fill": "#fff6d5",
+       "align": "center",
+       "letterSpacing": -8,
+       "lineHeight": 1
+      }
+     },
+     {
+      "id": "reveal_can_flavor",
+      "type": "text",
+      "name": "Can flavor",
+      "z": 6,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1193,
+       828,
+       320,
+       40
+      ],
+      "parent": "reveal_can",
+      "text": "BLOOD ORANGE",
+      "style": {
+       "font": "brand-sans",
+       "size": 26,
+       "weight": 800,
+       "fill": "#fff5dd",
+       "align": "center",
+       "letterSpacing": 1
+      }
+     },
+     {
+      "id": "reveal_can_rim",
+      "type": "shape",
+      "name": "Can rim",
+      "z": 7,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1173,
+       88,
+       360,
+       36
+      ],
+      "parent": "reveal_can",
+      "shape": "ellipse",
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.5
+       ],
+       "to": [
+        1.0,
+        0.5
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#7f7370"
+        },
+        {
+         "offset": 0.1667,
+         "color": "#f9fffe"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ffffff"
+        },
+        {
+         "offset": 0.5,
+         "color": "#919694"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#e7e6df"
+        },
+        {
+         "offset": 0.8333,
+         "color": "#939191"
+        },
+        {
+         "offset": 1.0,
+         "color": "#504544"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_can_shine",
+      "type": "shape",
+      "name": "Can shine",
+      "z": 8,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1213,
+       124,
+       40,
+       832
+      ],
+      "parent": "reveal_can",
+      "shape": "rect",
+      "radius": 20,
+      "fill": "#ffffff",
+      "blend": "softLight",
+      "selectable": false,
+      "keys": {
+       "opacity": [
+        {
+         "frame": 0,
+         "value": 0.35,
+         "ease": "hold"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_leaf_near",
+      "type": "shape",
+      "name": "Near leaf",
+      "z": 24,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       880,
+       780,
+       300,
+       156
+      ],
+      "shape": "path",
+      "path": "M8 142C71 -20 268 5 392 62C299 110 248 265 8 142Z",
+      "selectable": true,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.15,
+        0.17
+       ],
+       "to": [
+        0.43,
+        0.8
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#92b840"
+        },
+        {
+         "offset": 0.5,
+         "color": "#467216"
+        },
+        {
+         "offset": 1.0,
+         "color": "#124021"
+        }
+       ]
+      },
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 28,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": 34,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 28,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_headline",
+      "type": "text",
+      "name": "Headline",
+      "z": 30,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       118,
+       300,
+       900,
+       340
+      ],
+      "text": "Bright by\nnature.",
+      "style": {
+       "font": "brand-sans",
+       "size": 180,
+       "weight": 800,
+       "fill": "#952311",
+       "lineHeight": 0.92,
+       "letterSpacing": -7.2,
+       "maxLines": 2
+      },
+      "animate": {
+       "by": "line",
+       "stagger": 6,
+       "keys": {
+        "translateY": [
+         {
+          "frame": 0,
+          "value": 72,
+          "ease": {
+           "cubicBezier": [
+            0.16,
+            1,
+            0.3,
+            1
+           ]
+          }
+         },
+         {
+          "frame": 24,
+          "value": 0,
+          "ease": "hold"
+         }
+        ],
+        "opacity": [
+         {
+          "frame": 0,
+          "value": 0,
+          "ease": "linear"
+         },
+         {
+          "frame": 16,
+          "value": 1,
+          "ease": "hold"
+         }
+        ]
+       }
+      },
+      "keys": {
+       "translateX": [
+        {
+         "frame": 106,
+         "value": 0,
+         "ease": {
+          "cubicBezier": [
+           0.5,
+           0,
+           0.75,
+           0
+          ]
+         }
+        },
+        {
+         "frame": 119,
+         "value": -74,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "reveal_subline",
+      "type": "text",
+      "name": "Subline",
+      "z": 31,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       126,
+       650,
+       900,
+       60
+      ],
+      "text": "Blood Orange Sparkling Water",
+      "style": {
+       "font": "brand-sans",
+       "size": 44,
+       "weight": 500,
+       "fill": "#952311",
+       "letterSpacing": -1
+      },
+      "animate": {
+       "by": "character",
+       "stagger": 1,
+       "keys": {
+        "translateY": [
+         {
+          "frame": 10,
+          "value": 14,
+          "ease": "outCubic"
+         },
+         {
+          "frame": 22,
+          "value": 0,
+          "ease": "hold"
+         }
+        ],
+        "opacity": [
+         {
+          "frame": 10,
+          "value": 0,
+          "ease": "linear"
+         },
+         {
+          "frame": 18,
+          "value": 1,
+          "ease": "hold"
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "reveal_brand",
+      "type": "group",
+      "name": "Brand",
+      "z": 40,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       123,
+       102,
+       240,
+       90
+      ],
+      "select": "group"
+     },
+     {
+      "id": "reveal_brand_sun",
+      "type": "shape",
+      "name": "Brand sun",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       123,
+       117,
+       60,
+       60
+      ],
+      "parent": "reveal_brand",
+      "shape": "ellipse",
+      "fill": "#952311"
+     },
+     {
+      "id": "reveal_brand_rays",
+      "type": "shape",
+      "name": "Brand rays",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       108,
+       102,
+       90,
+       90
+      ],
+      "parent": "reveal_brand",
+      "shape": "path",
+      "path": "M72.0 45.0L88.2 45.0M68.4 58.5L82.4 66.6M58.5 68.4L66.6 82.4M45.0 72.0L45.0 88.2M31.5 68.4L23.4 82.4M21.6 58.5L7.6 66.6M18.0 45.0L1.8 45.0M21.6 31.5L7.6 23.4M31.5 21.6L23.4 7.6M45.0 18.0L45.0 1.8M58.5 21.6L66.6 7.6M68.4 31.5L82.4 23.4",
+      "stroke": {
+       "color": "#952311",
+       "width": 6,
+       "cap": "round"
+      }
+     },
+     {
+      "id": "reveal_brand_word",
+      "type": "text",
+      "name": "Brand word",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       213,
+       102,
+       160,
+       90
+      ],
+      "parent": "reveal_brand",
+      "text": "Sola",
+      "style": {
+       "font": "brand-sans",
+       "size": 76,
+       "weight": 800,
+       "fill": "#952311",
+       "letterSpacing": -3,
+       "lineHeight": 1.1
+      }
+     }
+    ]
+   },
+   {
+    "id": "citrus",
+    "name": "Citrus",
+    "startFrame": 120,
+    "durationFrames": 120,
+    "layers": [
+     {
+      "id": "citrus_bg",
+      "type": "shape",
+      "name": "Background",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       0,
+       0,
+       1920,
+       1080
+      ],
+      "shape": "rect",
+      "selectable": false,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.13,
+        0.0
+       ],
+       "to": [
+        0.8,
+        1.0
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#ed4518"
+        },
+        {
+         "offset": 0.5,
+         "color": "#cc2e0a"
+        },
+        {
+         "offset": 1.0,
+         "color": "#8b0f0b"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_glow",
+      "type": "shape",
+      "name": "Glow",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       -410,
+       -482,
+       1830,
+       1830
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.5,
+        0.5
+       ],
+       "radius": 0.5,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#ff9e14a8"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff4db00"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_leaf_far",
+      "type": "shape",
+      "name": "Far leaf",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       700,
+       150,
+       400,
+       208
+      ],
+      "shape": "path",
+      "path": "M8 142C71 -20 268 5 392 62C299 110 248 265 8 142Z",
+      "selectable": false,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.15,
+        0.17
+       ],
+       "to": [
+        0.43,
+        0.8
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#92b840"
+        },
+        {
+         "offset": 0.5,
+         "color": "#467216"
+        },
+        {
+         "offset": 1.0,
+         "color": "#124021"
+        }
+       ]
+      },
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 34,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": 40,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 34,
+         "ease": "linear"
+        }
+       ],
+       "blur": [
+        {
+         "frame": 0,
+         "value": 8,
+         "ease": "hold"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_bubble_a",
+      "type": "shape",
+      "name": "Bubble",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       300,
+       900,
+       40,
+       40
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.7,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fffddebe"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ffffff28"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff7c400"
+        }
+       ]
+      },
+      "keys": {
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": -300,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_bubble_b",
+      "type": "shape",
+      "name": "Bubble",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       820,
+       980,
+       26,
+       26
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.7,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fffddebe"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ffffff28"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff7c400"
+        }
+       ]
+      },
+      "keys": {
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": -380,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_star_a",
+      "type": "shape",
+      "name": "Sparkle",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       900,
+       300,
+       44,
+       44
+      ],
+      "shape": "path",
+      "path": "M22 0Q23 20 44 22Q23 24 22 44Q21 24 0 22Q21 20 22 0Z",
+      "fill": "#fffae6",
+      "selectable": false,
+      "keys": {
+       "scaleX": [
+        {
+         "frame": 0,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 1.344,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 1.344,
+         "ease": "linear"
+        }
+       ],
+       "scaleY": [
+        {
+         "frame": 0,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 1.344,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 1.344,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_star_b",
+      "type": "shape",
+      "name": "Sparkle",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       180,
+       690,
+       44,
+       44
+      ],
+      "shape": "path",
+      "path": "M22 0Q23 20 44 22Q23 24 22 44Q21 24 0 22Q21 20 22 0Z",
+      "fill": "#fffae6",
+      "selectable": false,
+      "keys": {
+       "scaleX": [
+        {
+         "frame": 0,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 0.68,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0.68,
+         "ease": "linear"
+        }
+       ],
+       "scaleY": [
+        {
+         "frame": 0,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 0.68,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0.68,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_can",
+      "type": "group",
+      "name": "Can",
+      "z": 20,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       180,
+       120,
+       400,
+       880
+      ],
+      "select": "group",
+      "keys": {
+       "translateX": [
+        {
+         "frame": 0,
+         "value": -160,
+         "ease": "outCubic"
+        },
+        {
+         "frame": 30,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 30,
+         "ease": "linear"
+        }
+       ],
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -40,
+         "ease": {
+          "spring": {
+           "stiffness": 90,
+           "damping": 9,
+           "mass": 1
+          }
+         }
+        },
+        {
+         "frame": 50,
+         "value": -8,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": -14,
+         "ease": "linear"
+        }
+       ]
+      },
+      "shadow": {
+       "color": "#7615005c",
+       "offsetX": 0,
+       "offsetY": 30,
+       "blur": 24
+      }
+     },
+     {
+      "id": "citrus_can_body",
+      "type": "shape",
+      "name": "Can body",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       180,
+       120,
+       400,
+       880
+      ],
+      "parent": "citrus_can",
+      "shape": "rect",
+      "radius": [
+       56,
+       56,
+       44,
+       44
+      ],
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.5
+       ],
+       "to": [
+        1.0,
+        0.5
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#7f7370"
+        },
+        {
+         "offset": 0.1667,
+         "color": "#f9fffe"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ffffff"
+        },
+        {
+         "offset": 0.5,
+         "color": "#919694"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#e7e6df"
+        },
+        {
+         "offset": 0.8333,
+         "color": "#939191"
+        },
+        {
+         "offset": 1.0,
+         "color": "#504544"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_can_mask",
+      "type": "shape",
+      "name": "Can label mask",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       186,
+       160,
+       388,
+       800
+      ],
+      "parent": "citrus_can",
+      "shape": "rect",
+      "radius": 36,
+      "fill": "#000000",
+      "selectable": false
+     },
+     {
+      "id": "citrus_can_label",
+      "type": "shape",
+      "name": "Can label",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       180,
+       160,
+       400,
+       800
+      ],
+      "parent": "citrus_can",
+      "shape": "rect",
+      "mask": {
+       "layer": "citrus_can_mask",
+       "mode": "alpha"
+      },
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.45
+       ],
+       "to": [
+        1.0,
+        0.55
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#f83f0d"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ff6223"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#ff5611"
+        },
+        {
+         "offset": 1.0,
+         "color": "#f73b03"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_can_wave",
+      "type": "shape",
+      "name": "Can wave",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       180,
+       600,
+       400,
+       360
+      ],
+      "parent": "citrus_can",
+      "shape": "path",
+      "mask": {
+       "layer": "citrus_can_mask",
+       "mode": "alpha"
+      },
+      "path": "M0 60Q100 0 200 60T400 40L400 360L0 360Z",
+      "fill": "#ffac14"
+     },
+     {
+      "id": "citrus_can_wave_low",
+      "type": "shape",
+      "name": "Can lower wave",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       180,
+       600,
+       400,
+       360
+      ],
+      "parent": "citrus_can",
+      "shape": "path",
+      "mask": {
+       "layer": "citrus_can_mask",
+       "mode": "alpha"
+      },
+      "path": "M0 120Q110 50 220 120T400 100L400 360L0 360Z",
+      "fill": "#ee3e0d"
+     },
+     {
+      "id": "citrus_can_word",
+      "type": "text",
+      "name": "Can wordmark",
+      "z": 5,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       40,
+       460,
+       680,
+       200
+      ],
+      "parent": "citrus_can",
+      "text": "Sola",
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -90,
+         "ease": "hold"
+        }
+       ]
+      },
+      "style": {
+       "font": "brand-sans",
+       "size": 200,
+       "weight": 800,
+       "fill": "#fff6d5",
+       "align": "center",
+       "letterSpacing": -8,
+       "lineHeight": 1
+      }
+     },
+     {
+      "id": "citrus_can_flavor",
+      "type": "text",
+      "name": "Can flavor",
+      "z": 6,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       220,
+       848,
+       320,
+       40
+      ],
+      "parent": "citrus_can",
+      "text": "BLOOD ORANGE",
+      "style": {
+       "font": "brand-sans",
+       "size": 26,
+       "weight": 800,
+       "fill": "#fff5dd",
+       "align": "center",
+       "letterSpacing": 1
+      }
+     },
+     {
+      "id": "citrus_can_rim",
+      "type": "shape",
+      "name": "Can rim",
+      "z": 7,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       200,
+       108,
+       360,
+       36
+      ],
+      "parent": "citrus_can",
+      "shape": "ellipse",
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.5
+       ],
+       "to": [
+        1.0,
+        0.5
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#7f7370"
+        },
+        {
+         "offset": 0.1667,
+         "color": "#f9fffe"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ffffff"
+        },
+        {
+         "offset": 0.5,
+         "color": "#919694"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#e7e6df"
+        },
+        {
+         "offset": 0.8333,
+         "color": "#939191"
+        },
+        {
+         "offset": 1.0,
+         "color": "#504544"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_can_shine",
+      "type": "shape",
+      "name": "Can shine",
+      "z": 8,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       240,
+       144,
+       40,
+       832
+      ],
+      "parent": "citrus_can",
+      "shape": "rect",
+      "radius": 20,
+      "fill": "#ffffff",
+      "blend": "softLight",
+      "selectable": false,
+      "keys": {
+       "opacity": [
+        {
+         "frame": 0,
+         "value": 0.35,
+         "ease": "hold"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_slice",
+      "type": "group",
+      "name": "Orange slice",
+      "z": 22,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       414,
+       400,
+       420,
+       420
+      ],
+      "select": "group",
+      "keys": {
+       "translateX": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 39,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 93,
+         "value": -260,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": -300,
+         "ease": "linear"
+        }
+       ],
+       "translateY": [
+        {
+         "frame": 0,
+         "value": -480,
+         "ease": "outCubic"
+        },
+        {
+         "frame": 28,
+         "value": 0,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 20,
+         "ease": "linear"
+        }
+       ],
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": -300,
+         "ease": "linear"
+        }
+       ]
+      },
+      "shadow": {
+       "color": "#9b2c0040",
+       "offsetX": 0,
+       "offsetY": 22,
+       "blur": 18
+      }
+     },
+     {
+      "id": "citrus_slice_rind",
+      "type": "shape",
+      "name": "Rind",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       414,
+       400,
+       420,
+       420
+      ],
+      "parent": "citrus_slice",
+      "shape": "ellipse",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.75,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#ffdb5d"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ff8320"
+        },
+        {
+         "offset": 1.0,
+         "color": "#de3504"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_slice_pith",
+      "type": "shape",
+      "name": "Pith",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       430.8,
+       416.8,
+       386.40000000000003,
+       386.40000000000003
+      ],
+      "parent": "citrus_slice",
+      "shape": "ellipse",
+      "fill": "#fff2c1"
+     },
+     {
+      "id": "citrus_slice_flesh",
+      "type": "shape",
+      "name": "Flesh",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       451.8,
+       437.8,
+       344.40000000000003,
+       344.40000000000003
+      ],
+      "parent": "citrus_slice",
+      "shape": "ellipse",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.5,
+        0.5
+       ],
+       "radius": 0.5,
+       "stops": [
+        {
+         "offset": 0,
+         "color": "#ffd39b"
+        },
+        {
+         "offset": 0.35,
+         "color": "#fd8938"
+        },
+        {
+         "offset": 0.8,
+         "color": "#e93f19"
+        },
+        {
+         "offset": 1,
+         "color": "#ca2716"
+        }
+       ]
+      }
+     },
+     {
+      "id": "citrus_slice_segments",
+      "type": "shape",
+      "name": "Segments",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       414,
+       400,
+       420,
+       420
+      ],
+      "parent": "citrus_slice",
+      "shape": "path",
+      "path": "M239.4 210.0L378.0 210.0M234.7 225.9L351.3 300.8M222.2 236.7L279.8 362.8M205.8 239.1L186.1 376.3M190.7 232.2L100.0 337.0M181.8 218.3L48.8 257.3M181.8 201.7L48.8 162.7M190.7 187.8L100.0 83.0M205.8 180.9L186.1 43.7M222.2 183.3L279.8 57.2M234.7 194.1L351.3 119.2",
+      "stroke": {
+       "color": "#fff2c1",
+       "width": 7.0,
+       "cap": "round",
+       "join": "round"
+      }
+     },
+     {
+      "id": "citrus_slice_core",
+      "type": "shape",
+      "name": "Core",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       607.2,
+       593.2,
+       33.59999999999998,
+       33.59999999999998
+      ],
+      "parent": "citrus_slice",
+      "shape": "ellipse",
+      "fill": "#fff1c3"
+     },
+     {
+      "id": "citrus_headline",
+      "type": "text",
+      "name": "Headline",
+      "z": 30,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1053,
+       300,
+       800,
+       330
+      ],
+      "text": "Citrus\nin motion.",
+      "style": {
+       "font": "brand-sans",
+       "size": 156,
+       "weight": 800,
+       "fill": "#fff3ce",
+       "lineHeight": 0.92,
+       "letterSpacing": -6.24,
+       "maxLines": 2
+      },
+      "animate": {
+       "by": "line",
+       "stagger": 6,
+       "keys": {
+        "translateY": [
+         {
+          "frame": 0,
+          "value": 64,
+          "ease": {
+           "cubicBezier": [
+            0.16,
+            1,
+            0.3,
+            1
+           ]
+          }
+         },
+         {
+          "frame": 24,
+          "value": 0,
+          "ease": "hold"
+         }
+        ],
+        "opacity": [
+         {
+          "frame": 0,
+          "value": 0,
+          "ease": "linear"
+         },
+         {
+          "frame": 16,
+          "value": 1,
+          "ease": "hold"
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "citrus_subline",
+      "type": "text",
+      "name": "Subline",
+      "z": 31,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1060,
+       640,
+       800,
+       60
+      ],
+      "text": "Real fruit. Fine bubbles.",
+      "style": {
+       "font": "brand-sans",
+       "size": 44,
+       "weight": 500,
+       "fill": "#fff3ce",
+       "letterSpacing": -1
+      },
+      "animate": {
+       "by": "word",
+       "stagger": 3,
+       "keys": {
+        "translateY": [
+         {
+          "frame": 12,
+          "value": 18,
+          "ease": "outCubic"
+         },
+         {
+          "frame": 26,
+          "value": 0,
+          "ease": "hold"
+         }
+        ],
+        "opacity": [
+         {
+          "frame": 12,
+          "value": 0,
+          "ease": "linear"
+         },
+         {
+          "frame": 20,
+          "value": 1,
+          "ease": "hold"
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "citrus_brand",
+      "type": "group",
+      "name": "Brand",
+      "z": 40,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1056,
+       102,
+       240,
+       90
+      ],
+      "select": "group"
+     },
+     {
+      "id": "citrus_brand_sun",
+      "type": "shape",
+      "name": "Brand sun",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1056,
+       117,
+       60,
+       60
+      ],
+      "parent": "citrus_brand",
+      "shape": "ellipse",
+      "fill": "#fff3ce"
+     },
+     {
+      "id": "citrus_brand_rays",
+      "type": "shape",
+      "name": "Brand rays",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1041,
+       102,
+       90,
+       90
+      ],
+      "parent": "citrus_brand",
+      "shape": "path",
+      "path": "M72.0 45.0L88.2 45.0M68.4 58.5L82.4 66.6M58.5 68.4L66.6 82.4M45.0 72.0L45.0 88.2M31.5 68.4L23.4 82.4M21.6 58.5L7.6 66.6M18.0 45.0L1.8 45.0M21.6 31.5L7.6 23.4M31.5 21.6L23.4 7.6M45.0 18.0L45.0 1.8M58.5 21.6L66.6 7.6M68.4 31.5L82.4 23.4",
+      "stroke": {
+       "color": "#fff3ce",
+       "width": 6,
+       "cap": "round"
+      }
+     },
+     {
+      "id": "citrus_brand_word",
+      "type": "text",
+      "name": "Brand word",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1146,
+       102,
+       160,
+       90
+      ],
+      "parent": "citrus_brand",
+      "text": "Sola",
+      "style": {
+       "font": "brand-sans",
+       "size": 76,
+       "weight": 800,
+       "fill": "#fff3ce",
+       "letterSpacing": -3,
+       "lineHeight": 1.1
+      }
+     }
+    ],
+    "transition": {
+     "type": "wipe",
+     "direction": "left",
+     "durationFrames": 12,
+     "ease": "outCubic"
+    }
+   },
+   {
+    "id": "endcard",
+    "name": "End card",
+    "startFrame": 240,
+    "durationFrames": 120,
+    "layers": [
+     {
+      "id": "endcard_bg",
+      "type": "shape",
+      "name": "Background",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       0,
+       0,
+       1920,
+       1080
+      ],
+      "shape": "rect",
+      "selectable": false,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.13,
+        0.0
+       ],
+       "to": [
+        0.8,
+        1.0
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fff7db"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ffeabb"
+        },
+        {
+         "offset": 1.0,
+         "color": "#ffd282"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_glow",
+      "type": "shape",
+      "name": "Glow",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       299,
+       -482,
+       1830,
+       1830
+      ],
+      "shape": "ellipse",
+      "selectable": false,
+      "blend": "screen",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.5,
+        0.5
+       ],
+       "radius": 0.5,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#fffddcbb"
+        },
+        {
+         "offset": 1.0,
+         "color": "#fff4db00"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_leaf_a",
+      "type": "shape",
+      "name": "Upper leaf",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       36,
+       200,
+       314,
+       163
+      ],
+      "shape": "path",
+      "path": "M8 142C71 -20 268 5 392 62C299 110 248 265 8 142Z",
+      "selectable": true,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.15,
+        0.17
+       ],
+       "to": [
+        0.43,
+        0.8
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#92b840"
+        },
+        {
+         "offset": 0.5,
+         "color": "#467216"
+        },
+        {
+         "offset": 1.0,
+         "color": "#124021"
+        }
+       ]
+      },
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 41,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": 47,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 41,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_leaf_b",
+      "type": "shape",
+      "name": "Lower leaf",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       680,
+       650,
+       236,
+       123
+      ],
+      "shape": "path",
+      "path": "M8 142C71 -20 268 5 392 62C299 110 248 265 8 142Z",
+      "selectable": false,
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.15,
+        0.17
+       ],
+       "to": [
+        0.43,
+        0.8
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#92b840"
+        },
+        {
+         "offset": 0.5,
+         "color": "#467216"
+        },
+        {
+         "offset": 1.0,
+         "color": "#124021"
+        }
+       ]
+      },
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -44,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": -38,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": -44,
+         "ease": "linear"
+        }
+       ],
+       "blur": [
+        {
+         "frame": 0,
+         "value": 5,
+         "ease": "hold"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_star_a",
+      "type": "shape",
+      "name": "Sparkle",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       890,
+       300,
+       44,
+       44
+      ],
+      "shape": "path",
+      "path": "M22 0Q23 20 44 22Q23 24 22 44Q21 24 0 22Q21 20 22 0Z",
+      "fill": "#fffae6",
+      "selectable": false,
+      "keys": {
+       "scaleX": [
+        {
+         "frame": 0,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 1.344,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 1.344,
+         "ease": "linear"
+        }
+       ],
+       "scaleY": [
+        {
+         "frame": 0,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 1.344,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 1.02,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 1.344,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_star_b",
+      "type": "shape",
+      "name": "Sparkle",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       170,
+       690,
+       44,
+       44
+      ],
+      "shape": "path",
+      "path": "M22 0Q23 20 44 22Q23 24 22 44Q21 24 0 22Q21 20 22 0Z",
+      "fill": "#fffae6",
+      "selectable": false,
+      "keys": {
+       "scaleX": [
+        {
+         "frame": 0,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 0.68,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0.68,
+         "ease": "linear"
+        }
+       ],
+       "scaleY": [
+        {
+         "frame": 0,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 40,
+         "value": 0.68,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 80,
+         "value": 0.8960000000000001,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": 0.68,
+         "ease": "linear"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_slice",
+      "type": "group",
+      "name": "Orange slice",
+      "z": 18,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       160,
+       585,
+       300,
+       300
+      ],
+      "select": "group",
+      "keys": {
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 390,
+         "ease": "outCubic"
+        },
+        {
+         "frame": 30,
+         "value": 0,
+         "ease": "hold"
+        }
+       ],
+       "rotation": [
+        {
+         "frame": 0,
+         "value": 0,
+         "ease": "linear"
+        },
+        {
+         "frame": 119,
+         "value": -80,
+         "ease": "linear"
+        }
+       ]
+      },
+      "shadow": {
+       "color": "#9b2c0040",
+       "offsetX": 0,
+       "offsetY": 22,
+       "blur": 18
+      }
+     },
+     {
+      "id": "endcard_slice_rind",
+      "type": "shape",
+      "name": "Rind",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       160,
+       585,
+       300,
+       300
+      ],
+      "parent": "endcard_slice",
+      "shape": "ellipse",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.35,
+        0.3
+       ],
+       "radius": 0.75,
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#ffdb5d"
+        },
+        {
+         "offset": 0.5,
+         "color": "#ff8320"
+        },
+        {
+         "offset": 1.0,
+         "color": "#de3504"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_slice_pith",
+      "type": "shape",
+      "name": "Pith",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       172.0,
+       597.0,
+       276.0,
+       276.0
+      ],
+      "parent": "endcard_slice",
+      "shape": "ellipse",
+      "fill": "#fff2c1"
+     },
+     {
+      "id": "endcard_slice_flesh",
+      "type": "shape",
+      "name": "Flesh",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       187.0,
+       612.0,
+       246.00000000000003,
+       246.00000000000003
+      ],
+      "parent": "endcard_slice",
+      "shape": "ellipse",
+      "fill": {
+       "type": "radial",
+       "center": [
+        0.5,
+        0.5
+       ],
+       "radius": 0.5,
+       "stops": [
+        {
+         "offset": 0,
+         "color": "#ffd39b"
+        },
+        {
+         "offset": 0.35,
+         "color": "#fd8938"
+        },
+        {
+         "offset": 0.8,
+         "color": "#e93f19"
+        },
+        {
+         "offset": 1,
+         "color": "#ca2716"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_slice_segments",
+      "type": "shape",
+      "name": "Segments",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       160,
+       585,
+       300,
+       300
+      ],
+      "parent": "endcard_slice",
+      "shape": "path",
+      "path": "M171.0 150.0L270.0 150.0M167.7 161.4L251.0 214.9M158.7 169.1L199.8 259.2M147.0 170.8L132.9 268.8M136.2 165.9L71.4 240.7M129.9 155.9L34.9 183.8M129.9 144.1L34.9 116.2M136.2 134.1L71.4 59.3M147.0 129.2L132.9 31.2M158.7 130.9L199.8 40.8M167.7 138.6L251.0 85.1",
+      "stroke": {
+       "color": "#fff2c1",
+       "width": 5.0,
+       "cap": "round",
+       "join": "round"
+      }
+     },
+     {
+      "id": "endcard_slice_core",
+      "type": "shape",
+      "name": "Core",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       298.0,
+       723.0,
+       23.99999999999999,
+       23.99999999999999
+      ],
+      "parent": "endcard_slice",
+      "shape": "ellipse",
+      "fill": "#fff1c3"
+     },
+     {
+      "id": "endcard_can",
+      "type": "group",
+      "name": "Can",
+      "z": 20,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       360,
+       100,
+       400,
+       880
+      ],
+      "select": "group",
+      "keys": {
+       "translateX": [
+        {
+         "frame": 0,
+         "value": 135,
+         "ease": "outCubic"
+        },
+        {
+         "frame": 30,
+         "value": 0,
+         "ease": "hold"
+        }
+       ],
+       "translateY": [
+        {
+         "frame": 0,
+         "value": 200,
+         "ease": {
+          "spring": {
+           "stiffness": 180,
+           "damping": 20,
+           "mass": 1
+          }
+         }
+        },
+        {
+         "frame": 45,
+         "value": 0,
+         "ease": "hold"
+        }
+       ],
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -6,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 60,
+         "value": -2,
+         "ease": "inOutCubic"
+        },
+        {
+         "frame": 119,
+         "value": -6,
+         "ease": "linear"
+        }
+       ]
+      },
+      "shadow": {
+       "color": "#7615005c",
+       "offsetX": 0,
+       "offsetY": 30,
+       "blur": 24
+      }
+     },
+     {
+      "id": "endcard_can_body",
+      "type": "shape",
+      "name": "Can body",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       360,
+       100,
+       400,
+       880
+      ],
+      "parent": "endcard_can",
+      "shape": "rect",
+      "radius": [
+       56,
+       56,
+       44,
+       44
+      ],
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.5
+       ],
+       "to": [
+        1.0,
+        0.5
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#7f7370"
+        },
+        {
+         "offset": 0.1667,
+         "color": "#f9fffe"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ffffff"
+        },
+        {
+         "offset": 0.5,
+         "color": "#919694"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#e7e6df"
+        },
+        {
+         "offset": 0.8333,
+         "color": "#939191"
+        },
+        {
+         "offset": 1.0,
+         "color": "#504544"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_can_mask",
+      "type": "shape",
+      "name": "Can label mask",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       366,
+       140,
+       388,
+       800
+      ],
+      "parent": "endcard_can",
+      "shape": "rect",
+      "radius": 36,
+      "fill": "#000000",
+      "selectable": false
+     },
+     {
+      "id": "endcard_can_label",
+      "type": "shape",
+      "name": "Can label",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       360,
+       140,
+       400,
+       800
+      ],
+      "parent": "endcard_can",
+      "shape": "rect",
+      "mask": {
+       "layer": "endcard_can_mask",
+       "mode": "alpha"
+      },
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.45
+       ],
+       "to": [
+        1.0,
+        0.55
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#f83f0d"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ff6223"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#ff5611"
+        },
+        {
+         "offset": 1.0,
+         "color": "#f73b03"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_can_wave",
+      "type": "shape",
+      "name": "Can wave",
+      "z": 3,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       360,
+       580,
+       400,
+       360
+      ],
+      "parent": "endcard_can",
+      "shape": "path",
+      "mask": {
+       "layer": "endcard_can_mask",
+       "mode": "alpha"
+      },
+      "path": "M0 60Q100 0 200 60T400 40L400 360L0 360Z",
+      "fill": "#ffac14"
+     },
+     {
+      "id": "endcard_can_wave_low",
+      "type": "shape",
+      "name": "Can lower wave",
+      "z": 4,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       360,
+       580,
+       400,
+       360
+      ],
+      "parent": "endcard_can",
+      "shape": "path",
+      "mask": {
+       "layer": "endcard_can_mask",
+       "mode": "alpha"
+      },
+      "path": "M0 120Q110 50 220 120T400 100L400 360L0 360Z",
+      "fill": "#ee3e0d"
+     },
+     {
+      "id": "endcard_can_word",
+      "type": "text",
+      "name": "Can wordmark",
+      "z": 5,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       220,
+       440,
+       680,
+       200
+      ],
+      "parent": "endcard_can",
+      "text": "Sola",
+      "keys": {
+       "rotation": [
+        {
+         "frame": 0,
+         "value": -90,
+         "ease": "hold"
+        }
+       ]
+      },
+      "style": {
+       "font": "brand-sans",
+       "size": 200,
+       "weight": 800,
+       "fill": "#fff6d5",
+       "align": "center",
+       "letterSpacing": -8,
+       "lineHeight": 1
+      }
+     },
+     {
+      "id": "endcard_can_flavor",
+      "type": "text",
+      "name": "Can flavor",
+      "z": 6,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       400,
+       828,
+       320,
+       40
+      ],
+      "parent": "endcard_can",
+      "text": "BLOOD ORANGE",
+      "style": {
+       "font": "brand-sans",
+       "size": 26,
+       "weight": 800,
+       "fill": "#fff5dd",
+       "align": "center",
+       "letterSpacing": 1
+      }
+     },
+     {
+      "id": "endcard_can_rim",
+      "type": "shape",
+      "name": "Can rim",
+      "z": 7,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       380,
+       88,
+       360,
+       36
+      ],
+      "parent": "endcard_can",
+      "shape": "ellipse",
+      "fill": {
+       "type": "linear",
+       "from": [
+        0.0,
+        0.5
+       ],
+       "to": [
+        1.0,
+        0.5
+       ],
+       "stops": [
+        {
+         "offset": 0.0,
+         "color": "#7f7370"
+        },
+        {
+         "offset": 0.1667,
+         "color": "#f9fffe"
+        },
+        {
+         "offset": 0.3333,
+         "color": "#ffffff"
+        },
+        {
+         "offset": 0.5,
+         "color": "#919694"
+        },
+        {
+         "offset": 0.6667,
+         "color": "#e7e6df"
+        },
+        {
+         "offset": 0.8333,
+         "color": "#939191"
+        },
+        {
+         "offset": 1.0,
+         "color": "#504544"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_can_shine",
+      "type": "shape",
+      "name": "Can shine",
+      "z": 8,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       420,
+       124,
+       40,
+       832
+      ],
+      "parent": "endcard_can",
+      "shape": "rect",
+      "radius": 20,
+      "fill": "#ffffff",
+      "blend": "softLight",
+      "selectable": false,
+      "keys": {
+       "opacity": [
+        {
+         "frame": 0,
+         "value": 0.35,
+         "ease": "hold"
+        }
+       ]
+      }
+     },
+     {
+      "id": "endcard_headline",
+      "type": "text",
+      "name": "Headline",
+      "z": 30,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1033,
+       270,
+       820,
+       420
+      ],
+      "text": "Hello,\nSola.",
+      "style": {
+       "font": "brand-sans",
+       "size": 210,
+       "weight": 800,
+       "fill": "#952311",
+       "lineHeight": 0.92,
+       "letterSpacing": -8.4,
+       "maxLines": 2
+      },
+      "animate": {
+       "by": "line",
+       "stagger": 8,
+       "keys": {
+        "translateY": [
+         {
+          "frame": 0,
+          "value": 80,
+          "ease": {
+           "cubicBezier": [
+            0.16,
+            1,
+            0.3,
+            1
+           ]
+          }
+         },
+         {
+          "frame": 26,
+          "value": 0,
+          "ease": "hold"
+         }
+        ],
+        "opacity": [
+         {
+          "frame": 0,
+          "value": 0,
+          "ease": "linear"
+         },
+         {
+          "frame": 18,
+          "value": 1,
+          "ease": "hold"
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "endcard_subline",
+      "type": "text",
+      "name": "Subline",
+      "z": 31,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1040,
+       720,
+       800,
+       60
+      ],
+      "text": "Blood orange  /  330 mL",
+      "style": {
+       "font": "brand-sans",
+       "size": 44,
+       "weight": 500,
+       "fill": "#952311",
+       "letterSpacing": -1
+      },
+      "animate": {
+       "by": "word",
+       "stagger": 4,
+       "order": "reverse",
+       "keys": {
+        "opacity": [
+         {
+          "frame": 20,
+          "value": 0,
+          "ease": "linear"
+         },
+         {
+          "frame": 30,
+          "value": 1,
+          "ease": "hold"
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "endcard_brand",
+      "type": "group",
+      "name": "Brand",
+      "z": 40,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1041,
+       102,
+       240,
+       90
+      ],
+      "select": "group"
+     },
+     {
+      "id": "endcard_brand_sun",
+      "type": "shape",
+      "name": "Brand sun",
+      "z": 0,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1041,
+       117,
+       60,
+       60
+      ],
+      "parent": "endcard_brand",
+      "shape": "ellipse",
+      "fill": "#952311"
+     },
+     {
+      "id": "endcard_brand_rays",
+      "type": "shape",
+      "name": "Brand rays",
+      "z": 1,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1026,
+       102,
+       90,
+       90
+      ],
+      "parent": "endcard_brand",
+      "shape": "path",
+      "path": "M72.0 45.0L88.2 45.0M68.4 58.5L82.4 66.6M58.5 68.4L66.6 82.4M45.0 72.0L45.0 88.2M31.5 68.4L23.4 82.4M21.6 58.5L7.6 66.6M18.0 45.0L1.8 45.0M21.6 31.5L7.6 23.4M31.5 21.6L23.4 7.6M45.0 18.0L45.0 1.8M58.5 21.6L66.6 7.6M68.4 31.5L82.4 23.4",
+      "stroke": {
+       "color": "#952311",
+       "width": 6,
+       "cap": "round"
+      }
+     },
+     {
+      "id": "endcard_brand_word",
+      "type": "text",
+      "name": "Brand word",
+      "z": 2,
+      "inFrame": 0,
+      "outFrameExclusive": 120,
+      "box": [
+       1131,
+       102,
+       160,
+       90
+      ],
+      "parent": "endcard_brand",
+      "text": "Sola",
+      "style": {
+       "font": "brand-sans",
+       "size": 76,
+       "weight": 800,
+       "fill": "#952311",
+       "letterSpacing": -3,
+       "lineHeight": 1.1
+      }
+     }
+    ],
+    "transition": {
+     "type": "push",
+     "direction": "up",
+     "durationFrames": 14,
+     "ease": {
+      "cubicBezier": [
+       0.65,
+       0,
+       0.35,
+       1
+      ]
+     }
+    }
+   }
+  ]
+ },
+ "shots": [
+  {
+   "id": "reveal",
+   "startFrame": 0,
+   "endFrameExclusive": 120,
+   "transition": null
+  },
+  {
+   "id": "citrus",
+   "startFrame": 120,
+   "endFrameExclusive": 240,
+   "transition": {
+    "type": "wipe",
+    "direction": "left",
+    "durationFrames": 12,
+    "ease": "outCubic"
+   }
+  },
+  {
+   "id": "endcard",
+   "startFrame": 240,
+   "endFrameExclusive": 360,
+   "transition": {
+    "type": "push",
+    "direction": "up",
+    "durationFrames": 14,
+    "ease": {
+     "cubicBezier": [
+      0.65,
+      0,
+      0.35,
+      1
+     ]
+    }
+   }
+  }
+ ],
+ "seek": [
+  {
+   "frame": 0,
+   "sceneId": "reveal",
+   "sceneOffsetFrames": 0,
+   "inTransition": false
+  },
+  {
+   "frame": 72,
+   "sceneId": "reveal",
+   "sceneOffsetFrames": 72,
+   "inTransition": false
+  },
+  {
+   "frame": 119,
+   "sceneId": "reveal",
+   "sceneOffsetFrames": 119,
+   "inTransition": false
+  },
+  {
+   "frame": 120,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 0,
+   "inTransition": true
+  },
+  {
+   "frame": 131,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 11,
+   "inTransition": true
+  },
+  {
+   "frame": 132,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 12,
+   "inTransition": false
+  },
+  {
+   "frame": 159,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 39,
+   "inTransition": false
+  },
+  {
+   "frame": 212,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 92,
+   "inTransition": false
+  },
+  {
+   "frame": 213,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 93,
+   "inTransition": false
+  },
+  {
+   "frame": 239,
+   "sceneId": "citrus",
+   "sceneOffsetFrames": 119,
+   "inTransition": false
+  },
+  {
+   "frame": 240,
+   "sceneId": "endcard",
+   "sceneOffsetFrames": 0,
+   "inTransition": true
+  },
+  {
+   "frame": 253,
+   "sceneId": "endcard",
+   "sceneOffsetFrames": 13,
+   "inTransition": true
+  },
+  {
+   "frame": 254,
+   "sceneId": "endcard",
+   "sceneOffsetFrames": 14,
+   "inTransition": false
+  },
+  {
+   "frame": 284,
+   "sceneId": "endcard",
+   "sceneOffsetFrames": 44,
+   "inTransition": false
+  },
+  {
+   "frame": 359,
+   "sceneId": "endcard",
+   "sceneOffsetFrames": 119,
+   "inTransition": false
+  }
+ ],
+ "anchors": [
+  {
+   "note": "Keep the can upright so the label is easier to read.",
+   "sceneId": "reveal",
+   "startFrame": 72,
+   "endFrameExclusive": 73,
+   "referenceFrame": 72,
+   "target": {
+    "type": "layer",
+    "layerId": "reveal_can",
+    "local": [
+     0.83,
+     0.28
+    ],
+    "stage": [
+     0.7985,
+     0.3488
+    ]
+   }
+  },
+  {
+   "note": "Slow this slice down as it passes the can.",
+   "sceneId": "citrus",
+   "startFrame": 159,
+   "endFrameExclusive": 213,
+   "referenceFrame": 159,
+   "target": {
+    "type": "layer",
+    "layerId": "citrus_slice",
+    "local": [
+     0.6,
+     0.3
+    ],
+    "stage": [
+     0.2785,
+     0.5377
+    ]
+   }
+  },
+  {
+   "note": "Make the can a little bigger for the last shot.",
+   "sceneId": "endcard",
+   "startFrame": 284,
+   "endFrameExclusive": 285,
+   "referenceFrame": 284,
+   "target": {
+    "type": "layer",
+    "layerId": "endcard_can",
+    "local": [
+     0.7,
+     0.32
+    ],
+    "stage": [
+     0.33,
+     0.3505
+    ]
+   }
+  },
+  {
+   "note": "Last frame note.",
+   "sceneId": "endcard",
+   "startFrame": 359,
+   "endFrameExclusive": 360,
+   "referenceFrame": 359,
+   "target": {
+    "type": "frame"
+   }
+  }
+ ],
+ "rangeLoop": {
+  "startFrame": 159,
+  "endFrameExclusive": 213,
+  "frames": 54,
+  "seconds": 1.8
+ }
+}
