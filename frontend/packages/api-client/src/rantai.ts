@@ -7,6 +7,7 @@ import { type ChatStreamEvent, type ChatStreamResult, decodeChatFrame } from "./
 import { ApiRequestError, errorFromEnvelope, errorFromResponse, networkError } from "./errors";
 import { createFeedbackMethods } from "./feedbackApi";
 import type { ApiClientConfig } from "./index";
+import { createMotionMethods } from "./motionApi";
 import { createPrismCommentMethods } from "./prismCommentApi";
 import { createProjectMethods } from "./projectApi";
 import { createRoutingMethods } from "./routingApi";
@@ -520,6 +521,9 @@ export function createRantaiApi(config: ApiClientConfig) {
         }),
       ),
     ...createPrismCommentMethods(client, unwrap, unwrapEmpty),
+    ...createMotionMethods(client, unwrap, unwrapEmpty, rawResponse, (path) =>
+      joinUrl(config.baseUrl, path),
+    ),
     deletePrism: (id: string) =>
       unwrapEmpty(client.DELETE("/v1/prisms/{id}", { params: { path: { id } } })),
     listBillingPlans: () => unwrap(client.GET("/v1/billing/plans")),

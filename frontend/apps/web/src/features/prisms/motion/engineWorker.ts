@@ -16,15 +16,6 @@ const host = createEngineHost({
   post: (message, transfer = []) => scope.postMessage(message, transfer),
   initEngine: (module) => initEngine(module),
   now: () => performance.now(),
-  // Until the server's normalized stills ship (spec §7.5), other formats are normalized here.
-  normalizeStill: async (still) => {
-    const bitmap = await createImageBitmap(new Blob([still.bytes], { type: still.mime }));
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    const blob = await canvas.convertToBlob({ type: "image/png" });
-    return new Uint8Array(await blob.arrayBuffer());
-  },
   decodeImage: (png) => createImageBitmap(new Blob([png], { type: "image/png" })),
   fastPathSupported: canvasFiltersWork,
 });

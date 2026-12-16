@@ -12,8 +12,8 @@ import {
   readMotionAnchor,
   targetLabel,
 } from "./anchor";
+import { type EngineState, type SceneCheck, savedScene } from "./engine";
 import type { MotionScene } from "./scene";
-import { type MotionParse, parseMotion } from "./validate";
 
 export type ThreadFilter = "open" | "resolved" | "all";
 
@@ -34,14 +34,31 @@ export interface MotionThreadView {
   originalUnavailable: boolean;
 }
 
-/** Parsed scenes by version, parsed once per body. */
-export function scenesByVersion(versions: readonly PrismVersionDto[]): Map<number, MotionParse> {
-  const map = new Map<number, MotionParse>();
-  for (const v of versions) map.set(v.version, parseMotion(v.bodyContent ?? ""));
+/**
+ * Each version's scene as the engine judged it. Nothing while it loads; without it, the saved body
+ * for timing only, so whole-frame comments keep working (spec §4).
+ */
+export function scenesByVersion(
+  versions: readonly PrismVersionDto[],
+  engine: EngineState,
+): Map<number, SceneCheck> {
+  const map = new Map<number, SceneCheck>();
+  if (engine.status === "loading") return map;
+  for (const v of versions) {
+    const body = v.bodyContent ?? "";
+    if (engine.status === "ready") map.set(v.version, engine.check(body));
+    else {
+      const scene = savedScene(body);
+      map.set(
+        v.version,
+        scene ? { ok: true, scene } : { ok: false, code: "invalid_json", path: "" },
+      );
+    }
+  }
   return map;
 }
 
-export function sceneOf(scenes: Map<number, MotionParse>, version: number): MotionScene | null {
+export function sceneOf(scenes: Map<number, SceneCheck>, version: number): MotionScene | null {
   const parsed = scenes.get(version);
   return parsed?.ok ? parsed.scene : null;
 }
@@ -50,7 +67,7 @@ export function sceneOf(scenes: Map<number, MotionParse>, version: number): Moti
 export function motionThreadViews(
   comments: readonly PrismCommentDto[],
   version: number,
-  scenes: Map<number, MotionParse>,
+  scenes: Map<number, SceneCheck>,
   seen: Readonly<Record<string, number>>,
 ): MotionThreadView[] {
   const views = groupCommentThreads(comments)

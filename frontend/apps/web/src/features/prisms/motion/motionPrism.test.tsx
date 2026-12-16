@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { fixture as engineFixture } from "@rantai/motion-engine/testing";
 import { renderToStaticMarkup } from "react-dom/server";
 import fixture from "../../../../../../../tests/fixtures/motion-scenes.json";
 import { artifactsIn } from "../../workspace/artifacts";
@@ -8,12 +9,19 @@ import { thumbOf } from "../PrismThumb";
 import { KIND_GLYPHS } from "../canvasGlyphs";
 import { KIND_LABELS, PRISM_KINDS, entryFileFor, starterBody } from "../prismModel";
 import { BLANK_FORMATS, HUMAN_KIND_LABELS, PRISM_TEMPLATES } from "../prismTemplates";
-import { MotionInvalid } from "./MotionPreview";
+import { MotionInvalid, MotionPreview } from "./MotionPreview";
+import { provideEngine } from "./engine";
 import { MOTION_DEFAULTS, motionBrief, starterScene } from "./starter";
-import { parseMotion, validateScene } from "./validate";
+import { testEngine } from "./testScenes";
 
 const BODY = JSON.stringify(fixture.validation[0]?.scene);
 const two = fixture.validation.find((c) => c.name === "two contiguous scenes")?.scene;
+const SOLA = JSON.stringify(engineFixture<{ scene: unknown }>("motion-sola.json").scene);
+const engine = testEngine();
+
+// The page engine is a module singleton; these tests render with the real WASM validator ready.
+beforeAll(() => provideEngine(engine));
+afterAll(() => provideEngine({ status: "loading" }));
 
 describe("Motion as a Prism kind", () => {
   test("has a label, a glyph, a manifest entry, a blank format and a template", () => {
@@ -27,9 +35,9 @@ describe("Motion as a Prism kind", () => {
   });
 
   test("a blank Motion Prism starts as a valid title card in every format", () => {
-    expect(parseMotion(starterBody("motion", "Launch")).ok).toBe(true);
+    expect(engine.check(starterBody("motion", "Launch")).ok).toBe(true);
     for (const format of ["16:9", "9:16", "1:1"] as const) {
-      expect(validateScene(starterScene("Hi", format)).ok).toBe(true);
+      expect(engine.check(JSON.stringify(starterScene("Hi", format))).ok).toBe(true);
     }
   });
 
@@ -82,11 +90,39 @@ describe("opening a Motion Prism", () => {
   });
 
   test("a body that is not JSON says so", () => {
-    const parsed = parseMotion("{");
+    const parsed = engine.check("{");
     if (parsed.ok) throw new Error("parsed");
     expect(renderToStaticMarkup(<MotionInvalid result={parsed} />)).toContain(
       "isn&#x27;t valid JSON",
     );
+  });
+
+  test("a schema-2 film plays: the engine's validator is the only one", () => {
+    expect(engine.check(SOLA).ok).toBe(true);
+    const html = renderToStaticMarkup(
+      <PrismPreview kind="motion" title="Sola" body={SOLA} version={3} prismId="p" />,
+    );
+    expect(html).toContain('aria-label="Sola player"');
+    expect(html).toContain("<canvas");
+    expect(html).not.toContain("This version can&#x27;t play");
+  });
+
+  test("while the engine loads, the server poster stands in and nothing is decoded here", () => {
+    provideEngine({ status: "loading" });
+    try {
+      const media = {
+        posterUrl: "/v1/prisms/p/versions/3/motion/poster",
+        still: async () => new Uint8Array(),
+      };
+      const html = renderToStaticMarkup(<MotionPreview body={SOLA} title="Sola" media={media} />);
+      expect(html).toContain('src="/v1/prisms/p/versions/3/motion/poster"');
+      expect(html).toContain("Loading the player");
+      expect(html).not.toContain("<canvas");
+      const bare = renderToStaticMarkup(<MotionPreview body={SOLA} title="Sola" />);
+      expect(bare).not.toContain("<img");
+    } finally {
+      provideEngine(engine);
+    }
   });
 
   test("a card draws frame 0 of a valid scene and falls back to the cover otherwise", () => {
