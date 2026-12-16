@@ -15,6 +15,7 @@ use super::{
 pub(super) enum CloseScan {
     Js,
     Python,
+    Json,
     Html,
     Heuristic,
 }
@@ -47,6 +48,7 @@ fn role_from_language(language: &str) -> Option<CloseScan> {
     match language {
         "python" | "py" => Some(CloseScan::Python),
         "javascript" | "js" | "mjs" | "typescript" | "ts" | "tsx" | "jsx" => Some(CloseScan::Js),
+        "json" => Some(CloseScan::Json),
         "html" | "svg" | "markdown" | "md" => Some(CloseScan::Html),
         _ => None,
     }
@@ -56,6 +58,7 @@ fn role_from_name(named: &str) -> Option<CloseScan> {
     match named {
         "react" | "tsx" | "jsx" | "javascript" | "js" | "typescript" | "ts" => Some(CloseScan::Js),
         "python" | "py" => Some(CloseScan::Python),
+        "deck" | "slides" | "presentation" | "json" => Some(CloseScan::Json),
         "html" | "svg" | "markdown" | "md" | "document" => Some(CloseScan::Html),
         _ => None,
     }
@@ -87,6 +90,7 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
         b'"' | b'\'' => {
             let quote = b;
             let mut i = from.saturating_add(1);
+            let mut closed = false;
             while i < len {
                 let c = bytes.get(i).copied().unwrap_or(0);
                 if c == b'\\' {
@@ -94,11 +98,15 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
                     continue;
                 }
                 i = i.saturating_add(1);
-                if c == quote || c == b'\n' {
+                if c == quote {
+                    closed = true;
+                    break;
+                }
+                if c == b'\n' {
                     break;
                 }
             }
-            Some((i, true))
+            Some((i, closed))
         }
         b'`' => {
             let mut i = from.saturating_add(1);
@@ -143,7 +151,11 @@ fn skip_js_token(bytes: &[u8], from: usize) -> Option<(usize, bool)> {
     }
 }
 
-fn find_close_js(content: &str, from: usize) -> Option<(usize, usize)> {
+fn find_close_js(
+    content: &str,
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
@@ -151,7 +163,10 @@ fn find_close_js(content: &str, from: usize) -> Option<(usize, usize)> {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if let Some((next, _)) = skip_js_token(bytes, i) {
+        if let Some((next, closed)) = skip_js_token(bytes, i) {
+            if closed {
+                protected.push((i, next));
+            }
             i = next;
         } else {
             i += 1;
@@ -160,7 +175,11 @@ fn find_close_js(content: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn find_close_python(content: &str, from: usize) -> Option<(usize, usize)> {
+fn find_close_python(
+    content: &str,
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
@@ -170,11 +189,15 @@ fn find_close_python(content: &str, from: usize) -> Option<(usize, usize)> {
         }
         let b = bytes.get(i).copied().unwrap_or(0);
         if b == b'#' {
+            let start = i;
             while i < len && byte_at(bytes, i) != Some(b'\n') {
                 i += 1;
             }
+            protected.push((start, i));
         } else if b == b'\'' || b == b'"' {
+            let start = i;
             let quote = b;
+            let mut closed = false;
             if byte_at(bytes, i + 1) == Some(quote) && byte_at(bytes, i + 2) == Some(quote) {
                 i = i.saturating_add(3);
                 while i < len {
@@ -188,6 +211,7 @@ fn find_close_python(content: &str, from: usize) -> Option<(usize, usize)> {
                         && byte_at(bytes, i + 2) == Some(quote)
                     {
                         i = i.saturating_add(3);
+                        closed = true;
                         break;
                     }
                     i += 1;
@@ -201,10 +225,58 @@ fn find_close_python(content: &str, from: usize) -> Option<(usize, usize)> {
                         continue;
                     }
                     i = i.saturating_add(1);
-                    if c == quote || c == b'\n' {
+                    if c == quote {
+                        closed = true;
+                        break;
+                    }
+                    if c == b'\n' {
                         break;
                     }
                 }
+            }
+            if closed {
+                protected.push((start, i));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn find_close_json(
+    content: &str,
+    from: usize,
+    protected: &mut Vec<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    let mut i = from;
+    while i < len {
+        if let Some(end) = close_at(content, i) {
+            return Some((i, end));
+        }
+        if byte_at(bytes, i) == Some(b'"') {
+            let start = i;
+            i = i.saturating_add(1);
+            let mut closed = false;
+            while i < len {
+                let c = bytes.get(i).copied().unwrap_or(0);
+                if c == b'\\' {
+                    i = i.saturating_add(2);
+                    continue;
+                }
+                i = i.saturating_add(1);
+                if c == b'"' {
+                    closed = true;
+                    break;
+                }
+                if c == b'\n' {
+                    break;
+                }
+            }
+            if closed {
+                protected.push((start, i));
             }
         } else {
             i += 1;
@@ -291,10 +363,12 @@ fn find_close_html(
     let mut opening_script = false;
     let mut prev_tag_byte = 0_u8;
     let mut quote = 0_u8;
+    let mut quote_start = 0_usize;
     while i < len {
         let b = bytes.get(i).copied().unwrap_or(0);
         if quote != 0 {
             if b == quote {
+                protected.push((quote_start, i + 1));
                 quote = 0;
             }
             prev_tag_byte = b;
@@ -304,6 +378,7 @@ fn find_close_html(
         if in_tag {
             if b == b'"' || b == b'\'' {
                 quote = b;
+                quote_start = i;
                 prev_tag_byte = b;
                 i += 1;
             } else if b == b'>' {
@@ -391,8 +466,9 @@ fn find_close_heuristic(
 pub(super) fn find_close(content: &str, from: usize, scan: CloseScan) -> Option<(usize, usize)> {
     let mut protected = Vec::new();
     let scanned = match scan {
-        CloseScan::Js => find_close_js(content, from),
-        CloseScan::Python => find_close_python(content, from),
+        CloseScan::Js => find_close_js(content, from, &mut protected),
+        CloseScan::Python => find_close_python(content, from, &mut protected),
+        CloseScan::Json => find_close_json(content, from, &mut protected),
         CloseScan::Html => find_close_html(content, from, &mut protected),
         CloseScan::Heuristic => None,
     };
