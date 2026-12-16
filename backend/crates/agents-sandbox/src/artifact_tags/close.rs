@@ -98,7 +98,7 @@ fn open_at(bytes: &[u8], at: usize) -> bool {
 }
 
 /// Returns true when another closing tag appears after `after_pos` before any next opening tag,
-/// ignoring quoted strings and block comments.
+/// ignoring quoted strings, block comments, and apostrophes inside line comments.
 fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
     let bytes = content.as_bytes();
     let len = bytes.len();
@@ -112,7 +112,17 @@ fn has_later_close_before_open(content: &str, after_pos: usize) -> bool {
             return false;
         }
         let b = bytes.get(i).copied().unwrap_or(0);
-        if (b == b'"' || b == b'\'')
+        if (b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/'))
+            || (b == b'#' && !is_js_private_ident(bytes, i))
+        {
+            i = i.saturating_add(if b == b'/' { 2 } else { 1 });
+            while i < len && byte_at(bytes, i) != Some(b'\n') {
+                if close_at(content, i).is_some() {
+                    return true;
+                }
+                i += 1;
+            }
+        } else if (b == b'"' || b == b'\'')
             && byte_at(bytes, i.saturating_add(1)) == Some(b)
             && byte_at(bytes, i.saturating_add(2)) == Some(b)
         {
@@ -163,73 +173,41 @@ fn skip_ws_and_comments_fwd(bytes: &[u8], mut k: usize) -> usize {
     }
 }
 
-fn skip_ws_and_comments_back(bytes: &[u8], mut pos: usize) -> usize {
-    loop {
-        while pos > 0 && byte_at(bytes, pos - 1).is_some_and(|b| b.is_ascii_whitespace()) {
-            pos -= 1;
-        }
-        if pos >= 4
-            && byte_at(bytes, pos - 1) == Some(b'/')
-            && byte_at(bytes, pos - 2) == Some(b'*')
-        {
-            let mut k = pos - 4;
-            loop {
-                if byte_at(bytes, k) == Some(b'/') && byte_at(bytes, k + 1) == Some(b'*') {
-                    pos = k;
-                    break;
-                }
-                if k == 0 {
-                    return pos;
-                }
-                k -= 1;
-            }
-            continue;
-        }
-        return pos;
+fn starts_js_line(bytes: &[u8], at: usize) -> bool {
+    let mut k = at;
+    while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphabetic()) {
+        k += 1;
     }
+    if !matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
+        return false;
+    }
+    let word = bytes.get(at..k).unwrap_or_default();
+    if matches!(
+        word,
+        b"const" | b"let" | b"var" | b"function" | b"export" | b"interface" | b"switch"
+    ) {
+        return true;
+    }
+    if word != b"type" {
+        return false;
+    }
+    while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
+        k += 1;
+    }
+    if !byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$')) {
+        return false;
+    }
+    while byte_at(bytes, k).is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')) {
+        k += 1;
+    }
+    while matches!(byte_at(bytes, k), Some(b' ' | b'\t')) {
+        k += 1;
+    }
+    byte_at(bytes, k) == Some(b'=')
 }
 
-fn is_python_floor_div(bytes: &[u8], from: usize, at: usize) -> bool {
-    let mut line_start = at;
-    while line_start > from && byte_at(bytes, line_start - 1) != Some(b'\n') {
-        line_start -= 1;
-    }
-    let line = bytes
-        .get(line_start..at)
-        .unwrap_or_default()
-        .trim_ascii_start();
-    const JS_KW: &[&[u8]] = &[
-        b"const",
-        b"let",
-        b"var",
-        b"function",
-        b"export",
-        b"class",
-        b"interface",
-        b"type",
-        b"throw",
-        b"switch",
-        b"case",
-    ];
-    if JS_KW
-        .iter()
-        .any(|kw| line.starts_with(kw) && matches!(line.get(kw.len()), Some(b' ' | b'\t')))
-        || line.windows(2).any(|w| w == b"=>")
-        || line.windows(3).any(|w| w == b"===" || w == b"!==")
-    {
-        return false;
-    }
-    let mut prev = at;
-    while prev > from && matches!(byte_at(bytes, prev - 1), Some(b' ' | b'\t')) {
-        prev -= 1;
-    }
-    if prev <= from
-        || !byte_at(bytes, prev - 1)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b')' | b']'))
-    {
-        return false;
-    }
-    let mut next = at.saturating_add(2);
+fn has_floor_div_rhs(bytes: &[u8], from: usize) -> bool {
+    let mut next = from;
     while matches!(byte_at(bytes, next), Some(b' ' | b'\t')) {
         next += 1;
     }
@@ -456,54 +434,19 @@ fn skip_js_token(
     }
 }
 
-fn is_ident_or_close(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b')' | b']')
-}
-
-fn precedes_jsx_keyword(bytes: &[u8], at: usize) -> bool {
-    let mut start = at;
-    while start > 0
-        && byte_at(bytes, start - 1)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-    {
-        start -= 1;
-    }
-    if start == at || (start > 0 && byte_at(bytes, start - 1) == Some(b'.')) {
-        return false;
-    }
-    matches!(
-        bytes.get(start..at),
-        Some(
-            b"return"
-                | b"yield"
-                | b"await"
-                | b"throw"
-                | b"case"
-                | b"else"
-                | b"default"
-                | b"typeof"
-                | b"void"
-                | b"delete"
-                | b"in"
-                | b"of"
-        )
-    )
-}
+const JSX_PREFIX_KW: &[&[u8]] = &[
+    b"return", b"yield", b"await", b"throw", b"case", b"else", b"default", b"typeof", b"void",
+    b"delete", b"in", b"of",
+];
 
 /// Returns true when `<` at `at` begins a JSX opening tag (or fragment `<>`) rather than a
 /// comparison operator or TypeScript generic parameter list.
-fn is_jsx_open_start(bytes: &[u8], at: usize, in_text: bool) -> bool {
+fn is_jsx_open_start(bytes: &[u8], at: usize, prev_blocks_jsx: bool) -> bool {
     let Some(next) = byte_at(bytes, at.saturating_add(1)) else {
         return false;
     };
-    if !in_text {
-        let prev = skip_ws_and_comments_back(bytes, at);
-        if prev > 0
-            && byte_at(bytes, prev - 1).is_some_and(is_ident_or_close)
-            && !precedes_jsx_keyword(bytes, prev)
-        {
-            return false;
-        }
+    if prev_blocks_jsx {
+        return false;
     }
     if next == b'>' {
         return true;
@@ -544,11 +487,28 @@ fn is_jsx_open_start(bytes: &[u8], at: usize, in_text: bool) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ExprState {
+    blocks_jsx: bool,
+    was_dot: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum JsxFrame {
     Tag,
     Text,
-    Expr(usize),
+    Expr(usize, ExprState),
+}
+
+fn set_expr(stack: &mut [JsxFrame], top: &mut ExprState, blocks_jsx: bool, was_dot: bool) {
+    let target = match stack.last_mut() {
+        Some(JsxFrame::Expr(_, state)) => state,
+        _ => top,
+    };
+    *target = ExprState {
+        blocks_jsx,
+        was_dot,
+    };
 }
 
 fn find_close_js(
@@ -561,13 +521,18 @@ fn find_close_js(
     let len = bytes.len();
     let mut i = from;
     let mut stack: Vec<JsxFrame> = Vec::new();
+    let mut top_expr = ExprState::default();
     while i < len {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
         let b = bytes.get(i).copied().unwrap_or(0);
         match stack.last().copied() {
-            None | Some(JsxFrame::Expr(_)) => {
+            None | Some(JsxFrame::Expr(..)) => {
+                let expr = match stack.last() {
+                    Some(JsxFrame::Expr(_, state)) => *state,
+                    _ => top_expr,
+                };
                 if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
                     match scan_line_comment(content, i.saturating_add(2)) {
                         Ok(found) => return Some(found),
@@ -577,61 +542,70 @@ fn find_close_js(
                     if closed {
                         protected.push((i, next));
                     }
-                    i = next;
-                } else if b == b'{' {
-                    if let Some(JsxFrame::Expr(depth)) = stack.last_mut() {
-                        *depth = depth.saturating_add(1);
+                    if b != b'/' {
+                        set_expr(&mut stack, &mut top_expr, true, false);
                     }
+                    i = next;
+                } else if b.is_ascii_whitespace() {
                     i += 1;
-                } else if b == b'}' {
-                    if let Some(JsxFrame::Expr(depth)) = stack.last_mut() {
+                } else if b == b'{' || b == b'}' {
+                    if b == b'{' {
+                        if let Some(JsxFrame::Expr(depth, _)) = stack.last_mut() {
+                            *depth = depth.saturating_add(1);
+                        }
+                    } else if let Some(JsxFrame::Expr(depth, _)) = stack.last_mut() {
                         *depth = depth.saturating_sub(1);
                         if *depth == 0 {
                             stack.pop();
+                            i += 1;
+                            continue;
                         }
                     }
+                    set_expr(&mut stack, &mut top_expr, false, false);
                     i += 1;
-                } else if jsx && b == b'<' && is_jsx_open_start(bytes, i, false) {
-                    if byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
-                        stack.push(JsxFrame::Text);
-                        i = i.saturating_add(2);
-                    } else {
-                        stack.push(JsxFrame::Tag);
+                } else if jsx && b == b'<' && is_jsx_open_start(bytes, i, expr.blocks_jsx) {
+                    let frag = byte_at(bytes, i.saturating_add(1)) == Some(b'>');
+                    stack.push(if frag { JsxFrame::Text } else { JsxFrame::Tag });
+                    i = i.saturating_add(if frag { 2 } else { 1 });
+                } else if b.is_ascii_alphabetic() || matches!(b, b'_' | b'$') {
+                    let start = i;
+                    i += 1;
+                    while byte_at(bytes, i)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
+                    {
                         i += 1;
                     }
+                    let blocks = expr.was_dot
+                        || !bytes
+                            .get(start..i)
+                            .is_some_and(|w| JSX_PREFIX_KW.contains(&w));
+                    set_expr(&mut stack, &mut top_expr, blocks, false);
                 } else {
+                    let was_dot = b == b'.';
+                    let blocks = was_dot || b.is_ascii_digit() || matches!(b, b')' | b']');
+                    set_expr(&mut stack, &mut top_expr, blocks, was_dot);
                     i += 1;
                 }
             }
             Some(JsxFrame::Tag) => {
                 if b == b'"' || b == b'\'' {
                     let start = i;
-                    let quote = b;
                     i += 1;
-                    let mut closed = false;
-                    while i < len {
-                        let c = bytes.get(i).copied().unwrap_or(0);
+                    while i < len && bytes.get(i).copied() != Some(b) {
                         i += 1;
-                        if c == quote {
-                            closed = true;
-                            break;
-                        }
                     }
-                    if closed {
+                    if i < len {
+                        i += 1;
                         protected.push((start, i));
                     }
                 } else if b == b'{' {
-                    stack.push(JsxFrame::Expr(1));
+                    stack.push(JsxFrame::Expr(1, ExprState::default()));
                     i += 1;
                 } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
                     stack.pop();
                     i = i.saturating_add(2);
                 } else if b == b'<' {
-                    if let Some(next) = skip_ts_type_args(bytes, i, Some(protected)) {
-                        i = next;
-                    } else {
-                        i += 1;
-                    }
+                    i = skip_ts_type_args(bytes, i, Some(protected)).unwrap_or(i + 1);
                 } else if b == b'>' {
                     if let Some(top) = stack.last_mut() {
                         *top = JsxFrame::Text;
@@ -642,22 +616,21 @@ fn find_close_js(
                         Ok(found) => return Some(found),
                         Err(next) => i = next,
                     }
-                } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'*') {
-                    if let Some((next, closed)) = skip_js_non_template_token(bytes, i) {
-                        if closed {
-                            protected.push((i, next));
-                        }
-                        i = next;
-                    } else {
-                        i += 1;
+                } else if b == b'/'
+                    && byte_at(bytes, i.saturating_add(1)) == Some(b'*')
+                    && let Some((next, closed)) = skip_js_non_template_token(bytes, i)
+                {
+                    if closed {
+                        protected.push((i, next));
                     }
+                    i = next;
                 } else {
                     i += 1;
                 }
             }
             Some(JsxFrame::Text) => {
                 if b == b'{' {
-                    stack.push(JsxFrame::Expr(1));
+                    stack.push(JsxFrame::Expr(1, ExprState::default()));
                     i += 1;
                 } else if b == b'<' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
                     let mut k = i.saturating_add(2);
@@ -670,14 +643,10 @@ fn find_close_js(
                     } else {
                         i += 1;
                     }
-                } else if b == b'<' && is_jsx_open_start(bytes, i, true) {
-                    if byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
-                        stack.push(JsxFrame::Text);
-                        i = i.saturating_add(2);
-                    } else {
-                        stack.push(JsxFrame::Tag);
-                        i += 1;
-                    }
+                } else if b == b'<' && is_jsx_open_start(bytes, i, false) {
+                    let frag = byte_at(bytes, i.saturating_add(1)) == Some(b'>');
+                    stack.push(if frag { JsxFrame::Text } else { JsxFrame::Tag });
+                    i = i.saturating_add(if frag { 2 } else { 1 });
                 } else {
                     i += 1;
                 }
@@ -695,11 +664,29 @@ fn find_close_code(
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = from;
+    let mut line_is_js = false;
+    let mut at_line_start = true;
+    let mut prev_is_floor_lhs = false;
     while i < len {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
         let b = bytes.get(i).copied().unwrap_or(0);
+        if b == b'\n' {
+            line_is_js = false;
+            at_line_start = true;
+            prev_is_floor_lhs = false;
+            i += 1;
+            continue;
+        }
+        if matches!(b, b' ' | b'\t') {
+            i += 1;
+            continue;
+        }
+        let was_line_start = at_line_start;
+        let was_floor_lhs = prev_is_floor_lhs;
+        at_line_start = false;
+        prev_is_floor_lhs = false;
         if b == b'#' {
             if is_js_private_ident(bytes, i) {
                 i += 1;
@@ -710,7 +697,7 @@ fn find_close_code(
                 }
             }
         } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-            if is_python_floor_div(bytes, from, i) {
+            if !line_is_js && was_floor_lhs && has_floor_div_rhs(bytes, i.saturating_add(2)) {
                 i = i.saturating_add(2);
             } else {
                 match scan_line_comment(content, i.saturating_add(2)) {
@@ -733,7 +720,22 @@ fn find_close_code(
             }
             i = next;
         } else {
-            i += 1;
+            if was_line_start && starts_js_line(bytes, i) {
+                line_is_js = true;
+            }
+            if b == b'=' && byte_at(bytes, i.saturating_add(1)) == Some(b'>') {
+                line_is_js = true;
+                i = i.saturating_add(2);
+            } else if matches!(b, b'=' | b'!')
+                && byte_at(bytes, i.saturating_add(1)) == Some(b'=')
+                && byte_at(bytes, i.saturating_add(2)) == Some(b'=')
+            {
+                line_is_js = true;
+                i = i.saturating_add(3);
+            } else {
+                prev_is_floor_lhs = b.is_ascii_alphanumeric() || matches!(b, b'_' | b')' | b']');
+                i += 1;
+            }
         }
     }
     None
@@ -791,13 +793,13 @@ fn find_close_json(
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
-        if byte_at(bytes, i) == Some(b'"') {
-            if let Some((next, closed)) = skip_js_non_template_token(bytes, i) {
-                if closed {
-                    protected.push((i, next));
-                }
-                i = next;
+        if byte_at(bytes, i) == Some(b'"')
+            && let Some((next, closed)) = skip_js_non_template_token(bytes, i)
+        {
+            if closed {
+                protected.push((i, next));
             }
+            i = next;
         } else {
             i += 1;
         }

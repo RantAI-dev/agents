@@ -386,6 +386,36 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
     });
     locked_b.wait().await;
 
+    // Capture the exact Postgres backend PID of `store_repaired` while it is the only
+    // transaction parked at `AfterSessionLock` (holding `chat_sessions FOR UPDATE` and
+    // `chat_messages FOR SHARE`, before spawning manual save or follow-up turn).
+    let repair_pid: Option<i32> = sqlx::query_scalar(
+        "SELECT l_sess.pid \
+         FROM pg_locks l_sess \
+         JOIN pg_locks l_msg \
+           ON l_msg.pid = l_sess.pid \
+          AND l_msg.relation = 'chat_messages'::regclass \
+          AND l_msg.granted \
+          AND l_msg.mode IN ('RowShareLock', 'RowExclusiveLock') \
+         JOIN pg_stat_activity a \
+           ON a.pid = l_sess.pid \
+         WHERE a.datname = current_database() \
+           AND l_sess.pid <> pg_backend_pid() \
+           AND l_sess.relation = 'chat_sessions'::regclass \
+           AND l_sess.granted \
+           AND l_sess.mode IN ('RowShareLock', 'RowExclusiveLock') \
+           AND a.state = 'idle in transaction' \
+         LIMIT 1",
+    )
+    .fetch_optional(fx.pool.raw_pool())
+    .await?;
+    let repair_pid = repair_pid.ok_or(
+        "repair backend holding chat_sessions FOR UPDATE at AfterSessionLock must be visible in pg_locks",
+    )?;
+
+    // Spawn manual save FIRST and wait until its exact backend PID is directly blocked by
+    // `repair_pid` before spawning the follow-up turn, so the follow-up turn alone cannot
+    // satisfy the contention check.
     let manual_save_handle = tokio::spawn({
         let app = fx.app.clone();
         let tok = fx.tok_owner.clone();
@@ -405,6 +435,34 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         }
     });
 
+    let mut manual_save_pid: Option<i32> = None;
+    for _ in 0..200 {
+        let blocked_pids: Vec<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND pid <> pg_backend_pid() \
+               AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(repair_pid)
+        .fetch_all(fx.pool.raw_pool())
+        .await?;
+        if let Some(&pid) = blocked_pids.first() {
+            manual_save_pid = Some(pid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let manual_save_pid = manual_save_pid.ok_or(
+        "manual save must visibly block directly on repair_pid's chat_sessions FOR UPDATE lock",
+    )?;
+    assert!(
+        !manual_save_handle.is_finished(),
+        "manual save must block on chat_sessions FOR UPDATE before touching bindings/prisms"
+    );
+
+    // Now spawn the follow-up turn and wait until `manual_save_pid` is still blocked directly on
+    // `repair_pid` AND a distinct `followup_pid` is queued behind `repair_pid` (either directly on
+    // `repair_pid`'s transactionid or on `manual_save_pid`'s tuple lock for the same session row).
     let turn_handle = tokio::spawn({
         let app = fx.app.clone();
         let tok = fx.tok_owner.clone();
@@ -420,41 +478,44 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         }
     });
 
-    // Poll `pg_locks` until real row-lock contention on `chat_sessions` is observed while repair
-    // is parked at `AfterSessionLock`.
-    let mut contended = false;
+    let mut followup_pid: Option<i32> = None;
     for _ in 0..200 {
-        let waiting: bool = sqlx::query_scalar(
+        let manual_still_blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS( \
-                 SELECT 1 \
-                 FROM pg_locks waiter \
-                 JOIN pg_locks holder \
-                   ON holder.locktype = waiter.locktype \
-                  AND holder.transactionid = waiter.transactionid \
-                 JOIN pg_locks sess_lock \
-                   ON sess_lock.pid = holder.pid \
-                  AND sess_lock.relation = 'chat_sessions'::regclass \
-                  AND sess_lock.granted \
-                 WHERE holder.granted \
-                   AND waiter.locktype = 'transactionid' \
-                   AND NOT waiter.granted \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND pid = $1 \
+                   AND $2 = ANY(pg_blocking_pids(pid)) \
              )",
         )
+        .bind(manual_save_pid)
+        .bind(repair_pid)
         .fetch_one(fx.pool.raw_pool())
         .await?;
-        if waiting {
-            contended = true;
+        let followup_waiters: Vec<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND pid <> pg_backend_pid() \
+               AND pid <> $1 \
+               AND ($2 = ANY(pg_blocking_pids(pid)) OR $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(manual_save_pid)
+        .bind(repair_pid)
+        .fetch_all(fx.pool.raw_pool())
+        .await?;
+        if manual_still_blocked && let Some(&pid) = followup_waiters.first() {
+            followup_pid = Some(pid);
             break;
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     assert!(
-        contended,
-        "manual save must visibly block on repair's chat_sessions FOR UPDATE lock in pg_locks"
+        followup_pid.is_some(),
+        "both manual save (pid={manual_save_pid}) and follow-up turn must simultaneously be queued behind repair_pid={repair_pid}"
     );
     assert!(
-        !manual_save_handle.is_finished(),
-        "manual save must block on chat_sessions FOR UPDATE before touching bindings/prisms"
+        !manual_save_handle.is_finished() && !turn_handle.is_finished(),
+        "both manual save and follow-up turn must still be blocked on repair_pid before releasing barrier"
     );
     release_b.wait().await;
 

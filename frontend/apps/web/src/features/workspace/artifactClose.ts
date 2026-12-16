@@ -52,7 +52,13 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number): boolean {
     if (closeAt(content, i) >= 0) return true;
     if (openAt(content, i)) return false;
     const c = content[i] ?? "";
-    if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
+    if ((c === "/" && content[i + 1] === "/") || (c === "#" && !isJsPrivateIdent(content, i))) {
+      i += c === "/" ? 2 : 1;
+      while (i < content.length && content[i] !== "\n") {
+        if (closeAt(content, i) >= 0) return true;
+        i++;
+      }
+    } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
       const s = skipTripleQuoted(content, i, c);
       i = s.closed ? s.next : i + 1;
     } else {
@@ -88,30 +94,11 @@ function skipWsAndCommentsFwd(content: string, from: number): number {
   }
 }
 
-function skipWsAndCommentsBack(content: string, from: number): number {
-  let pos = from;
-  for (;;) {
-    while (pos > 0 && ASCII_WS.test(content[pos - 1] ?? "")) pos--;
-    if (pos < 4 || content[pos - 1] !== "/" || content[pos - 2] !== "*") return pos;
-    const open = content.lastIndexOf("/*", pos - 4);
-    if (open < 0) return pos;
-    pos = open;
-  }
-}
-
-const JS_LINE_RE =
-  /^(?:const|let|var|function|export|class|interface|type|throw|switch|case)[ \t]|=>|===|!==/;
-
-function isPythonFloorDiv(content: string, from: number, at: number): boolean {
-  const lineStart = Math.max(from, content.lastIndexOf("\n", at - 1) + 1);
-  if (JS_LINE_RE.test(content.slice(lineStart, at).trimStart())) return false;
-  let prev = at;
-  while (prev > from && (content[prev - 1] === " " || content[prev - 1] === "\t")) prev--;
-  if (prev <= from || !/[A-Za-z0-9_)\]]/.test(content[prev - 1] ?? "")) return false;
-  let next = at + 2;
-  while (content[next] === " " || content[next] === "\t") next++;
-  return /[A-Za-z0-9_(\-+~=]/.test(content[next] ?? "");
-}
+const JS_LINE_START_RE =
+  /(?:const|let|var|function|export|interface|switch)[ \t]|type[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*=/y;
+const JS_OP_RE = /=>|[=!]==/y;
+const FLOOR_DIV_LHS = /[A-Za-z0-9_)\]]/;
+const FLOOR_DIV_RHS = /[ \t]*[A-Za-z0-9_(\-+~=]/y;
 
 function isJsPrivateIdent(content: string, at: number): boolean {
   if (at > 0 && content[at - 1] === ".") return true;
@@ -152,11 +139,8 @@ function skipTsTypeArgs(content: string, from: number, protectedSpans?: Span[]):
       k++;
     } else if (c === ">") {
       if (k > from && content[k - 1] === "=") k++;
-      else {
-        depth--;
-        k++;
-        if (depth === 0) return k;
-      }
+      else if (--depth === 0) return k + 1;
+      else k++;
     } else k++;
   }
   return -1;
@@ -167,20 +151,15 @@ function skipLineString(content: string, from: number, quote: string): Skip {
   while (i < content.length) {
     const c = content[i];
     if (c === "\\") i += 2;
-    else {
-      i++;
-      if (c === quote || c === "\n") return { next: i, closed: c === quote };
-    }
+    else if (c === quote || c === "\n") return { next: i + 1, closed: c === quote };
+    else i++;
   }
-  return { next: i, closed: false };
+  return { next: Math.min(i, content.length), closed: false };
 }
 
 function skipJsNonTemplateToken(content: string, from: number): Skip | null {
   const c = content[from];
-  if (c === '"' || c === "'") {
-    const res = skipLineString(content, from, c);
-    return { next: Math.min(res.next, content.length), closed: res.closed };
-  }
+  if (c === '"' || c === "'") return skipLineString(content, from, c);
   if (c === "/" && content[from + 1] === "/") {
     let i = from + 2;
     while (i < content.length && content[i] !== "\n") i++;
@@ -249,8 +228,8 @@ function skipJsToken(content: string, from: number, protectedSpans: Span[]): Ski
 }
 
 const ASCII_WS = /[ \t\n\r\f]/;
-const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
 const IDENT_CHAR = /[A-Za-z0-9_$]/;
+const DIGIT_OR_CLOSE = /[0-9)\]]/;
 const JSX_PREFIX_KEYWORDS = new Set(
   "return yield await throw case else default typeof void delete in of".split(" "),
 );
@@ -258,26 +237,9 @@ const TAG_START = /[A-Za-z_$]/;
 const TAG_NAME_CHAR = /[A-Za-z0-9_$.:-]/;
 const TAG_AFTER_WS = /[A-Za-z_>${/]/;
 
-function precedesJsxKeyword(content: string, at: number): boolean {
-  let start = at;
-  while (start > 0 && IDENT_CHAR.test(content[start - 1] ?? "")) start--;
-  if (start === at || (start > 0 && content[start - 1] === ".")) return false;
-  return JSX_PREFIX_KEYWORDS.has(content.slice(start, at));
-}
-
-function isJsxOpenStart(content: string, at: number, inText: boolean): boolean {
+function isJsxOpenStart(content: string, at: number, prevBlocksJsx: boolean): boolean {
   const next = content[at + 1];
-  if (next === undefined) return false;
-  if (!inText) {
-    const prev = skipWsAndCommentsBack(content, at);
-    if (
-      prev > 0 &&
-      IDENT_OR_CLOSE.test(content[prev - 1] ?? "") &&
-      !precedesJsxKeyword(content, prev)
-    ) {
-      return false;
-    }
-  }
+  if (next === undefined || prevBlocksJsx) return false;
   if (next === ">") return true;
   if (!TAG_START.test(next)) return false;
   let k = at + 2;
@@ -299,7 +261,10 @@ function isJsxOpenStart(content: string, at: number, inText: boolean): boolean {
   return false;
 }
 
-type JsxFrame = { kind: "tag" } | { kind: "text" } | { kind: "expr"; depth: number };
+type JsxFrame =
+  | { kind: "tag" }
+  | { kind: "text" }
+  | { kind: "expr"; depth: number; blocksJsx: boolean; wasDot: boolean };
 
 function closeInJs(
   content: string,
@@ -309,12 +274,14 @@ function closeInJs(
 ): Close | null {
   let i = from;
   const stack: JsxFrame[] = [];
+  const rootExpr = { blocksJsx: false, wasDot: false };
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
     const top = stack[stack.length - 1];
     if (!top || top.kind === "expr") {
+      const expr = top?.kind === "expr" ? top : rootExpr;
       if (c === "/" && content[i + 1] === "/") {
         const res = scanLineComment(content, i + 2);
         if (typeof res !== "number") return res;
@@ -323,28 +290,39 @@ function closeInJs(
         const token = skipJsToken(content, i, protectedSpans);
         if (token) {
           if (token.closed) protectedSpans.push([i, token.next]);
+          if (c !== "/") {
+            expr.blocksJsx = true;
+            expr.wasDot = false;
+          }
           i = token.next;
-        } else if (c === "{") {
-          if (top?.kind === "expr") top.depth++;
+        } else if (ASCII_WS.test(c)) i++;
+        else if (c === "{" || c === "}") {
+          if (c === "{") {
+            if (top?.kind === "expr") top.depth++;
+          } else if (top?.kind === "expr" && --top.depth === 0) stack.pop();
+          expr.blocksJsx = expr.wasDot = false;
           i++;
-        } else if (c === "}") {
-          if (top?.kind === "expr" && --top.depth === 0) stack.pop();
-          i++;
-        } else if (jsx && c === "<" && isJsxOpenStart(content, i, false)) {
+        } else if (jsx && c === "<" && isJsxOpenStart(content, i, expr.blocksJsx)) {
           stack.push({ kind: content[i + 1] === ">" ? "text" : "tag" });
           i += content[i + 1] === ">" ? 2 : 1;
-        } else i++;
+        } else if (TAG_START.test(c)) {
+          const start = i++;
+          while (i < content.length && IDENT_CHAR.test(content[i] ?? "")) i++;
+          expr.blocksJsx = expr.wasDot || !JSX_PREFIX_KEYWORDS.has(content.slice(start, i));
+          expr.wasDot = false;
+        } else {
+          expr.wasDot = c === ".";
+          expr.blocksJsx = c === "." || DIGIT_OR_CLOSE.test(c);
+          i++;
+        }
       }
     } else if (top.kind === "tag") {
       if (c === '"' || c === "'") {
         const stop = content.indexOf(c, i + 1);
-        if (stop < 0) i = content.length;
-        else {
-          protectedSpans.push([i, stop + 1]);
-          i = stop + 1;
-        }
+        if (stop >= 0) protectedSpans.push([i, stop + 1]);
+        i = stop < 0 ? content.length : stop + 1;
       } else if (c === "{") {
-        stack.push({ kind: "expr", depth: 1 });
+        stack.push({ kind: "expr", depth: 1, blocksJsx: false, wasDot: false });
         i++;
       } else if (c === "<") {
         const next = skipTsTypeArgs(content, i, protectedSpans);
@@ -364,44 +342,55 @@ function closeInJs(
         if (token?.closed) protectedSpans.push([i, token.next]);
         i = token ? token.next : i + 1;
       } else i++;
-    } else {
-      if (c === "{") {
-        stack.push({ kind: "expr", depth: 1 });
-        i++;
-      } else if (c === "<" && content[i + 1] === "/") {
-        let k = i + 2;
-        while (k < content.length && content[k] !== ">" && content[k] !== "<") k++;
-        if (content[k] === ">") {
-          stack.pop();
-          i = k + 1;
-        } else i++;
-      } else if (c === "<" && isJsxOpenStart(content, i, true)) {
-        stack.push({ kind: content[i + 1] === ">" ? "text" : "tag" });
-        i += content[i + 1] === ">" ? 2 : 1;
-      } else i++;
-    }
+    } else if (c === "{") {
+      stack.push({ kind: "expr", depth: 1, blocksJsx: false, wasDot: false });
+      i++;
+    } else if (c === "<" && content[i + 1] === "/") {
+      let k = i + 2;
+      while (k < content.length && content[k] !== ">" && content[k] !== "<") k++;
+      if (content[k] === ">") stack.pop();
+      i = content[k] === ">" ? k + 1 : i + 1;
+    } else if (c === "<" && isJsxOpenStart(content, i, false)) {
+      stack.push({ kind: content[i + 1] === ">" ? "text" : "tag" });
+      i += content[i + 1] === ">" ? 2 : 1;
+    } else i++;
   }
   return null;
 }
 
 function closeInCode(content: string, from: number, protectedSpans: Span[]): Close | null {
   let i = from;
+  let lineIsJs = false;
+  let atLineStart = true;
+  let prevFloorLhs = false;
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
+    if (c === "\n") {
+      lineIsJs = prevFloorLhs = false;
+      atLineStart = true;
+      i++;
+      continue;
+    }
+    if (c === " " || c === "\t") {
+      i++;
+      continue;
+    }
+    const wasLineStart = atLineStart;
+    const wasFloorLhs = prevFloorLhs;
+    atLineStart = prevFloorLhs = false;
     if (c === "#") {
-      if (isJsPrivateIdent(content, i)) {
-        i++;
-      } else {
+      if (isJsPrivateIdent(content, i)) i++;
+      else {
         const res = scanLineComment(content, i + 1);
         if (typeof res !== "number") return res;
         i = res;
       }
     } else if (c === "/" && content[i + 1] === "/") {
-      if (isPythonFloorDiv(content, from, i)) {
-        i += 2;
-      } else {
+      FLOOR_DIV_RHS.lastIndex = i + 2;
+      if (!lineIsJs && wasFloorLhs && FLOOR_DIV_RHS.test(content)) i += 2;
+      else {
         const res = scanLineComment(content, i + 2);
         if (typeof res !== "number") return res;
         i = res;
@@ -415,7 +404,21 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
       if (token) {
         if (token.closed) protectedSpans.push([i, token.next]);
         i = token.next;
-      } else i++;
+      } else {
+        if (wasLineStart) {
+          JS_LINE_START_RE.lastIndex = i;
+          if (JS_LINE_START_RE.test(content)) lineIsJs = true;
+        }
+        JS_OP_RE.lastIndex = i;
+        const op = JS_OP_RE.exec(content);
+        if (op) {
+          lineIsJs = true;
+          i += op[0].length;
+        } else {
+          prevFloorLhs = FLOOR_DIV_LHS.test(c);
+          i++;
+        }
+      }
     }
   }
   return null;
@@ -535,11 +538,8 @@ function closeInHtml(content: string, from: number, protectedSpans: Span[]): Clo
     }
     if (content.startsWith("<!--", i)) {
       const stop = content.indexOf("-->", i + 4);
-      if (stop < 0) i = content.length;
-      else {
-        protectedSpans.push([i, stop + 3]);
-        i = stop + 3;
-      }
+      if (stop >= 0) protectedSpans.push([i, stop + 3]);
+      i = stop < 0 ? content.length : stop + 3;
       continue;
     }
     const end = closeAt(content, i);
@@ -566,12 +566,8 @@ function closeByHeuristic(
     const start = lower.indexOf(CLOSE_NAME, search);
     if (start < 0) return first;
     const end = closeAt(content, start);
-    if (end < 0) {
-      search = start + 1;
-      continue;
-    }
-    if (protectedSpans.some(([s, e]) => start >= s && start < e)) {
-      search = end;
+    if (end < 0 || protectedSpans.some(([s, e]) => start >= s && start < e)) {
+      search = end < 0 ? start + 1 : end;
       continue;
     }
     first ??= { start, end };

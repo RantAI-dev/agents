@@ -777,6 +777,64 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "incomplete generic code with === inside Python string before floor division stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">sep = \"===\"; x = 10 // 2; s = \"</rantai-artifact>\"",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "sep = \"===\"; x = 10 // 2; s = \"</rantai-artifact>\"",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "incomplete generic code with Python variable named type before floor division stays incomplete",
+      "content": "<rantai-artifact kind=\"code\">type = 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "type = 10 // 2; s = \"</rantai-artifact>\"\nprint(s)",
+          "language": "python",
+          "incomplete": true,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "JSX following a line comment with apostrophe and trailing prose apostrophe closes cleanly",
+      "content": "<rantai-artifact kind=\"react\">export default () => // render\n<p>It's fine</p></rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "react-1",
+          "kind": "react",
+          "title": "React App",
+          "body": "export default () => // render\n<p>It's fine</p>",
+          "language": null,
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "line comment lookahead ignores apostrophe in later line comment before genuine close",
+      "content": "<rantai-artifact kind=\"js\">// </rantai-artifact>\nconst a = 1 // don't lose me</rantai-artifact> That's all.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "// </rantai-artifact>\nconst a = 1 // don't lose me",
+          "language": "javascript",
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [
