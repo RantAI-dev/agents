@@ -25,6 +25,8 @@ pub(crate) enum UsagePurpose {
     Eval,
     /// The one automatic repair of a Prism whose build check failed.
     PrismRepair,
+    /// One scoped Motion edit proposal generation call.
+    PrismMotionProposal,
 }
 
 impl UsagePurpose {
@@ -36,6 +38,7 @@ impl UsagePurpose {
             Self::Guard => "guard",
             Self::Eval => "eval",
             Self::PrismRepair => "prism_repair",
+            Self::PrismMotionProposal => "prism_motion_proposal",
         }
     }
 }

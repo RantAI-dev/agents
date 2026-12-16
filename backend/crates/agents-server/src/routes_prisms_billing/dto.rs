@@ -155,6 +155,13 @@ pub struct CreatePrismVersionRequest {
     /// The model that wrote this version when made by AI (e.g. Studio Quick Edit / Fix with AI).
     #[serde(default)]
     pub model: Option<String>,
+    /// Direct Motion overrides through the §11.14 operation allowlist instead of a full body.
+    #[serde(default)]
+    pub operations: Option<Vec<serde_json::Value>>,
+    /// Allowlist operations in `operations` that need explicit approval (`replaceApprovedAsset`,
+    /// `setShotDuration`, `setParent`).
+    #[serde(default)]
+    pub approved_operations: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

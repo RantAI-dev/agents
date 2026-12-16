@@ -17,7 +17,7 @@ static FONTS: OnceLock<Fonts> = OnceLock::new();
 
 pub(crate) const FILM_CACHE_CAPACITY: usize = 32;
 
-fn packaged_fonts() -> &'static Fonts {
+pub(crate) fn packaged_fonts() -> &'static Fonts {
     FONTS.get_or_init(Fonts::packaged)
 }
 
