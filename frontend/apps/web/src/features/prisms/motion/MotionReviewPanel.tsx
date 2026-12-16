@@ -93,9 +93,7 @@ export function MotionReviewPanel({
             : `${unplaced} open notes need review on v${version}.`}
         </p>
       ) : null}
-      {!review.geometry ? (
-        <p className="mr-panel__note">This version can't play, so it can't take new pins.</p>
-      ) : null}
+      <GeometryNote review={review} />
 
       {draft && review.dismissed ? (
         <div className="mr-panel__resume">
@@ -119,5 +117,24 @@ export function MotionReviewPanel({
 
       <MotionThreads review={review} filter={filter} />
     </div>
+  );
+}
+
+/** Why pins are limited: the engine is still loading, failed, or refused this version. */
+function GeometryNote({ review }: { review: MotionReview }) {
+  const { geometry, engine } = review;
+  if (geometry?.objects) return null;
+  const text =
+    engine === "loading"
+      ? "Loading the player. Comments open once it's ready."
+      : !geometry
+        ? "This version can't play, so it can't take new pins."
+        : engine === "failed"
+          ? "The player didn't load, so pins on objects are off. Whole-frame comments still work."
+          : "This version can't play, so only whole-frame comments work.";
+  return (
+    <p className="mr-panel__note" role={engine === "loading" ? "status" : undefined}>
+      {text}
+    </p>
   );
 }

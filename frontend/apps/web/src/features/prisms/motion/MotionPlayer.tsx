@@ -1,16 +1,17 @@
-import { SelectMenu, cx } from "@rantai/ui";
+import { Button, SelectMenu, cx } from "@rantai/ui";
 import { type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from "react";
 import { CanvasGlyph, type CanvasGlyphName } from "../canvasGlyphs";
 import "./motionPlayer.css";
 import "./motionReview.css";
 import { MotionMarkers } from "./MotionMarkers";
 import { MotionPins } from "./MotionPins";
-import { shotAt } from "./evaluate";
-import { pointerCapture } from "./pins";
+import { startEngine } from "./engine";
+import { capturePin } from "./pins";
 import { SPEEDS, clampFrame, formatTime, keyAction, reviewKeyAction, stepFrame } from "./playback";
-import type { MotionScene } from "./scene";
+import { type MotionScene, shotAt } from "./scene";
 import type { MotionReview } from "./useMotionReview";
 import { screenStyle, useMotionStage } from "./useMotionStage";
+import type { FailureCode } from "./workerProtocol";
 
 export interface MotionPlayerProps {
   scene: MotionScene;
@@ -63,8 +64,15 @@ function ownsKey(target: EventTarget, key: string, shift: boolean): boolean {
   return key === " " && target instanceof HTMLButtonElement;
 }
 
+const FAILURE_COPY: Record<FailureCode, string> = {
+  engine_unavailable: "The film player couldn't start in this browser.",
+  font_unavailable: "The film's fonts didn't load.",
+  asset_unavailable: "An image in this film didn't load.",
+  paint_failed: "This frame couldn't be drawn.",
+};
+
 /**
- * A frame-clocked film player. It starts paused on frame 0, draws only from the evaluator, and
+ * A frame-clocked film player. It starts paused on frame 0, draws only with the motion engine, and
  * every control works by keyboard or a single tap.
  */
 export function MotionPlayer({
@@ -136,9 +144,27 @@ export function MotionPlayer({
     return action !== null;
   };
 
+  // Object pins only on a frame the engine drew: a live fast-path picture is repainted first.
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (!r?.geometry || e.button !== 0) return;
-    r.capture(pointerCapture(r.geometry, freeze(), e.currentTarget, e.clientX, e.clientY));
+    const geometry = r?.geometry;
+    if (!r || !geometry?.objects || e.button !== 0) return;
+    const { left, top, width, height } = e.currentTarget.getBoundingClientRect();
+    const box = { left, top, width, height };
+    const { clientX, clientY } = e;
+    const shown = ready ? stage.freeze() : null;
+    const at = (frame: number) => ({ version, buildKey, frame });
+    if (!shown || shown.exact) {
+      r.capture(capturePin(geometry, shown && at(shown.frame), box, clientX, clientY));
+      return;
+    }
+    void stage.whenExact(shown.frame).then((exact) => {
+      r.capture(capturePin(geometry, exact && at(exact.frame), box, clientX, clientY));
+    });
+  };
+
+  const retry = () => {
+    startEngine(true);
+    stage.retry();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
@@ -168,13 +194,14 @@ export function MotionPlayer({
       <div className="mp-stage">
         <div ref={frameBox} className="mp-frame" style={screenStyle(scene)}>
           <canvas
+            key={stage.canvasKey}
             ref={stage.canvasRef}
             className={cx(
               "mp-screen",
               r && "mp-screen--review",
               r?.relocating && "mp-screen--pick",
             )}
-            {...(r
+            {...(r?.geometry?.objects !== false && r
               ? {
                   tabIndex: 0,
                   role: "button",
@@ -206,9 +233,16 @@ export function MotionPlayer({
             Loading film…
           </output>
         ) : status === "failed" ? (
-          <p className="mp-note mp-note--error" role="alert">
-            This film couldn't be drawn here.
-          </p>
+          <div className="mp-fail" role="alert">
+            <span className="mp-fail__title">This film can't play right now</span>
+            <span className="mp-fail__body">
+              {FAILURE_COPY[stage.state.reason ?? "paint_failed"]}
+              {r ? " Comments on a whole frame still work." : ""}
+            </span>
+            <Button size="sm" onClick={retry}>
+              Retry
+            </Button>
+          </div>
         ) : null}
       </div>
       <div className="mp-controls">

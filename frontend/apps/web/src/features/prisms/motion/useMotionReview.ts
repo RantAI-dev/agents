@@ -5,6 +5,7 @@ import type { PrismVersionDto, RantaiApi } from "@rantai/api-client";
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { PrismCommentsController } from "../usePrismComments";
 import { browserStore } from "./composer";
+import { useMotionEngine } from "./engine";
 import {
   type MotionReview,
   type ReviewDeps,
@@ -32,6 +33,7 @@ const storage = browserStore();
 export function useMotionReview(o: Options): MotionReview {
   const latest = useRef(o);
   latest.current = o;
+  const engine = useMotionEngine();
   const inputs: ReviewInputs = {
     enabled: o.enabled,
     version: o.version,
@@ -39,6 +41,7 @@ export function useMotionReview(o: Options): MotionReview {
     comments: o.cmt.comments,
     activeId: o.cmt.activeId,
     canEdit: o.cmt.canResolve,
+    engine,
   };
   const make = () => {
     const deps = (): ReviewDeps => {

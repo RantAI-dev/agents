@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fixture from "../../../../../../../tests/fixtures/motion-scenes.json";
-import { type AdapterEvent, type AdapterHost, createInProcessAdapter } from "./adapter";
+import { type AdapterEvent, type AdapterHost, createMotionAdapter } from "./adapter";
 import { buildMotionAnchor, rangeProblem, splitAtCut } from "./anchor";
 import {
   clampFrame,
@@ -103,7 +103,9 @@ function fakeHost() {
   const painted: number[] = [];
   let release: () => void = () => undefined;
   const host: AdapterHost = {
-    paint: (_s, frame) => painted.push(frame),
+    paint: (_s, frame) => {
+      painted.push(frame);
+    },
     prepare: () =>
       new Promise<void>((resolve) => {
         release = resolve;
@@ -124,10 +126,10 @@ function fakeHost() {
   return { host, painted, advance, ready: async () => release() };
 }
 
-describe("the in-process adapter", () => {
+describe("the adapter", () => {
   async function loaded() {
     const fake = fakeHost();
-    const adapter = createInProcessAdapter(fake.host);
+    const adapter = createMotionAdapter(fake.host);
     const events: AdapterEvent[] = [];
     adapter.subscribe((e) => events.push(e));
     adapter.load({ buildKey: "b", version: 1, generation: 1, scene });
@@ -138,7 +140,7 @@ describe("the in-process adapter", () => {
 
   test("nothing is painted before ready; then frame 0 is presented", async () => {
     const fake = fakeHost();
-    const adapter = createInProcessAdapter(fake.host);
+    const adapter = createMotionAdapter(fake.host);
     const events: AdapterEvent[] = [];
     adapter.subscribe((e) => events.push(e));
     adapter.load({ buildKey: "b", version: 1, generation: 1, scene });
@@ -152,7 +154,13 @@ describe("the in-process adapter", () => {
       durationFrames: 90,
       dimensions: { width: 1920, height: 1080 },
     });
-    expect(events[1]).toEqual({ type: "presented", seq: 1, frame: 40, geometryRevision: 1 });
+    expect(events[1]).toEqual({
+      type: "presented",
+      seq: 1,
+      frame: 40,
+      geometryRevision: 1,
+      exact: true,
+    });
   });
 
   test("an older seek never commits over a newer one", async () => {
@@ -181,22 +189,22 @@ describe("the in-process adapter", () => {
     adapter.play(1);
     await advance(500);
     const frozen = adapter.freeze(9);
-    expect(frozen).toEqual({ seq: 9, frame: 15, geometryRevision: 1 });
+    expect(frozen).toEqual({ seq: 9, frame: 15, geometryRevision: 1, exact: true });
     await advance(500);
     expect(adapter.freeze(9)?.frame).toBe(15);
   });
 
   test("a stale load is ignored and a failed one reports", async () => {
     const fake = fakeHost();
-    fake.host.prepare = () => Promise.reject(new Error("x"));
-    const adapter = createInProcessAdapter(fake.host);
+    fake.host.prepare = () => Promise.reject({ code: "asset_unavailable" });
+    const adapter = createMotionAdapter(fake.host);
     const events: AdapterEvent[] = [];
     adapter.subscribe((e) => events.push(e));
     adapter.load({ buildKey: "b", version: 2, generation: 2, scene });
     adapter.load({ buildKey: "a", version: 1, generation: 1, scene });
     await Promise.resolve();
     await Promise.resolve();
-    expect(events).toEqual([{ type: "failed", reason: "assets" }]);
+    expect(events).toEqual([{ type: "failed", reason: "asset_unavailable" }]);
   });
 });
 
@@ -206,7 +214,7 @@ describe("M04 range review", () => {
 
   test("[159, 213) loops over exactly 54 frames and never shows 213", async () => {
     const fake = fakeHost();
-    const adapter = createInProcessAdapter(fake.host);
+    const adapter = createMotionAdapter(fake.host);
     adapter.load({ buildKey: "b", version: 1, generation: 1, scene: film });
     await fake.ready();
     await Promise.resolve();
@@ -227,7 +235,7 @@ describe("M04 range review", () => {
 
   test("selecting, stepping and exiting leave the playhead inside the range", async () => {
     const fake = fakeHost();
-    const adapter = createInProcessAdapter(fake.host);
+    const adapter = createMotionAdapter(fake.host);
     adapter.load({ buildKey: "b", version: 1, generation: 1, scene: film });
     await fake.ready();
     await Promise.resolve();

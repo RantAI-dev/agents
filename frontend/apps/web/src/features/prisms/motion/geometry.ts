@@ -1,9 +1,9 @@
 // The one door to scene geometry for review: hit-tests, projections and the layers a keyboard user
-// can choose. Pins, anchors and the composer use only this interface, so the WebAssembly engine
-// can replace the evaluator behind `evaluatorGeometry` without touching any UI.
+// can choose. Pins, anchors and the composer use only this interface; the engine answers it
+// (spec §11.13), and a frame-only stand-in keeps whole-frame comments working when it cannot load.
 
-import { apply, hitTestAll, placedLayers, shotAt } from "./evaluate";
-import type { MotionLayer, MotionScene } from "./scene";
+import type { MotionFilm } from "@rantai/motion-engine";
+import { type MotionLayer, type MotionScene, shotAt } from "./scene";
 
 /** A point on the stage, 0–1 on each axis; outside that range lies in the letterbox. */
 export interface StagePoint {
@@ -44,51 +44,79 @@ export interface MotionGeometry {
   inTransition(frame: number): boolean;
   /** The id of the shot that owns a film frame. */
   shotIdAt(frame: number): string | null;
+  /** Object pins need the engine; without it only whole-frame comments are offered. */
+  readonly objects: boolean;
+  /** Frees the engine film behind it, if any. */
+  dispose(): void;
 }
 
 function layerName(layer: MotionLayer): string {
   return layer.name.trim() || layer.id;
 }
 
-/** The milestone-1 evaluator behind the geometry interface. */
-export function evaluatorGeometry(scene: MotionScene): MotionGeometry {
+const inStage = (p: StagePoint) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1;
+
+/** The engine behind the geometry interface, for one version's validated scene. */
+export function engineGeometry(film: MotionFilm, scene: MotionScene): MotionGeometry {
   const names = new Map<string, string>();
   for (const shot of scene.scenes) for (const l of shot.layers) names.set(l.id, layerName(l));
-  const toStage = (p: { x: number; y: number }): StagePoint => ({
-    x: p.x / scene.width,
-    y: p.y / scene.height,
-  });
   const hitTest = (frame: number, point: StagePoint): GeometryHit[] =>
-    hitTestAll(scene, frame, point).map((h) => ({
+    film.hitTest(frame, point.x, point.y).map((h) => ({
       layerId: h.layerId,
       name: names.get(h.layerId) ?? h.layerId,
-      local: h.local,
+      local: { x: h.local[0], y: h.local[1] },
     }));
   const stageOf = (frame: number, layerId: string, local: StagePoint): StagePoint | null => {
-    const placed = placedLayers(scene, frame).find((p) => p.layer.id === layerId);
-    if (!placed || placed.pose.opacity <= 0) return null;
-    const [left, top, width, height] = placed.layer.box;
-    return toStage(apply(placed.matrix, { x: left + local.x * width, y: top + local.y * height }));
+    const pose = film.pose(frame, layerId);
+    if (!pose?.visible || pose.effectiveOpacity <= 0) return null;
+    const p = film.project(frame, layerId, local.x, local.y);
+    return p ? { x: p[0], y: p[1] } : null;
   };
   return {
     width: scene.width,
     height: scene.height,
+    objects: true,
     hitTest,
     stageOf,
     project(frame, layerId, local) {
       const stage = stageOf(frame, layerId, local);
-      if (!stage || !(stage.x >= 0 && stage.x <= 1 && stage.y >= 0 && stage.y <= 1)) return null;
+      if (!stage || !inStage(stage)) return null;
       // Covered by a layer painted above it at that point: the pin would point at something else.
       if (hitTest(frame, stage)[0]?.layerId !== layerId) return null;
       return stage;
     },
     layersAt(frame) {
-      return placedLayers(scene, frame)
-        .filter((p) => p.pose.opacity > 0)
+      const shot = shotAt(scene, frame);
+      if (!shot) return [];
+      // Paint order is z, then declaration (§11.12); the list reads topmost first.
+      return shot.layers
+        .map((layer, index) => ({ layer, index }))
+        .sort((a, b) => a.layer.z - b.layer.z || a.index - b.index)
         .reverse()
-        .map((p) => ({ layerId: p.layer.id, name: layerName(p.layer) }));
+        .filter(({ layer }) => {
+          const pose = film.pose(frame, layer.id);
+          return pose?.visible === true && pose.effectiveOpacity > 0;
+        })
+        .map(({ layer }) => ({ layerId: layer.id, name: layerName(layer) }));
     },
+    inTransition: (frame) => film.transitionAt(frame) !== null,
+    shotIdAt: (frame) => film.shotAt(frame),
+    dispose: () => film.free(),
+  };
+}
+
+/** No engine: the timeline still knows its shots, but nothing on the picture can be targeted. */
+export function frameOnlyGeometry(scene: MotionScene): MotionGeometry {
+  return {
+    width: scene.width,
+    height: scene.height,
+    objects: false,
+    hitTest: () => [],
+    stageOf: () => null,
+    project: () => null,
+    layersAt: () => [],
     inTransition: () => false,
     shotIdAt: (frame) => shotAt(scene, frame)?.id ?? null,
+    dispose: () => undefined,
   };
 }
