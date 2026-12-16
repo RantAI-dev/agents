@@ -21,7 +21,20 @@ export const HUMAN_KIND_LABELS: Record<PrismKind, string> = {
   svg: "Visual",
   markdown: "Document",
   code: "Script",
+  motion: "Motion",
 };
+
+/** What "Start from a blank canvas" offers, in order. */
+export const BLANK_FORMATS: readonly { kind: PrismKind; label: string }[] = [
+  { kind: "react", label: "Interactive App" },
+  { kind: "deck", label: "Slide Deck" },
+  { kind: "motion", label: "Motion" },
+  { kind: "mermaid", label: "Diagram" },
+  { kind: "markdown", label: "Document" },
+  { kind: "svg", label: "Visual Graphic" },
+  { kind: "code", label: "Runnable Script" },
+  { kind: "html", label: "Static Web Page" },
+];
 
 export const PRISM_TEMPLATES: readonly PrismTemplate[] = [
   {
@@ -65,6 +78,16 @@ export const PRISM_TEMPLATES: readonly PrismTemplate[] = [
       "Write an editorial Product Launch Brief document with an executive summary, target customer & pain points, measurable launch KPIs table, phased rollout checklist (Internal Beta → Design Partners → GA), and top 3 operational risks with concrete mitigations.",
     coverKind: "markdown",
     accent: "sand",
+  },
+  {
+    id: "launch-film",
+    title: "Product Launch Film",
+    category: "Motion",
+    summary: "A short animated spot: headline reveal, product moment, and a closing line.",
+    brief:
+      "Make a short product launch film with three shots: a headline reveal, the product with one supporting line, and an end card with the call to action. Show me the storyboard before building it.",
+    coverKind: "motion",
+    accent: "warm",
   },
 ];
 
@@ -201,6 +224,23 @@ export function PrismCardCover({
             <rect x="42" y="62" width="112" height="6" rx="3" className="pz-cv-line-muted" />
             <rect x="42" y="78" width="148" height="6" rx="3" className="pz-cv-line-muted" />
             <rect x="28" y="96" width="90" height="22" rx="6" className="pz-cv-tile-accent" />
+          </svg>
+        </div>
+      );
+    case "motion":
+      return (
+        <div className={`pz-cover pz-cover--motion pz-cover--${variant}`} aria-hidden="true">
+          <svg viewBox="0 0 280 150" className="pz-cover__svg" role="presentation">
+            <rect x="14" y="14" width="252" height="122" rx="10" className="pz-cv-sheet" />
+            <rect x="30" y="28" width="220" height="70" rx="7" className="pz-cv-tile" />
+            <rect x="46" y="48" width="84" height="9" rx="3.5" className="pz-cv-line-strong" />
+            <rect x="46" y="63" width="58" height="6" rx="3" className="pz-cv-line-muted" />
+            <circle cx="206" cy="63" r="19" className="pz-cv-tile-accent" />
+            <path d="M200 54 L214 63 L200 72 Z" className="pz-cv-dot" />
+            <rect x="30" y="110" width="70" height="12" rx="4" className="pz-cv-tile-accent" />
+            <rect x="104" y="110" width="88" height="12" rx="4" className="pz-cv-tile" />
+            <rect x="196" y="110" width="54" height="12" rx="4" className="pz-cv-tile" />
+            <rect x="128" y="104" width="2.5" height="24" rx="1.25" className="pz-cv-line-strong" />
           </svg>
         </div>
       );

@@ -47,6 +47,7 @@ const KIND_ALIASES: Record<string, PrismKind> = {
   deck: "deck",
   slides: "deck",
   presentation: "deck",
+  motion: "motion",
   markdown: "markdown",
   md: "markdown",
   document: "markdown",
@@ -77,6 +78,7 @@ export const DEFAULT_TITLES: Record<PrismKind, string> = {
   deck: "Slide Deck",
   markdown: "Document",
   code: "Code",
+  motion: "Motion",
 };
 
 const LANGUAGE_NAMES: Record<CodeLanguage, string> = {
@@ -102,6 +104,8 @@ export function artifactSubtitle(kind: PrismKind, language: CodeLanguage | null)
       return "Document";
     case "code":
       return `${LANGUAGE_NAMES[language ?? "python"]} · Runnable`;
+    case "motion":
+      return "Motion";
   }
 }
 

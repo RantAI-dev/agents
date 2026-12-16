@@ -7,6 +7,7 @@ import { DeckPlayer } from "./DeckPlayer";
 import { CodeView } from "./SourceViews";
 import { SvgViewer } from "./SvgViewer";
 import { CanvasGlyph } from "./canvasGlyphs";
+import { MotionPreview } from "./motion/MotionPreview";
 import type { PendingAnchor, PreviewPin } from "./prismComments";
 import {
   type BridgeMessage,
@@ -61,6 +62,18 @@ export function PrismPreview(props: PrismPreviewProps) {
         title={title}
         api={api}
         {...(live ? { prismId, version } : {})}
+      />
+    );
+  }
+  if (kind === "motion") {
+    const assetUrl = props.fileUrl ?? (api ? (id: string) => api.fileContentUrl(id) : undefined);
+    return (
+      <MotionPreview
+        body={body}
+        title={title}
+        prismId={prismId}
+        version={version}
+        fileUrl={assetUrl}
       />
     );
   }

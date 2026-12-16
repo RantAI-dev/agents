@@ -31,6 +31,21 @@ const PATHS = {
   pencil: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"],
   trash: ["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6", "M10 11v6", "M14 11v6"],
   diff: ["M12 5v14", "M5 12h14", "M5 19h14"],
+  film: [
+    "M4 5h16v14H4z",
+    "M8 5v14",
+    "M16 5v14",
+    "M4 9.5h4",
+    "M4 14.5h4",
+    "M16 9.5h4",
+    "M16 14.5h4",
+  ],
+  pause: ["M8 5v14", "M16 5v14"],
+  "frame-back": ["M6 5v14", "M18 5.5 9 12l9 6.5z"],
+  "frame-next": ["M18 5v14", "M6 5.5 15 12l-9 6.5z"],
+  "second-back": ["M11.5 6 4 12l7.5 6z", "M20 6l-7.5 6 7.5 6z"],
+  "second-next": ["M12.5 6 20 12l-7.5 6z", "M4 6l7.5 6L4 18z"],
+  loop: ["m17 2 3 3-3 3", "M4 11V9a4 4 0 0 1 4-4h12", "m7 22-3-3 3-3", "M20 13v2a4 4 0 0 1-4 4H4"],
 } as const;
 
 export type CanvasGlyphName = keyof typeof PATHS;
@@ -71,4 +86,5 @@ export const KIND_GLYPHS: Record<PrismKind, CanvasGlyphName> = {
   deck: "slides",
   markdown: "doc",
   code: "terminal",
+  motion: "film",
 };

@@ -12,6 +12,7 @@ import {
   type ValidateDeckResponse,
 } from "@rantai/api-client";
 import type { components } from "@rantai/contracts";
+import { starterScene } from "./motion/starter";
 
 export type DeckDocument = components["schemas"]["DeckDocument"];
 export type ManifestFileEntry = components["schemas"]["ManifestFileEntry"];
@@ -25,6 +26,7 @@ export const PRISM_KINDS: readonly PrismKind[] = [
   "svg",
   "deck",
   "code",
+  "motion",
 ];
 export const KIND_FILTERS: readonly KindFilter[] = ["all", ...PRISM_KINDS];
 
@@ -36,6 +38,7 @@ export const KIND_LABELS: Record<PrismKind, string> = {
   svg: "SVG",
   deck: "Deck",
   code: "Code",
+  motion: "Motion",
 };
 
 export function asPrismKind(kind: string): PrismKind {
@@ -50,6 +53,7 @@ const FILES: Record<PrismKind, { path: string; contentType: string }> = {
   svg: { path: "image.svg", contentType: "image/svg+xml" },
   deck: { path: "deck.json", contentType: "application/json" },
   code: { path: "main.ts", contentType: "text/plain" },
+  motion: { path: "motion.json", contentType: "application/json" },
 };
 
 const CODE_FILES: Record<CodeLanguage, { path: string; contentType: string }> = {
@@ -84,6 +88,8 @@ export function starterBody(kind: PrismKind, title: string): string {
       return `${JSON.stringify(starterDeck(t), null, 2)}\n`;
     case "code":
       return `// ${t}\n`;
+    case "motion":
+      return `${JSON.stringify(starterScene(t), null, 2)}\n`;
   }
 }
 
