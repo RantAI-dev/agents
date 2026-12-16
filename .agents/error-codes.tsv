@@ -36,3 +36,4 @@ prism_conflict	409	A newer version of this Prism exists. Confirm the version to 
 prism_draft_not_saved	409	This artifact is an unfinished draft and cannot be saved as a Prism.
 prism_answer_truncated	409	This answer was cut off at the output limit. Save the incomplete part to keep it.
 prism_placeholder_unrestored	400	This Prism contains a placeholder whose original value is no longer available.
+motion_invalid	400	The Motion Prism scene is not valid.

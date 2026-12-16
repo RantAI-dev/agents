@@ -1,4 +1,4 @@
-//! Prism scenarios (50): every check calls the production code in
+//! Prism scenarios (51): every check calls the production code in
 //! `agents-prism` / `agents-sandbox`, never a local copy.
 //!
 //! Each refusal scenario breaks exactly one rule on an otherwise-valid

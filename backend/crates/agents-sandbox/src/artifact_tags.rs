@@ -391,6 +391,7 @@ fn kind_of(named: &str, body: &str, language: Option<&str>) -> PrismKind {
         "svg" => return PrismKind::Svg,
         "mermaid" => return PrismKind::Mermaid,
         "deck" | "slides" | "presentation" => return PrismKind::Deck,
+        "motion" => return PrismKind::Motion,
         "markdown" | "md" | "document" => return PrismKind::Markdown,
         "code" | "python" | "py" | "javascript" | "js" | "typescript" | "ts" => {
             return PrismKind::Code;
@@ -433,6 +434,7 @@ pub fn default_title(kind: PrismKind) -> &'static str {
         PrismKind::Deck => "Slide Deck",
         PrismKind::Markdown => "Document",
         PrismKind::Code => "Code",
+        PrismKind::Motion => "Motion",
     }
 }
 
@@ -520,6 +522,7 @@ pub const fn kind_slug(kind: PrismKind) -> &'static str {
         PrismKind::Svg => "svg",
         PrismKind::Deck => "deck",
         PrismKind::Code => "code",
+        PrismKind::Motion => "motion",
     }
 }
 

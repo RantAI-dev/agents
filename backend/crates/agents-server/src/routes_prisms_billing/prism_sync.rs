@@ -219,6 +219,7 @@ async fn duplicate_prism(
             return Err(ApiError::new(ErrorCode::InvalidRequest));
         }
 
+        super::prism_save_helpers::validate_motion_body(kind, &body_content)?;
         let new_id = Uuid::now_v7();
         let (default_entry, content_type) = match kind {
             PrismKind::Html => ("index.html", "text/html"),
@@ -226,6 +227,7 @@ async fn duplicate_prism(
             PrismKind::Svg => ("image.svg", "image/svg+xml"),
             PrismKind::Mermaid => ("diagram.mmd", "text/vnd.mermaid"),
             PrismKind::Deck => ("deck.json", "application/json"),
+            PrismKind::Motion => ("motion.json", "application/json"),
             PrismKind::Markdown => ("README.md", "text/markdown"),
             PrismKind::Code => ("main.py", "text/plain"),
         };

@@ -2,10 +2,10 @@
 //!
 //! Each fixture under `fixtures/prism/` is a recorded assistant answer run
 //! through the real `<rantai-artifact>` parser (`agents-sandbox`), then the
-//! production validator/renderer for its kind. Good answers cover all seven
+//! production validator/renderer for its kind. Good answers cover all eight
 //! kinds; the bad ones pin the parser's incomplete/fenced/nested behaviours.
 
-use agents_prism::{PrismKind, svg_diagnostics};
+use agents_prism::{PrismKind, svg_diagnostics, validate_scene};
 use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug, parse_answer_artifacts};
 use agents_sandbox::markdown::render_markdown_document;
 use agents_sandbox::render::build_mermaid_entry_source;
@@ -23,6 +23,7 @@ const GOOD_HTML: &str = include_str!("../../fixtures/prism/good-html.txt");
 const GOOD_SVG: &str = include_str!("../../fixtures/prism/good-svg.txt");
 const GOOD_MERMAID: &str = include_str!("../../fixtures/prism/good-mermaid.txt");
 const GOOD_DECK: &str = include_str!("../../fixtures/prism/good-deck.txt");
+const GOOD_MOTION: &str = include_str!("../../fixtures/prism/good-motion.txt");
 const GOOD_CODE: &str = include_str!("../../fixtures/prism/good-code.txt");
 const GOOD_MARKDOWN: &str = include_str!("../../fixtures/prism/good-markdown.txt");
 const BROKEN_BEFORE_CLOSE: &str = include_str!("../../fixtures/prism/broken-before-close.txt");
@@ -118,6 +119,19 @@ async fn replay_good_deck() -> Result<String, String> {
     Ok("recorded deck answer parsed, validated and rendered".to_owned())
 }
 
+async fn replay_good_motion() -> Result<String, String> {
+    let artifact = only_artifact(GOOD_MOTION)?;
+    crate::check(
+        artifact.kind == PrismKind::Motion && !artifact.incomplete,
+        "replay motion must parse as a complete motion artifact",
+    )?;
+    crate::check(
+        validate_scene(artifact.body.as_bytes()).is_ok(),
+        "replay motion body must validate",
+    )?;
+    Ok("recorded motion answer parsed and validated".to_owned())
+}
+
 async fn replay_good_code() -> Result<String, String> {
     let artifact = only_artifact(GOOD_CODE)?;
     crate::check(
@@ -198,13 +212,14 @@ async fn replay_quoted_gt_in_attribute() -> Result<String, String> {
     Ok("quoted > kept inside the title attribute".to_owned())
 }
 
-async fn replay_covers_all_seven_kinds() -> Result<String, String> {
+async fn replay_covers_all_eight_kinds() -> Result<String, String> {
     let goods = [
         GOOD_REACT,
         GOOD_HTML,
         GOOD_SVG,
         GOOD_MERMAID,
         GOOD_DECK,
+        GOOD_MOTION,
         GOOD_CODE,
         GOOD_MARKDOWN,
     ];
@@ -214,14 +229,14 @@ async fn replay_covers_all_seven_kinds() -> Result<String, String> {
         kinds.push(kind_slug(artifact.kind));
     }
     for expected in [
-        "react", "html", "svg", "mermaid", "deck", "code", "markdown",
+        "react", "html", "svg", "mermaid", "deck", "motion", "code", "markdown",
     ] {
         crate::check(
             kinds.contains(&expected),
             &format!("no replay scenario for kind {expected}"),
         )?;
     }
-    Ok("all seven kinds have a recorded replay scenario".to_owned())
+    Ok("all eight kinds have a recorded replay scenario".to_owned())
 }
 
 /// Runs the twelve replay scenarios in a stable order.
@@ -238,6 +253,7 @@ pub(super) async fn run() -> Vec<ScenarioResult> {
         case!("replay_good_svg", replay_good_svg()),
         case!("replay_good_mermaid", replay_good_mermaid()),
         case!("replay_good_deck", replay_good_deck()),
+        case!("replay_good_motion", replay_good_motion()),
         case!("replay_good_code", replay_good_code()),
         case!("replay_good_markdown", replay_good_markdown()),
         case!(
@@ -257,8 +273,8 @@ pub(super) async fn run() -> Vec<ScenarioResult> {
             replay_quoted_gt_in_attribute()
         ),
         case!(
-            "replay_covers_all_seven_kinds",
-            replay_covers_all_seven_kinds()
+            "replay_covers_all_eight_kinds",
+            replay_covers_all_eight_kinds()
         ),
     ]
 }

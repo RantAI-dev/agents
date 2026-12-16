@@ -31,6 +31,7 @@ pub enum ErrorCode {
     PrismDraftNotSaved,
     PrismAnswerTruncated,
     PrismPlaceholderUnrestored,
+    MotionInvalid,
 }
 
 #[rustfmt::skip]
@@ -63,6 +64,7 @@ impl ErrorCode {
         ErrorCode::PrismDraftNotSaved,
         ErrorCode::PrismAnswerTruncated,
         ErrorCode::PrismPlaceholderUnrestored,
+        ErrorCode::MotionInvalid,
     ];
 
     /// The string sent to clients.
@@ -95,6 +97,7 @@ impl ErrorCode {
             Self::PrismDraftNotSaved => "prism_draft_not_saved",
             Self::PrismAnswerTruncated => "prism_answer_truncated",
             Self::PrismPlaceholderUnrestored => "prism_placeholder_unrestored",
+            Self::MotionInvalid => "motion_invalid",
         }
     }
 
@@ -129,6 +132,7 @@ impl ErrorCode {
             Self::PrismDraftNotSaved => 409,
             Self::PrismAnswerTruncated => 409,
             Self::PrismPlaceholderUnrestored => 400,
+            Self::MotionInvalid => 400,
         }
     }
 
@@ -163,6 +167,7 @@ impl ErrorCode {
             Self::PrismDraftNotSaved => "This artifact is an unfinished draft and cannot be saved as a Prism.",
             Self::PrismAnswerTruncated => "This answer was cut off at the output limit. Save the incomplete part to keep it.",
             Self::PrismPlaceholderUnrestored => "This Prism contains a placeholder whose original value is no longer available.",
+            Self::MotionInvalid => "The Motion Prism scene is not valid.",
         }
     }
 }

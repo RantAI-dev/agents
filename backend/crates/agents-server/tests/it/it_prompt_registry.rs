@@ -369,7 +369,7 @@ async fn provenance_is_stamped_for_model_turns_and_null_for_echo_turns() -> Test
     for needle in [
         "platform_rules@1",
         "default_style@1",
-        "artifact_contract@4",
+        "artifact_contract@5",
         "canvas_craft@2",
         "art_direction@3",
         "tool_loop@1",

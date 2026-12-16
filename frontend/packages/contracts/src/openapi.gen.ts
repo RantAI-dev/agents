@@ -5548,7 +5548,7 @@ export interface components {
             edit: components["schemas"]["PrismEditIntent"];
         };
         /** @enum {string} */
-        PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code";
+        PrismKind: "html" | "react" | "markdown" | "mermaid" | "svg" | "deck" | "code" | "motion";
         /** @description One Prism named by a turn: attached for reference, or open beside the chat. */
         PrismRef: {
             /** Format: uuid */

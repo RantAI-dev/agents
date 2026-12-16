@@ -1114,7 +1114,7 @@ mod tests {
         for rev in [
             "platform_rules@1",
             "default_style@1",
-            "artifact_contract@4",
+            "artifact_contract@5",
             "canvas_craft@2",
             "art_direction@3",
             "answer_length@1",
@@ -1430,7 +1430,8 @@ mod tests {
     /// Raised from 5,478 for artifact_contract@3: the rules for when to make a Prism, what each
     /// kind can run, and the deck schema, which models otherwise had to guess.
     /// Raised from 7,240 for artifact_contract@4: states the 10 MiB per-file output limit.
-    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 7_265;
+    /// Raised from 7,265 for artifact_contract@5: documents the `motion` scene JSON contract.
+    const DEFAULT_CHAT_PROMPT_BUDGET_BYTES: usize = 8_503;
 
     #[test]
     fn default_chat_prompt_stays_within_budget() {

@@ -34,6 +34,7 @@ fn human_kind_label(kind: &str) -> &'static str {
     match kind {
         "react" | "html" => "Interactive App",
         "deck" => "Slide Deck",
+        "motion" => "Motion",
         "mermaid" => "Diagram",
         "svg" => "Visual",
         "markdown" => "Document",

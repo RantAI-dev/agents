@@ -4,6 +4,7 @@
 use crate::common::*;
 
 mod identity;
+mod motion;
 mod r3b_fixes;
 mod r4b_fixes;
 

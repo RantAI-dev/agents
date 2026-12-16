@@ -20807,7 +20807,8 @@
           "mermaid",
           "svg",
           "deck",
-          "code"
+          "code",
+          "motion"
         ]
       },
       "PrismRef": {

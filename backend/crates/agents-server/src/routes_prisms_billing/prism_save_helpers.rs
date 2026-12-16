@@ -24,6 +24,7 @@ pub(super) fn prism_kind_str(kind: PrismKind) -> &'static str {
         PrismKind::Svg => "svg",
         PrismKind::Deck => "deck",
         PrismKind::Code => "code",
+        PrismKind::Motion => "motion",
     }
 }
 
@@ -36,8 +37,22 @@ pub(super) fn parse_prism_kind(value: &str) -> Option<PrismKind> {
         "svg" => Some(PrismKind::Svg),
         "deck" => Some(PrismKind::Deck),
         "code" => Some(PrismKind::Code),
+        "motion" => Some(PrismKind::Motion),
         _ => None,
     }
+}
+
+/// A Motion version body must pass the typed scene validator before it is stored.
+pub(super) fn validate_motion_body(kind: PrismKind, body: &str) -> Result<(), ApiError> {
+    if kind != PrismKind::Motion {
+        return Ok(());
+    }
+    agents_prism::validate_scene(body.as_bytes())
+        .map(|_| ())
+        .map_err(|err| {
+            ApiError::new(ErrorCode::MotionInvalid)
+                .details(serde_json::json!({ "code": err.code(), "path": err.path() }))
+        })
 }
 
 /// Replaces any caller-supplied metadata for the entry file with the size and digest derived
@@ -371,6 +386,7 @@ pub fn entry_file_for(kind: PrismKind, language: Option<CodeLanguage>) -> String
         PrismKind::Svg => "image.svg",
         PrismKind::Mermaid => "diagram.mmd",
         PrismKind::Deck => "deck.json",
+        PrismKind::Motion => "motion.json",
         PrismKind::Markdown => "README.md",
         PrismKind::Code => match language {
             Some(CodeLanguage::Javascript) => "main.js",
@@ -388,6 +404,7 @@ pub fn content_type_for(kind: PrismKind) -> &'static str {
         PrismKind::Svg => "image/svg+xml",
         PrismKind::Mermaid => "text/vnd.mermaid",
         PrismKind::Deck => "application/json",
+        PrismKind::Motion => "application/json",
         PrismKind::Markdown => "text/markdown",
         PrismKind::Code => "text/plain",
     }

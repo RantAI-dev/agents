@@ -1,0 +1,5 @@
+Here is the film.
+
+<rantai-artifact id="film" kind="motion" title="Film">
+{"schema":1,"width":1920,"height":1080,"fps":30,"durationFrames":90,"background":"#ffd382","seed":819,"assets":[],"scenes":[{"id":"reveal","name":"Reveal","startFrame":0,"durationFrames":90,"layers":[{"id":"dot","type":"shape","name":"Dot","z":0,"inFrame":0,"outFrameExclusive":90,"box":[900,800,120,120],"shape":"ellipse","fill":"#ff8a00"}]}]}
+</rantai-artifact>

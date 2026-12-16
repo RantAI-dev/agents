@@ -1,8 +1,9 @@
-//! Prisms (7 kinds), immutable version manifests, Design Systems, and signed preview URLs (M4).
+//! Prisms (8 kinds), immutable version manifests, Design Systems, and signed preview URLs (M4).
 
 pub mod content_origin;
 pub mod design_system;
 pub mod manifest;
+pub mod motion;
 pub mod patching;
 pub mod svg;
 
@@ -13,6 +14,7 @@ pub use content_origin::{
 };
 pub use design_system::{DesignSystemSpec, compile_design_prompt};
 pub use manifest::{ManifestFileEntry, PrismVersionManifest, build_manifest, manifest_object_key};
+pub use motion::{MotionError, Scene, validate_scene};
 pub use patching::{
     CommentBridgeHandshake, PatchOptions, RidPatchOp, apply_data_rid_patches,
     apply_data_rid_patches_with_options, verify_bridge_message,
@@ -89,6 +91,7 @@ pub enum PrismKind {
     Svg,
     Deck,
     Code,
+    Motion,
 }
 
 #[cfg(test)]

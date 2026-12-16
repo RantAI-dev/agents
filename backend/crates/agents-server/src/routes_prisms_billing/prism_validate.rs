@@ -9,7 +9,7 @@
 use agents_auth::sessions::Principal;
 use agents_db::TenantTx;
 use agents_kernel::ApiError;
-use agents_prism::svg_diagnostics;
+use agents_prism::{svg_diagnostics, validate_scene};
 use agents_sandbox::{
     DeckDocument, ResolvedDesignPalette, SandboxExecError, deck_raw_diagnostics,
     evaluate_preview_check, has_mountable_react_export, validate_deck,
@@ -228,6 +228,14 @@ pub(crate) async fn validate_body(
                 outcome("invalid", diagnostics, body)
             }
         }
+        "motion" => match validate_scene(body.as_bytes()) {
+            Ok(_) => outcome("ok", Vec::new(), body),
+            Err(err) => outcome(
+                "invalid",
+                vec![format!("{} at {}", err.code(), err.path())],
+                body,
+            ),
+        },
         "mermaid" => {
             if body.trim().is_empty() {
                 return outcome("invalid", vec!["empty Mermaid diagram".to_owned()], body);
@@ -634,6 +642,37 @@ mod tests {
         assert_eq!(
             validate_body(&state, "deck", "T", theme, None).await.status,
             "invalid"
+        );
+    }
+
+    #[tokio::test]
+    async fn motion_scenes_pass_the_build_check_only_when_valid() {
+        let state = AppState::default();
+        let good = serde_json::json!({
+            "schema": 1, "width": 1920, "height": 1080, "fps": 30,
+            "durationFrames": 90, "background": "#ffd382", "seed": 819, "assets": [],
+            "scenes": [{
+                "id": "reveal", "name": "Reveal", "startFrame": 0, "durationFrames": 90,
+                "layers": [{
+                    "id": "dot", "type": "shape", "name": "Dot", "z": 0,
+                    "inFrame": 0, "outFrameExclusive": 90, "box": [0, 0, 10, 10],
+                    "shape": "ellipse", "fill": "#ff8a00"
+                }]
+            }]
+        })
+        .to_string();
+        let checked = validate_body(&state, "motion", "T", &good, None).await;
+        assert_eq!(checked.status, "ok", "{:?}", checked.diagnostics);
+        let bad = good.replace("\"schema\":1", "\"schema\":2");
+        let checked = validate_body(&state, "motion", "T", &bad, None).await;
+        assert_eq!(checked.status, "invalid");
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("schema_unsupported") && d.contains("/schema")),
+            "{:?}",
+            checked.diagnostics
         );
     }
 
