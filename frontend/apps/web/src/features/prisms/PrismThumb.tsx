@@ -3,6 +3,8 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from "rea
 import { pageSnippet } from "../knowledge/kbFiles";
 import { SlideView } from "./DeckPlayer";
 import { motionPoster } from "./motion/MotionPreview";
+import { motionMedia } from "./motion/media";
+import type { MotionMedia } from "./motion/useMotionStage";
 import "./prismThumb.css";
 import { asPrismKind, parseDeck, shownVersion } from "./prismModel";
 import {
@@ -115,12 +117,9 @@ function PageThumb({ html, width }: { html: string; width: number }) {
 }
 
 /** The content of a Prism at card size, or null when there is nothing to draw. */
-export function thumbOf(
-  { kind, source }: ThumbContent,
-  fileUrl?: (fileId: string) => string,
-): ReactNode {
+export function thumbOf({ kind, source }: ThumbContent, media?: MotionMedia): ReactNode {
   if (!source.trim()) return null;
-  if (kind === "motion") return motionPoster(source, fileUrl);
+  if (kind === "motion") return motionPoster(source, media);
   if (isFrameKind(kind)) {
     return <PageThumb html={source} width={kind === "mermaid" ? DIAGRAM_WIDTH : PAGE_WIDTH} />;
   }
@@ -186,7 +185,7 @@ export function PrismThumb({ api, prism }: { api?: RantaiApi | undefined; prism:
     <div ref={ref} className="pt" aria-hidden="true" inert>
       {(near &&
         source !== null &&
-        thumbOf({ kind, source }, api && ((f) => api.fileContentUrl(f)))) || (
+        thumbOf({ kind, source }, api && motionMedia(api, id, version))) || (
         <PrismCardCover kind={kind} />
       )}
     </div>

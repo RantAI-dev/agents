@@ -18,7 +18,7 @@ import {
   parseAttributes,
   unwrapFence,
 } from "../workspace/artifacts";
-import { parseMotion } from "./motion/validate";
+import { checkNow, savedScene } from "./motion/engine";
 import { PrismConflictError, parseDeck } from "./prismModel";
 
 const FENCE_LANG: Record<PrismKind, string> = {
@@ -161,7 +161,8 @@ function isKind(kind: PrismKind, source: string): boolean {
     case "code":
       return !WHOLE_PAGE.test(source) && !/^\s*<svg[\s>]/i.test(source);
     case "motion":
-      return parseMotion(source).ok;
+      // Before the engine loads, the shape is enough to recognize a film: saving re-validates it.
+      return checkNow(source)?.ok ?? savedScene(source) !== null;
   }
 }
 

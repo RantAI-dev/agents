@@ -21,7 +21,7 @@ import {
   splitDraft,
   withBounds,
 } from "./composer";
-import { type EngineState, geometryCache } from "./engine";
+import { type EngineState, type SceneCheck, geometryCache } from "./engine";
 import type { MotionGeometry } from "./geometry";
 import { type Capture, type FrozenFrame, captureChoices, layerChoices } from "./pins";
 import type { PlayRange } from "./playback";
@@ -34,7 +34,6 @@ import {
   scenesByVersion,
 } from "./reviewModel";
 import type { MotionScene } from "./scene";
-import type { MotionParse } from "./validate";
 
 type CommandBody =
   | { version: number; kind: "seek"; frame: number }
@@ -50,7 +49,7 @@ export interface PendingNote {
   target: string;
 }
 
-export interface MotionReview {
+export interface ReviewCore {
   prismId: string;
   version: number;
   latest: number;
@@ -151,7 +150,7 @@ interface State {
 }
 
 export interface ReviewStore {
-  getSnapshot: () => MotionReview;
+  getSnapshot: () => ReviewCore;
   subscribe: (listener: () => void) => () => void;
   /** Takes the page's current inputs; the next snapshot reflects them. Never notifies. */
   sync: (inputs: ReviewInputs) => void;
@@ -178,10 +177,10 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     seen: drafts.loadSeen(first.storage, first.prismId),
   };
   let inputs = initial;
-  let scenes: Map<number, MotionParse> = new Map();
-  let scenesOf: readonly PrismVersionDto[] | null = null;
+  let scenes: Map<number, SceneCheck> = new Map();
+  let scenesOf: { versions: readonly PrismVersionDto[]; engine: EngineState } | null = null;
   const geometries = geometryCache();
-  let snapshot: MotionReview | null = null;
+  let snapshot: ReviewCore | null = null;
   let nonce = 0;
   let freezer: (() => FrozenFrame | null) | null = null;
   let primed = Object.keys(s.seen).length > 0;
@@ -492,10 +491,10 @@ export function createReviewStore(depsOf: () => ReviewDeps, initial: ReviewInput
     sceneFor,
   };
 
-  function build(): MotionReview {
-    if (scenesOf !== inputs.versions) {
-      scenesOf = inputs.versions;
-      scenes = scenesByVersion(inputs.enabled ? inputs.versions : []);
+  function build(): ReviewCore {
+    if (scenesOf?.versions !== inputs.versions || scenesOf.engine !== inputs.engine) {
+      scenesOf = { versions: inputs.versions, engine: inputs.engine };
+      scenes = scenesByVersion(inputs.enabled ? inputs.versions : [], inputs.engine);
       forget();
     }
     const { version } = inputs;

@@ -18,8 +18,6 @@ export interface HostDeps {
   post: (message: FromWorker, transfer?: Transferable[]) => void;
   initEngine: (module: WebAssembly.Module) => Promise<void>;
   now: () => number;
-  /** Turns a non-PNG still into a normalized PNG; absent where the realm has no image decoder. */
-  normalizeStill?: (still: StillBytes) => Promise<Uint8Array>;
   /** Decodes a PNG for the fast path; absent where there is no canvas. */
   decodeImage?: (png: Uint8Array) => Promise<CanvasImageSource>;
   /** Whether the canvas can replay draw lists within T3; without it live frames stay exact. */
@@ -77,13 +75,9 @@ export function createEngineHost(deps: HostDeps) {
   async function stillsFor(film: MotionFilm, list: StillBytes[]) {
     const images = new Map<string, CanvasImageSource>();
     for (const still of list) {
-      let png = still.bytes;
-      if (!isPng(png)) {
-        if (!deps.normalizeStill) throw new EngineError("asset_unavailable");
-        png = await deps.normalizeStill(still).catch(() => {
-          throw new EngineError("asset_unavailable");
-        });
-      }
+      const png = still.bytes;
+      // Only the server normalizes images (§7.5); anything else is refused, never decoded here.
+      if (!isPng(png)) throw new EngineError("asset_unavailable");
       film.addStillPng(still.assetId, png);
       if (deps.decodeImage) images.set(still.assetId, await deps.decodeImage(png));
     }
