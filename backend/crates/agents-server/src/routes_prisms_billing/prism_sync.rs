@@ -592,9 +592,12 @@ async fn save_chat_prism(
         }
         let principal = authenticate(&state, &method, &uri, &headers).await?;
         let mut tx = tenant_tx(&state, &principal).await?;
+        // Lock the chat session row `FOR UPDATE` first (matching `turn_store` and `prism_repair`)
+        // so manual saves, follow-up turns, and background repair publications serialize on the
+        // session before touching `chat_prism_bindings` or `prisms`.
         let chat_row: Option<(bool,)> = sqlx::query_as(
             "SELECT is_incognito FROM chat_sessions \
-             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL",
+             WHERE tenant_id = $1 AND id = $2 AND user_id = $3 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(principal.tenant_id.as_uuid())
         .bind(chat_id)

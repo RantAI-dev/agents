@@ -434,9 +434,20 @@ pub async fn store_repaired_for_test(
     .await
 }
 
-/// Test hook for deterministically coordinating `store_repaired` right after it acquires its
-/// `session/message -> prism` locks: `(locked_barrier, release_barrier)` notifies the test once
-/// locks are held and waits until the test releases publication.
+/// Stage at which `store_repaired_with_barriers_for_test` pauses on its test barriers.
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RepairBarrierStage {
+    /// Pause after locking `chat_sessions` (`FOR UPDATE`) and `chat_messages` (`FOR SHARE`),
+    /// before locking `prisms` (`FOR UPDATE`).
+    AfterSessionLock,
+    /// Pause after locking both `chat_sessions`/`chat_messages` and `prisms` (`FOR UPDATE`).
+    AfterPrismLock,
+}
+
+/// Test hook for deterministically coordinating `store_repaired` at a chosen lock boundary:
+/// `(stage, locked_barrier, release_barrier)` notifies the test once `stage`'s locks are held and
+/// waits until the test releases publication.
 #[doc(hidden)]
 #[allow(
     clippy::too_many_arguments,
@@ -455,6 +466,7 @@ pub async fn store_repaired_with_barriers_for_test(
     candidate: &str,
     claimed_at: DateTime<Utc>,
     lock_barriers: Option<(
+        RepairBarrierStage,
         std::sync::Arc<tokio::sync::Barrier>,
         std::sync::Arc<tokio::sync::Barrier>,
     )>,
@@ -521,6 +533,7 @@ async fn store_repaired_inner(
     checked: &ValidationOutcome,
     claimed_at: DateTime<Utc>,
     lock_barriers: Option<(
+        RepairBarrierStage,
         std::sync::Arc<tokio::sync::Barrier>,
         std::sync::Arc<tokio::sync::Barrier>,
     )>,
@@ -532,19 +545,32 @@ async fn store_repaired_inner(
     let Ok(mut tx) = tenant_tx(state, principal).await else {
         return false;
     };
-    // Acquire `chat_sessions` + `chat_messages` (`FOR SHARE`) FIRST, then `prisms` (`FOR UPDATE`),
-    // matching `turn_store` + `prism_save`'s global `session/message -> prism` lock order so
-    // concurrent follow-up turns and repair publication never deadlock.
-    let eligible: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM chat_sessions s \
-         JOIN chat_messages m \
-           ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
-         WHERE s.tenant_id = $1 AND s.id = $2 \
-           AND s.is_incognito = false AND s.deleted_at IS NULL \
-           AND m.status = 'active' AND m.stopped IS NULL \
-           AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
-           AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
-         FOR SHARE OF s, m",
+    // Lock `chat_sessions` (`FOR UPDATE`) FIRST — matching `turn_store` and `save_chat_prism` —
+    // then `chat_messages` (`FOR SHARE`), then `prisms` (`FOR UPDATE`), so concurrent follow-up
+    // turns, manual saves, and repair publications strictly serialize on the session and cannot
+    // deadlock on `chat_prism_bindings` <-> `prisms`.
+    let session_live: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM chat_sessions \
+         WHERE tenant_id = $1 AND id = $2 AND is_incognito = false AND deleted_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .fetch_optional(tx.conn())
+    .await
+    .ok()
+    .flatten();
+    if session_live.is_none() {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    let message_eligible: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM chat_messages \
+         WHERE tenant_id = $1 AND session_id = $2 AND id = $3::uuid \
+           AND status = 'active' AND stopped IS NULL \
+           AND (finish_outcome IS NULL OR finish_outcome NOT IN ('failed', 'truncated')) \
+           AND NOT ($4 = ANY(COALESCE(prism_draft_ordinals, '{}'))) \
+         FOR SHARE",
     )
     .bind(tenant)
     .bind(check.chat_id)
@@ -554,9 +580,15 @@ async fn store_repaired_inner(
     .await
     .ok()
     .flatten();
-    if eligible.is_none() {
+    if message_eligible.is_none() {
         let _ = tx.rollback().await;
         return false;
+    }
+    if let Some((RepairBarrierStage::AfterSessionLock, ref locked_barrier, ref release_barrier)) =
+        lock_barriers
+    {
+        locked_barrier.wait().await;
+        release_barrier.wait().await;
     }
     // A newer version saved meanwhile wins; the repair goes nowhere.
     let head: Option<i32> = sqlx::query_scalar(
@@ -573,7 +605,9 @@ async fn store_repaired_inner(
         let _ = tx.rollback().await;
         return false;
     };
-    if let Some((locked_barrier, release_barrier)) = lock_barriers {
+    if let Some((RepairBarrierStage::AfterPrismLock, locked_barrier, release_barrier)) =
+        lock_barriers
+    {
         locked_barrier.wait().await;
         release_barrier.wait().await;
     }

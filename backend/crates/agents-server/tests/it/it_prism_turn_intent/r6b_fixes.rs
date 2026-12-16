@@ -18,6 +18,48 @@ fn svg_tag(id: &str, body: &str) -> String {
     format!("<rantai-artifact id=\"{id}\" kind=\"svg\" title=\"SVG\">{body}</rantai-artifact>")
 }
 
+async fn seed_repairing_occurrence(
+    fx: &Fx,
+    actor: UserId,
+    chat_id: Uuid,
+    seq: i64,
+    prism_id: Uuid,
+    version: i32,
+    body_sha: &str,
+) -> TestResult<(Uuid, chrono::DateTime<chrono::Utc>)> {
+    let msg_id = Uuid::now_v7();
+    let claimed_at = chrono::Utc::now();
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(actor)).await?;
+    sqlx::query(
+        "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content, status) \
+         VALUES ($1, $2, $3, $4, 'assistant', '\"<svg/>\"'::jsonb, 'active')",
+    )
+    .bind(msg_id)
+    .bind(fx.tenant_a.as_uuid())
+    .bind(chat_id)
+    .bind(seq)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO chat_prism_occurrences \
+           (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256, \
+            outcome, actor_user_id, repair_status, repair_claimed_at) \
+         VALUES ($1, $2, $3, 0, 'race-svg', $4, $5, $6, 'saved', $7, 'repairing', $8)",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(chat_id)
+    .bind(msg_id.to_string())
+    .bind(prism_id)
+    .bind(version)
+    .bind(body_sha)
+    .bind(actor.as_uuid())
+    .bind(claimed_at)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok((msg_id, claimed_at))
+}
+
 async fn make_svg_prism(fx: &Fx, title: &str, body: &str) -> TestResult<Uuid> {
     let (status, created) = fx
         .call(
@@ -385,36 +427,9 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
     assert_eq!(status, StatusCode::OK);
 
     let collab_chat = fx.chat(&tok_collab, false).await?;
-    let msg_id = Uuid::now_v7();
-    let claimed_at = chrono::Utc::now();
-    {
-        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(collab)).await?;
-        sqlx::query(
-            "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content, status) \
-             VALUES ($1, $2, $3, 1, 'assistant', '\"<svg/>\"'::jsonb, 'active')",
-        )
-        .bind(msg_id)
-        .bind(fx.tenant_a.as_uuid())
-        .bind(collab_chat)
-        .execute(tx.conn())
-        .await?;
-        sqlx::query(
-            "INSERT INTO chat_prism_occurrences \
-               (tenant_id, chat_id, message_id, ordinal, slug, prism_id, version, content_sha256, \
-                outcome, actor_user_id, repair_status, repair_claimed_at) \
-             VALUES ($1, $2, $3, 0, 'race-svg', $4, 1, $5, 'saved', $6, 'repairing', $7)",
-        )
-        .bind(fx.tenant_a.as_uuid())
-        .bind(collab_chat)
-        .bind(msg_id.to_string())
-        .bind(prism_id)
-        .bind(sha256_hex(v1_svg))
-        .bind(collab.as_uuid())
-        .bind(claimed_at)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-    }
+    let v1_sha = sha256_hex(v1_svg);
+    let (msg_id, claimed_at) =
+        seed_repairing_occurrence(&fx, collab, collab_chat, 1, prism_id, 1, &v1_sha).await?;
 
     // 3a. Deterministic lock-boundary race: `store_repaired` holds `session/message -> prism`
     // locks first; `DELETE /grants/{collab}` MUST block until `store_repaired` commits v2.
@@ -442,7 +457,7 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
                 "image.svg",
                 &svg,
                 claimed_at,
-                Some((lb, rb)),
+                Some((prism_repair::RepairBarrierStage::AfterPrismLock, lb, rb)),
             )
             .await
         }
@@ -477,8 +492,8 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
     assert_eq!(revoke_handle.await??, StatusCode::NO_CONTENT);
     assert_eq!(fx.versions(prism_id).await?.len(), 2);
 
-    // 3b. Deterministic lock-boundary race: revocation holds `prisms FOR UPDATE` first and commits
-    // while `store_repaired` is waiting on the Prism lock -> `store_repaired` MUST return false.
+    // 3b. Deterministic lock-boundary race on a FRESH `repairing` occurrence: revocation holds
+    // `prisms FOR UPDATE` first and commits while `store_repaired` waits -> MUST return false.
     let (status, _) = fx
         .call(
             Method::POST,
@@ -488,6 +503,9 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
+    let v2_sha = sha256_hex(&repaired_svg);
+    let (msg_id_3b, claimed_at_3b) =
+        seed_repairing_occurrence(&fx, collab, collab_chat, 2, prism_id, 2, &v2_sha).await?;
     let mut rev_tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
     sqlx::query("SELECT 1 FROM prisms WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
         .bind(fx.tenant_a.as_uuid())
@@ -506,7 +524,7 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
     let waiting_repair = tokio::spawn({
         let st = fx.state.clone();
         let pr = Principal::background(ActorRef::new(fx.tenant_a, collab));
-        let msg_str = msg_id.to_string();
+        let msg_str = msg_id_3b.to_string();
         let svg = repaired_svg.clone();
         async move {
             prism_repair::store_repaired_for_test(
@@ -520,7 +538,7 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
                 "svg",
                 "image.svg",
                 &svg,
-                claimed_at,
+                claimed_at_3b,
             )
             .await
         }
@@ -537,8 +555,8 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
     );
     assert_eq!(fx.versions(prism_id).await?.len(), 2);
 
-    // 3c. Deterministic lock-boundary race: concurrent message withdrawal (`chat_messages` update)
-    // holds the row lock first and commits `'retracted'` -> `store_repaired` MUST return false.
+    // 3c. Deterministic lock-boundary race on a FRESH `repairing` occurrence: concurrent message
+    // withdrawal holds the row lock first and commits `'retracted'` -> MUST return false.
     let (status, _) = fx
         .call(
             Method::POST,
@@ -548,6 +566,8 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
+    let (msg_id_3c, claimed_at_3c) =
+        seed_repairing_occurrence(&fx, collab, collab_chat, 3, prism_id, 2, &v2_sha).await?;
     let mut withdraw_tx = fx.pool.begin_tenant(fx.tenant_a, Some(collab)).await?;
     sqlx::query(
         "UPDATE chat_messages SET status = 'retracted' \
@@ -555,13 +575,13 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
     )
     .bind(fx.tenant_a.as_uuid())
     .bind(collab_chat)
-    .bind(msg_id)
+    .bind(msg_id_3c)
     .execute(withdraw_tx.conn())
     .await?;
     let waiting_withdraw = tokio::spawn({
         let st = fx.state.clone();
         let pr = Principal::background(ActorRef::new(fx.tenant_a, collab));
-        let msg_str = msg_id.to_string();
+        let msg_str = msg_id_3c.to_string();
         let svg = repaired_svg.clone();
         async move {
             prism_repair::store_repaired_for_test(
@@ -575,7 +595,7 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
                 "svg",
                 "image.svg",
                 &svg,
-                claimed_at,
+                claimed_at_3c,
             )
             .await
         }
@@ -591,6 +611,31 @@ async fn grant_revocation_and_downgrade_serialize_with_store_repaired_prism_lock
         "committed message withdrawal must block repair publication"
     );
     assert_eq!(fx.versions(prism_id).await?.len(), 2);
+
+    // 3d. Positive control on a fresh `repairing` occurrence: with grant intact and message active,
+    // `store_repaired` MUST succeed and publish v3.
+    let (msg_id_3d, claimed_at_3d) =
+        seed_repairing_occurrence(&fx, collab, collab_chat, 4, prism_id, 2, &v2_sha).await?;
+    let v3_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"16\"/></svg>";
+    let published_v3 = prism_repair::store_repaired_for_test(
+        &fx.state,
+        &Principal::background(ActorRef::new(fx.tenant_a, collab)),
+        collab_chat,
+        msg_id_3d.to_string(),
+        0,
+        prism_id,
+        2,
+        "svg",
+        "image.svg",
+        v3_svg,
+        claimed_at_3d,
+    )
+    .await;
+    assert!(
+        published_v3,
+        "positive control: unrevoked active occurrence must publish v3"
+    );
+    assert_eq!(fx.versions(prism_id).await?.len(), 3);
     Ok(())
 }
 

@@ -195,6 +195,11 @@ async fn verify_0061_to_latest_upgrade(admin_db_url: &str, migrator_db_url: &str
     Ok(())
 }
 
+/// Independent SHA-384 hex checksum of the published `0062_prism_backfill_rls_and_provenance.sql`
+/// migration (git blob `fe00d33b426730857d45ad9e506fc98c5ed4c2dc`) so accidental edits to `0062`
+/// fail CI even when `migrate_up_to(62)` and `migrate()` both read the same working tree.
+const PUBLISHED_0062_SHA384: &str = "e715b49d1375710561eeb79eeafa037867bb0de5c005b5cd1ab2069e95d9b64163aef12d8fa009704fbe3403140d664d";
+
 async fn verify_0062_to_latest_upgrade(migrator_db_url: &str) -> TestResult {
     let migrator = DbPool::connect(migrator_db_url, 4).await?;
     migrator.migrate_up_to(62).await?;
@@ -206,6 +211,15 @@ async fn verify_0062_to_latest_upgrade(migrator_db_url: &str) -> TestResult {
     .fetch_all(migrator.raw_pool())
     .await?;
     assert_eq!(applied, vec![62, 63], "0062 -> latest must apply 63");
+    let checksum_62: String = sqlx::query_scalar(
+        "SELECT encode(checksum, 'hex') FROM _sqlx_migrations WHERE version = 62",
+    )
+    .fetch_one(migrator.raw_pool())
+    .await?;
+    assert_eq!(
+        checksum_62, PUBLISHED_0062_SHA384,
+        "published 0062 migration checksum must remain immutable"
+    );
     migrator.raw_pool().close().await;
     Ok(())
 }
@@ -269,16 +283,20 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
         serde_json::from_value(created.get("id").cloned().ok_or("prism id missing")?)?;
 
     let msg_id = Uuid::now_v7();
+    let msg_artifact = format!(
+        "<rantai-artifact id=\"lock-svg\" kind=\"svg\" title=\"LockOrderSvg\">{v1_svg}</rantai-artifact>"
+    );
     let claimed_at = chrono::Utc::now();
     {
         let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
         sqlx::query(
             "INSERT INTO chat_messages (id, tenant_id, session_id, seq, role, content, status) \
-             VALUES ($1, $2, $3, 1, 'assistant', '\"<svg/>\"'::jsonb, 'active')",
+             VALUES ($1, $2, $3, 1, 'assistant', to_jsonb($4::text), 'active')",
         )
         .bind(msg_id)
         .bind(fx.tenant_a.as_uuid())
         .bind(chat)
+        .bind(&msg_artifact)
         .execute(tx.conn())
         .await?;
         sqlx::query(
@@ -316,9 +334,10 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
     );
     fx.stub.enqueue(&followup_reply)?;
 
-    // Coordinate `store_repaired` holding `session/message -> prism` locks while a follow-up turn
-    // runs on the exact same chat & Prism. Both follow `session/message -> prism`, so the turn
-    // waits cleanly on `chat_sessions` without ever hitting a Postgres deadlock.
+    // Park `store_repaired` AFTER locking `chat_sessions` (`FOR UPDATE`) and `chat_messages`
+    // (`FOR SHARE`), BEFORE locking `prisms` (`FOR UPDATE`). Start BOTH a concurrent follow-up
+    // turn AND a concurrent manual save (`POST /v1/chats/{chat}/prisms/save`) while repair is
+    // parked so real lock contention occurs before `prisms` is acquired.
     let locked_b = Arc::new(Barrier::new(2));
     let release_b = Arc::new(Barrier::new(2));
     let repaired_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>";
@@ -341,12 +360,27 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
                 "image.svg",
                 repaired_svg,
                 claimed_at,
-                Some((lb, rb)),
+                Some((prism_repair::RepairBarrierStage::AfterSessionLock, lb, rb)),
             )
             .await
         }
     });
     locked_b.wait().await;
+
+    let manual_save_handle = tokio::spawn({
+        let app = fx.app.clone();
+        let tok = fx.tok_owner.clone();
+        async move {
+            let req = request_json(
+                Method::POST,
+                &format!("/v1/chats/{chat}/prisms/save"),
+                &tok,
+                json!({ "messageId": msg_id, "ordinal": 0 }),
+            )
+            .map_err(|e| e.to_string())?;
+            send(&app, req).await.map_err(|e| e.to_string())
+        }
+    });
 
     let turn_handle = tokio::spawn({
         let app = fx.app.clone();
@@ -364,19 +398,31 @@ async fn repair_publication_and_concurrent_followup_turn_never_deadlock() -> Tes
     });
 
     tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !manual_save_handle.is_finished(),
+        "manual save must block on chat_sessions FOR UPDATE before touching bindings/prisms"
+    );
     release_b.wait().await;
 
     let published = repair_handle.await?;
+    let (save_status, save_body) = manual_save_handle.await??;
     let (turn_status, turn_body) = turn_handle.await??;
-    assert!(published, "repair holding lock first should publish v2");
+    assert!(
+        published,
+        "repair holding session lock first should publish v2"
+    );
+    assert!(
+        save_status.is_success() || save_status == StatusCode::CONFLICT,
+        "manual save must finish cleanly without deadlock or 5xx: {save_status} {save_body}"
+    );
     assert_eq!(
         turn_status,
         StatusCode::OK,
         "follow-up turn must complete cleanly without deadlock: {turn_body}"
     );
     assert!(
-        !turn_body.contains("deadlock"),
-        "no Postgres deadlock may occur: {turn_body}"
+        !turn_body.contains("deadlock") && !save_body.contains("deadlock"),
+        "no Postgres deadlock may occur: turn={turn_body}, save={save_body}"
     );
     assert!(fx.versions(prism_id).await?.len() >= 2);
     Ok(())
@@ -391,45 +437,13 @@ async fn invite_auto_claim_preserves_stronger_direct_edit_grant() -> TestResult 
     let migrator_url = std::env::var("MIGRATOR_DATABASE_URL")?;
     let migrator = DbPool::connect(&migrator_url, 4).await?;
 
-    let collab = UserId::new();
-    let collab_email = format!("collab-{}@prism-turn.local", collab.as_uuid().simple());
-    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Collab')")
-        .bind(collab.as_uuid())
-        .bind(&collab_email)
-        .execute(migrator.raw_pool())
-        .await?;
-    {
-        let mut tx = migrator.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
-        sqlx::query(
-            "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
-             VALUES ($1, $2, $3, 'member', 'active')",
-        )
-        .bind(Uuid::now_v7())
-        .bind(fx.tenant_a.as_uuid())
-        .bind(collab.as_uuid())
-        .execute(tx.conn())
-        .await?;
-        let role_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO org_roles (id, tenant_id, slug, name, permissions) \
-             VALUES ($1, $2, $3, 'Member', ARRAY['prism.view', 'prism.edit'])",
-        )
-        .bind(role_id)
-        .bind(fx.tenant_a.as_uuid())
-        .bind(format!("member-inv-{}", collab.as_uuid().simple()))
-        .execute(tx.conn())
-        .await?;
-        sqlx::query(
-            "INSERT INTO role_assignments (id, tenant_id, user_id, role_id) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(fx.tenant_a.as_uuid())
-        .bind(collab.as_uuid())
-        .bind(role_id)
-        .execute(tx.conn())
-        .await?;
-        tx.commit().await?;
-    }
+    let (collab, collab_email) = seed_member_with_perms(
+        &migrator,
+        fx.tenant_a,
+        fx.owner,
+        &["prism.view", "prism.edit"],
+    )
+    .await?;
     let tok_collab = token(&fx.pool, fx.tenant_a, collab).await?;
 
     // 1. Grant collaborator a direct `edit` grant on the Prism.
@@ -567,7 +581,41 @@ async fn deleted_truncated_prism_rejects_replay_without_keep_incomplete() -> Tes
     let prism_id: Uuid =
         serde_json::from_value(kept.get("prismId").cloned().ok_or("prismId missing")?)?;
 
-    // 2. Delete the Prism.
+    // 2. Hold the chat session lock so the replay request is genuinely in-flight while the Prism
+    // is concurrently deleted mid-replay, then release the session lock.
+    let mut gate_tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query("SELECT 1 FROM chat_sessions WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(fx.tenant_a.as_uuid())
+        .bind(chat)
+        .fetch_one(gate_tx.conn())
+        .await?;
+
+    let replay_handle = tokio::spawn({
+        let app = fx.app.clone();
+        let tok = fx.tok_owner.clone();
+        let body = fence_body.to_owned();
+        async move {
+            let req = request_json(
+                Method::POST,
+                &format!("/v1/chats/{chat}/prisms/save"),
+                &tok,
+                json!({
+                    "messageId": msg_id,
+                    "ordinal": 0,
+                    "keepIncomplete": false,
+                    "fence": { "kind": "html", "title": "Truncated", "body": body }
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            send(&app, req).await.map_err(|e| e.to_string())
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !replay_handle.is_finished(),
+        "replay must be in-flight waiting on chat_sessions FOR UPDATE"
+    );
+
     let (del_status, del_body) = fx
         .call(
             Method::DELETE,
@@ -577,22 +625,16 @@ async fn deleted_truncated_prism_rejects_replay_without_keep_incomplete() -> Tes
         )
         .await?;
     assert_eq!(del_status, StatusCode::NO_CONTENT, "{del_body}");
+    assert!(
+        !replay_handle.is_finished(),
+        "replay must remain parked until gate_tx releases chat_sessions"
+    );
+    gate_tx.commit().await?;
 
-    // 3. Replay WITHOUT `keepIncomplete`: must be rejected (409 PrismAnswerTruncated), NOT create a
-    // new Prism!
-    let (replay_status, replay_body) = fx
-        .call(
-            Method::POST,
-            &format!("/v1/chats/{chat}/prisms/save"),
-            &fx.tok_owner,
-            Some(json!({
-                "messageId": msg_id,
-                "ordinal": 0,
-                "keepIncomplete": false,
-                "fence": { "kind": "html", "title": "Truncated", "body": fence_body }
-            })),
-        )
-        .await?;
+    // 3. Replay WITHOUT `keepIncomplete` resumes after concurrent deletion: must be rejected
+    // (409 PrismAnswerTruncated), NOT create a new Prism!
+    let (replay_status, replay_text) = replay_handle.await??;
+    let replay_body: Value = serde_json::from_str(&replay_text)?;
     assert_eq!(replay_status, StatusCode::CONFLICT, "{replay_body}");
     assert_eq!(
         replay_body.pointer("/error/code").and_then(Value::as_str),
@@ -687,5 +729,281 @@ async fn legacy_crlf_fence_occurrence_replays_with_lf_normalized_body() -> TestR
         "{replayed}"
     );
     assert_eq!(fx.versions(prism_id).await?.len(), 1);
+    Ok(())
+}
+
+async fn seed_member_with_perms(
+    migrator: &DbPool,
+    tenant: TenantId,
+    owner: UserId,
+    perms: &[&str],
+) -> TestResult<(UserId, String)> {
+    let user = UserId::new();
+    let email = format!("r8b-{}@prism-turn.local", user.as_uuid().simple());
+    sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'Member')")
+        .bind(user.as_uuid())
+        .bind(&email)
+        .execute(migrator.raw_pool())
+        .await?;
+    let mut tx = migrator.begin_tenant(tenant, Some(owner)).await?;
+    sqlx::query(
+        "INSERT INTO tenant_memberships (id, tenant_id, user_id, role_slug, status) \
+         VALUES ($1, $2, $3, 'member', 'active')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(user.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    let role_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO org_roles (id, tenant_id, slug, name, permissions) \
+         VALUES ($1, $2, $3, 'Member', $4)",
+    )
+    .bind(role_id)
+    .bind(tenant.as_uuid())
+    .bind(format!("member-r8b-{}", user.as_uuid().simple()))
+    .bind(perms)
+    .execute(tx.conn())
+    .await?;
+    sqlx::query(
+        "INSERT INTO role_assignments (id, tenant_id, user_id, role_id) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(tenant.as_uuid())
+    .bind(user.as_uuid())
+    .bind(role_id)
+    .execute(tx.conn())
+    .await?;
+    tx.commit().await?;
+    Ok((user, email))
+}
+
+async fn lock_and_revoke_user_grant(
+    fx: &Fx,
+    prism_id: Uuid,
+    target: UserId,
+) -> TestResult<agents_db::TenantTx<'_>> {
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query("SELECT 1 FROM prisms WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_id)
+        .fetch_one(tx.conn())
+        .await?;
+    sqlx::query(
+        "DELETE FROM resource_grants WHERE tenant_id = $1 AND resource_kind = 'prism' \
+         AND resource_id = $2 AND principal_id = $3",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .bind(target.as_uuid())
+    .execute(tx.conn())
+    .await?;
+    Ok(tx)
+}
+
+#[tokio::test]
+async fn revoked_admin_waiting_on_prism_lock_cannot_mutate_or_delete_grants() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.make_prism("GrantAuthzRace", "<h1>v1</h1>").await?;
+    let migrator_url = std::env::var("MIGRATOR_DATABASE_URL")?;
+    let migrator = DbPool::connect(&migrator_url, 4).await?;
+
+    let (admin_collab, _) = seed_member_with_perms(
+        &migrator,
+        fx.tenant_a,
+        fx.owner,
+        &["prism.view", "prism.edit", "prism.share"],
+    )
+    .await?;
+    let (target_user, _) =
+        seed_member_with_perms(&migrator, fx.tenant_a, fx.owner, &["prism.view"]).await?;
+    let tok_admin = token(&fx.pool, fx.tenant_a, admin_collab).await?;
+
+    for (uid, level) in [(admin_collab, "admin"), (target_user, "view")] {
+        let (st, body) = fx
+            .call(
+                Method::POST,
+                &format!("/v1/prisms/{prism_id}/grants"),
+                &fx.tok_owner,
+                Some(json!({ "principalKind": "user", "principalId": uid, "accessLevel": level })),
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    }
+
+    // Phase A: owner locks Prism and revokes `admin_collab` (uncommitted) while `admin_collab`
+    // tries to upgrade `target_user` to `edit`. After commit, waiting POST MUST return 404.
+    let rev_tx = lock_and_revoke_user_grant(&fx, prism_id, admin_collab).await?;
+    let waiting_upsert = tokio::spawn({
+        let app = fx.app.clone();
+        let tok = tok_admin.clone();
+        async move {
+            let req = request_json(
+                Method::POST,
+                &format!("/v1/prisms/{prism_id}/grants"),
+                &tok,
+                json!({ "principalKind": "user", "principalId": target_user, "accessLevel": "edit" }),
+            )
+            .map_err(|e| e.to_string())?;
+            send(&app, req).await.map_err(|e| e.to_string())
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !waiting_upsert.is_finished(),
+        "upsert_prism_grant must block on prisms FOR UPDATE"
+    );
+    rev_tx.commit().await?;
+    let (upsert_st, upsert_body) = waiting_upsert.await??;
+    assert_eq!(
+        upsert_st,
+        StatusCode::NOT_FOUND,
+        "revoked admin must not mutate grants after lock wait: {upsert_body}"
+    );
+
+    // Phase B: re-grant `admin_collab`, then race owner revocation against `admin_collab`'s
+    // DELETE of `target_user`'s grant -> waiting DELETE MUST return 404.
+    let (st, _) = fx
+        .call(
+            Method::POST,
+            &format!("/v1/prisms/{prism_id}/grants"),
+            &fx.tok_owner,
+            Some(json!({ "principalKind": "user", "principalId": admin_collab, "accessLevel": "admin" })),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let rev_tx2 = lock_and_revoke_user_grant(&fx, prism_id, admin_collab).await?;
+    let waiting_del = tokio::spawn({
+        let app = fx.app.clone();
+        let tok = tok_admin.clone();
+        async move {
+            call(
+                &app,
+                Method::DELETE,
+                &format!("/v1/prisms/{prism_id}/grants/{target_user}"),
+                &tok,
+                None,
+            )
+            .await
+            .map(|r| r.status())
+            .map_err(|e| e.to_string())
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        !waiting_del.is_finished(),
+        "delete_prism_grant must block on prisms FOR UPDATE"
+    );
+    rev_tx2.commit().await?;
+    assert_eq!(
+        waiting_del.await??,
+        StatusCode::NOT_FOUND,
+        "revoked admin must not delete grants after lock wait"
+    );
+
+    // Verify `target_user` still has `view` (neither upgraded nor deleted).
+    let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    let target_level: String = sqlx::query_scalar(
+        "SELECT access_level FROM resource_grants \
+         WHERE tenant_id = $1 AND resource_kind = 'prism' AND resource_id = $2 \
+           AND principal_id = $3",
+    )
+    .bind(fx.tenant_a.as_uuid())
+    .bind(prism_id)
+    .bind(target_user.as_uuid())
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
+    assert_eq!(target_level, "view");
+    migrator.raw_pool().close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_expiring_during_prism_lock_wait_is_rejected_by_clock_timestamp() -> TestResult {
+    let Some(fx) = Fx::new().await? else {
+        return Ok(());
+    };
+    let prism_id = fx.make_prism("InviteExpiryRace", "<h1>v1</h1>").await?;
+    let migrator_url = std::env::var("MIGRATOR_DATABASE_URL")?;
+    let migrator = DbPool::connect(&migrator_url, 4).await?;
+    let (invitee, invitee_email) =
+        seed_member_with_perms(&migrator, fx.tenant_a, fx.owner, &["prism.view"]).await?;
+
+    let invite_id = Uuid::now_v7();
+    {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        sqlx::query(
+            "INSERT INTO prism_email_invites \
+               (id, tenant_id, prism_id, email, access_level, token_hash, status, \
+                invited_by_user_id, expires_at, version) \
+             VALUES ($1, $2, $3, $4, 'view', $5, 'pending', $6, \
+                     clock_timestamp() + interval '150 milliseconds', 1)",
+        )
+        .bind(invite_id)
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(&invitee_email)
+        .bind(sha256_hex(&format!("exp-{invite_id}")).into_bytes())
+        .bind(fx.owner.as_uuid())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+    }
+
+    // Hold `prisms FOR UPDATE` while `claim_pending_prism_invites` opens its transaction and
+    // blocks on the Prism lock; wait past `expires_at` before releasing so transaction-start
+    // `now()` would falsely accept while `clock_timestamp()` rejects.
+    let mut lock_tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+    sqlx::query("SELECT 1 FROM prisms WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_id)
+        .fetch_one(lock_tx.conn())
+        .await?;
+
+    let claim_handle = tokio::spawn({
+        let pool = fx.pool.clone();
+        let tenant = fx.tenant_a;
+        let email = invitee_email.clone();
+        async move {
+            prism_grants::claim_pending_prism_invites(&pool, tenant, invitee, &email).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(260)).await;
+    assert!(
+        !claim_handle.is_finished(),
+        "claim_pending_prism_invites must block on prisms FOR UPDATE"
+    );
+    lock_tx.commit().await?;
+    claim_handle.await?;
+
+    let (grant_count, inv_status): (i64, String) = {
+        let mut tx = fx.pool.begin_tenant(fx.tenant_a, Some(fx.owner)).await?;
+        let row: (i64, String) = sqlx::query_as(
+            "SELECT \
+               (SELECT COUNT(*) FROM resource_grants \
+                WHERE tenant_id = $1 AND resource_kind = 'prism' AND resource_id = $2 \
+                  AND principal_id = $3), \
+               (SELECT status FROM prism_email_invites WHERE tenant_id = $1 AND id = $4)",
+        )
+        .bind(fx.tenant_a.as_uuid())
+        .bind(prism_id)
+        .bind(invitee.as_uuid())
+        .bind(invite_id)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.commit().await?;
+        row
+    };
+    assert_eq!(
+        grant_count, 0,
+        "invite expired during Prism lock wait must not grant access"
+    );
+    assert_eq!(inv_status, "pending");
+    migrator.raw_pool().close().await;
     Ok(())
 }
