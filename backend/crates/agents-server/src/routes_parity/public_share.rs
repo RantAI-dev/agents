@@ -285,6 +285,25 @@ pub(super) async fn render(state: &AppState, token: &str) -> Response {
     .await
 }
 
+/// A Motion invite opens the web app's review page: the film needs the WebAssembly engine, which
+/// this shell's zero-egress, inline-only CSP cannot run. The token travels in the fragment, so it
+/// never reaches a server log or a `Referer` again; the caller has already checked its shape.
+fn motion_review_redirect(token: &str) -> Response {
+    let location = format!("/review#{token}");
+    let Ok(value) = HeaderValue::from_str(&location) else {
+        return ApiError::new(ErrorCode::NotFound).into_response(&request_id::current());
+    };
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::LOCATION, value);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
 pub(super) async fn render_invite(state: &AppState, token: &str) -> Response {
     let req_id = request_id::current();
     let Some(pool) = &state.db else {
@@ -308,6 +327,9 @@ pub(super) async fn render_invite(state: &AppState, token: &str) -> Response {
     let Some((prism_id, title, kind, version, body, design_snapshot, invited_email)) = row else {
         return ApiError::new(ErrorCode::NotFound).into_response(&req_id);
     };
+    if kind == "motion" {
+        return motion_review_redirect(token);
+    }
 
     render_shell(
         state,

@@ -316,6 +316,10 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
             axum::routing::get(routes_prisms_billing::prism_motion_media::invite_motion_still),
         )
         .route(
+            "/s/invite/{token}/motion",
+            axum::routing::get(routes_prisms_billing::prism_invite_motion::invite_motion_scene),
+        )
+        .route(
             "/s/invite/{token}/motion/poster",
             axum::routing::get(routes_prisms_billing::prism_motion_media::invite_motion_poster),
         )

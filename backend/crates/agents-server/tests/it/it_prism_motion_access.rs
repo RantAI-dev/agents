@@ -758,10 +758,47 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
         .fetch_media(&format!("/s/invite/{token_v1}/motion/stills/unknown"), None)
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A Motion invite reads its own version's scene and nothing newer, and its link opens the
+    // web review page with the token in the fragment.
+    for (token, version, email) in [(&token_v1, 1, &guest_v1), (&token_v2, 2, &guest_v2)] {
+        let (status, value) = fx
+            .call(
+                Method::GET,
+                &format!("/s/invite/{token}/motion"),
+                None,
+                None,
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value.get("version"), Some(&json!(version)), "{value}");
+        assert_eq!(value.get("invitedEmail"), Some(&json!(email)), "{value}");
+        let body = value
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let scene: Value = serde_json::from_str(body)?;
+        assert!(scene.get("scenes").is_some(), "{scene}");
+        assert!(value.get("prismId").is_none(), "{value}");
+        let shell = fx
+            .raw(Method::GET, &format!("/s/invite/{token}"), None, None, None)
+            .await?;
+        assert_eq!(shell.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            header_str(shell.headers(), header::LOCATION),
+            format!("/review#{token}")
+        );
+        assert_eq!(
+            header_str(shell.headers(), header::CACHE_CONTROL),
+            "no-store"
+        );
+    }
     for path in [
         "/s/invite/not-a-real-token/motion/stills/pack".to_owned(),
         "/s/invite/not-a-real-token/motion/poster".to_owned(),
         "/s/invite/not-a-real-token/comments".to_owned(),
+        "/s/invite/not-a-real-token/motion".to_owned(),
     ] {
         let (status, _) = fx.call(Method::GET, &path, None, None, None).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
@@ -802,6 +839,7 @@ async fn motion_review_access_boundary_keeps_versions_and_tenants_apart()
         (comments_v1.clone(), None),
         (format!("/s/invite/{token_v1}/motion/stills/pack"), None),
         (format!("/s/invite/{token_v1}/motion/poster"), None),
+        (format!("/s/invite/{token_v1}/motion"), None),
     ] {
         let (status, value) = fx.call(Method::GET, &path, token, None, None).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {value}");
