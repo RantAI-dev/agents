@@ -227,6 +227,7 @@ async fn claim_repair(
            AND o.version = v.version AND o.chat_id = $4 AND o.message_id = $5 AND o.ordinal = $6 \
            AND o.outcome = 'saved' \
          JOIN chat_sessions s ON s.tenant_id = o.tenant_id AND s.id = o.chat_id \
+           AND s.deleted_at IS NULL \
          LEFT JOIN chat_messages m ON m.tenant_id = o.tenant_id AND m.session_id = o.chat_id \
            AND m.id = $7::uuid \
          WHERE v.tenant_id = $1 AND v.prism_id = $2 AND v.version = $3",
@@ -362,7 +363,8 @@ async fn finish_failed(
     let _ = sqlx::query(
         "UPDATE prism_versions SET repair_status = 'failed' \
          WHERE tenant_id = $1 AND prism_id = $2 AND version = $3 \
-           AND validation_status = 'invalid'",
+           AND validation_status = 'invalid' \
+           AND COALESCE(repair_status, '') <> 'repaired'",
     )
     .bind(tenant)
     .bind(check.prism_id)
@@ -429,6 +431,47 @@ async fn store_repaired(
         let _ = tx.rollback().await;
         return false;
     };
+    // Reauthorize the originating actor and recheck chat/message eligibility under the Prism lock
+    // so a grant revoked or chat/message withdrawn while the repair LLM call was in-flight cannot
+    // publish a new version.
+    let edit_req = resource_request(
+        principal.user_id,
+        "prisms",
+        "prism",
+        check.prism_id,
+        "edit",
+        AccessLevel::Edit,
+    );
+    if authorize(&mut tx, &edit_req, ErrorCode::NotFound)
+        .await
+        .is_err()
+    {
+        let _ = tx.rollback().await;
+        return false;
+    }
+    let eligible: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM chat_sessions s \
+           JOIN chat_messages m \
+             ON m.tenant_id = s.tenant_id AND m.session_id = s.id AND m.id = $3::uuid \
+           WHERE s.tenant_id = $1 AND s.id = $2 \
+             AND s.is_incognito = false AND s.deleted_at IS NULL \
+             AND m.status = 'active' AND m.stopped IS NULL \
+             AND (m.finish_outcome IS NULL OR m.finish_outcome NOT IN ('failed', 'truncated')) \
+             AND NOT ($4 = ANY(COALESCE(m.prism_draft_ordinals, '{}'))) \
+         )",
+    )
+    .bind(tenant)
+    .bind(check.chat_id)
+    .bind(&check.message_id)
+    .bind(check.ordinal)
+    .fetch_one(tx.conn())
+    .await
+    .unwrap_or(false);
+    if !eligible {
+        let _ = tx.rollback().await;
+        return false;
+    }
     let Some(new_version) = head_version.checked_add(1) else {
         let _ = tx.rollback().await;
         return false;

@@ -159,13 +159,22 @@ async fn claim_next_in_tenant(
 
 /// Finds an eligible `invalid` AI version whose occurrence never had repair claimed (e.g. a
 /// crash right after `finish_validation(invalid)`) or whose repair claim went stale.
-/// Paginates by `(checked_at, prism_id, version)` so ineligible rows can never starve eligible
+/// Paginates by `(checked_at, prism_id, version, chat_id, message_id, ordinal)` so ineligible
+/// rows (including >25 tied occurrences on the same invalid version) can never starve eligible
 /// repairs behind them.
 async fn find_stranded_repair_in_tenant(
     state: &AppState,
     tenant_uuid: Uuid,
 ) -> Result<Option<StrandedRepair>, ApiError> {
     const PAGE_SIZE: i64 = 25;
+    struct StrandedCursor {
+        sort_ts: DateTime<Utc>,
+        prism_id: Uuid,
+        version: i32,
+        chat_id: Uuid,
+        message_id: String,
+        ordinal: i32,
+    }
     let Some(pool) = state.db.as_ref() else {
         return Err(ApiError::new(ErrorCode::Unavailable));
     };
@@ -180,7 +189,7 @@ async fn find_stranded_repair_in_tenant(
         Option<String>,
         DateTime<Utc>,
     );
-    let mut cursor: Option<(DateTime<Utc>, Uuid, i32)> = None;
+    let mut cursor: Option<StrandedCursor> = None;
     let mut cached_policy: Option<TenantAiPolicy> = None;
 
     loop {
@@ -212,19 +221,23 @@ async fn find_stranded_repair_in_tenant(
                ) \
                AND ( \
                  $4::timestamptz IS NULL \
-                 OR (COALESCE(v.validation_checked_at, v.created_at), v.prism_id, v.version) \
-                    > ($4::timestamptz, $5::uuid, $6::int) \
+                 OR (COALESCE(v.validation_checked_at, v.created_at), v.prism_id, v.version, \
+                     o.chat_id, o.message_id, o.ordinal) \
+                    > ($4::timestamptz, $5::uuid, $6::int, $7::uuid, $8::text, $9::int) \
                ) \
              ORDER BY COALESCE(v.validation_checked_at, v.created_at) ASC, v.prism_id ASC, \
-                      v.version ASC \
-             LIMIT $7",
+                      v.version ASC, o.chat_id ASC, o.message_id ASC, o.ordinal ASC \
+             LIMIT $10",
         )
         .bind(tenant_id.as_uuid())
         .bind(PENDING_GRACE_SECONDS)
         .bind(REPAIR_STALE_MINUTES)
-        .bind(cursor.map(|(ts, _, _)| ts))
-        .bind(cursor.map(|(_, pid, _)| pid))
-        .bind(cursor.map(|(_, _, ver)| ver))
+        .bind(cursor.as_ref().map(|c| c.sort_ts))
+        .bind(cursor.as_ref().map(|c| c.prism_id))
+        .bind(cursor.as_ref().map(|c| c.version))
+        .bind(cursor.as_ref().map(|c| c.chat_id))
+        .bind(cursor.as_ref().map(|c| c.message_id.as_str()))
+        .bind(cursor.as_ref().map(|c| c.ordinal))
         .bind(PAGE_SIZE)
         .fetch_all(tx.conn())
         .await
@@ -259,7 +272,14 @@ async fn find_stranded_repair_in_tenant(
             sort_ts,
         ) in candidates
         {
-            cursor = Some((sort_ts, prism_id, version));
+            cursor = Some(StrandedCursor {
+                sort_ts,
+                prism_id,
+                version,
+                chat_id,
+                message_id: message_id.clone(),
+                ordinal,
+            });
             let actor = UserId::from_uuid(actor_user_id);
             let mut user_tx = pool
                 .begin_tenant(tenant_id, Some(actor))

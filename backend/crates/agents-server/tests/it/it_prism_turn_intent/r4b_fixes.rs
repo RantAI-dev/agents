@@ -129,11 +129,13 @@ async fn migration_0062_backfills_legacy_ai_and_slugs_under_force_rls_preserving
     }
 
     // Execute the exact 0062 migration SQL as `rantai_migrator` with NO tenant GUC set!
+    let _migration_guard = MIGRATION_0062_LOCK.lock().await;
     let migrator_url = std::env::var("MIGRATOR_DATABASE_URL")?;
     let migrator = DbPool::connect(&migrator_url, 4).await?;
     let sql_0062 =
         include_str!("../../../../agents-db/migrations/0062_prism_backfill_rls_and_provenance.sql");
     sqlx::raw_sql(sql_0062).execute(migrator.raw_pool()).await?;
+    drop(_migration_guard);
 
     // Verify all 3 provenance cases + normalized legacy slug + actor_user_id backfill.
     {

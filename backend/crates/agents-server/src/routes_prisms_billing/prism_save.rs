@@ -11,7 +11,6 @@ use agents_db::rbac::{AccessLevel, AuthzRequest, PrincipalKind, RbacStore};
 use agents_kernel::{ApiError, ErrorCode, PrismId};
 use agents_mcp::jcs::sha256_hex;
 use agents_prism::{ManifestFileEntry, PrismKind, build_manifest};
-use agents_sandbox::CodeLanguage;
 use chrono::Utc;
 use serde_json::Value;
 use uuid::Uuid;
@@ -20,9 +19,12 @@ use super::prism_occurrence::write_occurrence;
 use super::prism_save_helpers::{
     advisory_lock, can_view_prism, design_for_base, effective_design_for_version, is_known_prism,
     known_head_for, known_shown_for, matches_repaired_predecessor, reconcile_legacy_binding,
-    saved_by_old_client, scoped_binding_key,
+    saved_by_old_client, scoped_binding_key, shown_base_version, upsert_binding,
 };
 pub(crate) use super::prism_save_helpers::{check_language_conflict, set_entry_file_metadata};
+pub use super::prism_save_helpers::{
+    content_type_for, entry_file_for, language_from_entry, parse_stored_language,
+};
 use super::shared::authorize;
 use agents_sandbox::artifact_tags::{ParsedArtifact, kind_slug};
 
@@ -63,46 +65,12 @@ pub struct ArtifactSaveBase {
     /// the caller asserts it (a single same-kind artifact in the answer).
     pub explicit_prism_id: Option<Uuid>,
     pub explicit_kind: Option<String>,
-    /// True when an explicit edit intent deliberately chose to restore an older version.
+    /// True when an explicit edit intent deliberately chose to restore an older version of
+    /// `explicit_prism_id`.
     pub explicit_restore: bool,
-}
-
-/// Moves one chat binding (by tag slug) onto a Prism version, creating the binding
-/// when the answer's tag is new to this chat.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one argument per stored binding column"
-)]
-async fn upsert_binding(
-    tx: &mut TenantTx<'_>,
-    principal: &Principal,
-    chat: Uuid,
-    binding_key: &str,
-    prism_id: Uuid,
-    kind: &str,
-    version: i32,
-    sha: &str,
-) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO chat_prism_bindings \
-           (tenant_id, chat_id, slug, prism_id, kind, latest_version, latest_sha256, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
-         ON CONFLICT (tenant_id, chat_id, slug) DO UPDATE SET \
-           prism_id = EXCLUDED.prism_id, kind = EXCLUDED.kind, \
-           latest_version = EXCLUDED.latest_version, \
-           latest_sha256 = EXCLUDED.latest_sha256, updated_at = now()",
-    )
-    .bind(principal.tenant_id.as_uuid())
-    .bind(chat)
-    .bind(binding_key)
-    .bind(prism_id)
-    .bind(kind)
-    .bind(version)
-    .bind(sha)
-    .execute(tx.conn())
-    .await
-    .map_err(|_| internal())?;
-    Ok(())
+    /// Specific Prism ID whose restore intent is permitted (used when `explicit_prism_id` is not
+    /// set, e.g. manual save of a truncated turn).
+    pub explicit_restore_prism_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,57 +113,6 @@ pub enum SaveOutcome {
         binding_key: String,
         kind: String,
     },
-}
-
-pub fn entry_file_for(kind: PrismKind, language: Option<CodeLanguage>) -> String {
-    match kind {
-        PrismKind::Html => "index.html",
-        PrismKind::React => "App.tsx",
-        PrismKind::Svg => "image.svg",
-        PrismKind::Mermaid => "diagram.mmd",
-        PrismKind::Deck => "deck.json",
-        PrismKind::Markdown => "README.md",
-        PrismKind::Code => match language {
-            Some(CodeLanguage::Javascript) => "main.js",
-            Some(CodeLanguage::Typescript) => "main.ts",
-            _ => "main.py",
-        },
-    }
-    .to_owned()
-}
-
-pub fn content_type_for(kind: PrismKind) -> &'static str {
-    match kind {
-        PrismKind::Html => "text/html",
-        PrismKind::React => "text/tsx",
-        PrismKind::Svg => "image/svg+xml",
-        PrismKind::Mermaid => "text/vnd.mermaid",
-        PrismKind::Deck => "application/json",
-        PrismKind::Markdown => "text/markdown",
-        PrismKind::Code => "text/plain",
-    }
-}
-
-pub fn language_from_entry(entry_file: &str) -> Option<CodeLanguage> {
-    let lower = entry_file.to_ascii_lowercase();
-    if lower.ends_with(".ts") || lower.ends_with(".tsx") {
-        Some(CodeLanguage::Typescript)
-    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
-        Some(CodeLanguage::Javascript)
-    } else if lower.ends_with(".py") {
-        Some(CodeLanguage::Python)
-    } else {
-        None
-    }
-}
-
-pub fn parse_stored_language(value: Option<&str>) -> Option<CodeLanguage> {
-    match value {
-        Some("python") => Some(CodeLanguage::Python),
-        Some("javascript") => Some(CodeLanguage::Javascript),
-        Some("typescript") => Some(CodeLanguage::Typescript),
-        _ => None,
-    }
 }
 
 type EligibilityRow = (
@@ -766,17 +683,6 @@ pub async fn save_answer_artifact(
     .await
 }
 
-/// The version the prompt showed for the Prism this save is versioning, when the turn knew it.
-fn shown_base_version(base: &ArtifactSaveBase, prism_id: Uuid) -> Option<i32> {
-    known_shown_for(base, prism_id)
-        .or_else(|| known_head_for(base, prism_id))
-        .or_else(|| {
-            (base.explicit_prism_id == Some(prism_id))
-                .then_some(base.expected_head)
-                .flatten()
-        })
-}
-
 enum ExistingOutcome {
     Saved(SavedArtifact),
     Terminal(SaveOutcome),
@@ -840,10 +746,17 @@ async fn existing_version(
     }
     let shown = known_shown_for(base, bound_prism);
     let confirmed_head = base.confirmed_replace_version == Some(head_version);
-    let stale_published = !base.explicit_restore
+    let restore_allowed = base.explicit_restore_prism_id == Some(bound_prism)
+        || (base.explicit_restore && base.explicit_prism_id == Some(bound_prism));
+    let stale_published = !restore_allowed
         && !confirmed_head
         && matches!((shown, published_version), (Some(shown), Some(pub_v)) if shown < pub_v);
-    if (head_version != expected_head || stale_published) && !base.replace_newer {
+    let expected_mismatch = base
+        .expected_version
+        .is_some_and(|expected| head_version != expected);
+    if expected_mismatch
+        || ((head_version != expected_head || stale_published) && !base.replace_newer)
+    {
         let base_version = if stale_published {
             shown
         } else {
