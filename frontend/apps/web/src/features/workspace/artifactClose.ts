@@ -1,7 +1,7 @@
 // Closing-tag recognition inside an artifact body, by language. Mirrors `artifact_tags/close.rs`
 // on the server; both run `tests/fixtures/artifact-tags.json`.
 
-import { type Close, type Span, closeInHtml } from "./artifactCloseHtml";
+import { type Close, type Skip, type Span, closeInHtml } from "./artifactCloseHtml";
 export type { Close };
 import {
   type CommentLang,
@@ -16,6 +16,7 @@ import {
   lineSpans,
   markerRun,
   openAt,
+  openExampleAtEnd,
   skipJsNonTemplateToken,
   skipJsToken,
   skipLineString,
@@ -30,6 +31,17 @@ import { hasLaterCloseBeforeOpen } from "./artifactCloseLookahead";
 import { protectedContains, protectedCoverage } from "./artifactProtected";
 
 type Scan = "js" | "jsx" | "python" | "json" | "html" | "markdown" | "code" | "heuristic";
+
+/** Keep recovery out of a token that can still close around an example. */
+function protectToken(
+  content: string,
+  at: number,
+  token: Skip,
+  spans: Span[],
+  live: boolean,
+): void {
+  if (token.closed || (live && openExampleAtEnd(content, at, token))) spans.push([at, token.next]);
+}
 
 const CLOSE_NAME = "</rantai-artifact";
 const ATTR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
@@ -64,6 +76,7 @@ function scanLineComment(
   lang: CommentLang,
   wrapper: Wrapper | null,
   protectedSpans: Span[],
+  live: boolean,
 ): Close | number {
   const eol = lineEnd(content, from);
   const spans = lineSpans(content, from, eol);
@@ -93,7 +106,7 @@ function scanLineComment(
       const boundary = suffixBoundary(content, end, eol, lang, spans);
       const later =
         boundary === "close" ||
-        (boundary === null && hasLaterCloseBeforeOpen(content, eol, lang, wrapper));
+        (boundary === null && hasLaterCloseBeforeOpen(content, eol, lang, wrapper, live));
       if (!later) return { start: k, end };
       protectedSpans.push([k, end]);
       k = end;
@@ -171,6 +184,7 @@ function closeInJs(
   from: number,
   jsx: boolean,
   protectedSpans: Span[],
+  live: boolean,
 ): Close | null {
   let i = from;
   const stack: JsxFrame[] = [];
@@ -183,13 +197,13 @@ function closeInJs(
     if (!top || top.kind === "expr") {
       const expr = top?.kind === "expr" ? top : rootExpr;
       if (c === "/" && content[i + 1] === "/") {
-        const res = scanLineComment(content, i + 2, "js", null, protectedSpans);
+        const res = scanLineComment(content, i + 2, "js", null, protectedSpans, live);
         if (typeof res !== "number") return res;
         i = res;
       } else {
         const token = skipJsToken(content, i, protectedSpans);
         if (token) {
-          if (token.closed) protectedSpans.push([i, token.next]);
+          protectToken(content, i, token, protectedSpans, live);
           if (c !== "/") {
             expr.blocksJsx = true;
             expr.wasDot = false;
@@ -237,12 +251,12 @@ function closeInJs(
         stack[stack.length - 1] = { kind: "text" };
         i++;
       } else if (c === "/" && content[i + 1] === "/") {
-        const res = scanLineComment(content, i + 2, "js", null, protectedSpans);
+        const res = scanLineComment(content, i + 2, "js", null, protectedSpans, live);
         if (typeof res !== "number") return res;
         i = res;
       } else if (c === "/" && content[i + 1] === "*") {
         const token = skipJsNonTemplateToken(content, i);
-        if (token?.closed) protectedSpans.push([i, token.next]);
+        if (token) protectToken(content, i, token, protectedSpans, live);
         i = token ? token.next : i + 1;
       } else i++;
     } else if (c === "{") {
@@ -261,7 +275,12 @@ function closeInJs(
   return null;
 }
 
-function closeInCode(content: string, from: number, protectedSpans: Span[]): Close | null {
+function closeInCode(
+  content: string,
+  from: number,
+  protectedSpans: Span[],
+  live: boolean,
+): Close | null {
   let i = from;
   let lineIsJs = false;
   let atLineStart = true;
@@ -286,25 +305,25 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
     if (c === "#") {
       if (isJsPrivateIdent(content, i)) i++;
       else {
-        const res = scanLineComment(content, i + 1, "code", null, protectedSpans);
+        const res = scanLineComment(content, i + 1, "code", null, protectedSpans, live);
         if (typeof res !== "number") return res;
         i = res;
       }
     } else if (c === "/" && content[i + 1] === "/") {
       if (!lineIsJs && wasFloorLhs && isFloorDivRhs(content, i + 2)) i += 2;
       else {
-        const res = scanLineComment(content, i + 2, "code", null, protectedSpans);
+        const res = scanLineComment(content, i + 2, "code", null, protectedSpans, live);
         if (typeof res !== "number") return res;
         i = res;
       }
     } else if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
       const str = skipTripleQuoted(content, i, c);
-      if (str.closed) protectedSpans.push([i, str.next]);
+      protectToken(content, i, str, protectedSpans, live);
       i = str.next;
     } else {
       const token = skipJsToken(content, i, protectedSpans);
       if (token) {
-        if (token.closed) protectedSpans.push([i, token.next]);
+        protectToken(content, i, token, protectedSpans, live);
         i = token.next;
       } else {
         if (wasLineStart && startsJsLine(content, i)) lineIsJs = true;
@@ -322,7 +341,12 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
   return null;
 }
 
-function closeInPython(content: string, from: number, protectedSpans: Span[]): Close | null {
+function closeInPython(
+  content: string,
+  from: number,
+  protectedSpans: Span[],
+  live: boolean,
+): Close | null {
   const fence = wrapperFence(content, from);
   let wrapper: Wrapper | null = fence ? { marker: fence.marker, n: fence.n } : null;
   const wrapperAt = fence?.at ?? 0;
@@ -347,7 +371,7 @@ function closeInPython(content: string, from: number, protectedSpans: Span[]): C
         i++;
       }
     } else if (c === "#") {
-      const res = scanLineComment(content, i + 1, "python", wrapper, protectedSpans);
+      const res = scanLineComment(content, i + 1, "python", wrapper, protectedSpans, live);
       if (typeof res !== "number") return res;
       protectedSpans.push([i, res]);
       i = res;
@@ -356,7 +380,7 @@ function closeInPython(content: string, from: number, protectedSpans: Span[]): C
         content[i + 1] === c && content[i + 2] === c
           ? skipTripleQuoted(content, i, c)
           : skipLineString(content, i, c);
-      if (str.closed) protectedSpans.push([i, str.next]);
+      protectToken(content, i, str, protectedSpans, live);
       i = str.next;
     } else i++;
   }
@@ -418,20 +442,26 @@ function closeByHeuristic(
   }
 }
 
-export function findClose(content: string, attrs: string, from: number): Close | null {
+/** `live` reads `content` as a streaming prefix that later chunks extend. */
+export function findClose(
+  content: string,
+  attrs: string,
+  from: number,
+  live = false,
+): Close | null {
   const scan = scanFor(attrs, content, from);
   const p: Span[] = [];
   const scanned =
     scan === "js" || scan === "jsx"
-      ? closeInJs(content, from, scan === "jsx", p)
+      ? closeInJs(content, from, scan === "jsx", p, live)
       : scan === "python"
-        ? closeInPython(content, from, p)
+        ? closeInPython(content, from, p, live)
         : scan === "json"
           ? closeInJson(content, from, p)
           : scan === "html" || scan === "markdown"
             ? closeInHtml(content, from, p, closeAt, skipJsToken, scan === "markdown")
             : scan === "code"
-              ? closeInCode(content, from, p)
+              ? closeInCode(content, from, p, live)
               : null;
   return scanned ?? closeByHeuristic(content, from, p);
 }

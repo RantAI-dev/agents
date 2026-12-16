@@ -78,10 +78,11 @@ export function skipFence(content: string, at: number, unclosed = content.length
 }
 
 /**
- * Where the next backtick run of exactly `n` starts at or after `from` (CommonMark code span).
- * `null` at a blank line, fence, heading, list item or blockquote boundary.
+ * Where the next backtick run of exactly `n` starts at or after `from` (CommonMark code span),
+ * `"boundary"` at a blank line, fence, heading, list item or blockquote boundary, or `"end"` when
+ * the input runs out first, so a live prefix may still close the span.
  */
-export function spanCloseAfter(content: string, from: number, n: number): number | null {
+export function spanScan(content: string, from: number, n: number): number | "boundary" | "end" {
   for (let k = from; k < content.length; ) {
     const c = content[k];
     if (c === "`") {
@@ -90,7 +91,10 @@ export function spanCloseAfter(content: string, from: number, n: number): number
       k += m;
     } else if (c === "\n") {
       const lineStart = k + 1;
-      const line = content.slice(lineStart, lineEndAt(content, lineStart));
+      const end = lineEndAt(content, lineStart);
+      const line = content.slice(lineStart, end);
+      // A trailing LF may still be a soft break until the next line is complete.
+      if (end === content.length && isBlankLine(line)) return "end";
       if (
         isBlankLine(line) ||
         fenceLine(line) !== null ||
@@ -98,12 +102,18 @@ export function spanCloseAfter(content: string, from: number, n: number): number
         startsListItem(line) ||
         isBlockquoteLine(line)
       ) {
-        return null;
+        return "boundary";
       }
       k++;
     } else k++;
   }
-  return null;
+  return "end";
+}
+
+/** Where the code span closes, or `null` when it does not (see `spanScan`). */
+export function spanCloseAfter(content: string, from: number, n: number): number | null {
+  const close = spanScan(content, from, n);
+  return typeof close === "number" ? close : null;
 }
 
 /**

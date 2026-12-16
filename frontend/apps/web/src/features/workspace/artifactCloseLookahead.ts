@@ -8,6 +8,7 @@ import {
   backtickRun,
   closeAt,
   commentTextHasClose,
+  containsOpener,
   isFloorDivLhs,
   isFloorDivRhs,
   isJsPrivateIdent,
@@ -16,6 +17,7 @@ import {
   lineEnd,
   lineSpans,
   openAt,
+  openExampleAtEnd,
   skipJsToken,
   skipLineString,
   skipTripleQuoted,
@@ -41,6 +43,7 @@ export function hasLaterCloseBeforeOpen(
   afterPos: number,
   lang: CommentLang,
   openWrapper: Wrapper | null,
+  live = false,
 ): boolean {
   let wrapper = openWrapper;
   let i = afterPos;
@@ -65,6 +68,8 @@ export function hasLaterCloseBeforeOpen(
         const nl = lineEnd(content, i);
         const line = content.slice(i, nl);
         const blank = isBlankLine(line);
+        // Keep a declaration across chunks. A call-like phrase alone can be prose, e.g. "Note (optional)".
+        if (live && lang !== "python" && startsJsLine(line.trimStart(), 0)) sourceExample = true;
         // A quoted opener in continuing source must not become prose between stream chunks.
         if (codeLine || /^(?:#|\/\/|class )/.test(line.trimStart())) {
           for (const quote of line.matchAll(/['"]/g)) {
@@ -140,11 +145,14 @@ export function hasLaterCloseBeforeOpen(
       content[i + 2] === c
     ) {
       const s = skipTripleQuoted(content, i, c);
+      // A live prefix inside an open source token cannot yet tell whether it shields an opener.
+      if (live && openExampleAtEnd(content, i, s)) return true;
       i = s.closed ? s.next : i + 1;
     } else if (lang === "python" && c === "`") {
       i = skipBacktickRun(content, i);
     } else if (lang === "python" && (c === '"' || c === "'")) {
       const s = skipLineString(content, i, c);
+      if (live && sourceExample && openExampleAtEnd(content, i, s)) return true;
       i = s.closed ? s.next : i + 1;
     } else if (c === "`") {
       const template = codeLine || lineIsJs;
@@ -153,10 +161,19 @@ export function hasLaterCloseBeforeOpen(
         i = skipBacktickRun(content, i);
       } else {
         const t = skipJsToken(content, i, scratch);
+        // In prose a lone backtick opens a Markdown span, which the outer scan holds instead.
+        if (live && template) {
+          if (openExampleAtEnd(content, i, t)) return true;
+          sourceExample = true;
+        }
         i = t?.closed ? t.next : i + 1;
       }
     } else {
       const t = lang !== "python" ? skipJsToken(content, i, scratch) : null;
+      if (live && t && c === "/" && containsOpener(content, i, t.next)) {
+        if (!t.closed) return true;
+        sourceExample = true;
+      } else if (live && sourceExample && openExampleAtEnd(content, i, t)) return true;
       if (t) {
         i = t.closed ? t.next : i + 1;
       } else {

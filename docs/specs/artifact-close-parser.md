@@ -464,7 +464,20 @@ Both implementations repair 10, 13, 16, 36 and 54–57. Rust also repairs 35, 37
 
 The test checks all 29,553 prefixes of shared answers with expected cards. Only four fixtures allow opener fragments in prose. They declare ranges `[7, 24)` in 9, `[77, 127)` in 161, `[7, 59)` in 258 and `[5, 55)` in 259. Offsets count UTF-16 units. The guard excludes positions inside parsed tags and limits the displayed count to the visible examples inside the declared source ranges. Negative controls inject an additional identical opener and move the allowed range to the real card. Both must fail the guard.
 
-A provisional card can still appear while the suffix is ambiguous. In fixture 161 the example SVG appears at prefix 127 and disappears at 128. In review probe 147 an SVG appears at prefix 151 before the real outer close arrives. These are transient cards, separate from the raw prose assertion. Final parsing excludes both examples.
+### Live cards and quoted examples
+
+Check the artifact count and the active streaming draft separately from raw prose. A placeholder card counts as soon as the opening name is recognized, even before its kind is available.
+
+- Fixture 161 (probe 25) starts with a Python card. The SVG inside the soft-break Markdown span must never add a card or open a draft. The genuine SVG starting at offset 130 must stream as the second card and complete under the same ordinal.
+- Fixture 213 (review probe 147) contains an SVG example in a JavaScript template after a literal close in a comment. Only the JavaScript card may appear. The finished body must retain the entire template.
+
+At `f27b8e3`, the chat rendered a second card at prefix lengths 94–127 and 117–170 respectively. These ranges include the initial Markdown placeholder. The displayed kind changed to SVG at 102 and 125. A check for the SVG kind alone misses those first eight prefixes in each example.
+
+During streaming, defer a possible opener after an unmatched backtick run until the span closes, a block boundary rules it out, or the message finishes. Leave earlier prose and cards visible. A trailing newline alone can still be a soft break. A literal unmatched backtick can therefore delay a genuine card in the same paragraph. Finished parsing applies the usual literal-run rule.
+
+After a candidate close in a source comment, a recognizable JavaScript statement or a template on a source line can keep the card open across chunks. A call-like phrase such as `Note (optional)` alone is insufficient. Protect unfinished tokens that contain an example opener from fallback. A malformed token without an example still permits recovery (probe 98).
+
+Replaying both examples with fence promotion on and off checked 706 live prefixes. React server rendering reproduced all 88 extra-card prefixes at `f27b8e3` and none after the change. In fixture 161 the genuine second card starts at prefix 147 and its kind is SVG at 155. In fixture 213 the first comment close remains ambiguous until the declaration is recognizable at prefix 60. Separate inputs with unquoted tags in comments (fixtures 165–167 and 233–234) can still briefly create a card.
 
 ### Complexity evidence
 
@@ -539,4 +552,4 @@ Do not reopen these six exceptions as release blockers without new evidence of i
 
 Run both suites against the same fixtures. Before further parser changes add shared cases for each new failure with its paired control. Compare against the merge base as well as the immediate parent. Verify raw spans and residual prose alongside normalized cards. Keep the work-count check separate.
 
-The Web workspace passed 541 tests and the Rust sandbox library passed 89. The independent replay compiled the Rust parser modules with the kind and language enums and ran Web under Bun. Tag probes disabled raw fence promotion. Fence fixtures compared kind, language, ordinal and specified titles. Across 445 tag inputs (279 fixtures and 166 probes, including duplicates), original slices, attributes, raw bodies, closed flags and intervening prose agreed. Both implementations also passed 154 earlier variations, 81 follow-up cases and 19 additional review controls. Database integration, persistence and artifact execution were outside this verification.
+The Web workspace passed 549 tests and the Rust sandbox library passed 89. The independent replay compiled the Rust parser modules with the kind and language enums and ran Web under Bun. Tag probes disabled raw fence promotion. Fence fixtures compared kind, language, ordinal and specified titles. Across 445 tag inputs (279 fixtures and 166 probes, including duplicates), original slices, attributes, raw bodies, closed flags and intervening prose agreed. Both implementations also passed 154 earlier variations, 81 follow-up cases and 19 additional review controls. Database integration, persistence and artifact execution were outside this verification.

@@ -9,7 +9,7 @@ import {
   isBlockquoteLine,
   isHeadingLine,
   isIndentedCodeLine,
-  spanCloseAfter,
+  spanScan,
 } from "./artifactMarkdown";
 
 export interface TagSpan {
@@ -20,6 +20,11 @@ export interface TagSpan {
   body: string;
   /** False when the answer ends before the closing tag. */
   closed: boolean;
+  /**
+   * Live only: a code span still open at the end of the prefix may yet close past this opener and
+   * make it an example, so neither a card nor the raw tag can be shown from `start` on.
+   */
+  held?: true;
 }
 
 const NAME = "<rantai-artifact";
@@ -128,7 +133,9 @@ function openerAt(content: string, at: number): boolean {
  * The opening tag at or after `from` that is meant, not quoted: code shows tags as examples, and
  * so do blockquotes, quoted examples, HTML comments and Markdown indented code blocks.
  */
-function findOpen(content: string, from: number): number {
+function findOpen(content: string, from: number, live: boolean): { at: number; held: boolean } {
+  // Where a live prefix ends inside a code span that may still close; openers after it wait.
+  let holdFrom = -1;
   let fence: string | null = null;
   let indentedCode = false;
   let prevBlank = previousLineBlank(content, from);
@@ -156,7 +163,9 @@ function findOpen(content: string, from: number): number {
       // A run left open on its line can close later in the paragraph; the tags between are
       // examples, and the search resumes after the closing run.
       const open = lineStart && isHeadingLine(line) ? null : firstOpenRun(line, spans);
-      const closeRun = open ? (spanCloseAfter(content, stop, open.n) ?? -1) : -1;
+      const scan = open ? spanScan(content, stop, open.n) : "boundary";
+      const closeRun = typeof scan === "number" ? scan : -1;
+      if (live && open && scan === "end" && holdFrom < 0) holdFrom = at + open.at;
       const crossOpen = open && closeRun >= 0 ? at + open.at : -1;
       const crossResume = open && closeRun >= 0 ? closeRun + open.n : -1;
       // With its line break, so that a name alone on its line counts.
@@ -190,7 +199,7 @@ function findOpen(content: string, from: number): number {
         if (c === "<") {
           const end = htmlCommentEnd(content, k);
           if (end !== null) {
-            if (end >= content.length) return -1;
+            if (end >= content.length) return { at: -1, held: false };
             if (end <= hayEnd) {
               k = end;
               continue;
@@ -198,7 +207,7 @@ function findOpen(content: string, from: number): number {
             jump = crossOpen >= 0 && end > crossOpen ? Math.max(end, crossResume) : end;
             break;
           }
-          if (openerAt(content, k)) return k;
+          if (openerAt(content, k)) return { at: k, held: holdFrom >= 0 && k > holdFrom };
         }
         k++;
       }
@@ -217,7 +226,7 @@ function findOpen(content: string, from: number): number {
     prevBlank = line.trim() === "";
     at = stop + 1;
   }
-  return -1;
+  return { at: -1, held: false };
 }
 
 /** The `>` that ends the opening tag; one inside a quoted value does not. */
@@ -238,10 +247,14 @@ function openTagEnd(content: string, from: number): number {
   return -1;
 }
 
-/** The next artifact at or after `from`, or null when only prose is left. */
-export function nextTag(content: string, from: number): TagSpan | null {
-  const start = findOpen(content, from);
+/**
+ * The next artifact at or after `from`, or null when only prose is left. `live` reads `content` as
+ * a streaming prefix: constructs it ends inside may still change what follows them.
+ */
+export function nextTag(content: string, from: number, live = false): TagSpan | null {
+  const { at: start, held } = findOpen(content, from, live);
   if (start < 0) return null;
+  if (held) return { start, end: content.length, attrs: "", body: "", closed: false, held };
   const head = start + NAME.length;
   const tagEnd = openTagEnd(content, head);
   if (tagEnd < 0) {
@@ -249,7 +262,7 @@ export function nextTag(content: string, from: number): TagSpan | null {
   }
   const attrs = content.slice(head, tagEnd);
   if (attrs.endsWith("/")) return { start, end: tagEnd + 1, attrs, body: "", closed: true };
-  const close = findClose(content, attrs, tagEnd + 1);
+  const close = findClose(content, attrs, tagEnd + 1, live);
   if (!close) {
     const rest = content.slice(tagEnd + 1);
     const body = rest.slice(0, rest.length - partialSuffix(rest, CLOSE));

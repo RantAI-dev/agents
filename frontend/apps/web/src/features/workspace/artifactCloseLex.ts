@@ -483,6 +483,23 @@ export function skipJsTemplate(content: string, from: number, protectedSpans: Sp
   return { next: content.length, closed: false };
 }
 
+/** Only a token containing an opener can produce a provisional example card. */
+export function containsOpener(content: string, at: number, end: number): boolean {
+  for (let i = at; i < end; i++) {
+    if (content[i] === "<" && openAt(content, i)) return true;
+  }
+  return false;
+}
+
+export function openExampleAtEnd(content: string, at: number, t: Skip | null): boolean {
+  if (!t || t.closed || t.next < content.length) return false;
+  const c = content[at];
+  if ((c === "'" || c === '"') && !content.startsWith(c.repeat(3), at)) {
+    return !content.endsWith("\n") && openAt(content, at + 1);
+  }
+  return containsOpener(content, at, t.next);
+}
+
 export function skipJsToken(content: string, from: number, protectedSpans: Span[]): Skip | null {
   return content[from] === "`"
     ? skipJsTemplate(content, from, protectedSpans)

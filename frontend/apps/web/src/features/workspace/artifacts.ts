@@ -234,8 +234,13 @@ export function splitArtifacts(content: string, options: SplitOptions = {}): Mes
   const parts: MessagePart[] = [];
   let ordinal = 0;
   let pos = 0;
-  for (let tag = nextTag(text, 0); tag; tag = nextTag(text, pos)) {
+  let stop = text.length;
+  for (let tag = nextTag(text, 0, live); tag; tag = nextTag(text, pos, live)) {
     pushMarkdown(parts, text.slice(pos, tag.start));
+    if (tag.held) {
+      stop = pos = tag.start;
+      break;
+    }
     const open = tag.closed
       ? { streaming: false }
       : live
@@ -249,8 +254,8 @@ export function splitArtifacts(content: string, options: SplitOptions = {}): Mes
     ordinal++;
     pos = tag.end;
   }
-  if (ordinal === 0 && fences) return splitFences(text, live);
-  pushMarkdown(parts, text.slice(pos));
+  if (ordinal === 0 && fences) return splitFences(text.slice(0, stop), live);
+  pushMarkdown(parts, text.slice(pos, stop));
   return parts;
 }
 
