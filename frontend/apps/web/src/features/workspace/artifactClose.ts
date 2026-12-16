@@ -5,10 +5,13 @@ import { type Close, type Skip, type Span, closeInHtml } from "./artifactCloseHt
 export type { Close };
 import {
   type CommentLang,
+  CommentSpans,
   isWordApostrophe,
   skipMdBackticks,
   skipWsAndCommentsFwd,
   startsJsLine,
+  wrapperCloseEnd,
+  wrapperFence,
 } from "./artifactCloseLex";
 
 type Scan = "js" | "jsx" | "python" | "json" | "html" | "code" | "heuristic";
@@ -52,7 +55,14 @@ function openAt(content: string, at: number): boolean {
   return next !== undefined && " \t\n\r\f>".includes(next);
 }
 
-function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: CommentLang): boolean {
+/** `wrapper` is the length of a still-open backtick fence wrapping a Python body. */
+function hasLaterCloseBeforeOpen(
+  content: string,
+  afterPos: number,
+  lang: CommentLang,
+  openWrapper: number | null,
+): boolean {
+  let wrapper = openWrapper;
   let i = afterPos;
   const scratch: Span[] = [];
   let lineIsJs = false;
@@ -109,7 +119,11 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: Commen
       const s = skipTripleQuoted(content, i, c);
       i = s.closed ? s.next : i + 1;
     } else if (lang === "python" && c === "`") {
-      i = skipMdBackticks(content, i);
+      const eol = wrapper === null ? null : wrapperCloseEnd(content, i, wrapper);
+      if (eol !== null) {
+        wrapper = null;
+        i = eol;
+      } else i = skipMdBackticks(content, i);
     } else if (lang === "python" && (c === '"' || c === "'")) {
       const s = skipLineString(content, i, c);
       i = s.closed ? s.next : i + 1;
@@ -136,16 +150,23 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: Commen
   return false;
 }
 
-function scanLineComment(content: string, from: number, lang: CommentLang): Close | number {
+function scanLineComment(
+  content: string,
+  from: number,
+  lang: CommentLang,
+  wrapper: number | null = null,
+): Close | number {
+  const spans = new CommentSpans();
   let k = from;
   while (k < content.length && content[k] !== "\n") {
     const end = closeAt(content, k);
     if (end >= 0) {
-      if (!hasLaterCloseBeforeOpen(content, end, lang)) return { start: k, end };
+      const resume = spans.afterCandidate(content, end);
+      if (!hasLaterCloseBeforeOpen(content, resume, lang, wrapper)) return { start: k, end };
       k = end;
       continue;
     }
-    k++;
+    k += content[k] === "`" ? spans.feed(content, k) : 1;
   }
   return k;
 }
@@ -479,13 +500,22 @@ function closeInCode(content: string, from: number, protectedSpans: Span[]): Clo
 }
 
 function closeInPython(content: string, from: number, protectedSpans: Span[]): Close | null {
+  const fence = wrapperFence(content, from);
+  let wrapper = fence?.n ?? null;
   let i = from;
   while (i < content.length) {
     const end = closeAt(content, i);
     if (end >= 0) return { start: i, end };
     const c = content[i] ?? "";
-    if (c === "#") {
-      const res = scanLineComment(content, i + 1, "python");
+    const eol =
+      c === "`" && wrapper !== null && fence && i > fence.at
+        ? wrapperCloseEnd(content, i, wrapper)
+        : null;
+    if (eol !== null) {
+      wrapper = null;
+      i = eol;
+    } else if (c === "#") {
+      const res = scanLineComment(content, i + 1, "python", wrapper);
       if (typeof res !== "number") return res;
       protectedSpans.push([i, res]);
       i = res;

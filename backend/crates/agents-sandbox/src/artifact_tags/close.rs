@@ -5,7 +5,10 @@ mod close_html;
 #[path = "close_lex.rs"]
 mod close_lex;
 
-use close_lex::{CommentLang, is_word_apostrophe, skip_md_backticks};
+use close_lex::{
+    CommentLang, CommentSpans, is_word_apostrophe, skip_md_backticks, wrapper_close_end,
+    wrapper_fence,
+};
 pub(super) use close_lex::{starts_js_line, starts_ts_decl};
 
 use super::{
@@ -101,7 +104,14 @@ fn open_at(bytes: &[u8], at: usize) -> bool {
 
 /// Returns true when another closing tag appears after `after_pos` before any next opening tag,
 /// respecting language-specific comments, quoted strings, and word-internal apostrophes.
-fn has_later_close_before_open(content: &str, after_pos: usize, lang: CommentLang) -> bool {
+/// `wrapper` is the length of a still-open backtick fence wrapping a Python body; its closing
+/// line ends the wrapper rather than opening a new prose fence.
+fn has_later_close_before_open(
+    content: &str,
+    after_pos: usize,
+    lang: CommentLang,
+    mut wrapper: Option<usize>,
+) -> bool {
     let bytes = content.as_bytes();
     let len = bytes.len();
     let mut i = after_pos;
@@ -178,7 +188,13 @@ fn has_later_close_before_open(content: &str, after_pos: usize, lang: CommentLan
             let (next, closed) = skip_line_string(bytes, i, b);
             i = if closed { next } else { i + 1 };
         } else if lang == CommentLang::Python && b == b'`' {
-            i = skip_md_backticks(bytes, i);
+            match wrapper.and_then(|w| wrapper_close_end(bytes, i, w)) {
+                Some(eol) => {
+                    wrapper = None;
+                    i = eol;
+                }
+                None => i = skip_md_backticks(bytes, i),
+            }
         } else if lang != CommentLang::Python
             && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
         {
@@ -216,19 +232,26 @@ fn scan_line_comment(
     content: &str,
     from: usize,
     lang: CommentLang,
+    wrapper: Option<usize>,
 ) -> Result<(usize, usize), usize> {
     let bytes = content.as_bytes();
     let len = bytes.len();
+    let mut spans = CommentSpans::default();
     let mut k = from;
     while k < len && byte_at(bytes, k) != Some(b'\n') {
         if let Some(end) = close_at(content, k) {
-            if !has_later_close_before_open(content, end, lang) {
+            let resume = spans.after_candidate(bytes, end);
+            if !has_later_close_before_open(content, resume, lang, wrapper) {
                 return Ok((k, end));
             }
             k = end;
             continue;
         }
-        k += 1;
+        k += if byte_at(bytes, k) == Some(b'`') {
+            spans.feed(bytes, k)
+        } else {
+            1
+        };
     }
     Err(k)
 }
@@ -575,7 +598,7 @@ fn find_close_js(
                     _ => top_expr,
                 };
                 if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-                    match scan_line_comment(content, i.saturating_add(2), CommentLang::Js) {
+                    match scan_line_comment(content, i.saturating_add(2), CommentLang::Js, None) {
                         Ok(found) => return Some(found),
                         Err(next) => i = next,
                     }
@@ -656,7 +679,7 @@ fn find_close_js(
                     }
                     i += 1;
                 } else if b == b'/' && byte_at(bytes, i.saturating_add(1)) == Some(b'/') {
-                    match scan_line_comment(content, i.saturating_add(2), CommentLang::Js) {
+                    match scan_line_comment(content, i.saturating_add(2), CommentLang::Js, None) {
                         Ok(found) => return Some(found),
                         Err(next) => i = next,
                     }
@@ -735,7 +758,7 @@ fn find_close_code(
             if is_js_private_ident(bytes, i) {
                 i += 1;
             } else {
-                match scan_line_comment(content, i.saturating_add(1), CommentLang::Code) {
+                match scan_line_comment(content, i.saturating_add(1), CommentLang::Code, None) {
                     Ok(found) => return Some(found),
                     Err(next) => i = next,
                 }
@@ -744,7 +767,7 @@ fn find_close_code(
             if !line_is_js && was_floor_lhs && has_floor_div_rhs(bytes, i.saturating_add(2)) {
                 i = i.saturating_add(2);
             } else {
-                match scan_line_comment(content, i.saturating_add(2), CommentLang::Code) {
+                match scan_line_comment(content, i.saturating_add(2), CommentLang::Code, None) {
                     Ok(found) => return Some(found),
                     Err(next) => i = next,
                 }
@@ -792,15 +815,24 @@ fn find_close_python(
 ) -> Option<(usize, usize)> {
     let bytes = content.as_bytes();
     let len = bytes.len();
+    let (wrapper_at, mut wrapper) =
+        wrapper_fence(bytes, from).map_or((0, None), |(at, n)| (at, Some(n)));
     let mut i = from;
     while i < len {
         if let Some(end) = close_at(content, i) {
             return Some((i, end));
         }
         let b = bytes.get(i).copied().unwrap_or(0);
-        if b == b'#' {
+        if b == b'`'
+            && let Some(w) = wrapper
+            && let Some(eol) = wrapper_close_end(bytes, i, w)
+            && i > wrapper_at
+        {
+            wrapper = None;
+            i = eol;
+        } else if b == b'#' {
             let start = i;
-            match scan_line_comment(content, i.saturating_add(1), CommentLang::Python) {
+            match scan_line_comment(content, i.saturating_add(1), CommentLang::Python, wrapper) {
                 Ok(found) => return Some(found),
                 Err(next) => {
                     protected.push((start, next));

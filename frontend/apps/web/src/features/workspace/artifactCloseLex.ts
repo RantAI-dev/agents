@@ -154,8 +154,7 @@ function backtickRun(content: string, at: number): number {
 export function skipMdBackticks(content: string, at: number): number {
   const n = backtickRun(content, at);
   const after = at + n;
-  const indent = content.slice(content.lastIndexOf("\n", at - 1) + 1, at);
-  if (n >= 3 && indent.length <= 3 && /^ *$/.test(indent)) {
+  if (n >= 3 && fenceIndentOk(content, at)) {
     const close = new RegExp(`\\n {0,3}\`{${n},}[ \\t\\r]*(?=\\n|$)`, "g");
     close.lastIndex = after;
     const m = close.exec(content);
@@ -174,4 +173,52 @@ export function skipMdBackticks(content: string, at: number): number {
     } else k++;
   }
   return after;
+}
+
+/** True when `at` starts a physical line after at most three spaces. Looks back at most four. */
+function fenceIndentOk(content: string, at: number): boolean {
+  for (let back = 1; back <= 4; back++) {
+    const c = content[at - back];
+    if (c === undefined || c === "\n") return true;
+    if (c !== " " || back === 4) return false;
+  }
+  return false;
+}
+
+/** The position and length of the backtick fence that wraps a body starting at `from`, if any. */
+export function wrapperFence(content: string, from: number): { at: number; n: number } | null {
+  let at = from;
+  while (/\s/.test(content[at] ?? "x")) at++;
+  const n = backtickRun(content, at);
+  return n >= 3 ? { at, n } : null;
+}
+
+/** The end of the line when `at` starts the closing fence of a `wrapper`-long backtick wrapper. */
+export function wrapperCloseEnd(content: string, at: number, wrapper: number): number | null {
+  const n = backtickRun(content, at);
+  if (n < wrapper || !fenceIndentOk(content, at)) return null;
+  let eol = content.indexOf("\n", at + n);
+  if (eol < 0) eol = content.length;
+  return /^[ \t\r]*$/.test(content.slice(at + n, eol)) ? eol : null;
+}
+
+/**
+ * Tracks backtick spans on one comment line so a span opened before a candidate close is closed
+ * by the matching run right after it, never by a run in the prose below.
+ */
+export class CommentSpans {
+  private open: number | null = null;
+
+  /** Feeds the run at `at`; returns its length. */
+  feed(content: string, at: number): number {
+    const n = backtickRun(content, at);
+    if (this.open === n) this.open = null;
+    else if (this.open === null) this.open = n;
+    return n;
+  }
+
+  /** Where lookahead starts after a candidate ending at `end`. */
+  afterCandidate(content: string, end: number): number {
+    return this.open !== null && backtickRun(content, end) === this.open ? end + this.open : end;
+  }
 }

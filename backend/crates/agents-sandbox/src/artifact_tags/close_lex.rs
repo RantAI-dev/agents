@@ -187,12 +187,7 @@ pub(super) fn skip_md_backticks(bytes: &[u8], at: usize) -> usize {
     let len = bytes.len();
     let n = backtick_run(bytes, at);
     let after = at + n;
-    let line_start = bytes
-        .get(..at)
-        .and_then(|head| head.iter().rposition(|&b| b == b'\n'))
-        .map_or(0, |p| p + 1);
-    let indent = bytes.get(line_start..at).unwrap_or_default();
-    if n >= 3 && indent.len() <= 3 && indent.iter().all(|&b| b == b' ') {
+    if n >= 3 && fence_indent_ok(bytes, at) {
         let mut k = after;
         while let Some(nl) = bytes
             .get(k..)
@@ -242,4 +237,69 @@ pub(super) fn skip_md_backticks(bytes: &[u8], at: usize) -> usize {
         }
     }
     after
+}
+
+/// True when `at` starts a physical line after at most three spaces. Looks back at most four bytes,
+/// so a line of many backtick runs stays linear.
+fn fence_indent_ok(bytes: &[u8], at: usize) -> bool {
+    for back in 1..=4 {
+        match at.checked_sub(back).and_then(|k| byte_at(bytes, k)) {
+            None | Some(b'\n') => return true,
+            Some(b' ') if back < 4 => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The position and length of the backtick fence that wraps a body starting at `from`, if any.
+pub(super) fn wrapper_fence(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+    let start = from
+        + bytes.get(from..).map_or(0, |r| {
+            r.iter().take_while(|b| b.is_ascii_whitespace()).count()
+        });
+    let n = backtick_run(bytes, start);
+    (n >= 3).then_some((start, n))
+}
+
+/// The end of the line when `at` starts the closing fence of a `wrapper`-long backtick wrapper.
+pub(super) fn wrapper_close_end(bytes: &[u8], at: usize, wrapper: usize) -> Option<usize> {
+    let n = backtick_run(bytes, at);
+    if n < wrapper || !fence_indent_ok(bytes, at) {
+        return None;
+    }
+    let rest = bytes.get(at + n..).unwrap_or_default();
+    let eol = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+    rest.get(..eol)
+        .is_some_and(|r| r.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r')))
+        .then_some(at + n + eol)
+}
+
+/// Tracks backtick spans on one comment line so a span opened before a candidate close is closed
+/// by the matching run right after it, never by a run in the prose below.
+#[derive(Default)]
+pub(super) struct CommentSpans {
+    open: Option<usize>,
+}
+
+impl CommentSpans {
+    /// Feeds the run at `at`; returns its length.
+    pub(super) fn feed(&mut self, bytes: &[u8], at: usize) -> usize {
+        let n = backtick_run(bytes, at);
+        match self.open {
+            Some(m) if m == n => self.open = None,
+            None => self.open = Some(n),
+            Some(_) => {}
+        }
+        n
+    }
+
+    /// Where lookahead starts after a candidate ending at `end`: past the run that closes the
+    /// span the candidate sits in, if one follows directly.
+    pub(super) fn after_candidate(&self, bytes: &[u8], end: usize) -> usize {
+        match self.open {
+            Some(n) if backtick_run(bytes, end) == n => end + n,
+            _ => end,
+        }
+    }
 }
