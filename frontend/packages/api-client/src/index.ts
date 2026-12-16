@@ -52,4 +52,5 @@ export {
 } from "./chatStream";
 export { newRunId } from "./runId";
 export * from "./feedbackApi";
+export type { InviteMotionDto } from "./motionApi";
 export * from "./rantai";

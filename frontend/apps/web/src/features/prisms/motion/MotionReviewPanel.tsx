@@ -12,15 +12,20 @@ import type { MotionReview } from "./useMotionReview";
 
 const LATEST = "latest";
 
-/** The review column of a Motion Prism: version, Comment, the composer and the threads. */
+/**
+ * The review column of a Motion Prism: version, Comment, the composer and the threads. A guest
+ * (personal invite) sees one version and can only comment: no picker, export, edit or agent.
+ */
 export function MotionReviewPanel({
   review,
   filter,
   title,
+  guest = false,
 }: {
   review: MotionReview;
   filter: ThreadFilter;
   title: string;
+  guest?: boolean;
 }) {
   const { draft, version, latest, revise, editor } = review;
   const behind = version !== latest;
@@ -44,33 +49,39 @@ export function MotionReviewPanel({
   return (
     <div className="mr-panel">
       <div className="mr-panel__bar">
-        <SelectMenu
-          ariaLabel="Film version"
-          variant="inline"
-          className="mr-panel__version"
-          value={behind ? String(version) : LATEST}
-          disabled={review.status.kind === "sending" || locked}
-          options={[
-            { value: LATEST, label: `Latest version (v${latest})` },
-            ...[...review.versions]
-              .reverse()
-              .filter((v) => v !== latest)
-              .map((v) => ({ value: String(v), label: `v${v}` })),
-          ]}
-          onChange={(value) => review.selectVersion(value === LATEST ? latest : Number(value))}
-        />
+        {guest ? (
+          <span className="mr-panel__pinned">Version {version}</span>
+        ) : (
+          <SelectMenu
+            ariaLabel="Film version"
+            variant="inline"
+            className="mr-panel__version"
+            value={behind ? String(version) : LATEST}
+            disabled={review.status.kind === "sending" || locked}
+            options={[
+              { value: LATEST, label: `Latest version (v${latest})` },
+              ...[...review.versions]
+                .reverse()
+                .filter((v) => v !== latest)
+                .map((v) => ({ value: String(v), label: `v${v}` })),
+            ]}
+            onChange={(value) => review.selectVersion(value === LATEST ? latest : Number(value))}
+          />
+        )}
         <span className="mr-grow" />
-        <Button
-          size="sm"
-          variant="ghost"
-          iconOnly
-          aria-label="Download review JSON"
-          title="Download review decisions as JSON"
-          icon={<CanvasGlyph name="download" size={14} />}
-          onClick={download}
-          disabled={review.views.length === 0}
-        />
-        {editor.available ? (
+        {guest ? null : (
+          <Button
+            size="sm"
+            variant="ghost"
+            iconOnly
+            aria-label="Download review JSON"
+            title="Download review decisions as JSON"
+            icon={<CanvasGlyph name="download" size={14} />}
+            onClick={download}
+            disabled={review.views.length === 0}
+          />
+        )}
+        {editor.available && !guest ? (
           <Button
             size="sm"
             variant={editor.open ? "secondary" : "ghost"}
@@ -95,7 +106,7 @@ export function MotionReviewPanel({
         </Button>
       </div>
 
-      {behind ? (
+      {behind && !guest ? (
         <p className="mr-panel__note">
           <span>Viewing v{version}. Comments post to this version.</span>
           <button type="button" className="mr-link" onClick={() => review.selectVersion(latest)}>

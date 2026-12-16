@@ -4,6 +4,7 @@ import { AdminRoute } from "./routes/admin";
 import { IndexRoute } from "./routes/index";
 import { LandingRoute } from "./routes/landing";
 import { LoginRoute } from "./routes/login";
+import { ReviewRoute } from "./routes/review";
 import { RootLayout } from "./routes/root";
 
 const rootRoute = createRootRoute({ component: RootLayout });
@@ -57,6 +58,7 @@ const routeTree = rootRoute.addChildren([
   ]),
   createRoute({ getParentRoute: () => rootRoute, path: "/landing", component: LandingRoute }),
   createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginRoute }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/review", component: ReviewRoute }),
   createRoute({
     getParentRoute: () => rootRoute,
     path: "/admin",

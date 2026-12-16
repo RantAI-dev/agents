@@ -226,6 +226,13 @@
   padding: 8px 12px;
   border-bottom: 1px solid var(--rai-hair);
 }
+/* A guest's one version: a plain label where members get the picker. */
+.mr-panel__pinned {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--rai-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
 .mr-panel__version .rai-select__trigger {
   min-height: 36px;
   font-size: 12.5px;

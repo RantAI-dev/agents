@@ -12,6 +12,18 @@ interface FetchResult<T> {
 
 const key = (idempotencyKey: string) => ({ headers: { "Idempotency-Key": idempotencyKey } });
 
+/**
+ * A Motion invite as its token reveals it: the invited version's scene and nothing newer. Served
+ * by the public invite router, outside the OpenAPI spec, so typed here.
+ */
+export interface InviteMotionDto {
+  title: string;
+  version: number;
+  /** The saved scene JSON of the invited version. */
+  body: string;
+  invitedEmail: string;
+}
+
 /** The file name the server put in `Content-Disposition`, or a safe default. */
 function attachmentName(header: string | null, fallback: string): string {
   const match = header ? /filename="?([^";]+)"?/i.exec(header) : null;
@@ -30,6 +42,7 @@ export function createMotionMethods(
   url: (path: string) => string,
 ) {
   const one = (id: string, proposalId: string) => ({ params: { path: { id, proposalId } } });
+  const invite = (token: string, rest: string) => `/s/invite/${encodeURIComponent(token)}${rest}`;
   const media = (id: string, version: number) =>
     `/v1/prisms/${encodeURIComponent(id)}/versions/${encodeURIComponent(String(version))}/motion`;
   return {
@@ -127,6 +140,41 @@ export function createMotionMethods(
       unwrapEmpty(
         client.DELETE("/v1/prisms/{id}/exports/{jobId}", { params: { path: { id, jobId } } }),
       ),
+    // Personal invite review (§5, §7): every call is scoped by the token to the invited version.
+    getInviteMotion: async (token: string): Promise<InviteMotionDto> =>
+      (await (await raw(invite(token, "/motion"))).json()) as InviteMotionDto,
+    listInviteComments: async (
+      token: string,
+      cursor?: string | null,
+    ): Promise<Schemas["PrismCommentsResponse"]> => {
+      const query = cursor ? `?limit=100&cursor=${encodeURIComponent(cursor)}` : "?limit=100";
+      return (await (
+        await raw(invite(token, `/comments${query}`))
+      ).json()) as Schemas["PrismCommentsResponse"];
+    },
+    createInviteComment: async (
+      token: string,
+      body: Schemas["CreatePrismCommentRequest"],
+      idempotencyKey?: string,
+    ): Promise<Schemas["PrismCommentDto"]> => {
+      const res = await raw(invite(token, "/comments"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as Schemas["PrismCommentDto"];
+    },
+    inviteMotionPosterUrl: (token: string) => url(invite(token, "/motion/poster")),
+    inviteMotionStill: async (token: string, assetId: string) => {
+      const res = await raw(invite(token, `/motion/stills/${encodeURIComponent(assetId)}`), {
+        headers: { Accept: "image/png" },
+      });
+      return new Uint8Array(await res.arrayBuffer());
+    },
+
     /** The MP4 through the authenticated API: access is checked again on every download. */
     downloadMotionExport: async (id: string, jobId: string) => {
       const res = await raw(
