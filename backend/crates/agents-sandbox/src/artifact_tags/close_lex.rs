@@ -173,3 +173,73 @@ pub(crate) fn starts_js_line(content: &str, at: usize) -> bool {
         _ => false,
     }
 }
+
+fn backtick_run(bytes: &[u8], at: usize) -> usize {
+    bytes
+        .get(at..)
+        .map_or(0, |rest| rest.iter().take_while(|&&b| b == b'`').count())
+}
+
+/// Skips the Markdown backtick run at `at` the CommonMark way: three or more at a line start open
+/// a fence that ends at a closing fence (or the end); fewer open a code span that ends at the next
+/// run of the same length within the paragraph. An unmatched run is literal text.
+pub(super) fn skip_md_backticks(bytes: &[u8], at: usize) -> usize {
+    let len = bytes.len();
+    let n = backtick_run(bytes, at);
+    let after = at + n;
+    let line_start = bytes
+        .get(..at)
+        .and_then(|head| head.iter().rposition(|&b| b == b'\n'))
+        .map_or(0, |p| p + 1);
+    let indent = bytes.get(line_start..at).unwrap_or_default();
+    if n >= 3 && indent.len() <= 3 && indent.iter().all(|&b| b == b' ') {
+        let mut k = after;
+        while let Some(nl) = bytes
+            .get(k..)
+            .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
+        {
+            let mut j = k + nl + 1;
+            let spaces = bytes
+                .get(j..)
+                .map_or(0, |r| r.iter().take_while(|&&b| b == b' ').count());
+            j += spaces;
+            let m = backtick_run(bytes, j);
+            let eol = bytes
+                .get(j + m..)
+                .and_then(|rest| rest.iter().position(|&b| b == b'\n'))
+                .map_or(len, |p| j + m + p);
+            let rest_blank = bytes
+                .get(j + m..eol)
+                .is_some_and(|r| r.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r')));
+            if spaces <= 3 && m >= n && rest_blank {
+                return eol;
+            }
+            k = j;
+        }
+        return len;
+    }
+    let mut k = after;
+    while k < len {
+        match byte_at(bytes, k) {
+            Some(b'`') => {
+                let m = backtick_run(bytes, k);
+                if m == n {
+                    return k + m;
+                }
+                k += m;
+            }
+            Some(b'\n') => {
+                let blank = bytes
+                    .get(k + 1..)
+                    .map(|rest| rest.iter().find(|&&b| !matches!(b, b' ' | b'\t' | b'\r')))
+                    .is_none_or(|next| matches!(next, None | Some(b'\n')));
+                if blank {
+                    break;
+                }
+                k += 1;
+            }
+            _ => k += 1,
+        }
+    }
+    after
+}

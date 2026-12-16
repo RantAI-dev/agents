@@ -1092,6 +1092,34 @@
           "unnamed": true
         }
       ]
+    },
+    {
+      "name": "python artifact before a fenced example holding a close keeps its own close",
+      "content": "<rantai-artifact kind=\"python\">def clean(text):\n    return text.removesuffix(\"</rantai-artifact>\")  # Python 3.9+</rantai-artifact>\n\nThis removes the following suffix:\n\n```xml\n</rantai-artifact>\n```",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "def clean(text):\n    return text.removesuffix(\"</rantai-artifact>\")  # Python 3.9+",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
+    },
+    {
+      "name": "python artifact before a double-backtick span holding a close keeps its own close",
+      "content": "<rantai-artifact kind=\"python\">print(1) # done</rantai-artifact>\n\nWrite ``</rantai-artifact>`` to end one.",
+      "artifacts": [
+        {
+          "slug": "code-1",
+          "kind": "code",
+          "title": "Code",
+          "body": "print(1) # done",
+          "language": "python",
+          "unnamed": true
+        }
+      ]
     }
   ],
   "fence_cases": [

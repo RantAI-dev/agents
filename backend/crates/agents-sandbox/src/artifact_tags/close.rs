@@ -5,7 +5,7 @@ mod close_html;
 #[path = "close_lex.rs"]
 mod close_lex;
 
-use close_lex::{CommentLang, is_word_apostrophe};
+use close_lex::{CommentLang, is_word_apostrophe, skip_md_backticks};
 pub(super) use close_lex::{starts_js_line, starts_ts_decl};
 
 use super::{
@@ -178,12 +178,7 @@ fn has_later_close_before_open(content: &str, after_pos: usize, lang: CommentLan
             let (next, closed) = skip_line_string(bytes, i, b);
             i = if closed { next } else { i + 1 };
         } else if lang == CommentLang::Python && b == b'`' {
-            // Markdown code span in prose; a lone backtick (in a comment) pairs with nothing.
-            i = bytes
-                .get(i + 1..)
-                .and_then(|rest| rest.iter().position(|&c| c == b'`' || c == b'\n'))
-                .filter(|&k| byte_at(bytes, i + 1 + k) == Some(b'`'))
-                .map_or(i + 1, |k| i + k + 2);
+            i = skip_md_backticks(bytes, i);
         } else if lang != CommentLang::Python
             && let Some((next, closed)) = skip_js_token(bytes, i, &mut scratch)
         {

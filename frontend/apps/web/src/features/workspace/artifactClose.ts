@@ -6,6 +6,7 @@ export type { Close };
 import {
   type CommentLang,
   isWordApostrophe,
+  skipMdBackticks,
   skipWsAndCommentsFwd,
   startsJsLine,
 } from "./artifactCloseLex";
@@ -108,11 +109,7 @@ function hasLaterCloseBeforeOpen(content: string, afterPos: number, lang: Commen
       const s = skipTripleQuoted(content, i, c);
       i = s.closed ? s.next : i + 1;
     } else if (lang === "python" && c === "`") {
-      // Markdown code span in prose; a lone backtick (in a comment) pairs with nothing.
-      const stop = /[`\n]/g;
-      stop.lastIndex = i + 1;
-      const m = stop.exec(content);
-      i = m?.[0] === "`" ? m.index + 1 : i + 1;
+      i = skipMdBackticks(content, i);
     } else if (lang === "python" && (c === '"' || c === "'")) {
       const s = skipLineString(content, i, c);
       i = s.closed ? s.next : i + 1;

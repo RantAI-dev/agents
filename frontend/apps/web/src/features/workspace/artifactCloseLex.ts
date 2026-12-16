@@ -139,3 +139,39 @@ export function startsJsLine(content: string, at: number): boolean {
   }
   return false;
 }
+
+function backtickRun(content: string, at: number): number {
+  let k = at;
+  while (content[k] === "`") k++;
+  return k - at;
+}
+
+/**
+ * Skips the Markdown backtick run at `at` the CommonMark way: three or more at a line start open
+ * a fence that ends at a closing fence (or the end); fewer open a code span that ends at the next
+ * run of the same length within the paragraph. An unmatched run is literal text.
+ */
+export function skipMdBackticks(content: string, at: number): number {
+  const n = backtickRun(content, at);
+  const after = at + n;
+  const indent = content.slice(content.lastIndexOf("\n", at - 1) + 1, at);
+  if (n >= 3 && indent.length <= 3 && /^ *$/.test(indent)) {
+    const close = new RegExp(`\\n {0,3}\`{${n},}[ \\t\\r]*(?=\\n|$)`, "g");
+    close.lastIndex = after;
+    const m = close.exec(content);
+    return m ? m.index + m[0].length : content.length;
+  }
+  let k = after;
+  while (k < content.length) {
+    const c = content[k];
+    if (c === "`") {
+      const m = backtickRun(content, k);
+      if (m === n) return k + m;
+      k += m;
+    } else if (c === "\n") {
+      if (/^[ \t\r]*(?:\n|$)/.test(content.slice(k + 1))) break;
+      k++;
+    } else k++;
+  }
+  return after;
+}
