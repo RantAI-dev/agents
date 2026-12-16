@@ -3,6 +3,7 @@ import { CanvasGlyph } from "../canvasGlyphs";
 import "./motionPlayer.css";
 import { MotionPlayer } from "./MotionPlayer";
 import type { MotionScene } from "./scene";
+import type { MotionReview } from "./useMotionReview";
 import { screenStyle, useMotionStage } from "./useMotionStage";
 import { type MotionParse, parseMotion } from "./validate";
 
@@ -12,10 +13,18 @@ export interface MotionPreviewProps {
   prismId?: string | undefined;
   version?: number | undefined;
   fileUrl?: ((fileId: string) => string) | undefined;
+  review?: MotionReview | undefined;
 }
 
 /** A saved Motion Prism version: the player when the scene is valid, the reason when it is not. */
-export function MotionPreview({ body, title, prismId, version = 0, fileUrl }: MotionPreviewProps) {
+export function MotionPreview({
+  body,
+  title,
+  prismId,
+  version = 0,
+  fileUrl,
+  review,
+}: MotionPreviewProps) {
   const parsed = useMemo(() => parseMotion(body), [body]);
   if (!parsed.ok) return <MotionInvalid result={parsed} />;
   return (
@@ -25,6 +34,7 @@ export function MotionPreview({ body, title, prismId, version = 0, fileUrl }: Mo
       buildKey={`${prismId ?? "draft"}:${version}`}
       version={version}
       fileUrl={fileUrl}
+      review={review}
     />
   );
 }

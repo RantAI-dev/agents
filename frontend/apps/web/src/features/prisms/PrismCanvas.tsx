@@ -2,7 +2,7 @@ import type { PrismDetailDto, PrismVersionDto, RantaiApi } from "@rantai/api-cli
 import { Button, Icon, cx } from "@rantai/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import "./prismCanvas.css";
-import { type MenuItem, Popover } from "./CanvasMenus";
+import { Popover } from "./CanvasMenus";
 import { CheckNote } from "./CheckNote";
 import { OldVersionFix } from "./OldVersionFix";
 import { PrismCommentDrawer } from "./PrismCommentDrawer";
@@ -11,8 +11,11 @@ import { PrismTitleMenu } from "./PrismTitleMenu";
 import { SharePopover } from "./SharePopover";
 import { CodeView, DiffView } from "./SourceViews";
 import { copyText } from "./StudioPanels";
-import { downloadBlob, downloadText, printWithClass, svgToPngBlob } from "./canvasFiles";
+import { canvasDownloads } from "./canvasDownloads";
 import { CanvasGlyph } from "./canvasGlyphs";
+import { MotionReviewPanel } from "./motion/MotionReviewPanel";
+import { filterCounts } from "./motion/reviewModel";
+import { useMotionReview } from "./motion/useMotionReview";
 import {
   type CommentThread,
   commentedLineCounts,
@@ -22,15 +25,12 @@ import {
 } from "./prismComments";
 import { asPrismKind, latestVersion } from "./prismModel";
 import {
-  BuildFailedError,
   type FixRequest,
   VIEWPORTS,
   type ViewportId,
   codeLanguageOf,
-  downloadName,
   hasViewports,
   isFrameKind,
-  loadExportableHtml,
   needsVersionChoice,
   sourceExtension,
   themedSvg,
@@ -142,6 +142,18 @@ export function PrismCanvas({
   }, [notice]);
 
   const cmt = usePrismComments(api, prism.id, version, setNotice);
+  const motion = kind === "motion";
+  const review = useMotionReview({
+    enabled: motion,
+    api,
+    prismId: prism.id,
+    version,
+    versions: detail.versions,
+    cmt,
+    onSelectVersion: onSelect,
+    announce: setNotice,
+    reveal: () => setCommentsOpen(true),
+  });
   const canPinPreview = isFrameKind(kind);
   const previewPins = previewPinsForVersion(cmt.comments, version);
   const codeLineCounts = commentedLineCounts(cmt.comments);
@@ -213,55 +225,18 @@ export function PrismCanvas({
           mode: "error",
         })
     : undefined;
-  const png = (source: string) =>
-    svgToPngBlob(source).then(
-      (blob) => downloadBlob(downloadName(prism.title, version, "png"), blob),
-      () => setNotice("This graphic can't be rasterised here; download the SVG instead."),
-    );
-  const downloads: MenuItem[] = [
-    {
-      id: "source",
-      label: "Source",
-      hint: `.${ext}`,
-      run: () => downloadText(downloadName(prism.title, version, ext), body),
-    },
-  ];
-  if (kind === "svg" || (kind === "mermaid" && svg)) {
-    const source = kind === "svg" ? graphic : (svg ?? "");
-    downloads.push(
-      {
-        id: "svg",
-        label: "SVG image",
-        hint: ".svg",
-        run: () => downloadText(downloadName(prism.title, version, "svg"), source, "image/svg+xml"),
-      },
-      { id: "png", label: "PNG image", hint: ".png", run: () => png(source) },
-    );
-  }
-  if (kind === "react" || kind === "html" || kind === "mermaid" || kind === "deck") {
-    downloads.push({
-      id: "html",
-      label: "Standalone HTML",
-      hint: ".html",
-      run: () =>
-        loadExportableHtml(api, prism.id, version).then(
-          (html) => downloadText(downloadName(prism.title, version, "html"), html, "text/html"),
-          (err: unknown) =>
-            setNotice(
-              err instanceof BuildFailedError
-                ? `v${version} doesn't build, so there is no page to download. Fix it first.`
-                : "Couldn't build the standalone HTML.",
-            ),
-        ),
-    });
-  }
-  if (kind === "markdown") {
-    downloads.push({
-      id: "print",
-      label: "Print or save as PDF",
-      run: () => printWithClass("pc-printing"),
-    });
-  }
+  const downloads = canvasDownloads({
+    api,
+    prismId: prism.id,
+    title: prism.title,
+    kind,
+    version,
+    body,
+    graphic,
+    svg,
+    ext,
+    notify: setNotice,
+  });
 
   const renamePrism = async (nextTitle: string) => {
     const prevTitle = displayTitle;
@@ -477,7 +452,7 @@ export function PrismCanvas({
         {!current ? (
           <p className="pc-empty">This Prism has no saved versions yet.</p>
         ) : (
-          <div className="pc-stage-wrap">
+          <div className={cx("pc-stage-wrap", motion && "pc-stage-wrap--motion")}>
             <div className="pc-stage-main">
               {previewMounted ? (
                 <div
@@ -511,6 +486,7 @@ export function PrismCanvas({
                     }}
                     onCancelPick={() => setCommentMode(false)}
                     onErrorsChange={setConsoleErrors}
+                    motionReview={motion ? review : undefined}
                   />
                 </div>
               ) : null}
@@ -541,7 +517,7 @@ export function PrismCanvas({
                 comments={cmt.comments}
                 version={version}
                 canResolve={cmt.canResolve}
-                canFixWithAi={Boolean(onFix)}
+                canFixWithAi={Boolean(onFix) && !motion}
                 currentUserId={cmt.currentUserId}
                 activeCommentId={cmt.activeId}
                 pendingAnchor={cmt.pendingAnchor}
@@ -572,6 +548,16 @@ export function PrismCanvas({
                   setCommentsOpen(false);
                   setCommentMode(false);
                 }}
+                motion={
+                  motion
+                    ? {
+                        counts: filterCounts(review.views),
+                        render: (filter) => (
+                          <MotionReviewPanel review={review} filter={filter} title={displayTitle} />
+                        ),
+                      }
+                    : undefined
+                }
               />
             ) : null}
           </div>

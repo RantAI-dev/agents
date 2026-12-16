@@ -102,3 +102,17 @@ export function keyAction(key: string, shift: boolean): KeyAction | null {
       return null;
   }
 }
+
+/** Review keys (section 4): C or Enter on the film opens the composer, Escape backs out, I/O mark. */
+export type ReviewKey = "compose" | "escape" | "in" | "out";
+
+export function reviewKeyAction(
+  key: string,
+  context: { onFilm: boolean; draftOpen: boolean },
+): ReviewKey | null {
+  if (key === "Escape") return "escape";
+  const k = key.toLowerCase();
+  if (k === "c" || (key === "Enter" && context.onFilm)) return "compose";
+  if ((k === "i" || k === "o") && context.draftOpen) return k === "i" ? "in" : "out";
+  return null;
+}

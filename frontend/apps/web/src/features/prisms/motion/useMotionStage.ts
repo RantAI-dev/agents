@@ -21,6 +21,8 @@ export interface MotionStage {
   seek: (frame: number) => void;
   /** The last presented picture, for pins: version, frame and geometry together. */
   presented: () => Presented | null;
+  /** Pauses and confirms the picture on screen; a click pins this frame, never a later one. */
+  freeze: () => Presented | null;
 }
 
 export function useMotionStage(
@@ -121,6 +123,12 @@ export function useMotionStage(
       adapter?.seek(frame, seq.current);
     },
     presented: () => last.current,
+    freeze: () => {
+      seq.current += 1;
+      const shown = adapter?.freeze(seq.current) ?? null;
+      // A picture from the previous build is not the version being reviewed.
+      return shown && shown.geometryRevision === generation.current ? shown : null;
+    },
   };
 }
 

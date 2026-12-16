@@ -31,3 +31,5 @@ export type PrismCommentDto = Schemas["PrismCommentDto"];
 export type PrismCommentsResponse = Schemas["PrismCommentsResponse"];
 export type CreatePrismCommentRequest = Schemas["CreatePrismCommentRequest"];
 export type UpdatePrismCommentRequest = Schemas["UpdatePrismCommentRequest"];
+export type PrismCommentPlacementDto = Schemas["PrismCommentPlacementDto"];
+export type PutPrismCommentPlacementRequest = Schemas["PutPrismCommentPlacementRequest"];
